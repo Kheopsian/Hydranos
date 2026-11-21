@@ -88,6 +88,8 @@ def main():
     ap.add_argument("--avg-kib", type=int, default=20,
                     help="mean payload per torrent; 20 keeps 300k near 6 GB of payload (default 20)")
     ap.add_argument("--steady", type=int, default=600, help="steady-state seconds per tier (default 600)")
+    ap.add_argument("--check-timeout", type=int, default=28800,
+                    help="seconds to wait for hash checks (default 8 h: qBittorrent hashes ~1.5 torrents/s)")
     ap.add_argument("--cpus", default="4")
     ap.add_argument("--mem", default="4g")
     a = ap.parse_args()
@@ -99,7 +101,7 @@ def main():
     for c in [int(x) for x in a.counts.split(",") if x.strip()]:
         cmd = [sys.executable, RUN, "--work", work, "--count", str(c), "--avg-kib", str(a.avg_kib),
                "--steady", str(a.steady), "--client", a.client, "--runs", "1",
-               "--cpus", a.cpus, "--mem", a.mem]
+               "--cpus", a.cpus, "--mem", a.mem, "--check-timeout", str(a.check_timeout)]
         if a.client == "hydranos" and a.image:
             cmd += ["--image", a.image]
         before = set(glob.glob(os.path.join(work, "results", "*")))
