@@ -146,6 +146,72 @@ services:
       driver: json-file
       options: { max-size: "128m", max-file: "5" }
 
+  # Comparison clients (run.py --client NAME). Only the named service is
+  # started, so these carry no profile. Same caps, same data volume, same
+  # trackers and network as Hydranos above. Their settings come from
+  # clients/<name>/ and are copied into the run directory by clients.py.
+  qbittorrent:
+    image: ${SCALE_QBIT_IMAGE:-linuxserver/qbittorrent@sha256:2be038f3421f60f62e8e4bf201f66f385b68e4fbc9ed3ab79051069ea22e2650}
+    cpus: ${HYDRANOS_CPUS:-4}
+    mem_limit: ${HYDRANOS_MEM:-4g}
+    memswap_limit: ${HYDRANOS_MEM:-4g}
+    cgroup: private
+    stop_grace_period: 150s
+    ulimits:
+      nofile: { soft: 1048576, hard: 1048576 }
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: Etc/UTC
+    ports:
+      - "127.0.0.1:${QBIT_PORT:-28080}:8080"   # WebUI API, run.py adds torrents here
+    volumes:
+      - { type: bind, source: "${SCALE_WORK:?set SCALE_WORK}/${SCALE_RUN_DIR:-results/manual}/client-conf", target: /config }
+      - data:/data
+    networks: [scale]
+
+  transmission:
+    image: ${SCALE_TRANSMISSION_IMAGE:-linuxserver/transmission@sha256:5baf08cd73a566699f35baad3c4a84ba7d7057220566c5fb29969bf2292dc2ff}
+    cpus: ${HYDRANOS_CPUS:-4}
+    mem_limit: ${HYDRANOS_MEM:-4g}
+    memswap_limit: ${HYDRANOS_MEM:-4g}
+    cgroup: private
+    stop_grace_period: 150s
+    ulimits:
+      nofile: { soft: 1048576, hard: 1048576 }
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: Etc/UTC
+    ports:
+      - "127.0.0.1:${TRANSMISSION_PORT:-29091}:9091"   # RPC, run.py adds torrents here
+    volumes:
+      - { type: bind, source: "${SCALE_WORK:?set SCALE_WORK}/${SCALE_RUN_DIR:-results/manual}/client-conf", target: /config }
+      - data:/data
+    networks: [scale]
+
+  rtorrent:
+    build:
+      context: ./clients/rtorrent
+      args:
+        ALPINE_IMAGE: ${SCALE_ALPINE_IMAGE:-alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab}
+    image: hydranos-scale/rtorrent:alpine
+    # rtorrent is an ncurses program: it refuses to start without a terminal.
+    tty: true
+    cpus: ${HYDRANOS_CPUS:-4}
+    mem_limit: ${HYDRANOS_MEM:-4g}
+    memswap_limit: ${HYDRANOS_MEM:-4g}
+    cgroup: private
+    stop_grace_period: 150s
+    ulimits:
+      nofile: { soft: 1048576, hard: 1048576 }
+    ports:
+      - "127.0.0.1:${RTORRENT_PORT:-25000}:5000"   # SCGI / XML-RPC, run.py adds torrents here
+    volumes:
+      - config:/config
+      - data:/data
+    networks: [scale]
+
 volumes:
   config:
   data:

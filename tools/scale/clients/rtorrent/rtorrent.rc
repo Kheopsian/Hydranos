@@ -1,0 +1,13 @@
+# Same envelope as the Hydranos run: no DHT, no PEX, no LSD, no peer
+# listening beyond what a client needs. Torrents are added with their data
+# already in /data/payload, so rtorrent hashes them on load.
+network.port_range.set = 6881-6881
+network.scgi.open_port = 0.0.0.0:5000
+dht.mode.set = disable
+protocol.pex.set = no
+trackers.use_udp.set = no
+pieces.memory.max.set = 1G
+directory.default.set = /data/payload
+session.path.set = /config/session
+network.max_open_sockets.set = 4096
+network.max_open_files.set = 8192

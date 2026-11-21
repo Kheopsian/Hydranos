@@ -47,6 +47,7 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import analyse_log  # noqa: E402
+import clients  # noqa: E402
 import sample  # noqa: E402
 import trackers  # noqa: E402
 
@@ -69,8 +70,17 @@ class Compose:
 
     def __call__(self, *args, check=True, capture=False, timeout=None):
         cmd = ["docker", "compose", "-f", COMPOSE, "-p", PROJECT] + list(args)
-        r = subprocess.run(cmd, env=self.env, capture_output=capture, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+        # Docker Desktop's API sometimes answers 500 for a moment under load
+        # (seen on a stop in the 300-torrent smoke run). A run is hours long,
+        # so retry those a few times instead of losing it. Anything else fails.
+        for attempt in range(4):
+            r = subprocess.run(cmd, env=self.env, capture_output=capture, text=True,
+                               encoding="utf-8", errors="replace", timeout=timeout)
+            transient = r.returncode != 0 and "500 Internal Server Error" in (r.stderr or "")
+            if not transient or attempt == 3:
+                break
+            log("docker answered 500, retrying (%d): %s" % (attempt + 1, " ".join(args[:2])))
+            time.sleep(5 * (attempt + 1))
         if check and r.returncode != 0:
             raise SystemExit("failed: %s\n%s" % (" ".join(cmd), (r.stderr or "")[-2000:] if capture else ""))
         return r
@@ -148,6 +158,7 @@ class Run:
         self.dir = out_dir
         self.manifest = manifest
         self.api = "http://127.0.0.1:%d" % a.hydranos_port
+        self.svc = "hydranos"  # the compose service this run drives
         rel = self.rel = os.path.relpath(out_dir, a.work).replace(os.sep, "/")
         env = {
             "COMPOSE_PROFILES": a.tracker,
@@ -213,6 +224,11 @@ class Run:
                 tot[k] = tot.get(k, 0) + (v or 0)
         return tot
 
+    def total(self):
+        """Torrents the client holds, for wait_checks. Hydranos: its engines."""
+        return sum((e.get("stats") or {}).get("torrents") or e.get("torrents") or 0
+                   for e in self.engines() or [])
+
     def checking(self):
         st, body = http("GET", self.api + "/api/hoard/page?limit=1&state=checking_files", self.key)
         page = body.get("filtered") if st == 200 and isinstance(body, dict) else None
@@ -227,8 +243,7 @@ class Run:
         while time.time() < end:
             c = self.checking()
             peak = max(peak, c)
-            total = sum((e.get("stats") or {}).get("torrents") or e.get("torrents") or 0
-                        for e in self.engines() or [])
+            total = self.total()
             if c == 0 and (expect_total is None or total >= expect_total):
                 quiet += 1
                 if quiet >= 3:
@@ -251,8 +266,8 @@ class Run:
         self.r["payload_load_s"] = round(time.time() - t, 1)
         log("run %d: Hydranos first start" % self.n)
         t = time.time()
-        self.dc("up", "-d", "hydranos", capture=True)
-        self.cid = self.dc.container("hydranos")
+        self.dc("up", "-d", self.svc, capture=True)
+        self.cid = self.dc.container(self.svc)
         self.sampler = sample.Sampler(self.cid, os.path.join(self.dir, "samples.csv"), self.api, self.trk.stats,
                                       self.a.sample_every)
         self.set_phase("first_start")
@@ -277,7 +292,7 @@ class Run:
         self.r["upload_limit_bytes"] = self.limit
 
     def setup_code(self):
-        r = self.dc("logs", "--no-color", "hydranos", capture=True, check=False)
+        r = self.dc("logs", "--no-color", self.svc, capture=True, check=False)
         m = re.findall(r"setup code ([A-Z0-9]{5}-[A-Z0-9]{5})", r.stdout + r.stderr)
         return m[-1] if m else None
 
@@ -490,15 +505,15 @@ class Run:
         self.set_phase(kind + "_stop")
         t = time.time()
         if kind == "graceful":
-            self.dc("stop", "-t", "150", "hydranos", capture=True)
+            self.dc("stop", "-t", "150", self.svc, capture=True)
         else:
-            self.dc("kill", "-s", "SIGKILL", "hydranos", capture=True)
+            self.dc("kill", "-s", "SIGKILL", self.svc, capture=True)
         stop_s = round(time.time() - t, 2)
         self.mark("graceful_stop" if kind == "graceful" else "kill", start=t, end=time.time())
         cp = self.trk.checkpoint("graceful_stop" if kind == "graceful" else "kill") or {}
         self.set_phase(kind + "_start")
         t = time.time()
-        self.dc("start", "hydranos", capture=True)
+        self.dc("start", self.svc, capture=True)
         self.wait_ready(1800)
         ready = round(time.time() - t, 2)  # from the start command, container start included
         st = self.startup() or {}
@@ -522,8 +537,8 @@ class Run:
 
     def finish(self):
         self.sampler.stop()
-        r = self.dc("logs", "--no-color", "hydranos", capture=True, check=False)
-        with open(os.path.join(self.dir, "hydranos.log"), "w", encoding="utf-8") as fh:
+        r = self.dc("logs", "--no-color", self.svc, capture=True, check=False)
+        with open(os.path.join(self.dir, self.svc + ".log"), "w", encoding="utf-8") as fh:
             fh.write(r.stdout)
         peak = [x.get("mem_peak") for x in self.sampler.rows if x.get("mem_peak")]
         self.r["mem_peak_cgroup"] = max(peak) if peak else None
@@ -588,6 +603,84 @@ class Run:
             elif not self.a.keep:
                 self.down()
         return self.r
+
+
+class ClientRun(Run):
+    """The same phases for a client that is not Hydranos. Tracker, catalogue,
+    cgroup sampling, restarts and log analysis are Run's own code. What differs
+    is only how the client is added to, checked and read: the adapter in
+    clients.py does that over the client's own remote API (WebUI, RPC, XML-RPC).
+    Ramp needs Hydranos's reannounce API and is not offered for these."""
+
+    def __init__(self, a, n, out_dir, manifest):
+        super().__init__(a, n, out_dir, manifest)
+        self.svc = a.client
+        self.impl = clients.for_name(a.client)
+        # The sampler also polls the API for Hydranos fields; for the others
+        # point it at a port nothing listens on, so those polls fail fast.
+        self.api = self.impl.base if hasattr(self.impl, "base") else "http://127.0.0.1:1"
+        clients.write_configs(self.dir, a.client)
+
+    def startup(self):
+        ok, _ = self.impl.ready()
+        return {"ready": True} if ok else None
+
+    def setup(self):
+        self.key = None
+        self.r["client"] = self.a.client
+        self.r["client_version"] = self.impl.ready()[1]
+
+    def add_all(self):
+        self.set_phase("add")
+        cat = os.path.join(self.a.work, "catalogue")
+        blobs = []
+        for t in self.manifest["torrents"]:
+            with open(os.path.join(cat, t["file"]), "rb") as fh:
+                blobs.append((os.path.basename(t["file"]), fh.read()))
+        t0 = time.time()
+        tally = self.impl.add_all(blobs, self.a.batch)
+        self.r["add_s"] = round(time.time() - t0, 2)
+        self.r["add_per_s"] = round(len(blobs) / max(self.r["add_s"], 0.001), 1)
+        self.r["add_mode"] = "%s api" % self.a.client
+        self.r["add_requests"] = tally.pop("requests", len(blobs))
+        self.r["add_refused_examples"] = (tally.get("errors") or [])[:5]
+        tally.pop("errors", None)
+        self.r["add_results"] = tally
+        self.t_add = t0
+        if tally["added"] + tally["present"] < len(blobs):
+            log("run %d: WARNING only %d of %d torrents went in" % (
+                self.n, tally["added"] + tally["present"], len(blobs)))
+
+    def checking(self):
+        return self.impl.checking()
+
+    def total(self):
+        return self.impl.total()
+
+    def states(self):
+        out = {}
+        for _, s in self.impl.rows():
+            out[s] = out.get(s, 0) + 1
+        err = getattr(self.impl, "last_error", None)
+        if err:
+            self.r["client_error_example"] = str(err)[:300]
+        if getattr(self.impl, "last_tracker_message", None):
+            self.r["client_tracker_message_example"] = str(self.impl.last_tracker_message)[:300]
+            self.r["client_tracker_messages_seen"] = self.impl.tracker_messages
+        return out
+
+    def states_by_kind(self):
+        kind = {}
+        pids = {p["pid"]: p for p in self.manifest["payloads"]}
+        for t in self.manifest["torrents"]:
+            f = pids[t["pid"]]["fault"]
+            kind[t["info_hash"]] = "cross_seed" if t["cross"] else ("fault_" + f if f else "clean")
+        out = {}
+        for h, s in self.impl.rows():
+            k = kind.get(h, "unknown")
+            out.setdefault(k, {}).setdefault(s, 0)
+            out[k][s] += 1
+        return out
 
 
 # ---------------------------------------------------------------- numbers
@@ -725,8 +818,18 @@ TRACKER_IMAGES = {"torrust": ["SCALE_NGINX_IMAGE", "SCALE_TORRUST_IMAGE"],
                   "opentracker": ["SCALE_NGINX_IMAGE", "SCALE_OPENTRACKER_IMAGE"], "homemade": []}
 
 
+# The client image each comparison service runs (rtorrent is built from its
+# Alpine base, so only that is pulled).
+CLIENT_IMAGE_VARS = {"qbittorrent": "SCALE_QBIT_IMAGE", "transmission": "SCALE_TRANSMISSION_IMAGE",
+                     "rtorrent": "SCALE_ALPINE_IMAGE"}
+
+
 def pull_images(a):
-    imgs = [compose_default("HYDRANOS_IMAGE", a.image), compose_default("SCALE_PYTHON_IMAGE")]
+    if a.client == "hydranos":
+        imgs = [compose_default("HYDRANOS_IMAGE", a.image)]
+    else:
+        imgs = [compose_default(CLIENT_IMAGE_VARS[a.client])]
+    imgs += [compose_default("SCALE_PYTHON_IMAGE")]
     imgs += [compose_default(v) for v in TRACKER_IMAGES[a.tracker]]
     for img in imgs:
         if docker_out("image", "inspect", "-f", "{{.Id}}", img) is None:
@@ -737,7 +840,7 @@ def pull_images(a):
 def metadata(a, manifest):
     info = docker_out("info", "--format", "{{json .}}")
     info = json.loads(info) if info else {}
-    image = compose_default("HYDRANOS_IMAGE", a.image)
+    image = compose_default("HYDRANOS_IMAGE", a.image) if a.client == "hydranos" else         compose_default(CLIENT_IMAGE_VARS[a.client])
     digests = docker_out("image", "inspect", "-f", "{{json .RepoDigests}}", image)
     args = {k: v for k, v in vars(a).items() if k not in ("work",)}
     return {
@@ -801,6 +904,8 @@ def main():
     ap.add_argument("--mem", default=os.environ.get("HYDRANOS_MEM", "4g"))
     ap.add_argument("--image", default=os.environ.get("HYDRANOS_IMAGE"))
     ap.add_argument("--hydranos-port", type=int, default=18199)
+    ap.add_argument("--client", default="hydranos", choices=["hydranos"] + sorted(clients.PORTS),
+                    help="the daemon under test; the others run the same phases through clients.py")
     ap.add_argument("--tracker-port", type=int, default=16969)
     ap.add_argument("--tracker-api-port", type=int, default=16970, help="Torrust REST API / opentracker /stats")
     ap.add_argument("--keep", action="store_true", help="leave the last run's containers and volumes")
@@ -819,7 +924,11 @@ def main():
     if a.tracker == "homemade" and a.tracker_config:
         raise SystemExit("--tracker-config is for the nginx backends; tracker.py takes --config by hand")
     a.work = os.path.abspath(a.work)
-    if os.path.commonpath([a.work, HERE]) == HERE:
+    try:
+        inside = os.path.commonpath([a.work, HERE]) == HERE
+    except ValueError:  # Windows: another drive, so cannot be inside
+        inside = False
+    if inside:
         raise SystemExit("put --work outside tools/scale (the tracker mounts this folder read-only)")
 
     cat = os.path.join(a.work, "catalogue")
@@ -851,7 +960,8 @@ def main():
         json.dump(meta, fh, indent=1)
     results = []
     for n in range(1, a.runs + 1):
-        results.append(Run(a, n, os.path.join(root, "run-%d" % n), manifest).go())
+        cls = Run if a.client == "hydranos" else ClientRun
+        results.append(cls(a, n, os.path.join(root, "run-%d" % n), manifest).go())
         summ = summarize(results)
         with open(os.path.join(root, "summary.json"), "w") as fh:
             json.dump({"meta": meta, "summary": summ, "runs": results}, fh, indent=1)

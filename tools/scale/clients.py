@@ -1,0 +1,285 @@
+"""Protocol adapters for the other clients in the scale comparison.
+
+Each class talks to one client over its own remote API, the way a user's
+scripts would. Only what run.py needs: add .torrent files over existing data,
+wait for hash checks, count torrents by state, and say which state each
+torrent is in. Nothing here tunes the client, so each runs with its own
+defaults apart from the settings in clients/<name>/ (no DHT, no PEX, no LSD,
+the save path at /data/payload, and the WebUI or RPC open to the benchmark).
+
+Standard library only. Stdlib xmlrpc is used for rTorrent's XML-RPC.
+"""
+
+import base64
+import json
+import os
+import socket
+import time
+import urllib.error
+import urllib.request
+import uuid
+import xmlrpc.client
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SAVE_PATH = "/data/payload"
+
+# Host ports the compose services publish (docker-compose.yml names the env vars).
+PORTS = {"qbittorrent": 28080, "transmission": 29091, "rtorrent": 25000}
+
+
+def _req(method, url, body=None, headers=None, timeout=60):
+    data = body
+    h = dict(headers or {})
+    r = urllib.request.Request(url, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def _multipart(fields, files):
+    boundary = "scale" + uuid.uuid4().hex
+    out = []
+    for k, v in fields.items():
+        out.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, k, v)).encode())
+    for name, blob in files:
+        out.append(("--%s\r\nContent-Disposition: form-data; name=\"torrents\"; filename=\"%s\"\r\n"
+                    "Content-Type: application/x-bittorrent\r\n\r\n" % (boundary, name)).encode())
+        out.append(blob)
+        out.append(b"\r\n")
+    out.append(("--%s--\r\n" % boundary).encode())
+    return b"".join(out), "multipart/form-data; boundary=" + boundary
+
+
+class QBittorrent:
+    """qBittorrent's WebUI API v2. The image whitelists the benchmark subnet,
+    so no login is needed (clients/qbittorrent/qBittorrent.conf)."""
+
+    name = "qbittorrent"
+    service = "qbittorrent"
+
+    def __init__(self, base):
+        self.base = base.rstrip("/")
+
+    def ready(self):
+        try:
+            st, _, body = _req("GET", self.base + "/api/v2/app/version", timeout=5)
+        except OSError as e:  # still starting: refused or reset, not an error
+            return False, str(e)[:120]
+        return st == 200, body.decode("utf-8", "replace").strip()
+
+    def add_all(self, blobs, batch):
+        """Add in groups of `batch` files; qBittorrent takes many per request."""
+        tally = {"added": 0, "present": 0, "refused": 0, "requests": 0}
+        for i in range(0, len(blobs), batch):
+            group = blobs[i:i + batch]
+            tally["requests"] += 1
+            body, ctype = _multipart({"savepath": SAVE_PATH, "skip_checking": "false",
+                                      "paused": "false", "autoTMM": "false"}, group)
+            st, _, res = _req("POST", self.base + "/api/v2/torrents/add", body,
+                              {"Content-Type": ctype}, timeout=900)
+            if st != 200:
+                tally["refused"] += len(group)
+                tally.setdefault("errors", []).append("%s %s" % (st, res[:200]))
+                continue
+            tally["added"] += len(group)
+        return tally
+
+    def torrents(self, filt=None):
+        q = "?filter=%s" % filt if filt else ""
+        st, _, body = _req("GET", self.base + "/api/v2/torrents/info" + q, timeout=300)
+        return json.loads(body) if st == 200 else []
+
+    def checking(self):
+        # Count from the full list: qBittorrent's "checking" filter did not
+        # match every hashing state (checkingResumeData, queued checks).
+        return sum(1 for t in self.torrents() if t.get("state", "").startswith("checking"))
+
+    def total(self):
+        return len(self.torrents())
+
+    def rows(self):
+        """(info_hash, state) for every torrent. States come from qBittorrent."""
+        return [(t["hash"].lower(), t.get("state", "?")) for t in self.torrents()]
+
+
+class Transmission:
+    """Transmission's RPC. Session-id handshake (409 + header), then JSON."""
+
+    name = "transmission"
+    service = "transmission"
+    STATUS = {0: "stopped", 1: "check_wait", 2: "checking", 3: "download_wait",
+              4: "downloading", 5: "seed_wait", 6: "seeding"}
+
+    def __init__(self, base):
+        self.url = base.rstrip("/") + "/transmission/rpc"
+        self.sid = None
+
+    def _rpc(self, method, arguments=None, timeout=120):
+        payload = json.dumps({"method": method, "arguments": arguments or {}}).encode()
+        for _ in range(2):
+            h = {"Content-Type": "application/json"}
+            if self.sid:
+                h["X-Transmission-Session-Id"] = self.sid
+            st, hdrs, body = _req("POST", self.url, payload, h, timeout=timeout)
+            if st == 409:
+                self.sid = hdrs.get("X-Transmission-Session-Id") or hdrs.get("x-transmission-session-id")
+                continue
+            if st != 200:
+                raise RuntimeError("transmission %s: HTTP %s %s" % (method, st, body[:200]))
+            return json.loads(body)
+        raise RuntimeError("transmission: no session id")
+
+    def ready(self):
+        try:
+            self._rpc("session-get", timeout=5)
+            return True, "rpc"
+        except Exception as e:  # not up yet
+            return False, str(e)[:120]
+
+    def session(self):
+        return self._rpc("session-get")["arguments"]
+
+    def add_all(self, blobs, batch=None):
+        tally = {"added": 0, "present": 0, "refused": 0, "requests": len(blobs)}
+        for name, blob in blobs:
+            res = self._rpc("torrent-add", {"metainfo": base64.b64encode(blob).decode(),
+                                            "download-dir": SAVE_PATH, "paused": False})
+            if res.get("result") != "success":
+                tally["refused"] += 1
+                tally.setdefault("errors", []).append(res.get("result"))
+                continue
+            args = res.get("arguments", {})
+            if "torrent-duplicate" in args:
+                tally["present"] += 1
+            else:
+                tally["added"] += 1
+        return tally
+
+    def rows(self):
+        res = self._rpc("torrent-get", {"fields": ["hashString", "status", "error", "percentDone"]})
+        out = []
+        for t in res["arguments"]["torrents"]:
+            st = self.STATUS.get(t["status"], str(t["status"]))
+            if t.get("error"):
+                st = "error"
+            out.append((t["hashString"].lower(), st))
+        return out
+
+    def checking(self):
+        return sum(1 for _, s in self.rows() if s in ("checking", "check_wait"))
+
+    def total(self):
+        return len(self.rows())
+
+
+class RTorrent:
+    """rTorrent over SCGI (network.scgi.open_port), XML-RPC inside."""
+
+    name = "rtorrent"
+    service = "rtorrent"
+
+    def __init__(self, host, port):
+        self.host = host
+        self.port = port
+        self.last_error = None  # the newest local error rTorrent gave a torrent, for the run log
+        self.tracker_messages = 0  # torrents whose last tracker reply was an error (not a state)
+        self.last_tracker_message = None
+
+    def call(self, method, *params, timeout=300):
+        body = xmlrpc.client.dumps(params, method).encode()
+        headers = b"CONTENT_LENGTH\x00%d\x00SCGI\x001\x00REQUEST_METHOD\x00POST\x00" % len(body)
+        netstring = b"%d:%s," % (len(headers), headers)
+        with socket.create_connection((self.host, self.port), timeout=timeout) as s:
+            s.sendall(netstring + body)
+            buf = bytearray()
+            while True:
+                chunk = s.recv(1 << 16)
+                if not chunk:
+                    break
+                buf += chunk
+        _, _, payload = bytes(buf).partition(b"\r\n\r\n")
+        result, _ = xmlrpc.client.loads(payload)
+        return result[0]
+
+    def ready(self):
+        try:
+            self.call("system.pid", timeout=5)
+            return True, "scgi"
+        except Exception as e:
+            return False, str(e)[:120]
+
+    def add_all(self, blobs, batch=None):
+        tally = {"added": 0, "present": 0, "refused": 0, "requests": len(blobs)}
+        for name, blob in blobs:
+            try:
+                # load.raw_start: torrent bytes, then commands applied before start.
+                self.call("load.raw_start", "", xmlrpc.client.Binary(blob),
+                          "d.directory.set=%s" % SAVE_PATH)
+                tally["added"] += 1
+            except Exception as e:
+                tally["refused"] += 1
+                tally.setdefault("errors", []).append(str(e)[:120])
+        return tally
+
+    def rows(self):
+        rows = self.call("d.multicall2", "", "main", "d.hash=", "d.is_hash_checking=",
+                         "d.complete=", "d.message=")
+        out = []
+        for h, checking, complete, message in rows:
+            # rTorrent puts tracker replies in the same field as local errors.
+            # A "Tracker:" message is the tracker's word, not the torrent's
+            # state, so it is kept aside and the torrent keeps its state.
+            if message and message.startswith("Tracker:"):
+                self.tracker_messages += 1
+                self.last_tracker_message = message
+                message = ""
+            if message:
+                self.last_error = message
+                st = "error"
+            elif checking:
+                st = "checking"
+            elif complete:
+                st = "seeding"
+            else:
+                st = "partial"
+            out.append((h.lower(), st))
+        return out
+
+    def checking(self):
+        return sum(1 for _, s in self.rows() if s == "checking")
+
+    def total(self):
+        return len(self.rows())
+
+
+def for_name(name, host="127.0.0.1", port=None):
+    port = port or PORTS[name]
+    if name == "qbittorrent":
+        return QBittorrent("http://%s:%d" % (host, port))
+    if name == "transmission":
+        return Transmission("http://%s:%d" % (host, port))
+    if name == "rtorrent":
+        return RTorrent(host, port)
+    raise ValueError(name)
+
+
+def write_configs(run_dir, name):
+    """Copy the client's settings into the run directory, where the container
+    mounts them as its config. A fresh run gets a fresh copy."""
+    src = os.path.join(HERE, "clients", name)
+    dst = os.path.join(run_dir, "client-conf")
+    os.makedirs(dst, exist_ok=True)
+    if name == "qbittorrent":
+        os.makedirs(os.path.join(dst, "qBittorrent"), exist_ok=True)
+        with open(os.path.join(src, "qBittorrent.conf"), "rb") as fh:
+            data = fh.read()
+        with open(os.path.join(dst, "qBittorrent", "qBittorrent.conf"), "wb") as fh:
+            fh.write(data)
+    elif name == "transmission":
+        with open(os.path.join(src, "settings.json"), "rb") as fh:
+            data = fh.read()
+        with open(os.path.join(dst, "settings.json"), "wb") as fh:
+            fh.write(data)
+    return dst
