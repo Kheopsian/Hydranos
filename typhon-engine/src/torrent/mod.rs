@@ -1228,7 +1228,34 @@ impl TorrentManager {
         seed_mode: bool,
         renames: &std::collections::BTreeMap<usize, String>,
     ) -> Result<(InfoHash, String), String> {
-        self.add_torrent_inner(bytes, save_path, stopped, seed_mode, renames, false)
+        self.add_torrent_inner(bytes, save_path, stopped, seed_mode, renames, false, false)
+    }
+
+    /// `add_torrent_bytes` for a torrent that is BORN seed-only: the flag is
+    /// on the state and in the persisted record before the torrent is
+    /// registered anywhere, so no peer turn can ever see it without the flag,
+    /// even when it is added started. `held` as in `add_torrent_bytes_held`.
+    ///
+    /// ⚠ `seed_mode` is ignored when `seed_only` is set: a seed-only torrent
+    /// trusted complete without a check would serve blocks that do not match
+    /// the hashes, so it is always verified and holds only proven pieces.
+    pub fn add_torrent_bytes_seed_only(
+        &self,
+        bytes: &[u8],
+        save_path: &str,
+        stopped: bool,
+        seed_mode: bool,
+        held: bool,
+    ) -> Result<(InfoHash, String), String> {
+        self.add_torrent_inner(
+            bytes,
+            save_path,
+            stopped,
+            seed_mode,
+            &Default::default(),
+            held,
+            true,
+        )
     }
 
     /// `add_torrent_bytes` for a torrent a job is about to prove: it is held
@@ -1249,9 +1276,12 @@ impl TorrentManager {
             seed_mode,
             &Default::default(),
             true,
+            false,
         )
     }
 
+    // Every argument is a distinct input of the one add path; a parameter struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
     fn add_torrent_inner(
         &self,
         bytes: &[u8],
@@ -1260,7 +1290,10 @@ impl TorrentManager {
         seed_mode: bool,
         renames: &std::collections::BTreeMap<usize, String>,
         held: bool,
+        seed_only: bool,
     ) -> Result<(InfoHash, String), String> {
+        // Seed-only never trusts the caller's word for the data: it is checked.
+        let seed_mode = seed_mode && !seed_only;
         let meta = metainfo::parse_torrent_bytes(bytes)?;
         meta.restore_renamed_files(renames);
         let ih = meta.info_hash;
@@ -1271,6 +1304,9 @@ impl TorrentManager {
         }
 
         let state = TorrentState::new(meta, save_path.into(), seed_mode);
+        // Before `adopt` and the insert below: from the first moment anything
+        // can see this torrent, it is barred from downloading.
+        state.seed_only.store(seed_only, Ordering::SeqCst);
         if held {
             state.start_held();
         }
@@ -1319,7 +1355,7 @@ impl TorrentManager {
             download_order: None,
             file_renames: state.meta.renamed_files(),
             data_lost: String::new(),
-            seed_only: false,
+            seed_only,
             data_vol: 0,
             // Set by the recheck the caller queues next, if it does.
             recheck_pending: false,
@@ -5650,6 +5686,48 @@ mod lifecycle_tests {
         assert!(t.picker.get().unwrap().lock().unwrap().has_piece(0));
         let after = std::fs::read(root.join("data").join("whole")).unwrap();
         assert_eq!(after, data, "nothing was written");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// ⭐ A torrent added BORN seed-only, started and asked to trust the data
+    /// on disk: it is barred from downloading from the first moment it exists,
+    /// the flag is in its saved record, and `seed_mode` is ignored (the data
+    /// is wrong here, and a torrent that took it as whole would serve it).
+    #[tokio::test]
+    async fn a_torrent_born_seed_only_never_downloads_and_never_trusts_the_disk() {
+        let (mgr, root) = manager("born-seedonly");
+        let good: Vec<u8> = (0..32768u32).map(|i| (i % 241) as u8).collect();
+        std::fs::write(root.join("data").join("whole"), vec![0xAAu8; 32768]).unwrap();
+        let mut bytes =
+            b"d4:infod6:lengthi32768e4:name5:whole12:piece lengthi16384e6:pieces40:".to_vec();
+        for chunk in good.chunks(16384) {
+            bytes.extend_from_slice(&Sha1::digest(chunk));
+        }
+        bytes.extend_from_slice(b"ee");
+        let blob = bytes.clone();
+        mgr.set_blob_source(Arc::new(move |_: &str| Some(blob.clone())));
+        let save = root.join("data").to_string_lossy().into_owned();
+        let (ih, _) = mgr
+            .add_torrent_bytes_seed_only(&bytes, &save, false, true, false)
+            .expect("added");
+        let t = mgr.get(&ih).unwrap();
+        assert!(t.is_seed_only(), "born seed-only");
+        assert!(!t.seed_mode, "skip_checking is ignored");
+        assert_eq!(t.bytes_left(), 32768, "nothing is taken as held");
+        assert!(mgr.export_state(&ih).unwrap().seed_only, "and it is saved");
+        let dl = crate::peer::download::DownloadState::new(t.clone(), mgr.disk().clone());
+        assert!(!dl.is_downloading(), "never a download");
+        // Started again, as a client would.
+        let _ = mgr.start_torrent(&ih);
+        assert!(!dl.is_downloading());
+        // Checked over the wrong data: no piece is held.
+        mgr.recheck(&ih).expect("recheck starts");
+        wait_recheck_end(&t).await;
+        assert!(!t.picker.get().unwrap().lock().unwrap().has_piece(0));
+        assert!(!t.picker.get().unwrap().lock().unwrap().has_piece(1));
+        assert_eq!(t.bytes_left(), 32768);
+        assert_eq!(t.total_downloaded.load(Ordering::Relaxed), 0);
+        assert!(!dl.is_downloading());
         std::fs::remove_dir_all(&root).ok();
     }
 

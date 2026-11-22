@@ -761,6 +761,34 @@ async fn a_node_target_that_wins_gets_the_torrent_and_the_answer_says_so() {
     assert_eq!(held(&s, "race"), 1, "nothing new here");
 }
 
+/// A seed-only category says so to the node it sends a torrent to: the node
+/// files it under its OWN category, which may not be seed-only, and the add
+/// would download there. skip_checking is not passed on with it (seed-only is
+/// always verified), even to a node that would not apply that itself.
+#[tokio::test]
+async fn a_seed_only_category_sends_seed_only_to_the_node() {
+    let (s, _n, uploads) = over_a_node(
+        "spread-node-seedonly",
+        Some(quiet()),
+        serde_json::json!({"seed_only": true}),
+    )
+    .await;
+    let answer = upload(
+        &s,
+        &[("category", "films"), ("skip_checking", "true")],
+        "fresh",
+        2 * PIECE,
+    )
+    .await;
+    assert_eq!(answer["_status"], 200, "{answer}");
+    assert_eq!(answer["node"], "nas");
+    let sent = uploads.lock().unwrap();
+    assert_eq!(sent.len(), 1, "one upload reached the node");
+    let field = |k: &str| sent[0].iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(field("seed_only").as_deref(), Some("true"), "{:?}", sent[0]);
+    assert_eq!(field("skip_checking"), None, "{:?}", sent[0]);
+}
+
 /// A burst does not all go to the node: what was just sent counts at once.
 #[tokio::test]
 async fn a_burst_is_spread_not_sent_to_one_target() {

@@ -2032,7 +2032,7 @@ mod event_tests {
     async fn an_imported_torrent_fires_no_add_workflow() {
         let s = st("wf-ev-import");
         save_wf(&s, "added", "new").await;
-        crate::api::add_torrent_bytes_as(
+        crate::api::place_torrent_bytes(
             &s.state,
             &torrent_bytes("imported"),
             "",
@@ -2041,6 +2041,8 @@ mod event_tests {
             true,
             false,
             "hoard",
+            true,
+            false,
         )
         .expect("added");
         assert_eq!(waiting(&s), 0);
