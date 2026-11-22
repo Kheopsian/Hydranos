@@ -924,6 +924,17 @@ def main():
     if a.tracker == "homemade" and a.tracker_config:
         raise SystemExit("--tracker-config is for the nginx backends; tracker.py takes --config by hand")
     a.work = os.path.abspath(a.work)
+    # One run at a time per work directory: two runs share the compose project
+    # and a down -v in one removes the other's containers.
+    lock = os.path.join(a.work, ".scale-run.lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except FileExistsError:
+        raise SystemExit("another run holds %s; if none is running, delete that file" % lock)
+    import atexit
+    atexit.register(lambda: os.path.exists(lock) and os.remove(lock))
     try:
         inside = os.path.commonpath([a.work, HERE]) == HERE
     except ValueError:  # Windows: another drive, so cannot be inside

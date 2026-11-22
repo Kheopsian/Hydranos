@@ -99,9 +99,23 @@ class QBittorrent:
     def total(self):
         return len(self.torrents())
 
+    # qBittorrent's own state names, folded to the names the harness uses
+    # everywhere (seeding, downloading, checking, paused, error).
+    MAP = {"stalledUP": "seeding", "uploading": "seeding", "queuedUP": "seeding", "forcedUP": "seeding",
+           "stalledDL": "downloading", "downloading": "downloading", "queuedDL": "downloading",
+           "forcedDL": "downloading", "metaDL": "downloading", "forcedMetaDL": "downloading",
+           "pausedUP": "paused", "pausedDL": "paused", "stoppedUP": "paused", "stoppedDL": "paused",
+           "missingFiles": "error", "error": "error", "unknown": "error"}
+
     def rows(self):
-        """(info_hash, state) for every torrent. States come from qBittorrent."""
-        return [(t["hash"].lower(), t.get("state", "?")) for t in self.torrents()]
+        """(info_hash, state) for every torrent, in the harness's state names."""
+        out = []
+        for t in self.torrents():
+            s = t.get("state", "?")
+            if s.startswith("checking") or s == "queuedForChecking":
+                s = "checking"
+            out.append((t["hash"].lower(), self.MAP.get(s, s)))
+        return out
 
 
 class Transmission:

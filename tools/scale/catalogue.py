@@ -333,9 +333,16 @@ def write_payload(seed, data_root, payload):
         for f, path in zip(payload["files"], paths):
             if target < f["length"]:
                 with open(long_path(path), "r+b") as fh:
-                    fh.seek(target)
+                    # The target can fall past the bytes actually on disk for a
+                    # small payload (seen at 100 torrents): flip the last byte then.
+                    fh.seek(0, 2)
+                    end = fh.tell()
+                    if end == 0:
+                        break
+                    pos = min(target, end - 1)
+                    fh.seek(pos)
                     b = fh.read(1)
-                    fh.seek(target)
+                    fh.seek(pos)
                     fh.write(bytes([b[0] ^ 0xFF]))
                 break
             target -= f["length"]
