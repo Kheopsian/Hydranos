@@ -1245,6 +1245,25 @@ pub async fn run(
                 match piece {
                     Some(Ok(piece)) => {
                         framed.send(Message::Have { piece }).await.ok();
+                        // Endgame: the piece may be asked of this peer too.
+                        // It is in; withdraw what is still on the wire for it.
+                        let cancels = dl.on_piece_complete(piece);
+                        if !cancels.is_empty() {
+                            for (index, begin, length) in cancels {
+                                framed
+                                    .feed(Message::Cancel {
+                                        index,
+                                        begin,
+                                        length,
+                                    })
+                                    .await
+                                    .ok();
+                            }
+                            if framed.flush().await.is_err() {
+                                tracing::debug!("[peer-debug] {} BREAK flush-cancels failed", addr);
+                                break;
+                            }
+                        }
                     }
                     // The 256-slot ring overflowed and we missed some Have's.
                     // Transient, and the peer can still ask for those pieces --

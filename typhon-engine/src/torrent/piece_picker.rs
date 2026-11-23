@@ -365,7 +365,10 @@ pub enum Block {
 /// Rarest-first piece picker for download mode.
 pub struct PiecePicker {
     num_pieces: u32,
-    have: Vec<bool>,                     // pieces we have
+    have: Vec<bool>, // pieces we have
+    /// How many `have` bits are set, kept by every writer of `have`, so the
+    /// endgame test and `num_have` cost nothing instead of a walk.
+    have_count: u32,
     availability: Vec<u16>, // how many peers have each piece (u16: le swarm ne depasse jamais 65535 copies)
     pending: HashMap<u32, PendingPiece>, // piece index -> in-flight reservation and the blocks received
     /// Bytes of block data held across `pending`: what this picker costs.
@@ -500,6 +503,7 @@ impl PiecePicker {
         Self {
             num_pieces,
             have: vec![false; num_pieces as usize],
+            have_count: 0,
             availability: vec![0; num_pieces as usize],
             pending: HashMap::new(),
             held_bytes: 0,
@@ -595,13 +599,17 @@ impl PiecePicker {
         for h in self.have.iter_mut() {
             *h = false;
         }
+        self.have_count = 0;
     }
 
     /// Mark a piece as completed.
     pub fn set_have(&mut self, index: u32) {
         self.epoch += 1;
         if (index as usize) < self.have.len() {
-            self.have[index as usize] = true;
+            if !self.have[index as usize] {
+                self.have[index as usize] = true;
+                self.have_count += 1;
+            }
             self.drop_pending(index);
             // Complete, nothing more is fetched: the bans that protected the
             // download end with it. Checked only when there is one to end.
@@ -615,6 +623,9 @@ impl PiecePicker {
     pub fn clear_have(&mut self, index: u32) {
         self.epoch += 1;
         if let Some(h) = self.have.get_mut(index as usize) {
+            if *h {
+                self.have_count -= 1;
+            }
             *h = false;
         }
     }
@@ -683,9 +694,11 @@ impl PiecePicker {
     /// Two passes. First a FREE piece: one nobody has reserved, chosen rarest
     /// first (or by the download order, see `PickOrder`). If the peer offers
     /// none, the endgame pass: a piece already reserved by others, so that
-    /// several peers race for it. The endgame starts as soon as no free piece
-    /// is left for this peer, whatever the count -- not when a fixed number of
-    /// pieces remain. With 16 MiB pieces and slow owners trickling the last
+    /// several peers race for it. The endgame starts as soon as the TORRENT has
+    /// no free piece left (every piece we lack is reserved), whatever the count
+    /// -- not when a fixed number of pieces remain, and not merely when this
+    /// peer has none: a partial peer whose few pieces are all reserved gets
+    /// nothing while others are still free. With 16 MiB pieces and slow owners trickling the last
     /// 31 pieces, a count threshold never fired and complete peers were never
     /// even asked: stragglers must not be able to hold the end of a download.
     ///
@@ -699,8 +712,39 @@ impl PiecePicker {
         // The one test the default pays. Everything else is the picker as it
         // was before download orders existed.
         let order = self.order.as_deref();
-        self.pick_free(peer_has, order, owner)
-            .or_else(|| self.pick_shared(peer_has, order, owner))
+        self.pick_free(peer_has, order, owner).or_else(|| {
+            // None for THIS peer is not the endgame: a partial peer whose few
+            // pieces are all reserved would duplicate fetches mid-download.
+            // Only when the whole torrent has no free piece.
+            if self.has_free_piece() {
+                None
+            } else {
+                self.pick_shared(peer_has, order, owner)
+            }
+        })
+    }
+
+    /// Is any piece neither held nor reserved? Every piece we lack is wanted
+    /// (Hydranos has no "do not download": priorities only reorder), so this
+    /// is the torrent-wide "not in the endgame yet".
+    ///
+    /// O(1) while pieces remain that are neither held nor in flight: the
+    /// pieces we lack outnumber ALL the reservations. Only at the very end,
+    /// when they are about equal, does it walk `pending` (bounded by the
+    /// memory budget) to leave out reservations on pieces held anyway. Paid
+    /// only after `pick_free` found nothing for the peer, never on the hot
+    /// path of a download with plenty to fetch.
+    fn has_free_piece(&self) -> bool {
+        let lacking = (self.num_pieces - self.have_count) as usize;
+        if lacking > self.pending.len() {
+            return true;
+        }
+        let reserved_lacking = self
+            .pending
+            .keys()
+            .filter(|&&p| !self.have[p as usize])
+            .count();
+        lacking > reserved_lacking
     }
 
     /// The first pass of `pick_piece_for`: pieces nobody has reserved, and
@@ -884,8 +928,9 @@ impl PiecePicker {
         for (i, have) in self.have.iter_mut().enumerate().take(num) {
             let byte_idx = i / 8;
             let bit_idx = 7 - (i % 8);
-            if byte_idx < bitfield.len() && (bitfield[byte_idx] >> bit_idx) & 1 == 1 {
+            if byte_idx < bitfield.len() && (bitfield[byte_idx] >> bit_idx) & 1 == 1 && !*have {
                 *have = true;
+                self.have_count += 1;
             }
         }
     }
@@ -1301,7 +1346,7 @@ impl PiecePicker {
     }
 
     pub fn num_have(&self) -> u32 {
-        self.have.iter().filter(|&&h| h).count() as u32
+        self.have_count
     }
 
     /// Are we complete?
@@ -1956,6 +2001,64 @@ mod order_tests {
                 Some(60..=69)
             ));
         }
+    }
+
+    /// The endgame is the TORRENT's, not the peer's: eighty pieces are free,
+    /// and a peer that only has pieces other peers are already fetching gets
+    /// nothing, rather than a duplicate of somebody's piece.
+    #[test]
+    fn a_peer_whose_pieces_are_all_reserved_gets_nothing_while_others_are_free() {
+        let mut p = PiecePicker::new(100);
+        for i in 0..10 {
+            p.set_have(i);
+        }
+        for i in 10..20 {
+            p.start_piece(i, 16, 16, 100 + i as u64);
+        }
+        let mut partial = vec![0u8; 13];
+        for i in 10..20usize {
+            partial[i / 8] |= 1 << (7 - i % 8);
+        }
+        assert_eq!(p.pick_piece_for(&partial, Some(1)), None);
+        assert_eq!(p.pick_piece(&partial), None);
+        // A peer with a free piece still gets it.
+        assert!(matches!(
+            p.pick_piece_for(&all(100), Some(1)),
+            Some(20..=99)
+        ));
+        // Reserve the rest: no piece is free, and the same peer is now sent
+        // to help.
+        for i in 20..100 {
+            p.start_piece(i, 16, 16, 100 + i as u64);
+        }
+        assert!(matches!(p.pick_piece_for(&partial, Some(1)), Some(10..=19)));
+    }
+
+    /// The counter behind the global test follows every way `have` changes.
+    #[test]
+    fn the_have_count_follows_every_writer() {
+        let mut p = PiecePicker::new(10);
+        p.set_have(1);
+        p.set_have(1);
+        assert_eq!(p.num_have(), 1);
+        p.import_bitfield(&[0b0110_0000, 0]);
+        assert_eq!(p.num_have(), 2);
+        p.clear_have(1);
+        p.clear_have(1);
+        assert_eq!(p.num_have(), 1);
+        p.reset_have();
+        assert_eq!(p.num_have(), 0);
+        // A reservation on a piece we hold is not one on a piece we lack:
+        // piece 9 is still free, so a peer with pieces 1..=8 (all reserved by
+        // others) is not in the endgame.
+        p.set_have(0);
+        for i in 0..9 {
+            p.start_piece(i, 16, 16, 7 + i as u64);
+        }
+        let partial = [0b0111_1111, 0b1000_0000];
+        assert_eq!(p.pick_piece_for(&partial, Some(1)), None);
+        p.start_piece(9, 16, 16, 99);
+        assert!(p.pick_piece_for(&partial, Some(1)).is_some());
     }
 
     /// The same under a sequential order: lowest index among the fewest owners.
