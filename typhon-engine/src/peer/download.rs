@@ -408,7 +408,8 @@ impl DownloadState {
         }
         if let Some(picker) = self.torrent.picker.get() {
             let p = picker.lock().unwrap();
-            p.pick_piece(&self.peer_bitfield).is_some()
+            p.pick_piece_for(&self.peer_bitfield, Some(self.owner))
+                .is_some()
         } else {
             false
         }
@@ -505,16 +506,16 @@ impl DownloadState {
             if self.empty_pick_epoch == Some(picker.epoch()) && !picker.has_parole() {
                 break;
             }
-            let piece = match picker.pick_piece(&self.peer_bitfield) {
-                // Already started by THIS peer. In endgame -- the last sixteen
-                // pieces -- `pick_piece` stops excluding pieces that are
-                // already pending, which is the point: the same piece is meant
-                // to be asked of several peers at once. It is not meant to be
-                // asked of the same peer twice, and without this guard the
-                // loop below refilled the whole pipeline with copies of the
-                // block it had just requested.
+            // In the endgame (no free piece left) the picker hands out pieces
+            // already reserved by others: the same piece is meant to be asked
+            // of several peers at once, never of the same peer twice. Passing
+            // our identity makes it skip what we already hold, so we get
+            // another piece, or nothing and the loop ends.
+            let piece = match picker.pick_piece_for(&self.peer_bitfield, Some(self.owner)) {
                 Some(p) if self.started.contains_key(&p) => {
                     if picker.holds(p, self.owner) {
+                        // Not reachable now that the picker skips our own
+                        // pieces; never loop on it if it ever is.
                         self.empty_pick_epoch = Some(picker.epoch());
                         break;
                     }
@@ -1465,6 +1466,30 @@ mod tests {
         t.seed_only.store(false, Ordering::Relaxed);
         assert!(dl.should_be_interested());
         assert!(!dl.get_requests().is_empty(), "lifted: it downloads again");
+    }
+
+    /// ⭐ The stall: every missing piece (more than sixteen) is reserved by a
+    /// different slow peer. A complete peer must still be declared interest to
+    /// and given blocks, twins of those pieces, and must not ask itself twice.
+    #[test]
+    fn a_seed_is_interesting_when_slow_owners_hold_every_missing_piece() {
+        let t = downloading(40, 16384);
+        {
+            let mut p = t.picker.get().unwrap().lock().unwrap();
+            for i in 0..9 {
+                p.set_have(i);
+            }
+            for i in 9..40 {
+                p.start_piece(i, 16384, 16384, 1000 + i as u64);
+            }
+        }
+        let mut dl = state(t.clone());
+        ready(&mut dl);
+        assert!(dl.should_be_interested());
+        let reqs = dl.get_requests();
+        assert!(!reqs.is_empty(), "it is asked to help");
+        let mut seen = std::collections::HashSet::new();
+        assert!(reqs.iter().all(|r| seen.insert(*r)), "no block twice");
     }
 
     /// A piece that was in flight when the flag was set is not kept, and the
