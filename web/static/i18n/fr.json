@@ -1579,5 +1579,11 @@
   "force start ({n})": "démarrage forcé ({n})",
   "super seeding ({n})": "super-partage ({n})",
   "automatic torrent management ({n})": "gestion automatique des torrents ({n})",
-  "queue position ({n})": "position dans la file ({n})"
+  "queue position ({n})": "position dans la file ({n})",
+  "Upload speed": "Débit d'envoi",
+  "Uploaded / downloaded, all time, by this engine": "Envoyé / téléchargé, depuis toujours, par ce moteur",
+  "{up} uploaded over {base} downloaded, all time, by this engine": "{up} envoyés pour {base} téléchargés, depuis toujours, par ce moteur",
+  "Torrents with at least one connected peer": "Torrents avec au moins un pair connecté",
+  "Our ratio spread over the other seeds in the swarm, averaged over the seeding torrents": "Notre ratio réparti sur les autres seeds du swarm, en moyenne sur les torrents en partage",
+  "Torrents added since the daemon started": "Torrents ajoutés depuis le démarrage du démon"
 }

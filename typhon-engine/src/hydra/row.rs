@@ -155,17 +155,37 @@ pub fn share_ratio(uploaded: u64, downloaded: u64, total_done: u64) -> f64 {
 /// be held, and what is held is never more than `total_size` -- so above that
 /// line the answer is uploaded / downloaded without asking.
 pub fn torrent_ratio(t: &std::sync::Arc<typhon_engine::torrent::meta::TorrentState>) -> f64 {
+    let (up, base) = ratio_parts(t);
+    if base > 0 {
+        up as f64 / base as f64
+    } else {
+        0.0
+    }
+}
+
+/// The two halves of `torrent_ratio`: what was uploaded, and what it is
+/// measured against (the bytes downloaded, or the bytes held when almost
+/// nothing was downloaded). Summed over an engine, they give the engine's
+/// ratio by the same rule as each row's.
+pub fn ratio_parts(t: &std::sync::Arc<typhon_engine::torrent::meta::TorrentState>) -> (u64, u64) {
     use std::sync::atomic::Ordering;
     let up = t.total_uploaded.load(Ordering::Relaxed);
     let down = t.total_downloaded.load(Ordering::Relaxed);
+    // Fast path without the picker lock: once downloaded reaches 1% of the
+    // total size it is at least 1% of total_done too (done <= size), so
+    // `share_ratio` would keep `down` as well -- the two already agree.
     if (down as f64) >= t.meta.total_size as f64 * 0.01 {
-        return share_ratio(up, down, 0);
+        return (up, down);
     }
-    share_ratio(
-        up,
-        down,
-        typhon_engine::rpc::dispatch::torrent_core(t).total_done,
-    )
+    // Downloaded is tiny: measure against total_done by the SAME rule as
+    // `share_ratio` (down < 1% of total_done), so a row's ratio never diverges
+    // from `torrent_ratio` used by sort, filters, the shim and workflows.
+    let total_done = typhon_engine::rpc::dispatch::torrent_core(t).total_done;
+    if (down as f64) < total_done as f64 * 0.01 {
+        (up, total_done)
+    } else {
+        (up, down)
+    }
 }
 
 /// Project one engine torrent, plus what the store knows, into an API row.
@@ -431,6 +451,47 @@ mod tests {
         assert_eq!(share_ratio(500, 250, 200), 2.0);
         // Downloaded exactly what it holds.
         assert_eq!(share_ratio(300, 100, 100), 3.0);
+    }
+
+    // A row's ratio (`ratio_parts`, hence `torrent_ratio`) and `share_ratio`
+    // are one definition. The 1% line is against what is HELD, not against the
+    // torrent's size: 6400 pieces of 16 KiB (about 100 MiB), 3 pieces held
+    // (49152 bytes), 20000 downloaded. 20000 is over 1% of what is held, so
+    // the ratio is up / downloaded; it is under 1% of the size, which once
+    // sent it to up / held.
+    #[test]
+    fn a_row_ratio_uses_the_one_percent_line_of_the_bytes_held() {
+        use std::sync::atomic::Ordering::Relaxed;
+        use typhon_engine::torrent::meta::TorrentState;
+        const PIECE: u64 = 16384;
+        const PIECES: usize = 6400;
+        let mut bytes = format!(
+            "d4:infod6:lengthi{}e4:name1:t12:piece lengthi16384e6:pieces{}:",
+            PIECE as usize * PIECES,
+            PIECES * 20
+        )
+        .into_bytes();
+        bytes.extend(vec![0xEFu8; PIECES * 20]);
+        bytes.extend_from_slice(b"ee");
+        let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+        let t = std::sync::Arc::new(TorrentState::new(meta, "/tmp".into(), false));
+        {
+            let mut p = t.picker.get().unwrap().lock().unwrap();
+            for i in 0..3 {
+                p.set_have(i);
+            }
+        }
+        let held = 3 * PIECE;
+        t.total_uploaded.store(40_000, Relaxed);
+        t.total_downloaded.store(20_000, Relaxed);
+        let want = share_ratio(40_000, 20_000, held);
+        assert_eq!(want, 2.0);
+        assert_eq!(torrent_ratio(&t), want);
+        assert_eq!(ratio_parts(&t), (40_000, 20_000));
+        // Under 1% of what is held (100 of 49152): against the held bytes.
+        t.total_downloaded.store(100, Relaxed);
+        assert_eq!(ratio_parts(&t), (40_000, held));
+        assert_eq!(torrent_ratio(&t), share_ratio(40_000, 100, held));
     }
 
     #[test]
