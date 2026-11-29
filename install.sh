@@ -12,7 +12,10 @@
 #
 #   curl -fsSL http://<hydranos>/install.sh -o hydranos-enrol.sh \
 #     && echo '<sha256>  hydranos-enrol.sh' | sha256sum -c - \
-#     && sh hydranos-enrol.sh --register-to http://<hydranos> --token <token>
+#     && HYDRANOS_ENROL_TOKEN=<token> sh hydranos-enrol.sh --register-to http://<hydranos>
+#
+# The token can also be kept off the command line: HYDRANOS_ENROL_TOKEN=<token>
+# in the environment, or --token-stdin to read it from the first line of stdin.
 #
 # The controller's Nodes page prints that command with the hash of the script it
 # serves, so a script altered on the way is refused before it runs.
@@ -33,7 +36,9 @@
 set -eu
 
 REGISTER_TO=""
-TOKEN=""
+# The token may come from the environment or stdin (--token-stdin) so it never
+# has to sit on a command line, where any local user can read it with ps.
+TOKEN="${HYDRANOS_ENROL_TOKEN:-}"
 NAME="$(hostname -s 2>/dev/null || hostname)"
 PORT="8199"
 DIR=""
@@ -47,6 +52,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --register-to) REGISTER_TO="$2"; shift 2 ;;
         --token)       TOKEN="$2";       shift 2 ;;
+        --token-stdin) IFS= read -r TOKEN || true; shift ;;
         --name)        NAME="$2";        shift 2 ;;
         --port)        PORT="$2";        shift 2 ;;
         --dir)         DIR="$2";         shift 2 ;;
@@ -60,7 +66,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$REGISTER_TO" ] || { echo "--register-to is required" >&2; exit 2; }
-[ -n "$TOKEN" ]       || { echo "--token is required" >&2; exit 2; }
+[ -n "$TOKEN" ]       || { echo "--token (or --token-stdin, or HYDRANOS_ENROL_TOKEN) is required" >&2; exit 2; }
 [ -n "$LISTEN" ]      || { echo "--listen needs an address" >&2; exit 2; }
 
 if [ -z "$MODE" ]; then
@@ -462,15 +468,17 @@ done
 [ $i -lt 60 ] || { echo "the node did not come up; look at: $LOGS_HINT" >&2; exit 1; }
 
 echo "==> registering with $REGISTER_TO"
-body=$(printf '{"token":"%s","name":"%s","url":"http://%s:%s","api_key":"%s"}' \
-        "$TOKEN" "$NAME" "$SELF_URL_HOST" "$PORT" "$API_KEY")
-if curl -fsS -m 15 -H 'Content-Type: application/json' -d "$body" \
+# The body (token and the node's key) goes to curl on stdin, never as an
+# argument: arguments are visible to every local user in the process table.
+if printf '{"token":"%s","name":"%s","url":"http://%s:%s","api_key":"%s"}' \
+        "$TOKEN" "$NAME" "$SELF_URL_HOST" "$PORT" "$API_KEY" |
+   curl -fsS -m 15 -H 'Content-Type: application/json' --data-binary @- \
      "$REGISTER_TO/api/nodes/register"; then
     echo ""
     echo "==> done. The node is in the fleet."
 else
     echo "" >&2
     echo "the node is installed and running, but registering failed." >&2
-    echo "add it by hand: url http://$SELF_URL_HOST:$PORT  key $API_KEY" >&2
+    echo "add it by hand: url http://$SELF_URL_HOST:$PORT  (the key is in $CONFIG)" >&2
     exit 1
 fi

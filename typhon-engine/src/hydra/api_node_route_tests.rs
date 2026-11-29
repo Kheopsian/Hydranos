@@ -295,6 +295,31 @@ async fn the_enrol_command_runs_only_the_script_it_was_given() {
     assert!(check < run, "checked before it runs: {cmd}");
 }
 
+/// The token must not be an argument of the long-lived install shell: the
+/// process table shows arguments to every local user. It travels in the
+/// environment of that one command instead.
+#[tokio::test]
+async fn the_enrol_command_keeps_the_token_off_the_command_line() {
+    let s = st("node-enrol-argv");
+    let mut h = keyed(KEY);
+    h.insert(axum::http::header::HOST, "10.0.0.2:8199".parse().unwrap());
+    let resp = super::post_node_enrol(State(s.state.clone()), RawQuery(None), h).await;
+    let body = body_json(resp).await;
+    let token = body["token"].as_str().unwrap().to_string();
+    let cmd = body["command"].as_str().unwrap().to_string();
+    assert!(!cmd.contains("--token"), "no --token argument: {cmd}");
+    let run = cmd.find("sh hydranos-enrol.sh").expect("runs the script");
+    let (before, after) = cmd.split_at(run);
+    assert!(
+        before.ends_with(&format!("HYDRANOS_ENROL_TOKEN={token} ")),
+        "the token is in the environment of the install shell: {cmd}"
+    );
+    assert!(
+        !after.contains(&token),
+        "the token is not an argument of the install shell: {cmd}"
+    );
+}
+
 /// `[daemon] public_url` is the base of the enrolment command when set;
 /// empty (the default), the caller's `Host` header is, as before.
 #[tokio::test]
@@ -341,7 +366,7 @@ async fn the_enrol_command_uses_the_public_url_when_one_is_set() {
             "{configured}: {cmd}"
         );
         assert!(
-            cmd.contains(&format!("--register-to {base} ")),
+            cmd.ends_with(&format!("--register-to {base}")),
             "{configured}: {cmd}"
         );
         assert!(

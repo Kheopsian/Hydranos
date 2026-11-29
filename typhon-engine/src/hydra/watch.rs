@@ -82,10 +82,38 @@ pub fn folders(state: &AppState) -> Vec<Folder> {
         .unwrap_or_default()
 }
 
+/// Is anything at `p`, a dangling symlink included (`exists` follows links).
+fn taken(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// Park a refused file as `<name>.invalid` with a `.txt` note beside it. The
+/// note is created exclusively, so a link planted under its name is never
+/// followed; the name is picked so that neither sibling is taken.
+fn park_refused(file: &Path, dir: &Path, name: &str, why: &str) -> std::io::Result<()> {
+    let bad = (1..)
+        .map(|n| {
+            if n == 1 {
+                dir.join(format!("{name}.invalid"))
+            } else {
+                dir.join(format!("{name}.invalid ({n})"))
+            }
+        })
+        .find(|p| !taken(p) && !taken(&PathBuf::from(format!("{}.txt", p.display()))))
+        .unwrap_or_else(|| dir.join(format!("{name}.invalid")));
+    std::fs::rename(file, &bad)?;
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(PathBuf::from(format!("{}.txt", bad.display())))?
+        .write_all(format!("{why}\n").as_bytes())
+}
+
 /// A free name in `dir` for `name`: `name`, then `name (2)`, `name (3)`...
 fn free_name(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
-    if !first.exists() {
+    if !taken(&first) {
         return first;
     }
     let (stem, ext) = match name.rsplit_once('.') {
@@ -94,7 +122,7 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
     };
     (2..)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !taken(p))
         .unwrap_or(first)
 }
 
@@ -148,18 +176,17 @@ pub fn take(state: &AppState, f: &Folder, file: &Path) -> Outcome {
     match &outcome {
         Outcome::Added | Outcome::AlreadyThere => {
             let done = dir.join("added");
+            if std::fs::symlink_metadata(&done).is_ok_and(|m| m.file_type().is_symlink()) {
+                tracing::warn!(file = %file.display(), "watch: added/ is a symlink, file left in place");
+                return outcome;
+            }
             let _ = std::fs::create_dir_all(&done);
             if let Err(e) = std::fs::rename(file, free_name(&done, &name)) {
                 tracing::warn!(file = %file.display(), error = %e, "watch: added, but could not move the file aside");
             }
         }
         Outcome::Refused(why) => {
-            let bad = free_name(dir, &format!("{name}.invalid"));
-            let _ = std::fs::rename(file, &bad);
-            let _ = std::fs::write(
-                PathBuf::from(format!("{}.txt", bad.display())),
-                format!("{why}\n"),
-            );
+            let _ = park_refused(file, dir, &name, why);
         }
     }
     outcome
@@ -265,15 +292,7 @@ fn take_refused(file: &Path, why: &str) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let bad = free_name(
-        file.parent().unwrap_or(Path::new(".")),
-        &format!("{name}.invalid"),
-    );
-    std::fs::rename(file, &bad)?;
-    std::fs::write(
-        PathBuf::from(format!("{}.txt", bad.display())),
-        format!("{why}\n"),
-    )
+    park_refused(file, file.parent().unwrap_or(Path::new(".")), &name, why)
 }
 
 /// Folders whose scan has not returned yet, and since when.
@@ -596,6 +615,25 @@ mod tests {
             .magnet("c9e15763f722f23e98a29decdfae341b98d53056")
             .unwrap();
         assert_eq!(m.map(|m| m.category), Some("books".into()));
+    }
+
+    /// A link planted where the refusal note goes is never written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_link_is_not_followed_by_the_refusal_note() {
+        let s = st("watch-link");
+        with_category(&s, "books");
+        let dir = folder(&s, "in", "books");
+        let victim = s.dir.join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("broken.torrent.invalid.txt")).unwrap();
+        std::fs::write(dir.join("broken.torrent"), b"not bencode").unwrap();
+        scan(&s.state);
+        scan(&s.state);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert!(dir.join("broken.torrent.invalid (2)").exists());
+        let note = std::fs::read_to_string(dir.join("broken.torrent.invalid (2).txt")).unwrap();
+        assert!(note.contains("did not parse"), "{note}");
     }
 
     /// Names never overwrite: a second `x.torrent` in `added/` is `x (2).torrent`.

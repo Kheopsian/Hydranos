@@ -219,6 +219,15 @@ pub fn link_facts_one(host: &EngineHost, store: &Store, engine_id: &str, f: &mut
     f.data_missing = missing >= files;
 }
 
+/// A swarm count, or NEVER while no tracker has answered for the torrent.
+fn swarm_fact(known: &std::sync::atomic::AtomicBool, n: &std::sync::atomic::AtomicU32) -> f64 {
+    if known.load(Ordering::Relaxed) {
+        n.load(Ordering::Relaxed) as f64
+    } else {
+        rules::NEVER
+    }
+}
+
 /// One torrent's facts, from the engine's live state and the store's row.
 /// The single place a `Facts` is built, so a pass and an event read the same.
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
@@ -335,9 +344,11 @@ fn facts_of(
         upload_rate: t.upload_rate.get() as f64,
         download_rate: t.download_rate.get() as f64,
         num_peers: t.peers_connected.load(Ordering::Relaxed) as f64,
-        num_seeds: t.scrape_seeders.load(Ordering::Relaxed) as f64,
-        swarm_seeds: t.scrape_seeders.load(Ordering::Relaxed) as f64,
-        swarm_leechers: t.scrape_leechers.load(Ordering::Relaxed) as f64,
+        // NEVER until an announce or a scrape has answered: the atomics start
+        // at 0, and `swarm_seeds == 0` must not match a swarm nobody measured.
+        num_seeds: swarm_fact(&t.scrape_known, &t.scrape_seeders),
+        swarm_seeds: swarm_fact(&t.scrape_known, &t.scrape_seeders),
+        swarm_leechers: swarm_fact(&t.scrape_known, &t.scrape_leechers),
         free_space,
         // ⚠️ NEVER, not zero, when no scan ran. Zero is a measurement, and
         // `external_links == 0` means "safe to delete" -- defaulting to it
@@ -1667,8 +1678,7 @@ pub fn link_guard(host: &EngineHost, m: &Match, cached: &LinkFacts) -> Result<()
         .filter(|&i| t.meta.files[i].length > 0)
         .map(|i| t.meta.disk_path(base, i))
         .collect();
-    let fresh = linkindex::recheck(&files, cached);
-    linkindex::guard_verdict(&fresh, cached)
+    linkindex::guard(&files, base, cached)
 }
 
 /// Record what happened, including what did not.
@@ -3037,6 +3047,28 @@ mod tests {
     }
 
     #[test]
+    fn a_swarm_nobody_measured_is_never_not_zero() {
+        let t = held(&guard_torrent("a.bin", 40000, &[]), None);
+        let f = facts_now(&t, store_row());
+        assert!(f.swarm_seeds.is_nan() && f.swarm_leechers.is_nan() && f.num_seeds.is_nan());
+        let dead = crate::rules::compile(&Node::Cond(Cond {
+            field: "swarm_seeds".into(),
+            op: Op::Eq,
+            value: "0".into(),
+            hold: None,
+            tag: None,
+        }))
+        .unwrap();
+        assert!(
+            !dead(&f),
+            "a never-measured swarm must not match a dead-swarm rule"
+        );
+        // A real measurement of zero still matches.
+        t.scrape_known.store(true, Relaxed);
+        assert!(dead(&facts_now(&t, store_row())));
+    }
+
+    #[test]
     fn the_counters_and_the_seeding_time_are_read_as_they_stand() {
         let t = held(&guard_torrent("a.bin", 40000, &[]), None);
         t.total_downloaded.store(1000, Relaxed);
@@ -3044,6 +3076,7 @@ mod tests {
         t.peers_connected.store(7, Relaxed);
         t.scrape_seeders.store(3, Relaxed);
         t.scrape_leechers.store(5, Relaxed);
+        t.scrape_known.store(true, Relaxed);
         t.seed_secs.store(500, Relaxed);
         let f = facts_now(&t, store_row());
         assert_eq!((f.total_downloaded, f.total_uploaded), (1000.0, 3000.0));

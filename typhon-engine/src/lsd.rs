@@ -381,7 +381,7 @@ impl LsdSession {
             if t.peers.contains_key(&peer) || crate::tracker::is_self_ip(peer.ip()) {
                 continue;
             }
-            crate::tracker::enqueue_dial(peer, t);
+            crate::tracker::enqueue_swarm_dial(peer, t);
             offered += 1;
         }
         offered

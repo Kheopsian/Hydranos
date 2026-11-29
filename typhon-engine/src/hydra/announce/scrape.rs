@@ -184,6 +184,7 @@ async fn pass(
                 if let Some(t) = manager.get(&e.info_hash) {
                     t.scrape_seeders.store(e.complete, Ordering::Relaxed);
                     t.scrape_leechers.store(e.incomplete, Ordering::Relaxed);
+                    t.scrape_known.store(true, Ordering::Relaxed);
                     n += 1;
                 }
             }

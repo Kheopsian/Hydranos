@@ -70,7 +70,13 @@ pub fn parse(text: &str) -> Result<Conf, String> {
         match section.as_str() {
             "interface" => match key.as_str() {
                 "privatekey" => conf.private_key = value,
-                "address" => conf.addresses = split_list(&value),
+                "address" => {
+                    let list = split_list(&value);
+                    for a in &list {
+                        check_address(a).map_err(|e| format!("line {}: {e}", n + 1))?;
+                    }
+                    conf.addresses = list;
+                }
                 "listenport" => conf.listen_port = value.parse().unwrap_or(0),
                 "fwmark" => conf.fwmark = parse_fwmark(&value),
                 "mtu" => conf.mtu = value.parse().unwrap_or(0),
@@ -169,6 +175,30 @@ fn parse_fwmark(v: &str) -> u32 {
     }
 }
 
+/// An interface Address must be an IP literal, with an optional prefix in
+/// range, and not the unspecified address: `default`, `all`, `0.0.0.0/0` would
+/// otherwise reach `ip rule add from ...` and capture the host's traffic.
+fn check_address(a: &str) -> Result<(), String> {
+    let (ip, prefix) = match a.split_once('/') {
+        Some((i, p)) => (i.trim(), Some(p.trim())),
+        None => (a.trim(), None),
+    };
+    let ip: std::net::IpAddr = ip
+        .parse()
+        .map_err(|_| format!("Address {a:?} is not an IP address"))?;
+    if ip.is_unspecified() {
+        return Err(format!("Address {a:?} is the unspecified address"));
+    }
+    if let Some(p) = prefix {
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        match p.parse::<u8>() {
+            Ok(n) if n <= max => {}
+            _ => return Err(format!("Address {a:?} has an invalid prefix length")),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +273,30 @@ PersistentKeepalive = 25
     fn comments_and_blank_lines_are_ignored() {
         let c = parse("# a comment\n[Interface]\nPrivateKey = k # trailing\n\n").unwrap();
         assert_eq!(c.private_key, "k");
+    }
+
+    #[test]
+    fn a_non_ip_address_is_refused_and_a_real_one_kept() {
+        let conf = |a: &str| {
+            format!("[Interface]\nPrivateKey = k\nAddress = {a}\n\n[Peer]\nPublicKey = p\nEndpoint = 192.0.2.1:1\n")
+        };
+        for bad in [
+            "default",
+            "all",
+            "any",
+            "0.0.0.0/0",
+            "::/0",
+            "192.0.2.1/33",
+            "192.0.2.1, default",
+        ] {
+            assert!(parse(&conf(bad)).is_err(), "{bad} must be refused");
+        }
+        for good in [
+            "192.0.2.2/32",
+            "198.51.100.7",
+            "192.0.2.2/32, 2001:db8::2/128",
+        ] {
+            assert!(parse(&conf(good)).is_ok(), "{good} must be accepted");
+        }
     }
 }

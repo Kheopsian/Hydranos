@@ -34,7 +34,7 @@ use crate::config::Config;
 /// It must stay in lockstep with internal/version/version.go for as long as the
 /// two binaries coexist: /api/update-check publishes it, and the release
 /// pipeline compares it against the changelog.
-pub const HYDRANOS_VERSION: &str = "4.10.1";
+pub const HYDRANOS_VERSION: &str = "4.11.0";
 
 type UpdateCheckCache = Option<(std::time::Instant, String, String)>;
 
@@ -881,7 +881,7 @@ async fn post_node_enrol(
         "token": token,
         "expires_at": expires,
         "command": format!(
-            "curl -fsSL {base}/install.sh -o hydranos-enrol.sh && echo '{sha}  hydranos-enrol.sh' | sha256sum -c - && sh hydranos-enrol.sh --register-to {base} --token {token}"
+            "curl -fsSL {base}/install.sh -o hydranos-enrol.sh && echo '{sha}  hydranos-enrol.sh' | sha256sum -c - && HYDRANOS_ENROL_TOKEN={token} sh hydranos-enrol.sh --register-to {base}"
         ),
     }))
     .into_response()
@@ -3866,7 +3866,7 @@ pub(crate) async fn engine_page_value(
     let tag_mask_exc: u64 = tag_exc
         .iter()
         .filter(|t| t.as_str() != "__none__")
-        .filter_map(|t| facts.tag_bit(t))
+        .map(|t| facts.tag_bit_exclude(t))
         .fold(0u64, |m, b| m | b);
 
     let torrents = engine.manager.all();
@@ -4539,6 +4539,31 @@ fn enforce_error_class(
     }
 }
 
+/// Row fields the UI prints as numbers.
+const NUMERIC_ROW_FIELDS: &[&str] = &[
+    "swarm_seeds",
+    "swarm_leechers",
+    "progress",
+    "total_download",
+    "total_upload",
+    "ratio",
+];
+
+/// A row from another node is untrusted JSON: a numeric field that is not a
+/// number (or null) is dropped to null, so text cannot ride through to the page.
+fn numeric_fields_only(mut row: serde_json::Value) -> serde_json::Value {
+    if let Some(o) = row.as_object_mut() {
+        for k in NUMERIC_ROW_FIELDS {
+            if let Some(v) = o.get_mut(*k) {
+                if !(v.is_number() || v.is_null()) {
+                    *v = serde_json::Value::Null;
+                }
+            }
+        }
+    }
+    row
+}
+
 /// Interleave pages that are each already sorted.
 ///
 /// Every node sorts and pages its OWN catalogue; nothing ships a whole library
@@ -4561,7 +4586,7 @@ fn merge_pages(
         filtered += p.get("filtered").and_then(|v| v.as_i64()).unwrap_or(0);
         facets.add(p.get("facets"));
         if let Some(rows) = p.get("rows").and_then(|v| v.as_array()) {
-            all.extend(rows.iter().cloned());
+            all.extend(rows.iter().cloned().map(numeric_fields_only));
         }
     }
 
@@ -18802,3 +18827,37 @@ mod api_job_view_tests;
 #[cfg(test)]
 #[path = "api_detail_panel_tests.rs"]
 mod api_detail_panel_tests;
+
+/// A node's numeric row fields are numbers or absent, never text the browser
+/// could be made to read as markup.
+#[cfg(test)]
+mod fleet_row_numeric_fields {
+    use super::merge_pages;
+
+    #[test]
+    fn a_node_supplied_string_never_survives_in_a_numeric_row_field() {
+        let evil = r#"<img src=x onerror="alert(1)">"#;
+        let page = serde_json::json!({
+            "total": 1, "filtered": 1,
+            "rows": [{
+                "info_hash": "aa", "name": "t", "agent": "node-1",
+                "swarm_seeds": evil, "swarm_leechers": evil, "progress": evil,
+            }],
+        });
+        let good = serde_json::json!({
+            "total": 1, "filtered": 1,
+            "rows": [{"info_hash": "bb", "name": "u", "swarm_seeds": 7, "swarm_leechers": 2.0}],
+        });
+        let merged = merge_pages(vec![page, good], "name", true, 0, 10);
+        let rows = merged["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for r in rows {
+            for k in ["swarm_seeds", "swarm_leechers", "progress"] {
+                let v = &r[k];
+                assert!(v.is_null() || v.is_number(), "{k} relayed as {v}");
+            }
+        }
+        assert_eq!(rows[1]["swarm_seeds"], 7);
+        assert_eq!(rows[1]["swarm_leechers"], 2.0);
+    }
+}

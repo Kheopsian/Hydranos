@@ -936,9 +936,13 @@ pub static INBOUND_EVICTED: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// us added a session past it. At the ceiling an idle session is asked to
 /// close and the new peer takes its place; refused only when none may go.
 /// Checked once the torrent is named, before our handshake goes back.
-fn at_connection_cap(t: &crate::torrent::meta::TorrentState) -> bool {
+fn at_connection_cap(t: &crate::torrent::meta::TorrentState, ip: std::net::IpAddr) -> bool {
     use std::sync::atomic::Ordering;
     let limiter = t.limiter();
+    if source_at_cap(ip, limiter.max_connections()) {
+        INBOUND_REFUSED_CAP.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
     if !limiter.conn_cap_reached() {
         return false;
     }
@@ -1166,6 +1170,67 @@ impl Drop for HandshakeSlot {
     }
 }
 
+/// Established inbound sessions per source (see [`handshake_source`]).
+static ESTABLISHED_BY_SOURCE: std::sync::OnceLock<dashmap::DashMap<std::net::IpAddr, u32>> =
+    std::sync::OnceLock::new();
+
+/// Established inbound sessions one source may hold: an eighth of
+/// `max_connections`, never under 8, so a single host cannot take every slot
+/// (and evict the honest peers for it). Sources on a private or loopback
+/// address are not capped: behind a proxy or a container's port mapping every
+/// remote peer shares one.
+fn established_cap(max_connections: usize) -> u32 {
+    ((max_connections / 8).max(8)) as u32
+}
+
+fn source_is_shared(ip: std::net::IpAddr) -> bool {
+    match handshake_source(ip) {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+/// Whether `ip` already holds its share of the `max_connections` slots.
+/// Always false when no ceiling is set.
+fn source_at_cap(ip: std::net::IpAddr, max_connections: usize) -> bool {
+    if max_connections == 0 || source_is_shared(ip) {
+        return false;
+    }
+    ESTABLISHED_BY_SOURCE
+        .get_or_init(Default::default)
+        .get(&handshake_source(ip))
+        .is_some_and(|n| *n >= established_cap(max_connections))
+}
+
+/// One established inbound session's place in its source's share, given back
+/// when dropped.
+struct EstablishedSlot(std::net::IpAddr);
+
+impl EstablishedSlot {
+    fn take(ip: std::net::IpAddr) -> EstablishedSlot {
+        let key = handshake_source(ip);
+        *ESTABLISHED_BY_SOURCE
+            .get_or_init(Default::default)
+            .entry(key)
+            .or_insert(0) += 1;
+        EstablishedSlot(key)
+    }
+}
+
+impl Drop for EstablishedSlot {
+    fn drop(&mut self) {
+        let map = ESTABLISHED_BY_SOURCE.get_or_init(Default::default);
+        if let Some(mut n) = map.get_mut(&self.0) {
+            *n = n.saturating_sub(1);
+        }
+        map.remove_if(&self.0, |_, n| *n == 0);
+    }
+}
+
 /// How a plaintext BitTorrent handshake opens: the length byte, then the protocol string.
 const PLAIN_HANDSHAKE_HEAD: [u8; 20] = *b"\x13BitTorrent protocol";
 
@@ -1280,7 +1345,7 @@ async fn handle_incoming(
                 return;
             }
         };
-        if at_connection_cap(&torrent) {
+        if at_connection_cap(&torrent, addr.ip()) {
             return;
         }
 
@@ -1372,7 +1437,7 @@ async fn handle_incoming(
                     }
                     None => return,
                 };
-                if at_connection_cap(&torrent) {
+                if at_connection_cap(&torrent, addr.ip()) {
                     return;
                 }
                 (
@@ -1412,6 +1477,7 @@ async fn handle_incoming(
     };
 
     drop(slot);
+    let _established = EstablishedSlot::take(addr.ip());
     let framed = Framed::new(crypto_stream, BtCodec::new());
     // What the peer is told to call back on (BEP 10 `p`): read now, so it is
     // the public port behind a translating NAT and the new one after a rebind.
@@ -2122,6 +2188,50 @@ mod paused_inbound_tests {
             "under the ceiling it answers"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One source cannot hold more than its share of the slots: past it a new
+    /// session from that address is refused although the engine is not full,
+    /// while another address is still taken.
+    #[tokio::test]
+    async fn one_source_cannot_take_more_than_its_share_of_the_slots() {
+        let (mgr, _disk, root) = manager("per-source");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        let t = mgr.get(&ih).unwrap();
+        mgr.limiter().set_max_connections(48);
+        let attacker: std::net::IpAddr = "192.0.2.200".parse().unwrap();
+        let honest: std::net::IpAddr = "198.51.100.7".parse().unwrap();
+        let cap = super::established_cap(48) as usize;
+        let held: Vec<_> = (0..cap)
+            .map(|_| {
+                assert!(
+                    !super::at_connection_cap(&t, attacker),
+                    "refused below its share"
+                );
+                super::EstablishedSlot::take(attacker)
+            })
+            .collect();
+        assert!(
+            super::at_connection_cap(&t, attacker),
+            "a source past its share was still admitted"
+        );
+        assert!(
+            !super::at_connection_cap(&t, honest),
+            "another source is refused"
+        );
+        drop(held);
+        assert!(
+            !super::at_connection_cap(&t, attacker),
+            "the share is not given back"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

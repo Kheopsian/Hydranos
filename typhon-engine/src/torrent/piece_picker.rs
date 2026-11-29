@@ -382,6 +382,15 @@ pub struct PiecePicker {
     sessions: HashMap<Owner, Option<std::net::IpAddr>>,
     /// Sessions proven to have sent a bad block. They end themselves.
     convicted: std::collections::HashSet<Owner>,
+    /// Bumped by every change that can alter what `pick_piece` answers for a
+    /// given peer: pieces held, in flight or on parole, and the download
+    /// order. Not by availability, which only orders the candidates. A
+    /// session that has just been told there was nothing to ask can then tell
+    /// whether asking again could differ without walking the pieces.
+    epoch: u64,
+    /// Walks of the piece set made by `pick_piece`, for the tests that bound them.
+    #[cfg(test)]
+    pub(crate) scans: AtomicU64,
 }
 
 /// A piece handed over complete: its bytes and who sent which block.
@@ -432,9 +441,23 @@ struct PendingPiece {
     /// Who sent each block, by slot; `None` for a block nobody here sent (a
     /// webseed's) or not yet in. What a failed piece is remembered by.
     block_src: Vec<Option<Owner>>,
+    /// When it was started, or last given a block, or last changed hands.
+    last_progress: std::time::Instant,
 }
 
+/// How long the sole fetcher of a piece on parole may hold it without having
+/// delivered a block before another session may take it over. Parole allows
+/// one fetcher so that a failure has one culprit; a fetcher that delivers
+/// nothing would otherwise keep the piece from everyone, for as long as it
+/// went on starting it again as soon as it was freed.
+pub const PAROLE_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl PendingPiece {
+    /// Has nothing been delivered, and nothing happened, for `PAROLE_IDLE`?
+    fn idle(&self) -> bool {
+        self.received == 0 && self.last_progress.elapsed() >= PAROLE_IDLE
+    }
+
     fn block_len(&self, i: usize) -> u32 {
         let offset = i as u32 * self.block_size;
         std::cmp::min(self.block_size, self.piece_size.saturating_sub(offset))
@@ -476,6 +499,9 @@ impl PiecePicker {
             failed: HashMap::new(),
             sessions: HashMap::new(),
             convicted: std::collections::HashSet::new(),
+            epoch: 0,
+            #[cfg(test)]
+            scans: AtomicU64::new(0),
         }
     }
 
@@ -529,6 +555,7 @@ impl PiecePicker {
     /// Forget a piece in flight and free its blocks.
     fn drop_pending(&mut self, piece: u32) -> Option<PendingPiece> {
         let p = self.pending.remove(&piece)?;
+        self.epoch += 1;
         self.account(-1, -(p.bytes as i64));
         self.reserved_bytes = self.reserved_bytes.saturating_sub(p.piece_size as u64);
         if let Some(m) = &self.mem {
@@ -539,6 +566,7 @@ impl PiecePicker {
 
     /// Install (or, with `None`, drop) the torrent's download order.
     pub fn set_order(&mut self, order: Option<Box<PickOrder>>) {
+        self.epoch += 1;
         self.order = order;
     }
 
@@ -551,6 +579,7 @@ impl PiecePicker {
     /// from disk: without it set_have could only add pieces, never detect
     /// a piece that has since become corrupt/missing.
     pub fn reset_have(&mut self) {
+        self.epoch += 1;
         for h in self.have.iter_mut() {
             *h = false;
         }
@@ -558,6 +587,7 @@ impl PiecePicker {
 
     /// Mark a piece as completed.
     pub fn set_have(&mut self, index: u32) {
+        self.epoch += 1;
         if (index as usize) < self.have.len() {
             self.have[index as usize] = true;
             self.drop_pending(index);
@@ -571,6 +601,7 @@ impl PiecePicker {
 
     /// Stop counting a piece as held: its bytes are not known to be on disk.
     pub fn clear_have(&mut self, index: u32) {
+        self.epoch += 1;
         if let Some(h) = self.have.get_mut(index as usize) {
             *h = false;
         }
@@ -607,6 +638,23 @@ impl PiecePicker {
         }
     }
 
+    /// What `pick_piece` depends on, apart from the peer asking and
+    /// availability: it changes whenever the answer for a peer could.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Is this piece in flight and not open to another fetcher? In endgame a
+    /// piece in flight is shared, except one on parole, which has a single
+    /// fetcher -- unless that one has delivered nothing for `PAROLE_IDLE`.
+    fn held_back_from_pick(&self, piece: u32, endgame: bool) -> bool {
+        match self.pending.get(&piece) {
+            None => false,
+            Some(p) if self.parole.contains(&piece) => !p.idle(),
+            Some(_) => !endgame,
+        }
+    }
+
     /// Pick the next piece to request (rarest first).
     /// Returns None if all pieces are have or pending.
     ///
@@ -614,6 +662,8 @@ impl PiecePicker {
     /// in `pending` so multiple peers race for the same final pieces. Without
     /// this, stragglers (slow/dead peer holding the last piece) stall the DL.
     pub fn pick_piece(&self, peer_has: &[u8]) -> Option<u32> {
+        #[cfg(test)]
+        self.scans.fetch_add(1, Ordering::Relaxed);
         // The one test the default pays. Everything below it is the picker
         // as it was before download orders existed, untouched.
         if let Some(order) = self.order.as_deref() {
@@ -637,7 +687,7 @@ impl PiecePicker {
             if self.have[piece as usize] {
                 continue;
             }
-            if self.pending.contains_key(&piece) && (!endgame || self.parole.contains(&piece)) {
+            if self.held_back_from_pick(piece, endgame) {
                 continue;
             }
             let byte_idx = piece as usize / 8;
@@ -683,7 +733,7 @@ impl PiecePicker {
             if self.have[piece as usize] {
                 continue;
             }
-            if self.pending.contains_key(&piece) && (!endgame || self.parole.contains(&piece)) {
+            if self.held_back_from_pick(piece, endgame) {
                 continue;
             }
             let byte_idx = piece as usize / 8;
@@ -731,6 +781,7 @@ impl PiecePicker {
     /// The `have` bit is not consulted: an entry for a piece we hold is dead
     /// weight however it got there.
     pub fn release(&mut self, piece: u32, owner: Owner) {
+        self.epoch += 1;
         let last = match self.pending.get_mut(&piece) {
             Some(p) => {
                 p.owners.retain(|&o| o != owner);
@@ -767,6 +818,7 @@ impl PiecePicker {
 
     /// Import a BT bitfield into `have`. Silently clamps to num_pieces.
     pub fn import_bitfield(&mut self, bitfield: &[u8]) {
+        self.epoch += 1;
         let num = self.num_pieces as usize;
         for (i, have) in self.have.iter_mut().enumerate().take(num) {
             let byte_idx = i / 8;
@@ -822,7 +874,14 @@ impl PiecePicker {
                 // A piece on parole has one fetcher: a second would make a
                 // bad hash unattributable again.
                 if self.parole.contains(&piece) {
-                    return Some(Vec::new());
+                    if !p.idle() {
+                        return Some(Vec::new());
+                    }
+                    // The one fetcher has delivered nothing: the piece changes
+                    // hands whole, so it still has one.
+                    p.owners.clear();
+                    p.last_progress = std::time::Instant::now();
+                    self.epoch += 1;
                 }
                 p.owners.push(owner);
             }
@@ -850,9 +909,11 @@ impl PiecePicker {
             owners: vec![owner],
             sources: Vec::new(),
             block_src: vec![None; num_blocks],
+            last_progress: std::time::Instant::now(),
         };
         let requests = p.missing(piece);
         self.pending.insert(piece, p);
+        self.epoch += 1;
         self.account(1, 0);
         self.reserved_bytes += piece_size as u64;
         if let Some(m) = self.mem.as_ref().filter(|_| !reserved) {
@@ -930,6 +991,7 @@ impl PiecePicker {
         // session's read buffer, and holding it would pin the whole buffer
         // (64 KiB and up) for every 16 KiB block waiting on its piece.
         pending.blocks[block_idx] = Some(Box::from(data));
+        pending.last_progress = std::time::Instant::now();
         pending.received += 1;
         pending.bytes += data.len() as u64;
         let complete = pending.received as usize == pending.blocks.len();
@@ -978,7 +1040,25 @@ impl PiecePicker {
     /// A piece failed its hash and several peers had sent blocks of it: from
     /// now on it is fetched by one peer at a time (see `parole`).
     pub fn put_on_parole(&mut self, piece: u32) {
+        self.epoch += 1;
         self.parole.insert(piece);
+    }
+
+    /// A piece the webseed completed failed its hash. Peers may have stored
+    /// blocks of it while the run was in flight (a piece nobody else is
+    /// fetching is shared); the mirror's own copies of those blocks were
+    /// dropped as duplicates, so the bad bytes may be theirs. Returns true
+    /// when peers sent some of it: the piece goes on parole and is remembered
+    /// block by block, so a good copy convicts whoever sent a different block,
+    /// and the failure is not the mirror's. False: every block was the
+    /// mirror's, and so is the failure.
+    pub fn webseed_failed(&mut self, piece: u32, t: &TakenPiece) -> bool {
+        if t.senders.is_empty() {
+            return false;
+        }
+        self.put_on_parole(piece);
+        self.record_failed(piece, t);
+        true
     }
 
     /// Remember a piece that failed its hash, block by block (see `convict`).
@@ -1075,6 +1155,22 @@ impl PiecePicker {
         self.convicted.remove(&owner);
     }
 
+    /// Is any piece on parole? Such a piece comes free again with the clock
+    /// (`PAROLE_IDLE`), which moves no `epoch`.
+    pub fn has_parole(&self) -> bool {
+        !self.parole.is_empty()
+    }
+
+    /// Test hook: make the fetcher of `piece` look idle for longer than
+    /// `PAROLE_IDLE`, without sleeping.
+    #[cfg(test)]
+    pub(crate) fn age_pending(&mut self, piece: u32) {
+        if let Some(p) = self.pending.get_mut(&piece) {
+            p.last_progress =
+                std::time::Instant::now() - PAROLE_IDLE - std::time::Duration::from_secs(1);
+        }
+    }
+
     /// Is this piece limited to one fetcher after failing with several?
     pub fn is_on_parole(&self, piece: u32) -> bool {
         self.parole.contains(&piece)
@@ -1082,6 +1178,7 @@ impl PiecePicker {
 
     /// The piece passed its hash: it is out of parole.
     pub fn end_parole(&mut self, piece: u32) {
+        self.epoch += 1;
         self.parole.remove(&piece);
     }
 
@@ -1181,7 +1278,7 @@ impl PiecePicker {
 
 #[cfg(test)]
 mod receive_block_tests {
-    use super::{Block, PieceMem, PiecePicker};
+    use super::{Block, PieceMem, PiecePicker, PAROLE_IDLE};
     use std::sync::Arc;
 
     fn picker_with_one_pending(piece_size: u32, block_size: u32) -> PiecePicker {
@@ -1267,6 +1364,93 @@ mod receive_block_tests {
         p.record_failed(0, &taken);
         assert!(p.convict(0, &good_piece(), 16).is_empty());
         assert!(!p.is_convicted(peer));
+    }
+
+    /// ⭐ A peer that joins a piece the webseed has reserved and stores a bad
+    /// block in it is the one to answer for the failed hash: the piece goes on
+    /// parole and a good copy convicts the peer, and the mirror is not charged.
+    #[test]
+    fn a_peer_poisoning_a_webseed_piece_is_charged_not_the_mirror() {
+        let mut p = PiecePicker::new(1);
+        let (web, peer) = (super::new_owner(), super::new_owner());
+        p.register_owner(peer, None);
+        p.start_piece(0, 32, 16, web);
+        p.start_piece(0, 32, 16, peer);
+        assert_eq!(p.receive_block_from(0, 0, &[0xFF; 16], peer), Block::Stored);
+        // The mirror's own copy of that block is dropped as a duplicate.
+        assert_eq!(p.receive_block(0, 0, &[1u8; 16]), Block::Duplicate);
+        assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
+        let taken = p.take_piece(0).unwrap();
+        assert_eq!(taken.senders, vec![peer]);
+        assert!(
+            p.webseed_failed(0, &taken),
+            "peers sent part of it: not the mirror's failure"
+        );
+        assert!(p.is_on_parole(0));
+        assert!(p.has_failed_record(0));
+        assert_eq!(p.convict(0, &good_piece(), 16), vec![peer]);
+        assert!(p.is_convicted(peer));
+    }
+
+    /// A piece every block of which was the mirror's is the mirror's failure.
+    #[test]
+    fn a_piece_only_the_mirror_supplied_is_the_mirrors_failure() {
+        let mut p = PiecePicker::new(1);
+        let web = super::new_owner();
+        p.start_piece(0, 32, 16, web);
+        p.receive_block(0, 0, &[0xFF; 16]);
+        assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
+        let taken = p.take_piece(0).unwrap();
+        assert!(!p.webseed_failed(0, &taken));
+        assert!(!p.is_on_parole(0));
+    }
+
+    /// ⭐ A piece on parole has one fetcher, so that a failure has one culprit;
+    /// a fetcher that delivers nothing does not keep it from everyone else.
+    #[test]
+    fn a_parole_fetcher_that_delivers_nothing_is_replaced() {
+        let mut p = PiecePicker::new(1);
+        let (idle, other) = (super::new_owner(), super::new_owner());
+        let all = [0x80u8];
+        p.start_piece(0, 32, 16, idle);
+        p.put_on_parole(0);
+        assert_eq!(
+            p.pick_piece(&all),
+            None,
+            "the fetcher has the piece to itself"
+        );
+        assert!(
+            p.start_piece(0, 32, 16, other).is_empty(),
+            "no second fetcher"
+        );
+
+        p.pending.get_mut(&0).unwrap().last_progress =
+            std::time::Instant::now() - PAROLE_IDLE - std::time::Duration::from_secs(1);
+        assert_eq!(
+            p.pick_piece(&all),
+            Some(0),
+            "it has delivered nothing: open again"
+        );
+        assert_eq!(p.start_piece(0, 32, 16, other).len(), 2);
+        assert!(
+            p.holds(0, other) && !p.holds(0, idle),
+            "one fetcher, the new one"
+        );
+    }
+
+    /// A fetcher that has delivered a block keeps its parole piece.
+    #[test]
+    fn a_parole_fetcher_that_delivers_keeps_its_piece() {
+        let mut p = PiecePicker::new(1);
+        let (a, b) = (super::new_owner(), super::new_owner());
+        p.start_piece(0, 32, 16, a);
+        p.put_on_parole(0);
+        assert_eq!(p.receive_block_from(0, 0, &[1u8; 16], a), Block::Stored);
+        p.pending.get_mut(&0).unwrap().last_progress =
+            std::time::Instant::now() - PAROLE_IDLE - std::time::Duration::from_secs(1);
+        assert_eq!(p.pick_piece(&[0x80]), None);
+        assert!(p.start_piece(0, 32, 16, b).is_empty());
+        assert!(p.holds(0, a));
     }
 
     /// A verdict is only kept for a session still there to hear it: one that

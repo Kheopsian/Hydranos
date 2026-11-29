@@ -3,6 +3,7 @@
 //! Lives in the engine crate, next to `magnet` (which resolves one), so the
 //! fuzz crate can reach it; `hydra/magnets.rs` re-exports it.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 
 /// A magnet link, read.
@@ -80,6 +81,12 @@ fn hex_20(s: &str) -> Option<[u8; 20]> {
     Some(out)
 }
 
+/// Longest magnet link accepted (bytes). Real ones are a few KiB.
+pub const MAX_MAGNET_LEN: usize = 64 * 1024;
+/// Trackers / peer hints kept from one magnet; the rest are ignored.
+pub const MAX_MAGNET_TRACKERS: usize = 256;
+pub const MAX_MAGNET_PEERS: usize = 256;
+
 /// Read a `magnet:?` link.
 ///
 /// Needs a v1 info hash (`xt=urn:btih:`). A magnet carrying only a v2 one
@@ -88,6 +95,11 @@ fn hex_20(s: &str) -> Option<[u8; 20]> {
 /// resolve would be worse than saying so. A hybrid magnet has both and is fine.
 pub fn parse(uri: &str) -> Result<Magnet, String> {
     let uri = uri.trim();
+    if uri.len() > MAX_MAGNET_LEN {
+        return Err(format!(
+            "magnet link too long (over {MAX_MAGNET_LEN} bytes)"
+        ));
+    }
     let query = match uri.get(..8) {
         Some(p) if p.eq_ignore_ascii_case("magnet:?") => &uri[8..],
         _ => return Err("not a magnet link (magnet:?...)".into()),
@@ -100,6 +112,7 @@ pub fn parse(uri: &str) -> Result<Magnet, String> {
         trackers: Vec::new(),
         peers: Vec::new(),
     };
+    let mut seen: HashSet<String> = HashSet::new();
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         // `tr.1`, `xt.2`: numbered repeats, same meaning.
@@ -120,13 +133,16 @@ pub fn parse(uri: &str) -> Result<Magnet, String> {
             }
             "dn" => m.name = v,
             "tr" => {
-                if !v.is_empty() && !m.trackers.contains(&v) {
+                if !v.is_empty() && m.trackers.len() < MAX_MAGNET_TRACKERS && seen.insert(v.clone())
+                {
                     m.trackers.push(v);
                 }
             }
             "x" if k.eq_ignore_ascii_case("x.pe") => {
                 if let Ok(a) = v.parse() {
-                    m.peers.push(a);
+                    if m.peers.len() < MAX_MAGNET_PEERS {
+                        m.peers.push(a);
+                    }
                 }
             }
             _ => {}
@@ -150,6 +166,25 @@ mod tests {
     use crate::magnet::hex;
 
     const H: &str = "c9e15763f722f23e98a29decdfae341b98d53056";
+
+    #[test]
+    fn d167_oversized_magnets_are_refused_and_trackers_capped() {
+        let mut big = format!("magnet:?xt=urn:btih:{H}");
+        for i in 0..20_000 {
+            big.push_str(&format!("&tr=u{i}"));
+        }
+        assert!(big.len() > MAX_MAGNET_LEN);
+        let t = std::time::Instant::now();
+        assert!(parse(&big).is_err(), "oversized magnet must be refused");
+        assert!(t.elapsed().as_millis() < 500);
+
+        let mut mid = format!("magnet:?xt=urn:btih:{H}");
+        for i in 0..2000 {
+            mid.push_str(&format!("&tr=u{i}"));
+        }
+        assert!(mid.len() < MAX_MAGNET_LEN);
+        assert_eq!(parse(&mid).unwrap().trackers.len(), MAX_MAGNET_TRACKERS);
+    }
 
     #[test]
     fn a_magnet_gives_its_hash_name_trackers_and_peers() {

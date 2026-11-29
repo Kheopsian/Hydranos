@@ -53,6 +53,13 @@ const SPAN_TARGET_BYTES: u64 = 8 * 1024 * 1024;
 /// enough that 8 MB would mean thousands of them.
 const SPAN_MAX_PIECES: usize = 64;
 
+/// Most files (one ranged GET each) a run of pieces may touch before it stops
+/// growing. A torrent of thousands of tiny files would otherwise turn one run
+/// into thousands of requests to a host it does not control. A single piece
+/// that straddles more files than this is still fetched: it cannot be cut
+/// smaller, and the first failure ends it (see `fetch_span`).
+const SPAN_MAX_FILES: usize = 64;
+
 /// How many of a span's per-file requests may be in flight together.
 ///
 /// BEP 19 gives one URL per file and a byte range cannot straddle two of
@@ -467,22 +474,27 @@ async fn fetch_span(
     let want = span_end - span_start;
     let reqs = span_file_ranges(meta, base, first, last);
 
-    let chunks: Vec<Result<Vec<u8>, String>> =
-        futures::stream::iter(reqs.into_iter().map(|(url, from, to, len)| {
-            let client = client.clone();
-            async move { fetch_range(&client, &url, from, to, len).await }
-        }))
-        .buffered(SPAN_FILE_PARALLEL)
-        .collect()
-        .await;
-
     // Laid out at their place in the stream rather than appended: between two
     // files there may be alignment padding (BEP 47, v2) that no mirror
     // serves and that reads as zeros.
     let starts: Vec<u64> = span_file_starts(meta, first, last);
     let mut out: Vec<u8> = vec![0u8; want as usize];
-    for (c, at) in chunks.into_iter().zip(starts) {
+
+    // Read in stream order and stop at the first failure: dropping the stream
+    // cancels the requests still in flight and starts no more. Collecting
+    // every response first sent a request per file to a host that had already
+    // refused the first.
+    let mut chunks = futures::stream::iter(reqs.into_iter().map(|(url, from, to, len)| {
+        let client = client.clone();
+        async move { fetch_range(&client, &url, from, to, len).await }
+    }))
+    .buffered(SPAN_FILE_PARALLEL);
+    let mut starts = starts.into_iter();
+    while let Some(c) = chunks.next().await {
         let c = c?;
+        let Some(at) = starts.next() else {
+            break;
+        };
         let from = (at - span_start) as usize;
         let to = from + c.len();
         if to > out.len() {
@@ -503,6 +515,69 @@ async fn fetch_span(
         ));
     }
     Ok(out)
+}
+
+/// How long one span may spend walking the mirror list. Its pieces stay
+/// reserved, and counted in the engine's download memory, for the whole walk:
+/// mirrors that accept and stall must not hold them for a request timeout each.
+const MIRROR_WALK_DEADLINE: Duration = Duration::from_secs(180);
+
+/// Why a walk of the mirrors ended without the span.
+struct WalkEnd {
+    err: String,
+    /// The torrent no longer wants a webseed (paused, removed, complete): not
+    /// a failure of any mirror.
+    stopped: bool,
+}
+
+/// Fetch pieces `first..=last` from the first mirror that serves them,
+/// rotating the start over the list so a multi-host `url-list` spreads load.
+/// The whole walk is bounded by `deadline`, and `wanted` is asked before each
+/// mirror.
+async fn fetch_from_mirrors(
+    client: &reqwest::Client,
+    meta: &TorrentMeta,
+    first: u32,
+    last: u32,
+    allow_internal: bool,
+    deadline: Duration,
+    wanted: impl Fn() -> bool,
+) -> Result<Vec<u8>, WalkEnd> {
+    let began = std::time::Instant::now();
+    let mut last_err = String::new();
+    let n = meta.url_list.len();
+    for k in 0..n {
+        if !wanted() {
+            return Err(WalkEnd {
+                err: "no longer wanted".into(),
+                stopped: true,
+            });
+        }
+        let remaining = deadline.saturating_sub(began.elapsed());
+        if remaining.is_zero() {
+            last_err =
+                format!("pieces {first}..={last}: the mirrors took longer than {deadline:?}");
+            break;
+        }
+        let base = &meta.url_list[(first as usize + k) % n];
+        if let Err(e) = mirror_allowed(base, allow_internal) {
+            last_err = e;
+            continue;
+        }
+        match tokio::time::timeout(remaining, fetch_span(client, meta, base, first, last)).await {
+            Ok(Ok(d)) => return Ok(d),
+            Ok(Err(e)) => last_err = e,
+            Err(_) => {
+                last_err =
+                    format!("pieces {first}..={last}: the mirrors took longer than {deadline:?}");
+                break;
+            }
+        }
+    }
+    Err(WalkEnd {
+        err: last_err,
+        stopped: false,
+    })
 }
 
 /// True when this torrent still wants webseed help right now.
@@ -528,6 +603,21 @@ fn wants_webseed_in(t: &TorrentState, ws: &WebseedState) -> bool {
         return false;
     }
     wants_webseed(t)
+}
+
+/// How many ranged requests pieces `first..=last` resolve to, without building
+/// them: the files are in stream order, so the candidates are found by
+/// bisection and only those are looked at.
+fn files_in_span(meta: &TorrentMeta, first: u32, last: u32) -> usize {
+    let (span_start, span_end) = span_byte_range(meta, first, last);
+    let lo = meta
+        .files
+        .partition_point(|f| f.offset + f.length <= span_start);
+    let hi = meta.files.partition_point(|f| f.offset < span_end);
+    if lo >= hi {
+        return 0;
+    }
+    meta.files[lo..hi].iter().filter(|f| f.length > 0).count()
 }
 
 /// Reserve a contiguous run of pieces for `owner`. The picker chooses the head;
@@ -563,6 +653,7 @@ fn reserve_run(
         && run.len() < SPAN_MAX_PIECES
         && (run.len() as u32) < max_pieces
         && next < meta.num_pieces()
+        && files_in_span(meta, first, next) <= SPAN_MAX_FILES
     {
         if p.has_piece(next) || p.is_pending(next) {
             break;
@@ -627,28 +718,26 @@ async fn drive_torrent(
 
         // Rotate over the mirrors so a multi-host url-list spreads load, and
         // fall through to the next one when a host is down.
-        let mut data = None;
-        let mut last_err = String::new();
         let t_fetch = std::time::Instant::now();
         ws.n_spans.fetch_add(1, Ordering::Relaxed);
         ws.n_reqs.fetch_add(
             span_file_ranges(&t.meta, "x", first, last).len() as u64,
             Ordering::Relaxed,
         );
-        for k in 0..t.meta.url_list.len() {
-            let base = &t.meta.url_list[(first as usize + k) % t.meta.url_list.len()];
-            if let Err(e) = mirror_allowed(base, ws.allow_internal.load(Ordering::Relaxed)) {
-                last_err = e;
-                continue;
-            }
-            match fetch_span(client, &t.meta, base, first, last).await {
-                Ok(d) => {
-                    data = Some(d);
-                    break;
-                }
-                Err(e) => last_err = e,
-            }
-        }
+        let walked = fetch_from_mirrors(
+            client,
+            &t.meta,
+            first,
+            last,
+            ws.allow_internal.load(Ordering::Relaxed),
+            MIRROR_WALK_DEADLINE,
+            || wants_webseed_in(t, ws),
+        )
+        .await;
+        let (data, last_err, stopped) = match walked {
+            Ok(d) => (Some(d), String::new(), false),
+            Err(end) => (None, end.err, end.stopped),
+        };
         add_ns(&ws.t_fetch, t_fetch);
         let data = match data {
             Some(d) => d,
@@ -656,6 +745,9 @@ async fn drive_torrent(
                 let mut p = picker.lock().unwrap();
                 for &i in &run {
                     p.release(i, owner);
+                }
+                if stopped {
+                    return Ok(done);
                 }
                 return Err(last_err);
             }
@@ -696,27 +788,57 @@ async fn drive_torrent(
                 return Err(format!("piece {} refused by the picker", index));
             }
 
-            let piece_data = { picker.lock().unwrap().take_piece_data(index) };
-            let piece_data = match piece_data {
+            let taken = { picker.lock().unwrap().take_piece(index) };
+            let mut taken = match taken {
                 Some(d) => d,
                 None => continue,
             };
-            let t_commit = std::time::Instant::now();
-            let ok = crate::peer::download::commit_piece(t, disk, index, piece_data).await;
-            add_ns(&ws.t_commit, t_commit);
-            if ok {
-                done += 1;
-                budget = budget.saturating_sub(1);
+            let piece_data = std::mem::take(&mut taken.data);
+            // Peers may have stored blocks of this piece while the run was in
+            // flight: the bytes are then partly theirs, and a bad hash is
+            // judged as the peer path judges it. A copy is kept for that, and
+            // for a piece that failed before (a good copy convicts).
+            let shared = !taken.senders.is_empty();
+            let keep = if shared || picker.lock().unwrap().has_failed_record(index) {
+                Some(piece_data.clone())
             } else {
-                // SHA1 mismatch or write error: this piece already left the
-                // picker when it was taken for the write. Release the rest of
-                // the run too — a mirror serving wrong bytes is a real
-                // failure, not a retry loop.
-                let mut p = picker.lock().unwrap();
-                for &i in &run[n + 1..] {
-                    p.release(i, owner);
+                None
+            };
+            let t_commit = std::time::Instant::now();
+            let outcome =
+                crate::peer::download::commit_piece_outcome(t, disk, index, piece_data).await;
+            add_ns(&ws.t_commit, t_commit);
+            use crate::peer::download::Commit;
+            match outcome {
+                Commit::Owned => {
+                    done += 1;
+                    budget = budget.saturating_sub(1);
+                    let mut p = picker.lock().unwrap();
+                    p.end_parole(index);
+                    if let Some(good) = &keep {
+                        p.convict(index, good, taken.block_size);
+                    }
                 }
-                return Err(format!("piece {} failed verification", index));
+                // A peer's blocks are in it: the failure is theirs to answer
+                // for, not the mirror's. The piece is on parole and the run
+                // goes on.
+                Commit::BadHash if shared => {
+                    if let Some(bad) = keep {
+                        taken.data = bad;
+                    }
+                    picker.lock().unwrap().webseed_failed(index, &taken);
+                }
+                _ => {
+                    // SHA1 mismatch or write error: this piece already left
+                    // the picker when it was taken for the write. Release the
+                    // rest of the run too — a mirror serving wrong bytes is a
+                    // real failure, not a retry loop.
+                    let mut p = picker.lock().unwrap();
+                    for &i in &run[n + 1..] {
+                        p.release(i, owner);
+                    }
+                    return Err(format!("piece {} failed verification", index));
+                }
             }
         }
     }
@@ -1402,6 +1524,103 @@ mod tests {
         let (m, mut p) = budgeted(2 * 16384);
         let run = reserve_run(&mut p, &m, 2, 64);
         assert_eq!(run, vec![0, 1], "two pieces fit the budget, not four");
+    }
+
+    /// A torrent of `n` one-byte files whose pieces are 16 bytes.
+    fn many_tiny_files(n: usize) -> TorrentMeta {
+        let names: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
+        let files: Vec<(&str, u64)> = names.iter().map(|s| (s.as_str(), 1u64)).collect();
+        let mut m = meta(true, "t", files);
+        m.piece_length = 16;
+        m.num_pieces = (n as u32).div_ceil(16);
+        m
+    }
+
+    /// ⭐ A run does not grow into thousands of requests to a host the torrent
+    /// chose: it stops at the file cap.
+    #[test]
+    fn a_run_over_many_tiny_files_stops_at_the_request_cap() {
+        let m = many_tiny_files(5000);
+        let mut p = crate::torrent::piece_picker::PiecePicker::new(m.num_pieces);
+        let run = reserve_run(&mut p, &m, 2, 64);
+        assert!(!run.is_empty());
+        let reqs = span_file_ranges(&m, "http://h/", run[0], *run.last().unwrap()).len();
+        assert!(
+            reqs <= SPAN_MAX_FILES,
+            "one span asked for {reqs} files ({} pieces)",
+            run.len()
+        );
+    }
+
+    /// ⭐ Mirrors that accept and then say nothing do not hold a span's pieces
+    /// (and the engine's download memory behind them) for a request timeout
+    /// each: the whole walk has a deadline.
+    #[tokio::test]
+    async fn stalling_mirrors_are_given_up_on_at_the_walk_deadline() {
+        let app = axum::Router::new().fallback(|| async {
+            std::future::pending::<()>().await;
+            axum::http::StatusCode::OK
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut m = meta(false, "w", vec![("a.bin", 4)]);
+        m.url_list = (0..4)
+            .map(|i| format!("http://{addr}/m{i}/a.bin"))
+            .collect();
+        let c = client();
+        let walk = fetch_from_mirrors(&c, &m, 0, 0, true, Duration::from_millis(500), || true);
+        let out = tokio::time::timeout(Duration::from_secs(10), walk)
+            .await
+            .expect("the walk ended at its deadline, not after a request timeout per mirror");
+        let end = out.expect_err("nothing was served");
+        assert!(!end.stopped, "a stall is a failure, not a stop");
+    }
+
+    /// A torrent that stops wanting a webseed is not asked of the next mirror.
+    #[tokio::test]
+    async fn a_walk_stops_when_the_torrent_no_longer_wants_it() {
+        let m = {
+            let mut m = meta(false, "w", vec![("a.bin", 4)]);
+            m.url_list = vec!["http://127.0.0.1:9/a.bin".into()];
+            m
+        };
+        let end = fetch_from_mirrors(&client(), &m, 0, 0, true, Duration::from_secs(5), || false)
+            .await
+            .expect_err("stopped");
+        assert!(end.stopped);
+    }
+
+    /// ⭐ A host that refuses the first request of a span is not asked for the
+    /// other ninety-nine.
+    #[tokio::test]
+    async fn a_span_stops_at_its_first_refused_request() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hits.clone();
+        let app = axum::Router::new().fallback(move || {
+            let h = h.clone();
+            async move {
+                h.fetch_add(1, Ordering::Relaxed);
+                axum::http::StatusCode::NOT_FOUND
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let names: Vec<String> = (0..100).map(|i| format!("f{i}")).collect();
+        let files: Vec<(&str, u64)> = names.iter().map(|s| (s.as_str(), 1u64)).collect();
+        let m = meta(true, "t", files);
+        let out = fetch_span(&client(), &m, &format!("http://{addr}/"), 0, 0).await;
+        assert!(out.is_err(), "a 404 is a failure");
+        let n = hits.load(Ordering::Relaxed);
+        assert!(
+            n <= 2 * SPAN_FILE_PARALLEL,
+            "{n} requests went out after a refusal"
+        );
     }
 }
 

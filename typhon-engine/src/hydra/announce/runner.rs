@@ -755,6 +755,7 @@ pub(super) async fn announce_one(
                             torrent
                                 .scrape_leechers
                                 .store(resp.incomplete, Ordering::Relaxed);
+                            torrent.scrape_known.store(true, Ordering::Relaxed);
                             let now_unix = typhon_engine::torrent::meta::now_secs();
                             torrent.last_announce_at.store(now_unix, Ordering::Relaxed);
                             torrent

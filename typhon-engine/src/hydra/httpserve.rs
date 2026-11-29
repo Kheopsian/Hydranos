@@ -10,6 +10,13 @@ use std::time::Duration;
 pub struct Limits {
     pub header_timeout: Duration,
     pub max_connections: usize,
+    /// How long a request body may stay silent between two reads.
+    pub body_idle_timeout: Duration,
+    /// Grace before a body must have started keeping up the minimum rate.
+    pub body_grace: Duration,
+    /// Minimum average bytes/second a body must sustain; below it, it is cut.
+    /// No fixed total, so a large body uploads for as long as it keeps up.
+    pub body_min_rate: u64,
 }
 
 impl Default for Limits {
@@ -17,8 +24,63 @@ impl Default for Limits {
         Limits {
             header_timeout: Duration::from_secs(30),
             max_connections: 1024,
+            // A body may stay silent up to a minute between reads, and must
+            // otherwise keep up at least 1 KiB/s on average. No fixed total:
+            // a route that raises the body limit to gigabytes (the Transmission
+            // config import, 4 GiB) uploads for as long as it keeps sending,
+            // even over a slow link, while a drip under the rate is still cut.
+            body_idle_timeout: Duration::from_secs(60),
+            body_grace: Duration::from_secs(60),
+            body_min_rate: 1024,
         }
     }
+}
+
+/// The body of a request, ended with an error once it has been silent for
+/// `idle`, or has taken `total` in all: a client that declares a body and
+/// withholds or drips it would otherwise hold its connection slot for good.
+fn timed_body(
+    body: hyper::body::Incoming,
+    idle: Duration,
+    grace: Duration,
+    min_rate: u64,
+) -> axum::body::Body {
+    use futures::StreamExt;
+    let stream = axum::body::Body::new(body).into_data_stream();
+    let started = tokio::time::Instant::now();
+    let rate = min_rate.max(1);
+    // State: the stream, and how many body bytes have arrived so far.
+    let timed = futures::stream::unfold((stream, 0u64), move |(mut st, received)| async move {
+        // The budget grows with the bytes already received: a body that keeps
+        // up `min_rate` on average is never cut, however large it is, while a
+        // body that drips below the rate runs out of budget and is cut. No
+        // fixed ceiling, so a multi-gigabyte upload over a slow link succeeds.
+        let budget = grace + Duration::from_secs(received / rate);
+        let wait = idle.min(budget.saturating_sub(started.elapsed()));
+        match tokio::time::timeout(wait, st.next()).await {
+            Ok(None) => None,
+            Ok(Some(Ok(bytes))) => {
+                let n = bytes.len() as u64;
+                Some((Ok(bytes), (st, received.saturating_add(n))))
+            }
+            Ok(Some(Err(e))) => Some((Err(std::io::Error::other(e)), (st, received))),
+            Err(_) => Some((
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "request body timed out",
+                )),
+                // Nothing follows an error: end the stream there.
+                (st, received),
+            )),
+        }
+    });
+    // Stop after the first error.
+    let mut failed = false;
+    axum::body::Body::from_stream(timed.take_while(move |r| {
+        let keep = !failed;
+        failed = r.is_err();
+        std::future::ready(keep)
+    }))
 }
 
 /// Serve `app` on `listener` until `shutdown` resolves, then let the open
@@ -78,10 +140,17 @@ pub async fn serve(
             .clone()
             .layer(axum::Extension(axum::extract::ConnectInfo(peer)));
         let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-            svc.clone().oneshot(req.map(axum::body::Body::new))
+            let (parts, body) = req.into_parts();
+            let body = timed_body(
+                body,
+                limits.body_idle_timeout,
+                limits.body_grace,
+                limits.body_min_rate,
+            );
+            svc.clone().oneshot(hyper::Request::from_parts(parts, body))
         });
-        // Only the headers are timed: the event stream and the log tail run
-        // for as long as a tab is open.
+        // The headers and the request body are timed; the response is not: the
+        // event stream and the log tail run for as long as a tab is open.
         let conn = graceful.watch(builder.serve_connection(TokioIo::new(stream), svc));
         tokio::spawn(async move {
             let _ = conn.await;
@@ -116,6 +185,7 @@ mod tests {
         let limits = Limits {
             header_timeout: Duration::from_secs(1),
             max_connections: max,
+            ..Limits::default()
         };
         tokio::spawn(serve(listener, app, limits, async move {
             let _ = rx.await;
@@ -184,6 +254,7 @@ mod tests {
         let limits = Limits {
             header_timeout: Duration::from_secs(1),
             max_connections: 4,
+            ..Limits::default()
         };
         tokio::spawn(serve(listener, app, limits, std::future::pending()));
         let mut s = TcpStream::connect(addr).await.unwrap();
@@ -197,6 +268,152 @@ mod tests {
             .unwrap();
         let out = String::from_utf8_lossy(&out);
         assert!(out.contains("chunk4;"), "the 2.5 s response was cut: {out}");
+    }
+
+    /// A request that declares a body and withholds it is cut at the body
+    /// timeout and gives its slot back, instead of holding it for good.
+    #[tokio::test]
+    async fn a_stalled_request_body_frees_its_slot() {
+        let app = axum::Router::new()
+            .route(
+                "/up",
+                axum::routing::post(|body: String| async move { body }),
+            )
+            .route("/", axum::routing::get(|| async { "ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limits = Limits {
+            header_timeout: Duration::from_secs(1),
+            max_connections: 1,
+            body_idle_timeout: Duration::from_millis(500),
+            ..Limits::default()
+        };
+        tokio::spawn(serve(listener, app, limits, std::future::pending()));
+        let mut stalled = TcpStream::connect(addr).await.unwrap();
+        stalled
+            .write_all(b"POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nab")
+            .await
+            .unwrap();
+        assert!(
+            closed_within(&mut stalled, Duration::from_secs(4)).await,
+            "a body that never arrived kept its connection open"
+        );
+        let out = get(addr).await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    }
+
+    /// A body that keeps arriving is not cut while it is within the total.
+    #[tokio::test]
+    async fn a_body_that_keeps_arriving_is_served() {
+        let app = axum::Router::new().route(
+            "/up",
+            axum::routing::post(|body: String| async move { body }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limits = Limits {
+            body_idle_timeout: Duration::from_millis(800),
+            ..Limits::default()
+        };
+        tokio::spawn(serve(listener, app, limits, std::future::pending()));
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 4\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        for c in [b"a", b"b", b"c", b"d"] {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            s.write_all(c).await.unwrap();
+        }
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_string(&mut out))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("HTTP/1.1 200") && out.ends_with("abcd"),
+            "{out}"
+        );
+    }
+
+    /// A body that keeps up the minimum rate is served however long it takes,
+    /// with no fixed total: the budget grows with the bytes received. (A 4 GiB
+    /// Transmission import over a slow link used to be cut at the old 600 s.)
+    #[tokio::test]
+    async fn a_steady_body_is_served_past_the_grace() {
+        let app = axum::Router::new().route(
+            "/up",
+            axum::routing::post(|body: String| async move { body }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Grace far shorter than the upload: a fixed total would cut it.
+        let limits = Limits {
+            body_idle_timeout: Duration::from_secs(2),
+            body_grace: Duration::from_millis(300),
+            body_min_rate: 1,
+            ..Limits::default()
+        };
+        tokio::spawn(serve(listener, app, limits, std::future::pending()));
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 8\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        for c in [b"a", b"b", b"c", b"d", b"e", b"f", b"g", b"h"] {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            s.write_all(c).await.unwrap();
+        }
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_string(&mut out))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("HTTP/1.1 200") && out.ends_with("abcdefgh"),
+            "a steady body past the grace was cut: {out}"
+        );
+    }
+
+    /// A body that drips below the minimum rate is cut even when it never
+    /// stays silent long enough to hit the idle timeout.
+    #[tokio::test]
+    async fn a_body_below_the_minimum_rate_is_cut() {
+        let app = axum::Router::new()
+            .route(
+                "/up",
+                axum::routing::post(|body: String| async move { body }),
+            )
+            .route("/", axum::routing::get(|| async { "ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Idle is generous (2 s) so a 200 ms drip never idles; the rate floor
+        // (1 MiB/s) is what cuts it.
+        let limits = Limits {
+            header_timeout: Duration::from_secs(1),
+            max_connections: 1,
+            body_idle_timeout: Duration::from_secs(2),
+            body_grace: Duration::from_millis(300),
+            body_min_rate: 1 << 20,
+        };
+        tokio::spawn(serve(listener, app, limits, std::future::pending()));
+        let mut dripping = TcpStream::connect(addr).await.unwrap();
+        dripping
+            .write_all(b"POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n")
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = dripping.write_all(b"x").await;
+        }
+        assert!(
+            closed_within(&mut dripping, Duration::from_secs(2)).await,
+            "a body dripping below the rate floor was not cut"
+        );
+        let out = get(addr).await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     }
 
     #[tokio::test]

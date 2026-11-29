@@ -565,22 +565,43 @@ pub fn volume_at(
 }
 
 /// What one engine's torrents hold on one volume, from a single walk.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Tally {
     torrents: usize,
     /// Written so far. The quota's "used": Σ total_done.
     data: u64,
     /// Still to be written. Σ (total_size - total_done), never negative.
     committed: u64,
+    /// Each torrent's own remainder, so a promise no disk could keep can be
+    /// told apart from the sum.
+    remaining: Vec<u64>,
 }
 
 impl Tally {
     fn add(&mut self, t: &Arc<typhon_engine::torrent::meta::TorrentState>) {
-        self.torrents += 1;
         let core = typhon_engine::rpc::dispatch::torrent_core(t);
-        let done = core.total_done.min(t.meta.total_size);
+        self.add_sizes(t.meta.total_size, core.total_done);
+    }
+
+    fn add_sizes(&mut self, total_size: u64, total_done: u64) {
+        self.torrents += 1;
+        let done = total_done.min(total_size);
         self.data = self.data.saturating_add(done);
-        self.committed = self.committed.saturating_add(t.meta.total_size - done);
+        let left = total_size - done;
+        self.committed = self.committed.saturating_add(left);
+        self.remaining.push(left);
+    }
+
+    /// What the torrents still have to write, leaving out any single torrent
+    /// that declares more than `cap` (the room this volume has at all). The
+    /// size is the .torrent's own claim and nothing checked it: one that says
+    /// "2 TB" on a smaller volume can never complete, and counting it would
+    /// make the drain see a full disk and sweep every other torrent off it.
+    fn committed_within(&self, cap: u64) -> u64 {
+        self.remaining
+            .iter()
+            .filter(|r| **r <= cap)
+            .fold(0u64, |a, r| a.saturating_add(*r))
     }
 }
 
@@ -601,7 +622,7 @@ fn build(
         disk,
         quota,
         tally.data,
-        tally.committed,
+        tally.committed_within(quota.filter(|q| *q > 0).unwrap_or(disk.1)),
         tally.torrents,
         policy,
     ))
@@ -610,6 +631,19 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One torrent claiming far more than the volume holds is not a promise
+    /// the volume can be asked to keep: it must not count as committed space.
+    #[test]
+    fn a_torrent_declaring_more_than_the_volume_is_not_committed() {
+        let mut t = Tally::default();
+        t.add_sizes(10_000, 10_000);
+        t.add_sizes(5_000, 1_000);
+        t.add_sizes(2_000_000_000_000, 0);
+        assert_eq!(t.torrents, 3);
+        assert_eq!(t.committed_within(100_000), 4_000, "honest remainder only");
+        assert_eq!(t.committed_within(1_000), 0);
+    }
 
     fn drain(enabled: bool, high: i64, low: i64) -> crate::config::RaceDrain {
         crate::config::RaceDrain {

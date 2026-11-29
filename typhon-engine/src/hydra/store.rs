@@ -443,6 +443,9 @@ impl std::hash::Hasher for InfoHashHasher {
 pub type InfoHashMap<V> =
     std::collections::HashMap<[u8; 20], V, std::hash::BuildHasherDefault<InfoHashHasher>>;
 
+/// Bit of `SlimFact::tag_bits` shared by every tag past the 63 that have their own.
+pub const TAG_OVERFLOW_BIT: u32 = 63;
+
 /// The whole session's slim facts, with the text interned once.
 #[derive(Default, Clone)]
 pub struct SlimFacts {
@@ -493,10 +496,12 @@ impl SlimFacts {
             let id = if let Some(id) = self.tag_ids.get(&tag) {
                 *id
             } else {
-                // 64 distinct tags is the ceiling of the bitset. Beyond it
-                // the extra tags stop being counted rather than corrupting
-                // the ones already there.
-                if self.tags.len() >= 64 {
+                // 63 distinct tags get a bit of their own; bit 63 is the shared
+                // "other tags" bucket. A torrent wearing a tag past the
+                // ceiling therefore never reads as untagged, and an exclusion
+                // can still reach it (cf `tag_bit_exclude`).
+                if self.tags.len() >= TAG_OVERFLOW_BIT as usize {
+                    tag_bits |= 1u64 << TAG_OVERFLOW_BIT;
                     continue;
                 }
                 let id = self.tags.len() as u16;
@@ -531,6 +536,18 @@ impl SlimFacts {
 
     pub fn tag_bit(&self, name: &str) -> Option<u64> {
         self.tags.iter().position(|t| t == name).map(|i| 1u64 << i)
+    }
+
+    /// The mask an EXCLUSION of `name` must use. A tag the facts cannot tell
+    /// apart (the table is full, so it may be one of the overflow tags) maps to
+    /// the overflow bucket: when in doubt the torrent is left out, never let
+    /// into a bulk action it was protected from.
+    pub fn tag_bit_exclude(&self, name: &str) -> u64 {
+        match self.tag_bit(name) {
+            Some(b) => b,
+            None if self.tags.len() >= TAG_OVERFLOW_BIT as usize => 1u64 << TAG_OVERFLOW_BIT,
+            None => 0,
+        }
     }
 }
 
@@ -8667,5 +8684,32 @@ mod paged_read_tests {
             "a request waited {wait:?} for the connection; one hold over the table is {whole:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod tag_overflow_tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_past_the_ceiling_is_still_excluded_and_never_reads_as_untagged() {
+        let mut f = SlimFacts::empty();
+        for i in 0..70 {
+            f.tag_bits_of(vec![format!("t{i}")]);
+        }
+        let keep = f.tag_bits_of(vec!["keep".to_string()]);
+        assert_ne!(
+            keep, 0,
+            "a torrent with an overflow tag must not read as untagged"
+        );
+        let mask = f.tag_bit_exclude("keep");
+        assert_ne!(keep & mask, 0, "tag_not=keep must exclude it");
+        assert_ne!(
+            f.tag_bits_of(vec!["t68".to_string()]) & f.tag_bit_exclude("t68"),
+            0
+        );
+        let t0 = f.tag_bits_of(vec!["t0".to_string()]);
+        assert_ne!(t0 & f.tag_bit_exclude("t0"), 0);
+        assert_eq!(keep & f.tag_bit_exclude("t0"), 0);
     }
 }

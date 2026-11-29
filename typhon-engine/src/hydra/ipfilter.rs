@@ -84,15 +84,26 @@ pub fn settings(state: &AppState) -> Settings {
         .unwrap_or_default()
 }
 
-/// Bytes of a list, decompressed if they are gzip or zip.
+/// Bytes of a list, decompressed if they are gzip or zip. The cap is on the
+/// whole output, across every zip entry: a small archive must not expand
+/// without bound.
 fn decompress(bytes: Vec<u8>) -> Result<String, String> {
     use std::io::Read;
+    let too_big = || {
+        format!(
+            "larger than {} MB once decompressed",
+            MAX_SOURCE_BYTES / 1024 / 1024
+        )
+    };
     let raw = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
         flate2::read::GzDecoder::new(&bytes[..])
-            .take(MAX_SOURCE_BYTES as u64 * 4)
+            .take(MAX_SOURCE_BYTES as u64 + 1)
             .read_to_end(&mut out)
             .map_err(|e| format!("gzip: {e}"))?;
+        if out.len() > MAX_SOURCE_BYTES {
+            return Err(too_big());
+        }
         out
     } else if bytes.starts_with(b"PK\x03\x04") {
         let mut zip =
@@ -101,10 +112,14 @@ fn decompress(bytes: Vec<u8>) -> Result<String, String> {
         for i in 0..zip.len() {
             let mut f = zip.by_index(i).map_err(|e| format!("zip: {e}"))?;
             if f.is_file() {
+                let room = MAX_SOURCE_BYTES.saturating_sub(out.len()) as u64;
                 (&mut f)
-                    .take(MAX_SOURCE_BYTES as u64 * 4)
+                    .take(room + 1)
                     .read_to_end(&mut out)
                     .map_err(|e| format!("zip: {e}"))?;
+                if out.len() > MAX_SOURCE_BYTES {
+                    return Err(too_big());
+                }
                 out.push(b'\n');
             }
         }
@@ -112,15 +127,18 @@ fn decompress(bytes: Vec<u8>) -> Result<String, String> {
     } else {
         bytes
     };
-    Ok(String::from_utf8_lossy(&raw).into_owned())
+    // No second full-size copy when the list is already UTF-8.
+    Ok(String::from_utf8(raw)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
+    let too_big = || format!("larger than {} MB", MAX_SOURCE_BYTES / 1024 / 1024);
     if source.starts_with("http://") || source.starts_with("https://") {
         // The daemon's own way out (`typhon_engine::egress`), or the default
         // route for a host listed in `[daemon] bypass`.
         let client = typhon_engine::egress::client_to(source)?;
-        let resp = client
+        let mut resp = client
             .get(source)
             .timeout(Duration::from_secs(120))
             .send()
@@ -129,19 +147,43 @@ pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
         if !resp.status().is_success() {
             return Err(format!("download: HTTP {}", resp.status().as_u16()));
         }
-        let b = resp.bytes().await.map_err(|e| format!("download: {e}"))?;
-        if b.len() > MAX_SOURCE_BYTES {
-            return Err(format!("larger than {} MB", MAX_SOURCE_BYTES / 1024 / 1024));
+        if resp
+            .content_length()
+            .is_some_and(|n| n > MAX_SOURCE_BYTES as u64)
+        {
+            return Err(too_big());
         }
-        Ok(b.to_vec())
+        // Counted as the bytes arrive: the body is never held past the cap.
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("download: {e}"))? {
+            if body.len() + chunk.len() > MAX_SOURCE_BYTES {
+                return Err(too_big());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     } else {
         let path = source.to_string();
         tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            // A regular file only: a device or a FIFO reports a length of 0
+            // whatever it will deliver, and reading one never ends or blocks.
             let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-            if meta.len() as usize > MAX_SOURCE_BYTES {
-                return Err(format!("larger than {} MB", MAX_SOURCE_BYTES / 1024 / 1024));
+            if !meta.is_file() {
+                return Err("not a regular file".to_string());
             }
-            std::fs::read(&path).map_err(|e| e.to_string())
+            if meta.len() > MAX_SOURCE_BYTES as u64 {
+                return Err(too_big());
+            }
+            // The read itself is capped too, whatever the stat said.
+            let mut out = Vec::new();
+            std::fs::File::open(&path)
+                .and_then(|f| f.take(MAX_SOURCE_BYTES as u64 + 1).read_to_end(&mut out))
+                .map_err(|e| e.to_string())?;
+            if out.len() > MAX_SOURCE_BYTES {
+                return Err(too_big());
+            }
+            Ok(out)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -632,5 +674,50 @@ mod tests {
         }
         let text = decompress(buf.into_inner()).unwrap();
         assert!(IpFilter::parse(&text).0.contains(ip("10.1.0.3")));
+    }
+}
+
+#[cfg(test)]
+mod bounds {
+    use super::*;
+
+    /// A source that is not a regular file (a device or a FIFO reports a
+    /// length of 0 whatever it will deliver) is refused, not read.
+    #[tokio::test]
+    async fn a_local_source_must_be_a_regular_file() {
+        assert!(fetch("/dev/null").await.is_err(), "a device is not a list");
+        assert!(fetch("/").await.is_err(), "a directory is not a list");
+        let p = std::env::temp_dir().join(format!("ipf-bounds-{}.txt", std::process::id()));
+        std::fs::write(&p, "10.0.0.0/8\n").unwrap();
+        let got = fetch(p.to_str().unwrap()).await;
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(got.unwrap(), b"10.0.0.0/8\n");
+    }
+
+    /// The cap on a decompressed list is a total across the archive, not one
+    /// per entry.
+    #[test]
+    fn a_zip_is_capped_in_total_across_its_entries() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opt = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let chunk = vec![b'\n'; 1024 * 1024];
+            for n in 0..3 {
+                w.start_file(format!("e{n}"), opt).unwrap();
+                for _ in 0..90 {
+                    w.write_all(&chunk).unwrap();
+                }
+            }
+            w.finish().unwrap();
+        }
+        let r = decompress(buf.into_inner());
+        assert!(
+            r.is_err(),
+            "270 MiB of output must be refused, got {:?}",
+            r.map(|s| s.len())
+        );
     }
 }

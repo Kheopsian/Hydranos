@@ -90,7 +90,7 @@ pub fn parse_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
         .ok_or("piece length not int")?;
     let piece_length = u32::try_from(piece_length)
         .ok()
-        .filter(|&p| p > 0)
+        .filter(|&p| p > 0 && p <= MAX_PIECE_LENGTH)
         .ok_or_else(|| format!("piece length {piece_length} out of range"))?;
 
     // Pieces (concatenated 20-byte SHA1 hashes)
@@ -219,19 +219,12 @@ pub fn parse_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
     let mut url_list = Vec::new();
     if let Some(ul) = dict.get("url-list") {
         if let Some(s) = ul.as_string() {
-            if !s.is_empty() {
-                url_list.push(s.to_string());
-            }
+            url_list.push(s.to_string());
         } else if let Some(items) = ul.as_list() {
-            for u in items {
-                if let Some(s) = u.as_string() {
-                    if !s.is_empty() {
-                        url_list.push(s.to_string());
-                    }
-                }
-            }
+            url_list.extend(items.iter().filter_map(|u| u.as_string()).map(String::from));
         }
     }
+    let url_list = clean_url_list(url_list);
 
     Ok(TorrentMeta {
         info_hash,
@@ -279,19 +272,42 @@ fn trackers_and_seeds(dict: &BencodeDict) -> (Vec<Vec<String>>, Vec<String>) {
     }
     let mut url_list = Vec::new();
     if let Some(ul) = dict.get("url-list") {
-        if let Some(s) = ul.as_string().filter(|s| !s.is_empty()) {
+        if let Some(s) = ul.as_string() {
             url_list.push(s.to_string());
         } else if let Some(items) = ul.as_list() {
-            url_list.extend(
-                items
-                    .iter()
-                    .filter_map(|u| u.as_string())
-                    .filter(|s| !s.is_empty())
-                    .map(String::from),
-            );
+            url_list.extend(items.iter().filter_map(|u| u.as_string()).map(String::from));
         }
     }
-    (trackers, url_list)
+    (trackers, clean_url_list(url_list))
+}
+
+/// The largest piece length a torrent may declare: 128 MiB, well above what
+/// any tool writes (the usual ceiling is 16 to 64 MiB). A piece is held whole
+/// in memory while it downloads, is read whole by a recheck, and is admitted
+/// past the download budget when nothing else is in flight, so a piece length
+/// is a memory figure the torrent's author chooses: a 100-byte `.torrent` could
+/// otherwise declare 4 GiB.
+pub const MAX_PIECE_LENGTH: u32 = 128 * 1024 * 1024;
+
+/// Most web seeds one torrent may name. The `url-list` sits outside the info
+/// dict, so anyone relaying a `.torrent` can lengthen it; every entry is a
+/// host this client would send ranged GETs to.
+pub const MAX_WEBSEEDS: usize = 8;
+
+/// A `url-list` as the client will use it: no empty entry, no repeat, and at
+/// most `MAX_WEBSEEDS`, in the order given.
+fn clean_url_list(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for u in raw {
+        if u.is_empty() || out.contains(&u) {
+            continue;
+        }
+        out.push(u);
+        if out.len() == MAX_WEBSEEDS {
+            break;
+        }
+    }
+    out
 }
 
 /// One file of a v2 `file tree`, in tree order.
@@ -381,9 +397,12 @@ fn parse_v2(
         .ok_or("missing piece length")?;
     if piece_length < 16384
         || (piece_length as u64).count_ones() != 1
-        || piece_length > u32::MAX as i64
+        || piece_length > MAX_PIECE_LENGTH as i64
     {
-        return Err("a v2 piece length is a power of two of at least 16 KiB".into());
+        return Err(
+            "a v2 piece length is a power of two between 16 KiB and the largest piece length taken"
+                .into(),
+        );
     }
     let pl = piece_length as u64;
     let name = decode_path_str(
@@ -1082,6 +1101,69 @@ mod tests {
         b.extend_from_slice(&pieces);
         b.extend_from_slice(b"ee");
         (b, hashes)
+    }
+
+    /// ⭐ The `url-list` is outside the info dict, so whoever relays a torrent
+    /// can lengthen it: a repeat names no new host, and the list is capped.
+    #[test]
+    fn the_web_seed_list_is_deduplicated_and_capped() {
+        let (mut bytes, _) = torrent_bytes(1);
+        bytes.pop(); // the outer dict's `e`: the list goes after the info dict
+        bytes.extend_from_slice(b"8:url-listl");
+        let mut add = |u: &str| bytes.extend_from_slice(format!("{}:{}", u.len(), u).as_bytes());
+        for _ in 0..2000 {
+            add("http://198.51.100.7/f/");
+        }
+        for i in 0..40 {
+            add(&format!("http://203.0.113.{i}/"));
+        }
+        bytes.extend_from_slice(b"ee");
+        let m = parse_torrent_bytes(&bytes).expect("parses");
+        assert!(
+            m.url_list.len() <= MAX_WEBSEEDS,
+            "{} mirrors",
+            m.url_list.len()
+        );
+        let mut seen = m.url_list.clone();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), m.url_list.len(), "no entry twice");
+        assert_eq!(m.url_list[0], "http://198.51.100.7/f/");
+    }
+
+    /// Single-file v1 torrent of one piece of `pl` bytes.
+    fn one_piece_torrent(pl: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"d4:infod");
+        b.extend_from_slice(format!("6:lengthi{pl}e").as_bytes());
+        b.extend_from_slice(b"4:name8:some.bin");
+        b.extend_from_slice(format!("12:piece lengthi{pl}e").as_bytes());
+        b.extend_from_slice(b"6:pieces20:");
+        b.extend_from_slice(&[7u8; 20]);
+        b.extend_from_slice(b"ee");
+        b
+    }
+
+    /// ⭐ A piece is held whole in memory, so its length is a memory figure the
+    /// torrent's author picks: an absurd one is refused, a large honest one
+    /// is not.
+    #[test]
+    fn an_absurd_piece_length_is_refused_and_a_large_honest_one_is_not() {
+        for pl in [u32::MAX as u64, 1 << 31, (MAX_PIECE_LENGTH as u64) + 1] {
+            let e = parse_torrent_bytes(&one_piece_torrent(pl)).expect_err("too large");
+            assert!(e.contains("piece length"), "{e}");
+        }
+        for pl in [16384u64, 16 << 20, 64 << 20, MAX_PIECE_LENGTH as u64] {
+            let m = parse_torrent_bytes(&one_piece_torrent(pl)).expect("an honest length");
+            assert_eq!(m.piece_length as u64, pl);
+        }
+        let v = v2_torrent(65536, &[("a.bin", 10)]);
+        let huge = String::from_utf8_lossy(&v.torrent)
+            .replace("piece lengthi65536e", "piece lengthi2147483648e");
+        assert!(
+            parse_torrent_bytes(huge.as_bytes()).is_err(),
+            "a v2 piece length has the same ceiling"
+        );
     }
 
     fn write_temp(name: &str, bytes: &[u8]) -> String {

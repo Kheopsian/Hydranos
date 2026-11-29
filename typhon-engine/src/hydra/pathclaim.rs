@@ -129,14 +129,47 @@ impl Overlap {
 /// How two paths compare on this platform: NTFS does not tell `A.mkv` from
 /// `a.mkv`, so two torrents differing only by case name the same file there.
 pub fn path_key(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::Normal(n) => out.push(alias_free(&n.to_string_lossy())),
+            other => out.push(other.as_os_str()),
+        }
+    }
     #[cfg(windows)]
     {
-        PathBuf::from(p.to_string_lossy().to_lowercase())
+        PathBuf::from(out.to_string_lossy().to_lowercase())
     }
     #[cfg(not(windows))]
     {
-        p.to_path_buf()
+        out
     }
+}
+
+/// A file name without the spellings that reach the same file on the
+/// platforms that ignore them: a trailing `.` or space (`film.mkv.`) and an
+/// NTFS default stream suffix (`film.mkv::$DATA`). Kept on every platform: two
+/// torrents that only differ so are treated as naming one file, which at worst
+/// isolates one of them.
+fn alias_free(name: &str) -> String {
+    let mut n = name;
+    loop {
+        let before = n;
+        if let Some(i) = n.to_ascii_uppercase().rfind("::$DATA") {
+            if i + "::$DATA".len() == n.len() {
+                n = &n[..i];
+            }
+        }
+        let t = n.trim_end_matches(['.', ' ']);
+        // A name made only of dots (`.`, `..`) is not an alias of anything.
+        if !t.is_empty() {
+            n = t;
+        }
+        if n == before {
+            break;
+        }
+    }
+    n.to_string()
 }
 
 /// `a == b` the way `path_key` compares names: folded to lower case on
@@ -5368,6 +5401,27 @@ mod tests {
             assert_eq!(full.len(), want, "walk: {root:?} {name}");
             assert_eq!(fast.len(), want, "lookup: {root:?} {name}");
         }
+    }
+
+    #[test]
+    fn path_key_ignores_trailing_dot_space_and_default_stream() {
+        let base = path_key(Path::new("Show/film.mkv"));
+        for alias in [
+            "Show/film.mkv.",
+            "Show/film.mkv ",
+            "Show/film.mkv::$DATA",
+            "Show/film.mkv. .",
+        ] {
+            assert_eq!(path_key(Path::new(alias)), base, "{alias}");
+        }
+        assert_ne!(path_key(Path::new("Show/film2.mkv")), base);
+        let claim = Claimant {
+            info_hash: "a".into(),
+            identical: false,
+            files: vec![(PathBuf::from("Show/film.mkv"), 10)],
+        };
+        let o = overlap(&[(PathBuf::from("Show/film.mkv."), 20)], &[claim]);
+        assert_eq!(o.conflicts.len(), 1);
     }
 
     #[test]

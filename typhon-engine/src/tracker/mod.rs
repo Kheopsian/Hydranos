@@ -478,7 +478,12 @@ fn dial_tx_for(torrent: &TorrentState) -> Option<DialTx> {
         if let Some(tx) = map.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
             return Some(tx.clone());
         }
+        // The torrent belongs to an engine that registered no queue (it is
+        // blocked): refuse the dial rather than borrow another engine's queue,
+        // which would send it out under that engine's egress and identity.
+        return None;
     }
+    // No limiter at all: no engine handle yet, the process-wide queue serves.
     DIAL_TX.get().cloned()
 }
 
@@ -491,6 +496,57 @@ pub fn enqueue_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
 /// backoff, nothing else: pacing, the ceiling and the pause still apply.
 pub fn enqueue_explicit_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
     enqueue(addr, torrent, DialAsk::Explicit);
+}
+
+/// Peers one torrent may push into the dial queue from DHT/LSD per window.
+/// A lookup reply or a LAN neighbour can name thousands of addresses; without a
+/// bound, one source fills the engine-wide queue and every other torrent's
+/// peers are dropped at enqueue.
+pub const SWARM_DIAL_QUOTA: u32 = 400;
+const SWARM_DIAL_WINDOW: Duration = Duration::from_secs(60);
+
+/// Per (engine, torrent) swarm-dial window: when it opened and how many dials
+/// it has let through.
+type SwarmDialUsed =
+    std::sync::Mutex<std::collections::HashMap<(usize, [u8; 20]), (std::time::Instant, u32)>>;
+static SWARM_DIAL_USED: std::sync::OnceLock<SwarmDialUsed> = std::sync::OnceLock::new();
+
+fn swarm_quota_take(torrent: &TorrentState, now: std::time::Instant) -> bool {
+    let key = (
+        torrent
+            .limiter
+            .get()
+            .map(|l| Arc::as_ptr(l) as usize)
+            .unwrap_or(0),
+        torrent.info_hash,
+    );
+    let mut map = SWARM_DIAL_USED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if map.len() > 4096 {
+        map.retain(|_, (t, _)| now.saturating_duration_since(*t) < SWARM_DIAL_WINDOW);
+    }
+    let e = map.entry(key).or_insert((now, 0));
+    if now.saturating_duration_since(e.0) >= SWARM_DIAL_WINDOW {
+        *e = (now, 0);
+    }
+    if e.1 >= SWARM_DIAL_QUOTA {
+        return false;
+    }
+    e.1 += 1;
+    true
+}
+
+/// Queue a dial to a peer a DHT node or a LAN neighbour named. Bounded per
+/// torrent (`SWARM_DIAL_QUOTA` per minute) so one source cannot fill the
+/// engine-wide queue; the surplus is dropped and counted.
+pub fn enqueue_swarm_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
+    if !swarm_quota_take(&torrent, std::time::Instant::now()) {
+        DIAL_ENQUEUE_DROPPED.fetch_add(1, AtomicOrdering::Relaxed);
+        return;
+    }
+    enqueue(addr, torrent, DialAsk::Discovered);
 }
 
 fn enqueue(addr: std::net::SocketAddr, torrent: Arc<TorrentState>, ask: DialAsk) {
@@ -1977,6 +2033,127 @@ mod socks_dial_tests {
         assert!(out.is_none());
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+    }
+}
+
+#[cfg(test)]
+mod audit_v_d107 {
+    use super::*;
+    use crate::torrent::meta::TorrentMeta;
+
+    fn torrent_of(limiter: Option<&Arc<dial_limiter::DialLimiter>>, n: u8) -> Arc<TorrentState> {
+        let t = Arc::new(TorrentState::new(
+            TorrentMeta {
+                info_hash: [n; 20],
+                name: "t".into(),
+                num_pieces: 1,
+                piece_length: 16384,
+                total_size: 16384,
+                files: Vec::new(),
+                trackers: Vec::new(),
+                url_list: Vec::new(),
+                private: false,
+                multi_file: false,
+                info_dict_len: 0,
+                v2: false,
+                renames: Default::default(),
+            },
+            std::path::PathBuf::from("/tmp"),
+            false,
+        ));
+        if let Some(l) = limiter {
+            let _ = t.limiter.set(l.clone());
+        }
+        t
+    }
+
+    /// A torrent whose engine has no registered queue is refused, never
+    /// routed through the process-wide fallback queue.
+    #[test]
+    fn a_blocked_engines_dial_is_refused_not_rerouted() {
+        let allowed = Arc::new(dial_limiter::DialLimiter::default());
+        let blocked = Arc::new(dial_limiter::DialLimiter::default());
+        let (tx_allowed, _rx_a) = tokio::sync::mpsc::channel(8);
+        let (fallback, _rx_f) = tokio::sync::mpsc::channel(8);
+        ENGINE_DIAL_TX
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(Arc::as_ptr(&allowed) as usize, tx_allowed.clone());
+        let _ = DIAL_TX.set(fallback);
+        assert!(DIAL_TX.get().is_some());
+
+        let got = dial_tx_for(&torrent_of(Some(&allowed), 1)).expect("allowed engine has a queue");
+        assert!(got.same_channel(&tx_allowed));
+        assert!(
+            dial_tx_for(&torrent_of(Some(&blocked), 2)).is_none(),
+            "a torrent of an unregistered engine borrowed another queue"
+        );
+    }
+
+    /// Single-engine case: a torrent whose limiter is not set yet (just
+    /// added) still dials through the process-wide queue.
+    #[test]
+    fn a_torrent_without_limiter_keeps_the_single_engine_queue() {
+        let (only, _rx) = tokio::sync::mpsc::channel(8);
+        let _ = DIAL_TX.set(only);
+        let fallback = DIAL_TX.get().unwrap();
+        let got = dial_tx_for(&torrent_of(None, 4)).expect("no limiter: fallback kept");
+        assert!(got.same_channel(fallback));
+    }
+}
+
+#[cfg(test)]
+mod audit_d98 {
+    use super::*;
+
+    /// One torrent's DHT/LSD peers stop entering the shared queue at the
+    /// quota, leaving room for another torrent's peers.
+    #[test]
+    fn swarm_peers_of_one_torrent_are_bounded_in_the_dial_queue() {
+        let limiter = Arc::new(dial_limiter::DialLimiter::default());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8192);
+        ENGINE_DIAL_TX
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(Arc::as_ptr(&limiter) as usize, tx);
+        let mk = |n: u8| {
+            let t = Arc::new(TorrentState::new(
+                crate::torrent::meta::TorrentMeta {
+                    info_hash: [n; 20],
+                    name: "t".into(),
+                    num_pieces: 1,
+                    piece_length: 16384,
+                    total_size: 16384,
+                    files: Vec::new(),
+                    trackers: Vec::new(),
+                    url_list: Vec::new(),
+                    private: false,
+                    multi_file: false,
+                    info_dict_len: 0,
+                    v2: false,
+                    renames: Default::default(),
+                },
+                std::path::PathBuf::from("/tmp"),
+                false,
+            ));
+            let _ = t.limiter.set(limiter.clone());
+            t
+        };
+        let a = mk(0x98);
+        for n in 0..3000u32 {
+            let addr = std::net::SocketAddr::from((
+                [198, 51, 100, (n % 250) as u8],
+                1024 + (n / 250) as u16,
+            ));
+            enqueue_swarm_dial(addr, a.clone());
+        }
+        let mut queued = 0;
+        while rx.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(queued, SWARM_DIAL_QUOTA as usize, "flood not bounded");
     }
 }
 

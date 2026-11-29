@@ -108,6 +108,14 @@ pub struct DownloadState {
     /// Where this peer connects from; told to the picker with its first block.
     addr: Option<std::net::IpAddr>,
     addr_told: bool,
+    /// The peer has said it holds at least one piece.
+    peer_has_any: bool,
+    /// The picker's `epoch` when the last pick had nothing to ask this peer:
+    /// the picker is walked again only once it has changed (or the peer has
+    /// announced something), however many messages arrive meanwhile. The walk
+    /// is O(pieces) under the torrent's picker mutex, and a peer sets how
+    /// often it is asked by how often it sends a message.
+    empty_pick_epoch: Option<u64>,
 }
 
 impl DownloadState {
@@ -128,6 +136,8 @@ impl DownloadState {
             cut_off: false,
             addr: None,
             addr_told: false,
+            peer_has_any: false,
+            empty_pick_epoch: None,
         }
     }
 
@@ -219,6 +229,8 @@ impl DownloadState {
             }
             p.add_bitfield(&bitfield);
         }
+        self.peer_has_any = bitfield.iter().any(|&b| b != 0);
+        self.empty_pick_epoch = None;
         self.peer_bitfield = bitfield;
     }
 
@@ -268,6 +280,8 @@ impl DownloadState {
             return false; // already known -> do not double-count
         }
         self.peer_bitfield[byte_idx] |= mask;
+        self.peer_has_any = true;
+        self.empty_pick_epoch = None;
         if let Some(picker) = self.torrent.picker.get() {
             picker.lock().unwrap().add_have(piece);
         }
@@ -480,7 +494,17 @@ impl DownloadState {
                 self.inflight.push_back(req);
                 continue;
             }
-            // Queue empty — pick the next piece.
+            // Queue empty — pick the next piece. Not for a peer that has
+            // announced nothing, and not again while nothing it could
+            // change has changed since a pick that found nothing.
+            if !self.peer_has_any {
+                break;
+            }
+            // A piece on parole comes free with the clock, which moves no
+            // epoch: the cache cannot vouch for an empty answer then.
+            if self.empty_pick_epoch == Some(picker.epoch()) && !picker.has_parole() {
+                break;
+            }
             let piece = match picker.pick_piece(&self.peer_bitfield) {
                 // Already started by THIS peer. In endgame -- the last sixteen
                 // pieces -- `pick_piece` stops excluding pieces that are
@@ -491,6 +515,7 @@ impl DownloadState {
                 // block it had just requested.
                 Some(p) if self.started.contains_key(&p) => {
                     if picker.holds(p, self.owner) {
+                        self.empty_pick_epoch = Some(picker.epoch());
                         break;
                     }
                     // Our record outlived the reservation: another peer
@@ -500,7 +525,10 @@ impl DownloadState {
                     p
                 }
                 Some(p) => p,
-                None => break,
+                None => {
+                    self.empty_pick_epoch = Some(picker.epoch());
+                    break;
+                }
             };
             let piece_size = self.torrent.meta.piece_size(piece);
             // Not more than a fair share of what this session may hold: the
@@ -737,9 +765,20 @@ pub async fn commit_piece(
     commit(torrent, disk, index, piece_data).await == Commit::Owned
 }
 
+/// `commit_piece`, saying how it ended: a hash that does not match is not a
+/// disk that refused, and the webseed answers for only one of them.
+pub async fn commit_piece_outcome(
+    torrent: &Arc<TorrentState>,
+    disk: &Arc<DiskManager>,
+    index: u32,
+    piece_data: Vec<u8>,
+) -> Commit {
+    commit(torrent, disk, index, piece_data).await
+}
+
 /// How `commit` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Commit {
+pub enum Commit {
     /// Verified, written, ours.
     Owned,
     /// The bytes do not match the piece hash.
@@ -1245,6 +1284,59 @@ mod tests {
         );
     }
 
+    /// ⭐ A message that asks nothing of the picker costs nothing: a peer with
+    /// nothing to offer, or with nothing we can still take, does not make the
+    /// session walk every piece under the picker mutex each time it speaks.
+    #[test]
+    fn messages_from_a_peer_with_nothing_to_ask_do_not_walk_the_picker() {
+        let scans = |t: &TorrentState| {
+            t.picker
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .scans
+                .load(Ordering::Relaxed)
+        };
+        // A peer that announced it has nothing.
+        let t = downloading(4096, 16384);
+        let mut dl = state(t.clone());
+        dl.on_have_none();
+        dl.on_unchoke();
+        for _ in 0..1000 {
+            assert!(dl.get_requests().is_empty());
+        }
+        assert_eq!(scans(&t), 0, "a peer with nothing is not scanned for");
+
+        // A peer with a piece another session already has reserved.
+        let t = downloading(4096, 16384);
+        let mut dl = state(t.clone());
+        dl.on_bitfield(&{
+            let mut b = vec![0u8; 512];
+            b[0] = 0x80;
+            b
+        });
+        dl.on_unchoke();
+        t.picker.get().unwrap().lock().unwrap().start_piece(
+            0,
+            16384,
+            BLOCK_SIZE,
+            piece_picker::new_owner(),
+        );
+        for _ in 0..1000 {
+            assert!(dl.get_requests().is_empty());
+        }
+        assert!(
+            scans(&t) <= 2,
+            "{} walks for 1000 messages that found nothing",
+            scans(&t)
+        );
+
+        // And what the peer announces next is still asked for at once.
+        assert!(dl.on_have(5));
+        assert!(!dl.get_requests().is_empty(), "a new Have is not held back");
+    }
+
     #[test]
     fn a_choked_peer_is_asked_for_nothing() {
         let mut dl = state(downloading(64, 2 * 1024 * 1024));
@@ -1320,6 +1412,30 @@ mod tests {
         let reqs = dl.get_requests();
         assert_eq!(reqs.len(), 1, "one short block");
         assert_eq!(reqs[0], (0, 0, 1000));
+    }
+
+    /// A piece on parole whose only fetcher delivers nothing comes free with
+    /// the clock; a session that cached "nothing to ask" must look again.
+    #[test]
+    fn an_idle_parole_piece_is_taken_over_despite_the_empty_pick_cache() {
+        let t = downloading(1, 16384);
+        let owner_a = crate::torrent::piece_picker::new_owner();
+        {
+            let mut p = t.picker.get().unwrap().lock().unwrap();
+            p.start_piece(0, 16384, 16384, owner_a);
+            p.put_on_parole(0);
+        }
+        let mut dl = state(t.clone());
+        ready(&mut dl);
+        assert!(dl.get_requests().is_empty(), "held by an active fetcher");
+        assert!(dl.empty_pick_epoch.is_some(), "the empty answer is cached");
+
+        t.picker.get().unwrap().lock().unwrap().age_pending(0);
+        assert_eq!(
+            dl.get_requests(),
+            vec![(0, 0, 16384)],
+            "the idle fetcher is replaced"
+        );
     }
 
     // -----------------------------------------------------------------------

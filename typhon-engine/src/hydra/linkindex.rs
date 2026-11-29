@@ -261,6 +261,20 @@ pub fn guard_verdict(fresh: &LinkFacts, cached: &LinkFacts) -> Result<(), String
     Ok(())
 }
 
+/// The whole irreversible-action guard for one torrent: re-measure, then judge.
+///
+/// `root` is the torrent's save path. Files that cannot be stat'd are either
+/// deleted (the save path is still there: removing the torrent is the point) or
+/// on a volume that is not reachable right now (the save path itself is gone):
+/// the latter is "unknown", not a measured zero, and never justifies a removal.
+pub fn guard(files: &[PathBuf], root: &Path, cached: &LinkFacts) -> Result<(), String> {
+    let fresh = recheck(files, cached);
+    if fresh.data_missing && !root.is_dir() {
+        return Err("refused: the save path is unreachable, so nothing is known".into());
+    }
+    guard_verdict(&fresh, cached)
+}
+
 /// Bytes one file takes in a stored measurement: a presence flag, then
 /// volume, index, links and size as little-endian u64.
 const PACKED_FILE: usize = 33;
@@ -664,5 +678,36 @@ mod tests {
             got["a"].external_links, 1,
             "two names on a one-link inode is incoherent, so keep"
         );
+    }
+
+    /// A volume that is not reachable reads as unknown, even when the scan
+    /// already recorded it as unreadable (zeros that look like a measurement).
+    #[test]
+    fn an_unreachable_volume_is_unknown_not_a_deletable_zero() {
+        let root = std::env::temp_dir().join("hydranos-offline-volume-d144");
+        let _ = std::fs::remove_dir_all(&root);
+        let files = vec![root.join("a.bin"), root.join("b.bin")];
+        let scanned = compute(&[e("t", &[("/x/a.bin", None), ("/x/b.bin", None)])]);
+        let cached = scanned["t"];
+        assert!(cached.data_missing && cached.external_links == 0);
+        assert!(
+            guard(&files, &root, &cached).is_err(),
+            "an unreachable save path must never let a removal through"
+        );
+    }
+
+    /// Files deleted from a reachable save path stay removable.
+    #[test]
+    fn deleted_files_on_a_reachable_volume_stay_removable() {
+        let root =
+            std::env::temp_dir().join(format!("hydranos-deleted-d144-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let cached = LinkFacts {
+            data_missing: true,
+            ..Default::default()
+        };
+        let r = guard(&[root.join("gone.bin")], &root, &cached);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(r.is_ok());
     }
 }

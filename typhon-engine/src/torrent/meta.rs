@@ -1418,6 +1418,10 @@ pub struct TorrentState {
     // Tracker scrape data
     pub scrape_seeders: AtomicU32,
     pub scrape_leechers: AtomicU32,
+    /// Whether `scrape_seeders`/`scrape_leechers` hold a real answer (an
+    /// announce or a scrape). Until then they are 0 by default, which is
+    /// "never measured", not "dead swarm".
+    pub scrape_known: AtomicBool,
     /// The host last announced to, interned (`intern_host`): a few distinct
     /// hosts serve a whole catalogue, so 290,000 torrents share a handful of
     /// strings instead of each holding its own.
@@ -2090,6 +2094,7 @@ impl TorrentState {
             download_rate: RateTracker::new(),
             scrape_seeders: AtomicU32::new(0),
             scrape_leechers: AtomicU32::new(0),
+            scrape_known: AtomicBool::new(false),
             current_tracker: Mutex::new(None),
             last_announce_ok: AtomicBool::new(false),
             last_announce_error: Mutex::new(String::new()),
@@ -3049,7 +3054,10 @@ mod tests {
     fn per_torrent_types_do_not_grow() {
         use std::mem::size_of;
         let state = size_of::<TorrentState>();
-        let bound = if cfg!(windows) { 968 } else { 960 };
+        // Raised on purpose: the swarm-measured flag (`scrape_known`) tells a
+        // never-measured swarm apart from a measured zero, so a rule cannot act
+        // on a count no tracker has answered for.
+        let bound = if cfg!(windows) { 976 } else { 968 };
         assert!(state <= bound, "TorrentState grew to {state} bytes");
         let meta = size_of::<TorrentMeta>();
         assert!(meta <= 160, "TorrentMeta grew to {meta} bytes");

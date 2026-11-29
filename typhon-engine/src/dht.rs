@@ -454,7 +454,7 @@ impl DhtSession {
                 continue;
             }
             self.peers_dialed.fetch_add(1, Ordering::Relaxed);
-            crate::tracker::enqueue_dial(peer_addr, torrent.clone());
+            crate::tracker::enqueue_swarm_dial(peer_addr, torrent.clone());
         }
     }
 

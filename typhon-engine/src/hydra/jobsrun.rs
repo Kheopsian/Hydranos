@@ -1270,6 +1270,21 @@ fn move_data(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
              nothing was moved (allow_breaking_hardlinks was not given)"
         ));
     }
+    // A file copied across filesystems is read once, to its end, while the
+    // torrent keeps writing pieces into the original: what lands after the
+    // copy has passed is in neither place once the original is deleted.
+    // A same-filesystem move renames and cannot lose a write; a copy waits
+    // until the torrent is complete or stopped.
+    if plan.files.iter().any(|f| f.present && !f.rename)
+        && !t.is_paused.load(std::sync::atomic::Ordering::Relaxed)
+        && typhon_engine::rpc::dispatch::torrent_core(&t).progress < 1.0
+    {
+        return Err(
+            "the torrent is still downloading and the target is on another filesystem; \
+             stop it or let it finish first; nothing was moved"
+                .into(),
+        );
+    }
     let need = plan.copy_bytes();
     if let Some(free) = crate::jobs::free_space_near(&plan.new_root) {
         if free < need {
@@ -1858,6 +1873,58 @@ mod graduate_tests {
             "a stopped torrent stays stopped"
         );
         assert!(dst.join("grad").exists() && !src.join("grad").exists());
+    }
+
+    /// A move to another filesystem is refused while the torrent is still
+    /// downloading, so the copy never races the writer.
+    #[test]
+    fn a_downloading_torrent_is_not_copied_across_filesystems() {
+        let s = state_from("move-downloading", "");
+        let src = s.dir.join("race-data");
+        let dst = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("d164-dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("grad"), vec![7u8; 16384]).unwrap();
+        if crate::jobs::same_filesystem(&src.join("grad"), &dst.join("grad")) {
+            // Needs two filesystems to exercise a cross-FS copy; a CI runner may
+            // put tmp and the target on one. Nothing to exercise then.
+            let _ = std::fs::remove_dir_all(&dst);
+            return;
+        }
+        let blob = torrent_bytes("grad");
+        let root = src.display().to_string();
+        let race = s.state.engines.get("race").unwrap();
+        let (ih, _) = race
+            .manager
+            .add_torrent_bytes(&blob, &root, true, false)
+            .expect("added");
+        let hash = typhon_engine::torrent::hex_encode(&ih);
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .insert_torrent(&hash, "race", &blob, &root, "", 0.0, true, "")
+            .unwrap();
+        // Incomplete and running: pieces may still be written.
+        race.manager
+            .get(&ih)
+            .unwrap()
+            .is_paused
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+
+        let mut j = job(&hash, &dst);
+        j.kind = "move_data".into();
+        j.params = serde_json::json!({
+            "engine": "race", "category": "", "save_path": dst.display().to_string(),
+        })
+        .to_string();
+        let r = move_data(&s.state, &j);
+        let _ = std::fs::remove_dir_all(&dst);
+        let err = r.expect_err("a running, incomplete torrent is not copied");
+        assert!(err.contains("still downloading"), "{err}");
+        assert!(src.join("grad").exists(), "the original stays");
     }
 
     /// ⭐ A move inside the engine keeps the torrent as it was. 4.4 re-added
