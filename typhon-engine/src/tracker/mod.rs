@@ -471,6 +471,30 @@ static ENGINE_DIAL_TX: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<usize, DialTx>>,
 > = std::sync::OnceLock::new();
 
+/// Removes, when dropped, the keys a test inserted into `ENGINE_DIAL_TX`. The
+/// map is keyed on a limiter's Arc pointer and nothing in production removes
+/// from it; a test that left its key behind would leave a stale entry at an
+/// address the allocator can hand to a later test's limiter, so a test that
+/// expects *no* entry (a blocked engine) could find that orphan and fail (the
+/// rust-windows job caught it). Each test that inserts holds one of these.
+#[cfg(test)]
+pub(crate) struct DialKeyGuard(Vec<usize>);
+#[cfg(test)]
+impl Drop for DialKeyGuard {
+    fn drop(&mut self) {
+        if let Some(m) = ENGINE_DIAL_TX.get() {
+            let mut map = m.lock().unwrap_or_else(|p| p.into_inner());
+            for k in &self.0 {
+                map.remove(k);
+            }
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) fn dial_keys_guard(keys: &[usize]) -> DialKeyGuard {
+    DialKeyGuard(keys.to_vec())
+}
+
 fn dial_tx_for(torrent: &TorrentState) -> Option<DialTx> {
     if let Some(limiter) = torrent.limiter.get() {
         let key = Arc::as_ptr(limiter) as usize;
@@ -1677,10 +1701,14 @@ mod per_engine_dial_tests {
         let (tx_a, mut rx_a) = tokio::sync::mpsc::channel(8);
         let (tx_b, mut rx_b) = tokio::sync::mpsc::channel(8);
         {
-            let mut map = ENGINE_DIAL_TX.get_or_init(Default::default).lock().unwrap();
+            let mut map = ENGINE_DIAL_TX
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             map.insert(Arc::as_ptr(&a) as usize, tx_a);
             map.insert(Arc::as_ptr(&b) as usize, tx_b);
         }
+        let _keys = dial_keys_guard(&[Arc::as_ptr(&a) as usize, Arc::as_ptr(&b) as usize]);
         let peer: std::net::SocketAddr = "192.0.2.1:6881".parse().unwrap();
         enqueue_dial(peer, torrent_of(&b, 2));
         assert!(rx_a.try_recv().is_err(), "engine A got B's dial");
@@ -2075,11 +2103,17 @@ mod audit_v_d107 {
         let blocked = Arc::new(dial_limiter::DialLimiter::default());
         let (tx_allowed, _rx_a) = tokio::sync::mpsc::channel(8);
         let (fallback, _rx_f) = tokio::sync::mpsc::channel(8);
-        ENGINE_DIAL_TX
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .insert(Arc::as_ptr(&allowed) as usize, tx_allowed.clone());
+        {
+            let mut map = ENGINE_DIAL_TX
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            map.insert(Arc::as_ptr(&allowed) as usize, tx_allowed.clone());
+            // `blocked` is meant to have no queue. Clear any orphan an earlier
+            // test left at the address the allocator may have reused for it.
+            map.remove(&(Arc::as_ptr(&blocked) as usize));
+        }
+        let _keys = dial_keys_guard(&[Arc::as_ptr(&allowed) as usize]);
         let _ = DIAL_TX.set(fallback);
         assert!(DIAL_TX.get().is_some());
 
@@ -2116,8 +2150,9 @@ mod audit_d98 {
         ENGINE_DIAL_TX
             .get_or_init(Default::default)
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .insert(Arc::as_ptr(&limiter) as usize, tx);
+        let _keys = dial_keys_guard(&[Arc::as_ptr(&limiter) as usize]);
         let mk = |n: u8| {
             let t = Arc::new(TorrentState::new(
                 crate::torrent::meta::TorrentMeta {

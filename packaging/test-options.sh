@@ -30,6 +30,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift 2 ;;
         -d) echo "$2" >> "$T/body.log"; shift 2 ;;
+        --data-binary)
+            if [ "$2" = "@-" ]; then cat >> "$T/body.log"; else printf '%s\n' "$2" >> "$T/body.log"; fi
+            shift 2 ;;
         -m|-H) shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;

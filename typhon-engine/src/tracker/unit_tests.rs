@@ -236,10 +236,17 @@ mod dial_queue {
         let (tx_dead, rx_dead) = tokio::sync::mpsc::channel(4);
         let (tx_other, mut rx_other) = tokio::sync::mpsc::channel(4);
         {
-            let mut map = ENGINE_DIAL_TX.get_or_init(Default::default).lock().unwrap();
+            let mut map = ENGINE_DIAL_TX
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             map.insert(Arc::as_ptr(&dead) as usize, tx_dead);
             map.insert(Arc::as_ptr(&other) as usize, tx_other);
         }
+        let _keys = crate::tracker::dial_keys_guard(&[
+            Arc::as_ptr(&dead) as usize,
+            Arc::as_ptr(&other) as usize,
+        ]);
         drop(rx_dead);
         let peer: SocketAddr = "192.0.2.12:6881".parse().unwrap();
         enqueue_dial(peer, torrent_on(&dead, 32));
