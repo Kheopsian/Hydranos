@@ -115,6 +115,14 @@ fn policy(s: &TestState, high: i64, low: i64) {
     crate::volumes::save_policy(&s.state, &mount(s), &p).unwrap();
 }
 
+/// A quota the race torrents fill exactly. These tests drain down to 0% of a
+/// real disk, which no removal could ever reach, and a drain that cannot reach
+/// its target deletes nothing: the volume they press the button on has to be
+/// one the torrents under test can empty.
+fn quota_of_one_torrent(s: &TestState) {
+    crate::volumes::save_quota(&s.state, &mount(s), Some(SIZE)).unwrap();
+}
+
 fn enc(v: &str) -> String {
     v.bytes()
         .map(|b| {
@@ -147,6 +155,7 @@ const FREE_TRACKER: &str = "\n[announce_min_seed_hours]\n\"tracker.example\" = \
 async fn the_button_drains_the_named_volume_and_only_race_torrents() {
     let s = st("dnow-named", FREE_TRACKER);
     policy(&s, 0, 0);
+    quota_of_one_torrent(&s);
     let (race, race_file) = seed(&s, "race", "ra", "", 100);
     let (hoard, hoard_file) = seed(&s, "hoard", "ha", "", 100);
 
@@ -172,6 +181,7 @@ async fn the_button_drains_the_named_volume_and_only_race_torrents() {
 async fn a_button_scoped_to_another_volume_touches_nothing() {
     let s = st("dnow-other", FREE_TRACKER);
     policy(&s, 0, 0);
+    quota_of_one_torrent(&s);
     let (hash, file) = seed(&s, "race", "rb", "", 100);
 
     let v = press(&s, Some("volume=%2Fnot%2Fthis%2Fvolume")).await;
@@ -191,6 +201,7 @@ async fn a_button_scoped_to_another_volume_touches_nothing() {
 #[tokio::test]
 async fn without_a_volume_the_button_skips_a_volume_under_its_mark() {
     let s = st("dnow-all", FREE_TRACKER);
+    quota_of_one_torrent(&s);
     let (hash, file) = seed(&s, "race", "rc", "", 100);
 
     policy(&s, 101, 0);
@@ -251,6 +262,7 @@ async fn a_torrent_owing_seeding_time_is_graduated_not_deleted() {
         )
         .unwrap();
     policy(&s, 0, 0);
+    quota_of_one_torrent(&s);
     let (hash, file) = seed(&s, "race", "re", "ssd", 100);
 
     let v = press(&s, Some(&format!("volume={}", enc(&mount(&s))))).await;
