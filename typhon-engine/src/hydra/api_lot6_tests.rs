@@ -1519,7 +1519,7 @@ async fn a_reannounce_nobody_answered_is_queued_dropped_or_refused() {
 
 /// ⭐ Refused BEFORE anything is written, with the numbers, when what the disk
 /// has left after what is promised and the reserve is less than the torrent;
-/// only a race engine is guarded, and only when the operator switched it on.
+/// only a race engine is guarded, and not when the operator switched it off.
 #[test]
 fn a_race_the_disk_cannot_hold_is_refused_before_a_file_is_written() {
     let full = "\n[race_drain]\nadd_block_enabled = true\nreserve_free_gb = 100000000\n";
@@ -1554,14 +1554,17 @@ fn a_race_the_disk_cannot_hold_is_refused_before_a_file_is_written() {
     );
     add(&s, "ab", "hoard").expect("the hoard is not the race disk's business");
 
-    let off = st("admit-off", "\n[race_drain]\nreserve_free_gb = 100000000\n");
+    let off = st(
+        "admit-off",
+        "\n[race_drain]\nadd_block_enabled = false\nreserve_free_gb = 100000000\n",
+    );
     add(&off, "ac", "race").expect("switched off: no refusal");
     let roomy = st("admit-roomy", "\n[race_drain]\nadd_block_enabled = true\n");
     add(&roomy, "ad", "race").expect("no reserve: the disk holds 16 KiB");
 }
 
-/// ⭐ A race larger than the whole volume is refused on a default config too
-/// (`add_block_enabled` off): it can never fit, and the drain would empty the
+/// ⭐ A race larger than the whole volume is refused even with
+/// `add_block_enabled = false`: it can never fit, and the drain would empty the
 /// volume trying to make room. One that fits the volume is not this check's
 /// business, and the hoard is never guarded.
 #[test]
@@ -1579,7 +1582,10 @@ fn a_race_larger_than_the_whole_volume_is_refused_even_with_the_block_off() {
             engine,
         )
     };
-    let s = st("admit-oversize", "");
+    let s = st(
+        "admit-oversize",
+        "\n[race_drain]\nadd_block_enabled = false\n",
+    );
     crate::volumes::save_quota(&s.state, &mount(&s), Some(SIZE - 1)).unwrap();
     let err = add(&s, "oa", "race").expect_err("one byte more than the volume");
     assert!(err.starts_with("race larger than the volume: "), "{err}");
@@ -1630,5 +1636,40 @@ fn what_is_promised_to_downloads_in_flight_counts_against_the_room() {
             manager(&s, "race").all().len(),
             if admitted { 2 } else { 1 }
         );
+    }
+}
+
+/// ⭐ Admission against projected space is on when the file says nothing: a
+/// second race that does not fit beside the first one's promised bytes is
+/// refused on a default config. An install that wrote
+/// `add_block_enabled = false` keeps what it chose.
+#[test]
+fn admission_is_on_by_default_and_an_explicit_off_is_kept() {
+    let add_race = |s: &TestState, name: &str| {
+        let dir = s.dir.join("incoming");
+        add_torrent_bytes(
+            &s.state,
+            &torrent_bytes(name),
+            "",
+            dir.to_str().unwrap(),
+            "",
+            true,
+            false,
+            "race",
+        )
+    };
+    for (extra, admitted) in [
+        ("", false),
+        ("\n[race_drain]\n", false),
+        ("\n[race_drain]\nadd_block_enabled = false\n", true),
+    ] {
+        let s = st(&format!("admit-default-{}", extra.len()), extra);
+        crate::volumes::save_quota(&s.state, &mount(&s), Some(2 * SIZE - 1)).unwrap();
+        add_race(&s, "first").expect("the first has the whole quota to itself");
+        let second = add_race(&s, "second");
+        assert_eq!(second.is_ok(), admitted, "config {extra:?}: {second:?}");
+        if let Err(e) = second {
+            assert!(e.starts_with("race disk full: "), "{e}");
+        }
     }
 }

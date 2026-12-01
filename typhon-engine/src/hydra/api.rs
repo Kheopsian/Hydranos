@@ -2843,8 +2843,8 @@ fn add_recheck_wanted(seed_mode: bool, data_on_disk: bool) -> bool {
 ///
 /// A race larger than the whole volume is refused whatever `add_block_enabled`
 /// says: it can never fit, and the drain would empty the volume trying to make
-/// room for it. The projected-space check below stays off unless
-/// `add_block_enabled`. It only ever guards a race engine: the hoard is on a
+/// room for it. The projected-space check below runs unless the file sets
+/// `add_block_enabled = false` (on by default). It only ever guards a race engine: the hoard is on a
 /// pool with tens of terabytes free and a different problem.
 fn race_admission(
     state: &AppState,

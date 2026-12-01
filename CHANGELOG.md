@@ -24,6 +24,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 ## Unreleased -- security hardening and race drain fixes
 
 ### Fixed
+- **Changed default:** `[race_drain] add_block_enabled` is now on when the file does not set it: a race that does not fit the race volume's projected free space (free space, minus what downloads in flight still have to write, minus `reserve_free_gb`) is refused at add instead of being left to the drain. An install that wrote `add_block_enabled = false` keeps that choice.
 
 - `POST /api/workflows/:id/run` reads its `dry` parameter instead of looking for one exact spelling: `dry=1`, `dry=true`, `dry=on`, `DRY=1` and the like all preview, and only an explicit `dry=0`, `false`, `no` or `off` runs for real. A bare run, which is what the button sends, is unchanged.
 - A workflow condition with a blank or unrecognised value is refused when the workflow is saved, instead of compiling into a test that holds for nearly every torrent: a flag that is not true/false (or a flag compared with anything but is / is not), a blank tag, a blank text value for contains, starts with, ends with, matches or (outside category and tracker fields) is / is not, and a number that is `nan`, infinite or negative. A blank category or tracker error stays valid, since "no category" is a real state. A workflow already stored with such a condition now reports a compile error on its next pass instead of acting.
