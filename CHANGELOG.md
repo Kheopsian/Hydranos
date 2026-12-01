@@ -26,6 +26,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 ### Fixed
 
 - `POST /api/workflows/:id/run` reads its `dry` parameter instead of looking for one exact spelling: `dry=1`, `dry=true`, `dry=on`, `DRY=1` and the like all preview, and only an explicit `dry=0`, `false`, `no` or `off` runs for real. A bare run, which is what the button sends, is unchanged.
+- A workflow condition with a blank or unrecognised value is refused when the workflow is saved, instead of compiling into a test that holds for nearly every torrent: a flag that is not true/false (or a flag compared with anything but is / is not), a blank tag, a blank text value for contains, starts with, ends with, matches or (outside category and tracker fields) is / is not, and a number that is `nan`, infinite or negative. A blank category or tracker error stays valid, since "no category" is a real state. A workflow already stored with such a condition now reports a compile error on its next pass instead of acting.
 
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 

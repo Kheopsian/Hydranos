@@ -627,6 +627,13 @@ pub fn parse_size(text: &str) -> Option<f64> {
 }
 
 fn number_for(field: &str, kind: Kind, value: &str) -> Option<f64> {
+    // A target that is not a finite, non-negative number is no target: `nan`,
+    // `inf` and `-1` all parse, and `ne nan` or `>= -1` would match every
+    // torrent. No field here measures a negative quantity.
+    number_for_raw(field, kind, value).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn number_for_raw(field: &str, kind: Kind, value: &str) -> Option<f64> {
     match kind {
         Kind::Duration => parse_duration(value),
         Kind::Size => parse_size(value),
@@ -699,7 +706,7 @@ fn bool_of(f: &Facts, field: &str) -> Option<bool> {
 /// `Ne` is spelled out: leaving it to `!=` would answer true and hand the bug
 /// straight back.
 fn cmp_num(op: Op, left: f64, right: f64) -> bool {
-    if left.is_nan() {
+    if left.is_nan() || right.is_nan() {
         return false;
     }
     match op {
@@ -710,6 +717,13 @@ fn cmp_num(op: Op, left: f64, right: f64) -> bool {
         Op::Lt => left < right,
         Op::Le => left <= right,
         _ => false,
+    }
+}
+
+fn bad_value(field: &str, value: &str) -> CompileError {
+    CompileError::BadValue {
+        field: field.to_string(),
+        value: value.to_string(),
     }
 }
 
@@ -754,10 +768,17 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
             }))
         }
         Kind::Bool => {
-            let want = matches!(
-                c.value.trim().to_ascii_lowercase().as_str(),
-                "true" | "yes" | "1"
-            );
+            // A flag is true or false, and is compared for equality only. A
+            // blank or misspelt value used to read as "false" and match every
+            // torrent whose flag is off.
+            let want = match c.value.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" => true,
+                "false" | "no" | "0" => false,
+                _ => return Err(bad_value(&c.field, &c.value)),
+            };
+            if !matches!(op, Op::Eq | Op::Ne) {
+                return Err(bad_value(&c.field, &c.value));
+            }
             Ok(Box::new(move |f: &Facts| {
                 bool_of(f, &field).is_some_and(|got| match op {
                     Op::Ne => got != want,
@@ -766,7 +787,12 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
             }))
         }
         Kind::Tags => {
+            // An empty tag is worn by no torrent: "does not have it" would be
+            // true of every one.
             let want = c.value.trim().to_string();
+            if want.is_empty() {
+                return Err(bad_value(&c.field, &c.value));
+            }
             Ok(Box::new(move |f: &Facts| {
                 let present = f.tags.iter().any(|t| t == &want);
                 match op {
@@ -776,6 +802,18 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
             }))
         }
         Kind::Text => {
+            // A blank value is a real value only where blank is a real state:
+            // an uncategorised torrent, a tracker with no error. Anywhere else
+            // `contains ""` and `ne ""` are true of every torrent, and a blank
+            // regex matches everything.
+            let blank_is_a_value = matches!(op, Op::Eq | Op::Ne)
+                && matches!(
+                    field.as_str(),
+                    "category" | "tracker_host" | "tracker_error_msg" | "tracker_error_class"
+                );
+            if c.value.is_empty() && !blank_is_a_value {
+                return Err(bad_value(&c.field, &c.value));
+            }
             if op == Op::Matches {
                 let re = regex::Regex::new(&c.value)
                     .map_err(|e| CompileError::BadRegex(e.to_string()))?;
@@ -1823,11 +1861,17 @@ mod tests {
             assert!(!m(cond("private", Op::Ne, yes), &on), "ne {yes:?}");
             assert!(m(cond("private", Op::Ne, yes), &off), "ne {yes:?} off");
         }
-        for no in ["false", "no", "0", "", "maybe"] {
+        for no in ["false", "no", "0", " False "] {
             assert!(!m(cond("private", Op::Eq, no), &on), "eq {no:?}");
             assert!(m(cond("private", Op::Eq, no), &off), "eq {no:?} off");
             assert!(m(cond("private", Op::Ne, no), &on), "ne {no:?}");
             assert!(!m(cond("private", Op::Ne, no), &off), "ne {no:?} off");
+        }
+        // Anything else is not a spelling of either: refused, where it used to
+        // read as "false" and so match every torrent whose flag is off.
+        for junk in ["", "maybe"] {
+            assert!(compile(&cond("private", Op::Eq, junk)).is_err(), "{junk:?}");
+            assert!(compile(&cond("private", Op::Ne, junk)).is_err(), "{junk:?}");
         }
     }
 
@@ -2224,6 +2268,51 @@ mod tests {
             compile(&cond("name", Op::Matches, "([")).err(),
             Some(CompileError::BadRegex(_))
         ));
+    }
+
+    /// ⭐ A condition whose value is blank, unrecognised or not a usable number
+    /// is refused, not compiled into "true of (almost) every torrent".
+    #[test]
+    fn blank_or_unusable_condition_values_are_refused_not_matched_to_everything() {
+        for (field, op, value) in [
+            ("ratio", Op::Ne, "nan"),
+            ("ratio", Op::Ge, "-1"),
+            ("ratio", Op::Lt, "inf"),
+            ("total_size", Op::Ge, "-5gb"),
+            ("name", Op::Ne, ""),
+            ("name", Op::Contains, ""),
+            ("name", Op::StartsWith, ""),
+            ("name", Op::EndsWith, ""),
+            ("name", Op::NotContains, ""),
+            ("name", Op::Matches, ""),
+            ("tags", Op::NotHasTag, ""),
+            ("tags", Op::Ne, "  "),
+            ("private", Op::Eq, ""),
+            ("private", Op::Eq, "ture"),
+            ("tracker_error", Op::Gt, "true"),
+        ] {
+            assert!(
+                matches!(
+                    compile(&cond(field, op, value)).err(),
+                    Some(CompileError::BadValue { .. })
+                ),
+                "{field} {op:?} {value:?} must be refused"
+            );
+        }
+        // Blank stays meaningful where blank is a state: no category.
+        assert!(compile(&cond("category", Op::Eq, "")).is_ok());
+        assert!(compile(&cond("category", Op::Ne, "")).is_ok());
+        // And proper values still compile.
+        assert!(compile(&cond("private", Op::Eq, "FALSE")).is_ok());
+        assert!(compile(&cond("ratio", Op::Ge, "1.5")).is_ok());
+    }
+
+    /// NaN as a target is false for every operator, `ne` included.
+    #[test]
+    fn a_nan_target_never_matches() {
+        for op in [Op::Eq, Op::Ne, Op::Gt, Op::Ge, Op::Lt, Op::Le] {
+            assert!(!cmp_num(op, 1.0, f64::NAN), "{op:?}");
+        }
     }
 
     /// Delete is kept alone so nobody has to reason about ordering against a
