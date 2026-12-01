@@ -4849,7 +4849,7 @@ pub(crate) async fn fleet_page(
                         let a = c.get("agent").and_then(|v| v.as_str()).unwrap_or("local");
                         let engine = a.strip_prefix("local-").unwrap_or(a);
                         copies.push(serde_json::json!({
-                            "hash": h, "agent": format!("{name}-{engine}")
+                            "hash": h, "agent": format!("{}-{engine}", crate::selection::node_label(&name))
                         }));
                         hashes.push(serde_json::Value::String(h.to_string()));
                     }
@@ -4861,7 +4861,7 @@ pub(crate) async fn fleet_page(
                         for h in hs {
                             if let Some(hs) = h.as_str() {
                                 copies.push(serde_json::json!({
-                                    "hash": hs, "agent": format!("{name}-{engine_id}")
+                                    "hash": hs, "agent": format!("{}-{engine_id}", crate::selection::node_label(&name))
                                 }));
                             }
                             hashes.push(h.clone());
@@ -4916,10 +4916,11 @@ pub(crate) async fn fleet_page(
                                 let here =
                                     o.get("agent").and_then(|a| a.as_str()).unwrap_or("local");
                                 let engine = here.strip_prefix("local-").unwrap_or(here);
+                                let node = crate::selection::node_label(&name);
                                 let label = if engine == "local" || engine.is_empty() {
-                                    name.clone()
+                                    node
                                 } else {
-                                    format!("{name}-{engine}")
+                                    format!("{node}-{engine}")
                                 };
                                 o.insert("agent".into(), serde_json::Value::String(label));
                             }
