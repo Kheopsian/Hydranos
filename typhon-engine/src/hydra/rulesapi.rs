@@ -313,6 +313,14 @@ fn parse(body: &str) -> Result<Workflow, String> {
     Ok(w)
 }
 
+/// `parse`, off the async runtime: it compiles the whole condition tree, and a
+/// pattern that is expensive to build must not stall the other requests.
+async fn parse_off_runtime(body: String) -> Result<Workflow, String> {
+    tokio::task::spawn_blocking(move || parse(&body))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 pub async fn save(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -323,7 +331,7 @@ pub async fn save(
     if !crate::api::authorised(&state, &headers, &query) {
         return refuse();
     }
-    let w = match parse(&body) {
+    let w = match parse_off_runtime(body).await {
         Ok(w) => w,
         Err(e) => return bad(e),
     };
@@ -416,7 +424,7 @@ pub async fn preview(
     if !crate::api::authorised(&state, &headers, &query) {
         return refuse();
     }
-    let w = match parse(&body) {
+    let w = match parse_off_runtime(body).await {
         Ok(w) => w,
         Err(e) => return bad(e),
     };

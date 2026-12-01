@@ -225,6 +225,13 @@ pub fn same_folder(a: &str, b: &str) -> bool {
     !b.trim().is_empty() && t(a) == t(b)
 }
 
+/// The most a `matches` pattern may compile to, as the RSS matcher caps its
+/// own. The regex crate's default is ten times that, per condition.
+pub const REGEX_SIZE_LIMIT: usize = 1 << 20;
+/// The most conditions (and groups) one workflow may hold. Far past anything a
+/// person writes; it bounds the work of compiling a tree and of running it.
+pub const MAX_CONDITIONS: usize = 200;
+
 /// How many torrents one pass of one workflow may touch.
 pub const DEFAULT_CAP: usize = 500;
 /// The floor qui uses too. A rule that runs every second is a rule that has
@@ -317,6 +324,8 @@ pub enum CompileError {
         value: String,
     },
     BadRegex(String),
+    /// More than `MAX_CONDITIONS` nodes in the condition tree.
+    TooManyConditions(usize),
     Empty,
     /// Delete refuses company. Combining it with a tag action would raise the
     /// question of whether the tag was written before the files went away.
@@ -360,6 +369,10 @@ impl std::fmt::Display for CompileError {
                 Ok(())
             }
             CompileError::BadRegex(e) => write!(f, "invalid regex: {e}"),
+            CompileError::TooManyConditions(n) => write!(
+                f,
+                "{n} conditions is too many: a workflow may hold at most {MAX_CONDITIONS}"
+            ),
             CompileError::Empty => write!(f, "a workflow with no condition would match everything"),
             CompileError::DeleteNotAlone => {
                 write!(f, "delete cannot be combined with another action")
@@ -815,7 +828,9 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
                 return Err(bad_value(&c.field, &c.value));
             }
             if op == Op::Matches {
-                let re = regex::Regex::new(&c.value)
+                let re = regex::RegexBuilder::new(&c.value)
+                    .size_limit(REGEX_SIZE_LIMIT)
+                    .build()
                     .map_err(|e| CompileError::BadRegex(e.to_string()))?;
                 return Ok(Box::new(move |f: &Facts| {
                     text_of(f, &field).is_some_and(|got| re.is_match(got))
@@ -1207,6 +1222,14 @@ pub fn since_delta<'a>(
     Ok(out)
 }
 
+fn count_nodes(n: &Node) -> usize {
+    match n {
+        Node::Cond(_) => 1,
+        Node::Not { of } => 1 + count_nodes(of),
+        Node::All { of } | Node::Any { of } => 1 + of.iter().map(count_nodes).sum::<usize>(),
+    }
+}
+
 /// Compile a whole workflow, refusing the shapes that are always mistakes.
 pub fn compile_workflow(w: &Workflow) -> Result<Matcher, CompileError> {
     compile_workflow_in(w, None)
@@ -1219,6 +1242,10 @@ pub fn compile_workflow_in(
 ) -> Result<Matcher, CompileError> {
     if w.then.is_empty() {
         return Err(CompileError::NoActions);
+    }
+    let nodes = count_nodes(&w.when);
+    if nodes > MAX_CONDITIONS {
+        return Err(CompileError::TooManyConditions(nodes));
     }
     if w.then.iter().any(Action::is_delete) && w.then.len() > 1 {
         return Err(CompileError::DeleteNotAlone);
@@ -2313,6 +2340,42 @@ mod tests {
         for op in [Op::Eq, Op::Ne, Op::Gt, Op::Ge, Op::Lt, Op::Le] {
             assert!(!cmp_num(op, 1.0, f64::NAN), "{op:?}");
         }
+    }
+
+    /// A pattern that only compiles by spending the regex crate's default
+    /// ten megabytes is refused, as the RSS matcher refuses it at one; and a
+    /// workflow cannot hold an unbounded number of conditions.
+    #[test]
+    fn a_workflow_bounds_its_regex_size_and_its_condition_count() {
+        let heavy = r"\w{100}";
+        assert!(
+            regex::Regex::new(heavy).is_ok(),
+            "precondition: the default limit accepts it"
+        );
+        assert!(matches!(
+            compile(&cond("name", Op::Matches, heavy)).err(),
+            Some(CompileError::BadRegex(_))
+        ));
+        assert!(compile(&cond("name", Op::Matches, "^show s0[0-9]e")).is_ok());
+
+        let wf = |n: usize| Workflow {
+            id: "x".into(),
+            name: "x".into(),
+            enabled: false,
+            position: 0,
+            trigger: Trigger::Schedule,
+            interval_secs: DEFAULT_INTERVAL_SECS,
+            when: Node::Any {
+                of: (0..n).map(|i| cond("name", Op::Contains, &format!("n{i}"))).collect(),
+            },
+            then: vec![Action::Pause],
+            cap: DEFAULT_CAP,
+        };
+        assert!(compile_workflow(&wf(MAX_CONDITIONS - 1)).is_ok());
+        assert!(matches!(
+            compile_workflow(&wf(MAX_CONDITIONS)).err(),
+            Some(CompileError::TooManyConditions(_))
+        ));
     }
 
     /// Delete is kept alone so nobody has to reason about ordering against a
