@@ -30,6 +30,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - Saving or previewing a workflow compiles it off the async runtime, a `matches` pattern is capped at 1 MiB of compiled size (as RSS rules are), and a workflow may hold at most 200 conditions and groups.
 - A workflow `cap` is held to 5000 torrents per pass, at save and when a stored workflow is read. A delete workflow that would take more than half of a catalogue of 20 torrents or more is stopped whole and reports `breaker: true`, instead of being applied up to its cap.
 - The Transmission import answers one thing, "no torrents folder found there, or it cannot be read", whatever stops it from reading the folder, and names a `.torrent` it cannot parse by its file name rather than its full path. It no longer repeats the folder it was given or the operating system's error.
+- The IP filter shows one answer, "cannot read this file", for a local source that is missing, is not a regular file or cannot be read, instead of the operating system's own error. The reason is kept in the log.
 
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
