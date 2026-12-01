@@ -2,6 +2,8 @@
 
 **Seed over a million torrents from one box.** Hydranos is a self-hosted BitTorrent client built for that scale on a single machine, with a live web UI, a native REST API and a qBittorrent-compatible API, so your `*arr` / autobrr / cross-seed setup keeps working unchanged.
 
+In production it seeds 1.05 million torrents from one process in 6.6 GiB of memory, announcing faster than the catalogue needs ([measured, with what is late and why](docs/scale-1m.md)).
+
 Same machine, ~290,000 torrents, four clients ([method and caveats](docs/scale-290k.md): single runs, read them as orders of magnitude; Hydranos measured on 4.2):
 
 | | Hydranos 4.2 | Transmission 4.1.3 | qBittorrent 5.2.3 | rtorrent 0.16.24 |
