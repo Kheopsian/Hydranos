@@ -2847,9 +2847,13 @@ impl TorrentManager {
         }
         t.upload_rate.update(ul);
         t.download_rate.update(dl);
-        // A sweep is where a torrent the entry points missed is caught.
-        if sweep {
-            t.mark_hot();
+        // A sweep is where a torrent the entry points missed is caught. By
+        // membership, not by the flag: a source with no peer can raise the
+        // flag between an exit's flag-down and its removal from the set, and
+        // `mark_hot` trusts a raised flag.
+        if sweep && !self.link.hot.contains(&t.info_hash) {
+            t.in_hot.store(true, Ordering::SeqCst);
+            self.link.hot.insert(t.info_hash);
         }
     }
 
@@ -7789,6 +7793,27 @@ mod lifecycle_tests {
 
     fn sleep_past_the_rate_window() {
         std::thread::sleep(std::time::Duration::from_millis(650));
+    }
+
+    /// A torrent whose flag says hot but which is not in the set -- a
+    /// peerless source marked it in the middle of an exit -- is put back by
+    /// the next sweep as soon as it moves bytes.
+    #[test]
+    fn a_sweep_puts_back_a_moving_torrent_flagged_hot_but_out_of_the_set() {
+        let (mgr, root) = manager("hot-stale-flag");
+        let ih = add(&mgr, &root, "hot-stale-flag");
+        mgr.update_rates();
+        let t = mgr.get(&ih).unwrap();
+        assert!(!mgr.link.hot.contains(&ih));
+
+        // The state the lost window leaves: flag up, no entry.
+        t.in_hot.store(true, Ordering::SeqCst);
+        t.total_downloaded.fetch_add(1 << 20, Ordering::Relaxed);
+        mgr.link.dirty.store(true, Ordering::Release);
+        mgr.update_rates();
+        assert!(mgr.link.hot.contains(&ih), "left out of the set");
+
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// ⭐ N cold torrents and one hot one: a tick that is not a sweep looks at
