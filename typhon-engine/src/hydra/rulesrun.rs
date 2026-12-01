@@ -1542,10 +1542,7 @@ pub fn evaluate_with(
     // ⭐ A catalogue-wide breaker for the action that cannot be undone: a rule
     // that would delete more than half of a catalogue is a rule that is wrong,
     // and is stopped whole rather than carried out up to its cap.
-    if deletes
-        && facts.len() >= rules::BREAKER_MIN_CATALOGUE
-        && would_delete * 2 > facts.len()
-    {
+    if deletes && facts.len() >= rules::BREAKER_MIN_CATALOGUE && would_delete * 2 > facts.len() {
         out.clear();
         report.freed_bytes = 0.0;
         report.breaker = true;
