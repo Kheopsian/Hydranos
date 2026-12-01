@@ -736,7 +736,10 @@ fn gather_all_with(
 /// so `dry=true`, `dry=on` or a stray `DRY=` can never execute for real.
 fn is_dry_run(query: &str) -> bool {
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
-        if !matches!(k.to_ascii_lowercase().as_str(), "dry" | "dry_run" | "dryrun") {
+        if !matches!(
+            k.to_ascii_lowercase().as_str(),
+            "dry" | "dry_run" | "dryrun"
+        ) {
             continue;
         }
         let v = v.trim().to_ascii_lowercase();

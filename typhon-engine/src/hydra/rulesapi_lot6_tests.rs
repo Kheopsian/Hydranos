@@ -180,7 +180,15 @@ async fn any_spelling_of_dry_is_a_dry_run_and_never_deletes() {
     let w = workflow("dry", paused(None), delete());
     save(&s, &w, 0);
 
-    for q in ["dry=true", "dry=on", "dry=yes", "DRY=1", "dryrun=1", "dry", "dry=0&dry=1"] {
+    for q in [
+        "dry=true",
+        "dry=on",
+        "dry=yes",
+        "DRY=1",
+        "dryrun=1",
+        "dry",
+        "dry=0&dry=1",
+    ] {
         let (code, v) = run_now_of(&s, "dry", q).await;
         assert_eq!(code, StatusCode::OK, "{q}: {v}");
         assert_eq!(v["dry_run"], true, "{q} must be a dry run: {v}");

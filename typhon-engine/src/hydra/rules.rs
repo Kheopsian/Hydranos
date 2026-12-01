@@ -2372,7 +2372,9 @@ mod tests {
             trigger: Trigger::Schedule,
             interval_secs: DEFAULT_INTERVAL_SECS,
             when: Node::Any {
-                of: (0..n).map(|i| cond("name", Op::Contains, &format!("n{i}"))).collect(),
+                of: (0..n)
+                    .map(|i| cond("name", Op::Contains, &format!("n{i}")))
+                    .collect(),
             },
             then: vec![Action::Pause],
             cap: DEFAULT_CAP,
