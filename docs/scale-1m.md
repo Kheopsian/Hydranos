@@ -16,7 +16,7 @@ trackers, not a lab run.
 | Torrents | 1,053,565 in the long-term (hoard) engine, plus the race engine |
 | Announced at least once since the restart | 1,024,351 |
 | Memory of the process (resident) | 6.6 GiB, about 6.6 KiB per torrent |
-| CPU | about 7.4 cores, both engines, while serving several Gbit/s |
+| CPU | about 2 cores for the million-torrent catalogue and its swarms; one race torrent uploading at 6 Gbit/s took about 5.4 more |
 | Announces needed | 365 per second on average (the sum of 1/interval over the catalogue) |
 | Announces made | 380 per second on average; up to 1,766 per second while catching up after the restart |
 | Torrents past their announce deadline | 0.37% of the catalogue on average |
@@ -43,10 +43,13 @@ tracker's latency rises: sending more to a tracker that is already slow made it
 slower, without announcing more. Torrents on trackers that answer promptly are
 announced on schedule.
 
-**CPU.** Seven cores is the price of serving a million torrents to live swarms
-at several Gbit/s, announces and incoming connections included. The other
-clients in the [290,000 comparison](scale-290k.md) were not run at this size: at
-290,000 their announce rates were already below what that catalogue needs.
+**CPU.** About 2 cores keep a million torrents announced and serving the peers
+that come for them: measured over a minute with the one busy race torrent
+stopped. With that torrent uploading at 6 Gbit/s the process used about 7.4
+cores; the difference is the price of the transfer (reading, encrypting and
+sending the data), not of the catalogue. The other clients in the
+[290,000 comparison](scale-290k.md) were not run at this size: at 290,000 their
+announce rates were already below what that catalogue needs.
 
 ## Not measured here
 
