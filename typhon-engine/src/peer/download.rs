@@ -831,6 +831,9 @@ async fn commit(
     match disk.write_piece(torrent, index, piece_data).await {
         Ok(true) => {
             torrent.total_downloaded.fetch_add(len, Ordering::Relaxed);
+            // A web seed lands pieces with no peer connected: this is the one
+            // place such traffic enters the hot set the 1 Hz tick walks.
+            torrent.mark_hot();
             {
                 let mut p = picker.lock().unwrap();
                 p.set_have(index);
@@ -850,6 +853,7 @@ async fn commit(
                 torrent
                     .status
                     .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
+                torrent.note_status_changed();
                 // BEP 3: a tracker only learns a download finished if we say
                 // so. Private trackers count snatches from this event.
                 torrent.pending_announce_event.fetch_or(

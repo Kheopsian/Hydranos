@@ -417,6 +417,9 @@ async fn serve_block(
                     Ok(true) => {
                         let len = length as u64;
                         torrent.total_uploaded.fetch_add(len, Ordering::Relaxed);
+                        // Almost always already hot; not when the session was
+                        // evicted a moment ago and is still draining.
+                        torrent.mark_hot();
                         stats.total_uploaded.fetch_add(len, Ordering::Relaxed);
                         stats.uploaded_last_tick.fetch_add(len, Ordering::Relaxed);
                         return meter_ok(meter, t0, len, addr);
@@ -455,6 +458,7 @@ async fn serve_block(
                 return false;
             }
             torrent.total_uploaded.fetch_add(len, Ordering::Relaxed);
+            torrent.mark_hot();
             stats.total_uploaded.fetch_add(len, Ordering::Relaxed);
             stats.uploaded_last_tick.fetch_add(len, Ordering::Relaxed);
             return meter_ok(meter, t0, len, addr);

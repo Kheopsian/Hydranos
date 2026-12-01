@@ -732,7 +732,11 @@ impl PeerGuard {
 
     /// The rest of registering, once `stats` is in `torrent.peers`.
     fn counted(torrent: Arc<TorrentState>, stats: Arc<PeerStats>) -> Self {
-        torrent.peers_connected.fetch_add(1, Ordering::Relaxed);
+        // SeqCst, and before `mark_hot`: the exit step of `update_rates` reads
+        // this after clearing the flag, and must not miss a peer that is
+        // about to look for it.
+        torrent.peers_connected.fetch_add(1, Ordering::SeqCst);
+        torrent.mark_hot();
         // Process-wide live connection count backing `max_connections`.
         // Maintained here rather than at the dial site so inbound sessions are
         // counted too, and so the decrement is RAII-guaranteed below.
@@ -1222,6 +1226,12 @@ pub struct ManagerLink {
     /// Bumped whenever the set of tracker hosts the catalogue names can have
     /// changed (see `TrackerTiers`); read by `tracker_host_counts`.
     pub(crate) tracker_gen: AtomicU64,
+    /// The torrents `update_rates` looks at every second: those with a peer,
+    /// or whose rates have not yet fallen to zero. See `TorrentState::mark_hot`.
+    pub(crate) hot: dashmap::DashSet<InfoHash>,
+    /// Something `update_rates` only learns from a full sweep has changed (a
+    /// torrent came or went, a state changed): the next tick sweeps.
+    pub(crate) dirty: AtomicBool,
 }
 
 /// A torrent's tracker tiers, with a change signal.
@@ -1347,6 +1357,9 @@ pub struct TorrentState {
     /// the set_trackers command; the announce loop takes a snapshot each
     /// pass, so a change lands on the next announce without a restart.
     pub live_trackers: TrackerTiers,
+    /// In the manager's hot set (`ManagerLink::hot`). Only `mark_hot` and the
+    /// manager's exit step write it.
+    pub(crate) in_hot: AtomicBool,
     /// The peer id a tracker was last actually told, and when.
     ///
     /// Written AFTER an announce succeeds, never from the policy: the policy
@@ -1745,6 +1758,34 @@ impl TorrentState {
             self.total_uploaded.load(Ordering::Relaxed),
             self.total_downloaded.load(Ordering::Relaxed),
         )
+    }
+
+    /// Say that this torrent may now move bytes or has a peer, so the
+    /// once-a-second `update_rates` walk must look at it.
+    ///
+    /// Called wherever traffic can start: a peer session registering, a
+    /// piece landing from a source that has no peer (web seeds), a block
+    /// served. A no-op once the torrent is in the set, which is nearly every
+    /// call, so it can sit on the per-block path; and a no-op for a torrent
+    /// no manager holds.
+    pub fn mark_hot(&self) {
+        if self.in_hot.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(l) = self.live_trackers.link() {
+            if !self.in_hot.swap(true, Ordering::SeqCst) {
+                l.hot.insert(self.info_hash);
+            }
+        }
+    }
+
+    /// Say that this torrent's state changed, so the next `update_rates` tick
+    /// recounts the catalogue's per-state figures instead of waiting for its
+    /// periodic sweep.
+    pub fn note_status_changed(&self) {
+        if let Some(l) = self.live_trackers.link() {
+            l.dirty.store(true, Ordering::Release);
+        }
     }
 
     /// BEP 3 `uploaded`: bytes sent to peers since the session began.
@@ -2167,6 +2208,7 @@ impl TorrentState {
         Self {
             live_trackers: TrackerTiers::new(std::mem::take(&mut meta.trackers)),
             announced_peer_id: RwLock::new(None),
+            in_hot: AtomicBool::new(false),
             meta,
             save_path: RwLock::new(save_path),
             info_hash: ih,
@@ -2378,6 +2420,7 @@ impl TorrentState {
         }
         self.status
             .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+        self.note_status_changed();
         self.serving_suspended.store(true, Ordering::Relaxed);
         tracing::warn!("torrent {:?} parked in error: {}", self.meta.name, msg);
     }
@@ -2398,6 +2441,7 @@ impl TorrentState {
         }
         self.status
             .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+        self.note_status_changed();
         tracing::error!(torrent = %self.meta.name, "stopped fetching: {}", msg);
     }
 
@@ -2690,6 +2734,7 @@ impl TorrentState {
         if cur == TorrentStatus::Seeding as u8 || cur == TorrentStatus::Downloading as u8 {
             self.status
                 .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+            self.note_status_changed();
         }
         tracing::error!(torrent = %self.meta.name, "{}", msg);
     }
@@ -2779,6 +2824,7 @@ impl TorrentState {
         if cur == TorrentStatus::Seeding as u8 || cur == TorrentStatus::Downloading as u8 {
             self.status
                 .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+            self.note_status_changed();
         }
     }
 
@@ -2900,6 +2946,7 @@ impl TorrentState {
         if cur == TorrentStatus::Seeding as u8 || cur == TorrentStatus::Downloading as u8 {
             self.status
                 .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+            self.note_status_changed();
         }
     }
 
@@ -3182,10 +3229,10 @@ mod tests {
         // on a count no tracker has answered for.
         //
         // Raised again by 8: a torrent holds a pointer to what its manager
-        // shares with it (`ManagerLink`: the tracker generation), so that a
-        // tracker list written can say so without a handle on the manager.
-        // One pointer, not an `OnceLock<Arc<_>>` (16): 8 MB at a million
-        // torrents.
+        // shares with it (`ManagerLink`: the hot set `update_rates` walks, the
+        // tracker generation), so that a peer registering or a tracker list
+        // written can say so without a handle on the manager. One pointer,
+        // not an `OnceLock<Arc<_>>` (16): 8 MB at a million torrents.
         let bound = if cfg!(windows) { 984 } else { 976 };
         assert!(state <= bound, "TorrentState grew to {state} bytes");
         let meta = size_of::<TorrentMeta>();
