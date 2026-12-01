@@ -219,6 +219,11 @@ pub struct TorrentManager {
     /// Full catalogue walks done for `tracker_host_counts`, for the tests.
     #[cfg(test)]
     tracker_walks: std::sync::atomic::AtomicU64,
+    /// Run by `insert_counted` just before the torrent enters the map: lets a
+    /// test put a reader exactly in the window an insert opens.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    before_map_insert: std::sync::Mutex<Option<Box<dyn FnOnce(&TorrentManager) + Send>>>,
     active_view: std::sync::RwLock<Arc<std::collections::HashSet<InfoHash>>>,
     /// Torrents per `TorrentStatus`, indexed by its discriminant, plus the
     /// paused ones at `STATUS_PAUSED`. Counted by the same walk, so /metrics
@@ -760,6 +765,8 @@ impl TorrentManager {
             tracker_hosts: std::sync::Mutex::new(None),
             #[cfg(test)]
             tracker_walks: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            before_map_insert: std::sync::Mutex::new(None),
             active_view: Default::default(),
             cached_status_counts: Default::default(),
             restore_total: std::sync::atomic::AtomicUsize::new(0),
@@ -1042,14 +1049,26 @@ impl TorrentManager {
         self.note_placed(ih);
         self.note_arrival(ih);
         state.live_trackers.attach(&self.link);
-        self.link.tracker_gen.fetch_add(1, Ordering::Release);
-        self.link.dirty.store(true, Ordering::Release);
         let path = state.save_path.read().clone();
         self.count_save_path(&path);
+        #[cfg(test)]
+        if let Some(f) = self
+            .before_map_insert
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            f(self);
+        }
         if let Some(old) = self.torrents.insert(ih, state) {
             let was = old.save_path.read().clone();
             self.uncount_save_path(&was);
         }
+        // After the insert, never before: a tracker count or a sweep running
+        // in between would walk the map without this torrent and store that
+        // answer as current, wrong until the next periodic recount.
+        self.link.tracker_gen.fetch_add(1, Ordering::Release);
+        self.link.dirty.store(true, Ordering::Release);
     }
 
     /// Most arrivals kept between two drains. Past it the oldest are dropped:
@@ -7691,6 +7710,53 @@ mod lifecycle_tests {
         t.live_trackers.write()[0].push("https://two.example/announce".to_string());
         let counts = mgr.tracker_host_counts();
         assert_eq!(counts.get("two.example").copied(), Some(1), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A count taken while an insert is under way -- after the torrent was
+    /// built, before it is in the map -- must not be kept as the answer once
+    /// the insert is done: the next call has to see the new host.
+    #[test]
+    fn tracker_host_counts_taken_during_an_insert_is_not_kept() {
+        let (mgr, root) = manager("hosts-mid-insert");
+        add(&mgr, &root, "hosts-mid-a");
+        assert_eq!(mgr.tracker_host_counts().len(), 1);
+
+        *mgr.before_map_insert.lock().unwrap() = Some(Box::new(|m: &TorrentManager| {
+            let _ = m.tracker_host_counts();
+        }));
+        let save = root.join("data").to_string_lossy().into_owned();
+        let bytes = torrent_bytes("hosts-mid-b", "https://fresh.example/announce", 16384);
+        mgr.add_torrent_bytes(&bytes, &save, true, false)
+            .expect("added");
+        assert!(mgr.before_map_insert.lock().unwrap().is_none(), "hook ran");
+
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("fresh.example").copied(), Some(1), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Same window for the 1 Hz tick: a sweep run while a torrent is being
+    /// inserted must not leave the per-state counts without it until the next
+    /// periodic sweep.
+    #[test]
+    fn a_sweep_during_an_insert_does_not_leave_the_counts_short() {
+        let (mgr, root) = manager("rates-mid-insert");
+        add(&mgr, &root, "rates-mid-a");
+        mgr.update_rates();
+        let held = |m: &TorrentManager| m.status_counts()[..STATUS_PAUSED].iter().sum::<usize>();
+        assert_eq!(held(&mgr), 1);
+
+        *mgr.before_map_insert.lock().unwrap() = Some(Box::new(|m: &TorrentManager| {
+            m.update_rates();
+        }));
+        add(&mgr, &root, "rates-mid-b");
+        assert!(mgr.before_map_insert.lock().unwrap().is_none(), "hook ran");
+
+        mgr.update_rates();
+        assert_eq!(held(&mgr), 2, "{:?}", mgr.status_counts());
 
         std::fs::remove_dir_all(&root).ok();
     }
