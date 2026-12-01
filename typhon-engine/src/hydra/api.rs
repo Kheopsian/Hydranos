@@ -2841,8 +2841,11 @@ fn add_recheck_wanted(seed_mode: bool, data_on_disk: bool) -> bool {
 /// together they fill the disk: every decision correct, the outcome wrong. What
 /// the torrents already accepted still have to write is subtracted first.
 ///
-/// Off unless `add_block_enabled`, and it only ever guards a race engine: the
-/// hoard is on a pool with tens of terabytes free and a different problem.
+/// A race larger than the whole volume is refused whatever `add_block_enabled`
+/// says: it can never fit, and the drain would empty the volume trying to make
+/// room for it. The projected-space check below stays off unless
+/// `add_block_enabled`. It only ever guards a race engine: the hoard is on a
+/// pool with tens of terabytes free and a different problem.
 fn race_admission(
     state: &AppState,
     engine: &crate::engines::Engine,
@@ -2854,6 +2857,21 @@ fn race_admission(
     }
     let cfg = state.cfg();
     let d = &cfg.race_drain;
+    let target = std::path::Path::new(save_path);
+    if let Some(capacity) = crate::volumes::capacity_at(state, target) {
+        if incoming > 0 && incoming as u64 > capacity {
+            tracing::warn!(
+                incoming_gb = (incoming as f64 / 1e9 * 10.0).round() / 10.0,
+                capacity_gb = (capacity as f64 / 1e9 * 10.0).round() / 10.0,
+                "race refused: larger than the whole volume"
+            );
+            return Err(format!(
+                "race larger than the volume: this torrent needs {} GB and the volume holds {} GB",
+                incoming / 1_000_000_000,
+                capacity / 1_000_000_000
+            ));
+        }
+    }
     if !d.add_block_enabled {
         return Ok(());
     }
@@ -2865,7 +2883,6 @@ fn race_admission(
     // panel read: free is the quota's when the volume has one, the disk's
     // otherwise, and `committed` is what the catalogue has promised to write on
     // THIS volume only.
-    let target = std::path::Path::new(save_path);
     let Some(volume) = crate::volumes::volume_at(state, &engine.manager, target, d) else {
         // Unreadable is not a reason to start refusing every race: that would
         // take the node off the air over a typo.

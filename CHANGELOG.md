@@ -33,6 +33,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - The IP filter shows one answer, "cannot read this file", for a local source that is missing, is not a regular file or cannot be read, instead of the operating system's own error. The reason is kept in the log.
 - A node whose name is `local` or starts with `local-` (one already saved keeps working) can no longer have its rows read as this instance's own: its rows are labelled `node.<name>-<engine>`, and an action aimed at them goes to that node.
 - Benchmark range queries return a bounded number of rows however wide the window: a bucket finer than the window allows (at most 10 000 rows per series, above the 4 000 points the graphs ask for) is coarsened instead of returning every sample.
+- A race larger than the whole volume (its quota when it has one, the disk otherwise) is refused on every add, whatever `add_block_enabled` says. It can never fit, and until now a default config let it in: the drain then tried to make room for it and went through the volume deleting and graduating everything it was allowed to. A race that fits is unaffected, and `add_block_enabled` still decides on the projected free space as before.
 
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 

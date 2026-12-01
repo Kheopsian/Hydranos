@@ -1548,6 +1548,36 @@ fn a_race_the_disk_cannot_hold_is_refused_before_a_file_is_written() {
     add(&roomy, "ad", "race").expect("no reserve: the disk holds 16 KiB");
 }
 
+/// ⭐ A race larger than the whole volume is refused on a default config too
+/// (`add_block_enabled` off): it can never fit, and the drain would empty the
+/// volume trying to make room. One that fits the volume is not this check's
+/// business, and the hoard is never guarded.
+#[test]
+fn a_race_larger_than_the_whole_volume_is_refused_even_with_the_block_off() {
+    let add = |s: &TestState, name: &str, engine: &str| {
+        let dir = s.dir.join("incoming");
+        add_torrent_bytes(
+            &s.state,
+            &torrent_bytes(name),
+            "",
+            dir.to_str().unwrap(),
+            "",
+            true,
+            true,
+            engine,
+        )
+    };
+    let s = st("admit-oversize", "");
+    crate::volumes::save_quota(&s.state, &mount(&s), Some(SIZE - 1)).unwrap();
+    let err = add(&s, "oa", "race").expect_err("one byte more than the volume");
+    assert!(err.starts_with("race larger than the volume: "), "{err}");
+    assert!(manager(&s, "race").all().is_empty(), "nothing was added");
+    add(&s, "ob", "hoard").expect("the hoard is not the race disk's business");
+
+    crate::volumes::save_quota(&s.state, &mount(&s), Some(SIZE)).unwrap();
+    add(&s, "oc", "race").expect("exactly the volume fits it");
+}
+
 /// ⭐ What is already promised to downloads in flight counts against the room:
 /// with a quota of exactly two torrents' worth, a second race is admitted; one
 /// byte less and it is refused, because the first has not written its bytes

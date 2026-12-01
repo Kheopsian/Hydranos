@@ -564,6 +564,16 @@ pub fn volume_at(
     build(state, cfg, dev, &mount, tally)
 }
 
+/// What the volume under `target` can hold at all: its quota when it has one,
+/// the disk otherwise. No walk of the catalogue, so a check that must run on
+/// every add, switched on or not, can ask it.
+pub fn capacity_at(state: &crate::api::AppState, target: &Path) -> Option<u64> {
+    device_of_nearest(target)?;
+    let mount = mount_point_of(target);
+    let disk = usage(&mount)?;
+    Some(quota_for(state, &mount.to_string_lossy()).unwrap_or(disk.1))
+}
+
 /// What one engine's torrents hold on one volume, from a single walk.
 #[derive(Debug, Default, Clone)]
 struct Tally {
