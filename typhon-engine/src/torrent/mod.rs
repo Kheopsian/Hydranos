@@ -141,6 +141,15 @@ struct ActiveSet {
     last: std::collections::HashMap<InfoHash, std::time::Instant>,
 }
 
+/// How long a per-host tracker count is reused when nothing changed.
+const TRACKER_HOSTS_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct TrackerHostsCache {
+    at: std::time::Instant,
+    generation: u64,
+    counts: std::collections::HashMap<String, i64>,
+}
+
 // A one-off shape; naming it would add an alias that nothing else uses.
 #[allow(clippy::type_complexity)]
 pub struct TorrentManager {
@@ -173,6 +182,18 @@ pub struct TorrentManager {
     /// records through its own loader, and an adoption from another engine is
     /// a move, not a grab.
     added_session: std::sync::atomic::AtomicU64,
+    /// What this manager's torrents tell it: the tracker generation, bumped
+    /// when the set of hosts the catalogue names can have changed -- a torrent
+    /// in or out here, or any torrent's tracker list written. Every torrent
+    /// holds a clone, see `meta::ManagerLink`.
+    link: Arc<meta::ManagerLink>,
+    /// The last per-host count and when it was taken, for
+    /// `tracker_host_counts`. The mutex is held to read or replace the entry,
+    /// never across the walk.
+    tracker_hosts: std::sync::Mutex<Option<TrackerHostsCache>>,
+    /// Full catalogue walks done for `tracker_host_counts`, for the tests.
+    #[cfg(test)]
+    tracker_walks: std::sync::atomic::AtomicU64,
     active_view: std::sync::RwLock<Arc<std::collections::HashSet<InfoHash>>>,
     /// Torrents per `TorrentStatus`, indexed by its discriminant, plus the
     /// paused ones at `STATUS_PAUSED`. Counted by the same walk, so /metrics
@@ -707,6 +728,10 @@ impl TorrentManager {
             cached_torrents_uploading: std::sync::atomic::AtomicUsize::new(0),
             active: Default::default(),
             added_session: std::sync::atomic::AtomicU64::new(0),
+            link: Arc::new(meta::ManagerLink::default()),
+            tracker_hosts: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            tracker_walks: std::sync::atomic::AtomicU64::new(0),
             active_view: Default::default(),
             cached_status_counts: Default::default(),
             restore_total: std::sync::atomic::AtomicUsize::new(0),
@@ -988,6 +1013,8 @@ impl TorrentManager {
     fn insert_counted(&self, ih: InfoHash, state: Arc<TorrentState>) {
         self.note_placed(ih);
         self.note_arrival(ih);
+        state.live_trackers.attach(&self.link);
+        self.link.tracker_gen.fetch_add(1, Ordering::Release);
         let path = state.save_path.read().clone();
         self.count_save_path(&path);
         if let Some(old) = self.torrents.insert(ih, state) {
@@ -1153,10 +1180,42 @@ impl TorrentManager {
     /// announce -- had no row to edit. This is the list as a fact about the
     /// catalogue rather than a history of what already happened.
     ///
+    /// Walking the catalogue for it on every request cost ~10% of the CPU at a
+    /// million torrents, so the answer is kept for `TRACKER_HOSTS_TTL`. It is
+    /// dropped at once when it can be wrong: a torrent added or removed, or
+    /// any torrent's tracker list written (`ManagerLink::tracker_gen`). That is what keeps
+    /// the stopped-torrent row appearing immediately. Two callers that both
+    /// find the cache cold each walk; the answers are the same and neither
+    /// waits for the other.
+    pub fn tracker_host_counts(&self) -> std::collections::HashMap<String, i64> {
+        // Read before the walk: a change landing during it leaves the stored
+        // generation behind, so the next call walks again.
+        let generation = self.link.tracker_gen.load(Ordering::Acquire);
+        if let Some(c) = self
+            .tracker_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if c.generation == generation && c.at.elapsed() < TRACKER_HOSTS_TTL {
+                return c.counts.clone();
+            }
+        }
+        let counts = self.walk_tracker_hosts();
+        *self.tracker_hosts.lock().unwrap_or_else(|e| e.into_inner()) = Some(TrackerHostsCache {
+            at: std::time::Instant::now(),
+            generation,
+            counts: counts.clone(),
+        });
+        counts
+    }
+
     /// Iterated in place instead of through `all()`: the answer is a few dozen
     /// hosts, and cloning 300k Arcs to count them is the kind of cost that only
     /// shows up once the catalogue is large.
-    pub fn tracker_host_counts(&self) -> std::collections::HashMap<String, i64> {
+    fn walk_tracker_hosts(&self) -> std::collections::HashMap<String, i64> {
+        #[cfg(test)]
+        self.tracker_walks.fetch_add(1, Ordering::Relaxed);
         let mut out: std::collections::HashMap<String, i64> = Default::default();
         // Per torrent, not per URL: the same host across two tiers is one
         // torrent, and counting it twice would make the column disagree with
@@ -1498,6 +1557,7 @@ impl TorrentManager {
             .remove(&crate::crypto::mse::sha1_combine(b"req2", info_hash));
         self.incomplete.remove(info_hash);
         let removed = self.torrents.remove(info_hash);
+        self.link.tracker_gen.fetch_add(1, Ordering::Release);
         if let Some((_, t)) = &removed {
             let was = t.save_path.read().clone();
             self.uncount_save_path(&was);
@@ -7435,6 +7495,75 @@ mod lifecycle_tests {
 
         let counts = mgr.tracker_host_counts();
         assert_eq!(counts.get("same.example").copied(), Some(1), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn walks(mgr: &TorrentManager) -> u64 {
+        mgr.tracker_walks.load(Ordering::Relaxed)
+    }
+
+    /// The Trackers tab polls; each poll used to walk the whole catalogue.
+    /// Calls close together must share one walk.
+    #[test]
+    fn tracker_host_counts_walks_the_catalogue_once_for_close_calls() {
+        let (mgr, root) = manager("hosts-cache");
+        add(&mgr, &root, "hosts-cache-a");
+        add(&mgr, &root, "hosts-cache-b");
+
+        let first = mgr.tracker_host_counts();
+        for _ in 0..50 {
+            assert_eq!(mgr.tracker_host_counts(), first);
+        }
+        assert_eq!(first.get("tracker.example").copied(), Some(2), "{first:?}");
+        assert_eq!(walks(&mgr), 1, "51 calls, one walk");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A torrent added stopped must have its row at once: the operator sets
+    /// the passkey before the first announce. Adding and removing are seen on
+    /// the next call, cache or not.
+    #[test]
+    fn tracker_host_counts_sees_an_added_torrent_with_a_new_host_at_once() {
+        let (mgr, root) = manager("hosts-add");
+        add(&mgr, &root, "hosts-add-a");
+        assert_eq!(mgr.tracker_host_counts().len(), 1);
+
+        let save = root.join("data").to_string_lossy().into_owned();
+        let bytes = torrent_bytes("hosts-add-b", "https://fresh.example/announce", 16384);
+        let (ih, _) = mgr
+            .add_torrent_bytes(&bytes, &save, true, false)
+            .expect("added");
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("fresh.example").copied(), Some(1), "{counts:?}");
+
+        mgr.remove_torrent(&ih, false).expect("removed");
+        let counts = mgr.tracker_host_counts();
+        assert!(!counts.contains_key("fresh.example"), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Every writer of a torrent's tracker list invalidates, the manager's own
+    /// `set_trackers` and the ones that take the lock directly (workers, rules,
+    /// the editor, MCP) alike: the guard is the single point.
+    #[test]
+    fn tracker_host_counts_sees_a_tracker_edit_at_once() {
+        let (mgr, root) = manager("hosts-edit");
+        let ih = add(&mgr, &root, "hosts-edit");
+        assert!(mgr.tracker_host_counts().contains_key("tracker.example"));
+
+        mgr.set_trackers(&ih, vec![vec!["https://one.example/announce".to_string()]])
+            .expect("set");
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("one.example").copied(), Some(1), "{counts:?}");
+        assert!(!counts.contains_key("tracker.example"), "{counts:?}");
+
+        let t = mgr.get(&ih).unwrap();
+        t.live_trackers.write()[0].push("https://two.example/announce".to_string());
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("two.example").copied(), Some(1), "{counts:?}");
 
         std::fs::remove_dir_all(&root).ok();
     }
