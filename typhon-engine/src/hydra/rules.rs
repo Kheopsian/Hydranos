@@ -234,6 +234,12 @@ pub const MAX_CONDITIONS: usize = 200;
 
 /// How many torrents one pass of one workflow may touch.
 pub const DEFAULT_CAP: usize = 500;
+/// The most a `cap` can be set to. A larger value is lowered to this one, when
+/// the workflow is saved and again when a stored one is read.
+pub const MAX_CAP: usize = 5000;
+/// Catalogues smaller than this are not covered by the breaker: deleting most
+/// of twelve torrents is a plausible clean-up.
+pub const BREAKER_MIN_CATALOGUE: usize = 20;
 /// The floor qui uses too. A rule that runs every second is a rule that has
 /// stopped being an automation and started being a load generator.
 pub const MIN_INTERVAL_SECS: i64 = 60;

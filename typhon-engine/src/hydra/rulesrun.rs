@@ -48,6 +48,9 @@ pub struct PassReport {
     /// Bytes the delete action would free, for the free-space accounting.
     pub freed_bytes: f64,
     pub capped: bool,
+    /// The pass would have deleted more than half of a catalogue, which no
+    /// rule means to do: it was stopped and nothing is applied.
+    pub breaker: bool,
 }
 
 /// Build the fact table for one engine.
@@ -1479,6 +1482,8 @@ pub fn evaluate_with(
         ..Default::default()
     };
     let mut out = Vec::new();
+    let deletes = w.then.iter().any(Action::is_delete);
+    let mut would_delete = 0usize;
 
     for f in facts {
         if !matcher(f) {
@@ -1503,8 +1508,17 @@ pub fn evaluate_with(
             report.skipped += 1;
             continue;
         }
-        if out.len() >= w.cap {
+        if todo.iter().any(Action::is_delete) {
+            would_delete += 1;
+        }
+        if out.len() >= w.cap.min(rules::MAX_CAP) {
             report.capped = true;
+            // A delete rule keeps counting past the cap: the breaker below
+            // judges the whole share of the catalogue the rule would take,
+            // not the cap's worth of it this pass would carry out.
+            if deletes {
+                continue;
+            }
             break;
         }
         report.freed_bytes += if todo.iter().any(Action::is_delete) {
@@ -1524,6 +1538,17 @@ pub fn evaluate_with(
             },
             actions: todo,
         });
+    }
+    // ⭐ A catalogue-wide breaker for the action that cannot be undone: a rule
+    // that would delete more than half of a catalogue is a rule that is wrong,
+    // and is stopped whole rather than carried out up to its cap.
+    if deletes
+        && facts.len() >= rules::BREAKER_MIN_CATALOGUE
+        && would_delete * 2 > facts.len()
+    {
+        out.clear();
+        report.freed_bytes = 0.0;
+        report.breaker = true;
     }
     Ok((out, report))
 }
@@ -2344,6 +2369,57 @@ mod tests {
         let w = wf(vec![Action::SetCategory { to: "done".into() }], 2);
         let (matches, report) = evaluate(&w, &facts(10)).unwrap();
         assert_eq!(matches.len(), 2);
+        assert!(report.capped);
+    }
+
+    /// ⭐ A delete pass that would take more than half of the catalogue is
+    /// stopped whole; any other action, or a delete of a small share, is not.
+    #[test]
+    fn a_delete_of_most_of_the_catalogue_is_stopped_by_the_breaker() {
+        let w = wf(vec![Action::Delete { with_files: true }], 500);
+        let (matches, report) = evaluate(&w, &facts(40)).unwrap();
+        assert!(matches.is_empty(), "nothing may be applied");
+        assert!(report.breaker);
+        assert_eq!(report.freed_bytes, 0.0);
+
+        let tag = wf(vec![Action::SetCategory { to: "done".into() }], 500);
+        let (matches, report) = evaluate(&tag, &facts(40)).unwrap();
+        assert_eq!(matches.len(), 40);
+        assert!(!report.breaker);
+
+        // A delete of a small share of the catalogue goes through.
+        let mut most_unfinished = facts(40);
+        for f in most_unfinished.iter_mut().skip(10) {
+            f.progress = 50.0;
+        }
+        let small = wf(vec![Action::Delete { with_files: true }], 500);
+        let (matches, report) = evaluate(&small, &most_unfinished).unwrap();
+        assert_eq!(matches.len(), 10);
+        assert!(!report.breaker);
+    }
+
+    /// ⭐ The breaker counts every torrent the rule would delete, not only the
+    /// ones under the cap: a rule matching the whole catalogue with a cap far
+    /// below it would otherwise go through, a cap's worth per pass, until the
+    /// catalogue is gone.
+    #[test]
+    fn the_breaker_sees_past_the_cap() {
+        let w = wf(vec![Action::Delete { with_files: true }], 10);
+        let (matches, report) = evaluate(&w, &facts(40)).unwrap();
+        assert!(matches.is_empty(), "nothing may be applied");
+        assert!(report.breaker);
+        assert_eq!(report.freed_bytes, 0.0);
+    }
+
+    /// A stored workflow whose cap was set past the ceiling is held to it.
+    #[test]
+    fn a_pass_never_exceeds_the_cap_ceiling() {
+        let w = wf(
+            vec![Action::SetCategory { to: "done".into() }],
+            1_000_000_000,
+        );
+        let (matches, report) = evaluate(&w, &facts(rules::MAX_CAP + 10)).unwrap();
+        assert_eq!(matches.len(), rules::MAX_CAP);
         assert!(report.capped);
     }
 

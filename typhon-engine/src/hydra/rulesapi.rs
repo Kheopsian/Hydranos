@@ -306,6 +306,7 @@ fn parse(body: &str) -> Result<Workflow, String> {
     if w.cap == 0 {
         w.cap = rules::DEFAULT_CAP;
     }
+    w.cap = w.cap.min(rules::MAX_CAP);
     // Compiled before it is stored. A rule that cannot compile is a rule that
     // would fail silently every interval forever, and the operator would find
     // out by noticing nothing happened.
@@ -477,6 +478,7 @@ pub async fn preview(
         "would_apply": matches.len(),
         "skipped": report.skipped,
         "capped": report.capped,
+        "breaker": report.breaker,
         "freed_bytes": report.freed_bytes,
         "rechecked": rechecked,
         "no_longer_true": no_longer,
@@ -824,6 +826,7 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
             "would_apply": matches.len(),
             "skipped": report.skipped,
             "capped": report.capped,
+            "breaker": report.breaker,
             "rechecked": rechecked,
             "no_longer_true": no_longer,
         });
@@ -845,6 +848,7 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
         "skipped": report.skipped,
         "failed": report.failed,
         "capped": report.capped,
+        "breaker": report.breaker,
         "rechecked": rechecked,
         "no_longer_true": no_longer,
     });
@@ -1594,6 +1598,15 @@ mod tests {
         let w = parse(&v.to_string()).expect("a valid workflow");
         assert_eq!(w.cap, rules::DEFAULT_CAP);
         assert!(w.cap > 0);
+    }
+
+    /// The cap has a ceiling: a larger one is lowered to it.
+    #[test]
+    fn a_cap_past_the_ceiling_is_lowered_to_it() {
+        let mut v: serde_json::Value = serde_json::from_str(&wf_json("huge")).unwrap();
+        v["cap"] = serde_json::json!(1_000_000_000u64);
+        let w = parse(&v.to_string()).expect("a valid workflow");
+        assert_eq!(w.cap, rules::MAX_CAP);
     }
 
     /// ⭐ Compiled BEFORE it is stored. A rule that cannot compile would fail
