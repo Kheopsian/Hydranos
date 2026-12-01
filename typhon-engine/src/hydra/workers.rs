@@ -1416,6 +1416,8 @@ pub fn drain_once(
     // written -- the drain would fire and return empty-handed.
     let target = volume.total as f64 * volume.policy.low as f64 / 100.0;
     let wanted = volume.allocated() as f64 - target;
+    // The value that fired this pass, taken before anything moves.
+    let alloc_pct = volume.alloc_pct();
     let mut to_free = wanted;
     if to_free <= 0.0 {
         return DrainOutcome::default();
@@ -1448,6 +1450,8 @@ pub fn drain_once(
 
     let now = typhon_engine::torrent::meta::now_secs();
     let mut deleted = 0usize;
+    // The declared sizes of what this pass deleted, for the history row.
+    let mut deleted_bytes = 0u64;
     let mut graduated = 0usize;
     let mut stuck = 0usize;
     // Categories whose `graduate_to` lands back on this same engine, with a
@@ -1588,6 +1592,7 @@ pub fn drain_once(
                     Ok(_) => {
                         to_free -= size;
                         deleted += 1;
+                        deleted_bytes += torrent.meta.total_size;
                         tracing::info!(name = %torrent.meta.name, tracker = %host, "drained");
                     }
                     Err(e) => {
@@ -1679,6 +1684,8 @@ pub fn drain_once(
             graduated as i64,
             stuck as i64,
             freed as i64,
+            alloc_pct,
+            deleted_bytes as i64,
         ) {
             tracing::warn!("drain history not written: {e}");
         }
@@ -4939,6 +4946,52 @@ mod decision_tests {
             );
             assert_eq!(lines(&log, "drained").len(), 1, "{tag}");
         }
+    }
+
+    /// ⭐ The history row says what fired the pass: the allocation (occupancy
+    /// plus what downloads still have to write), not only the occupancy, and
+    /// the declared bytes the pass deleted beside the measured disk delta. A
+    /// pass that fired at 95% allocation on a 10% full disk, and freed nothing
+    /// the disk could see, otherwise reads as a drain that ran for no reason.
+    #[test]
+    fn the_history_row_carries_what_fired_the_pass_and_what_it_deleted() {
+        let s = st(
+            "dec-drain-history-trigger",
+            "\n[announce_min_seed_hours]\n\"tracker.example\" = \"0\"\n",
+        );
+        let mgr = engine_manager(&s, "race");
+        for n in ["xa", "xb", "xc"] {
+            put(&s, "race", n, "", TRACKER, 100);
+        }
+        let dev = crate::volumes::device_of_nearest(&s.dir).expect("device");
+        // 10 000 written and 85 000 promised: 95% allocated, 10% occupied.
+        let v = crate::volumes::Volume::measure(
+            NO_SUCH_MOUNT.into(),
+            dev,
+            (10_000, 100_000, 90_000),
+            None,
+            10_000,
+            85_000,
+            3,
+            crate::volumes::Policy {
+                enabled: true,
+                high: 90,
+                low: 80,
+                inherited: true,
+            },
+        );
+        let out = drain_once(&s.state, &mgr, &v, &s.cfg(), "race");
+        assert_eq!(out.deleted, 1);
+        let hist = history(&s);
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0]["before_pct"].as_f64(), Some(10.0), "occupancy");
+        assert_eq!(hist[0]["alloc_pct"].as_f64(), Some(95.0), "what fired it");
+        assert_eq!(
+            hist[0]["deleted_bytes"].as_i64(),
+            Some(SIZE as i64),
+            "declared, one torrent"
+        );
+        assert_eq!(hist[0]["freed"].as_i64(), Some(0), "the measured delta");
     }
 
     /// ⭐ A drain whose target no removal can reach does not start: it deletes
