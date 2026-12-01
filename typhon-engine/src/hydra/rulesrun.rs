@@ -869,6 +869,34 @@ pub fn evaluate(w: &Workflow, facts: &[Facts]) -> Result<(Vec<Match>, PassReport
     evaluate_with(w, facts, None)
 }
 
+/// `evaluate`, one torrent at a time, for the preview of an event workflow.
+///
+/// An event judges the torrent that fired it alone (a catalogue of one), so the
+/// catalogue-wide breaker never stops it. A preview that handed the whole batch
+/// of downloads or arrivals to `evaluate` would trip that breaker on a rule
+/// that takes most of them, and announce nothing for a rule the event will
+/// carry out on every torrent. The scheduled pass keeps its breaker: it
+/// calls `evaluate`.
+pub fn evaluate_each(w: &Workflow, facts: &[Facts]) -> Result<(Vec<Match>, PassReport), String> {
+    // An uncompilable rule is refused even when there is nothing to judge.
+    evaluate(w, &[])?;
+    let mut out = Vec::new();
+    let mut total = PassReport {
+        workflow_id: w.id.clone(),
+        workflow_name: w.name.clone(),
+        ..Default::default()
+    };
+    for f in facts {
+        let (matches, r) = evaluate(w, std::slice::from_ref(f))?;
+        out.extend(matches);
+        total.matched += r.matched;
+        total.skipped += r.skipped;
+        total.freed_bytes += r.freed_bytes;
+        total.capped |= r.capped;
+    }
+    Ok((out, total))
+}
+
 /// How many torrents one read of `tag_since` covers. The reader's lock is held
 /// for the whole read: at 5 000 hashes it was held for about 3 s on a
 /// library of a million and a half torrents, with hundreds of thousands of

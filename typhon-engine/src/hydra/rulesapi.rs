@@ -508,7 +508,7 @@ fn preview_completion(state: &AppState, w: &Workflow) -> Result<serde_json::Valu
         cap: usize::MAX,
         ..w.clone()
     };
-    let (matches, report) = rulesrun::evaluate(&unbounded, &facts)?;
+    let (matches, report) = rulesrun::evaluate_each(&unbounded, &facts)?;
     let sample: Vec<serde_json::Value> = matches
         .iter()
         .take(200)
@@ -540,7 +540,7 @@ fn preview_added(state: &AppState, w: &Workflow) -> Result<serde_json::Value, St
         cap: usize::MAX,
         ..w.clone()
     };
-    let (matches, report) = rulesrun::evaluate(&unbounded, &facts)?;
+    let (matches, report) = rulesrun::evaluate_each(&unbounded, &facts)?;
     let sample: Vec<serde_json::Value> = matches
         .iter()
         .take(200)
@@ -2127,6 +2127,52 @@ mod event_tests {
             .as_str()
             .unwrap()
             .contains("torrent is added"));
+    }
+
+    /// 30 downloads under way, then the preview of a delete rule on `trigger`
+    /// that matches every one of them.
+    async fn delete_preview_of_thirty(tag: &str, trigger: &str) -> serde_json::Value {
+        let s = st(tag);
+        for i in 0..30 {
+            add(&s, &format!("download-{i:02}"));
+        }
+        let body = serde_json::json!({
+            "id": "", "name": "p", "trigger": trigger,
+            "when": {"kind": "all", "of": []},
+            "then": [{"type": "delete", "with_files": false}],
+        });
+        body_json(
+            preview(
+                State(s.state.clone()),
+                RawQuery(None),
+                keyed(KEY),
+                body.to_string(),
+            )
+            .await,
+        )
+        .await
+    }
+
+    /// ⭐ The preview of an event judges each torrent alone, as the event will:
+    /// the catalogue-wide breaker of a scheduled pass has no place in it. A
+    /// delete "when a download finishes" that takes all 30 downloads under way
+    /// would take each of them, one at a time, so that is what it announces.
+    #[tokio::test]
+    async fn a_completion_delete_preview_has_no_batch_breaker() {
+        let v = delete_preview_of_thirty("wf-ev-done-breaker", "completed").await;
+        assert_eq!(v["downloading"], 30, "got {v}");
+        assert_eq!(v["matched"], 30, "got {v}");
+        assert_eq!(v["would_apply"], 30, "got {v}");
+        assert_eq!(v["sample"].as_array().unwrap().len(), 30, "got {v}");
+    }
+
+    /// The same for "when a torrent is added", on the day's arrivals.
+    #[tokio::test]
+    async fn an_add_delete_preview_has_no_batch_breaker() {
+        let v = delete_preview_of_thirty("wf-ev-added-breaker", "added").await;
+        assert_eq!(v["recent"], 30, "got {v}");
+        assert_eq!(v["matched"], 30, "got {v}");
+        assert_eq!(v["would_apply"], 30, "got {v}");
     }
 
     fn torrent_bytes_private(name: &str) -> Vec<u8> {
