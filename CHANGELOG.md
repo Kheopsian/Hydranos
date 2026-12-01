@@ -21,6 +21,12 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- workflow hardening
+
+### Fixed
+
+- `POST /api/workflows/:id/run` reads its `dry` parameter instead of looking for one exact spelling: `dry=1`, `dry=true`, `dry=on`, `DRY=1` and the like all preview, and only an explicit `dry=0`, `false`, `no` or `off` runs for real. A bare run, which is what the button sends, is unchanged.
+
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
 ### Added

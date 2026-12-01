@@ -236,7 +236,7 @@ Meaning of each setting: [Trackers and Announces](https://github.com/Kheopsian/H
 | Route | Method | Purpose | Status |
 |---|---|---|---|
 | `/api/workflows` | GET, POST | List / create or replace a workflow. | ✓ |
-| `/api/workflows/:id`, `/api/workflows/:id/run` | DELETE, POST | Delete; run now (`?dry=1`: dry run). | ✓ |
+| `/api/workflows/:id`, `/api/workflows/:id/run` | DELETE, POST | Delete; run now (`?dry=1`, `true`, `on`...: dry run; only `dry=0`, `false`, `no`, `off` or no `dry` at all runs for real). | ✓ |
 | `/api/workflows/{fields,activity,links}`, `.../preview` | GET, POST | Editor fields, activity log, link status; POST preview: torrents a draft would touch. | ✓ |
 | `/api/workflows/for/:info_hash` | GET | The delay rules (a `for`, or `tag_age`) that aim at one torrent, and when they act. Unknown torrent → 404. | ✓ |
 | `/api/jobs`, `/api/jobs/:id` | GET | Persistent jobs (`?limit=`, default 100); one job. | ✓ |

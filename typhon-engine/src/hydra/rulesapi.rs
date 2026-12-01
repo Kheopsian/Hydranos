@@ -717,7 +717,27 @@ fn gather_all_with(
     out
 }
 
-/// Run one workflow now. `?dry=1` decides, and it is not the default.
+/// Whether the query asks for a dry run.
+///
+/// A real run is still what a bare `POST .../run` does (the button, and every
+/// client written against it). But the decision is no longer a substring test:
+/// the `dry` parameter (also spelt `dry_run` or `dryrun`, any case) is decoded,
+/// and anything but an explicit "no" (`0`, `false`, `no`, `off`) is a dry run,
+/// so `dry=true`, `dry=on` or a stray `DRY=` can never execute for real.
+fn is_dry_run(query: &str) -> bool {
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if !matches!(k.to_ascii_lowercase().as_str(), "dry" | "dry_run" | "dryrun") {
+            continue;
+        }
+        let v = v.trim().to_ascii_lowercase();
+        if !matches!(v.as_str(), "0" | "false" | "no" | "off") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run one workflow now. `?dry=1` previews; without `dry` it runs for real.
 pub async fn run_now(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -728,7 +748,7 @@ pub async fn run_now(
     if !crate::api::authorised(&state, &headers, &query) {
         return refuse();
     }
-    let dry = query.contains("dry=1");
+    let dry = is_dry_run(&query);
     let stored = {
         let store = state.store.lock().unwrap();
         store.workflow(&id).ok().flatten()
