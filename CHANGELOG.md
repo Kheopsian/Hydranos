@@ -21,7 +21,7 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- workflow hardening
+## Unreleased -- security hardening and race drain fixes
 
 ### Fixed
 
@@ -29,6 +29,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - A workflow condition with a blank or unrecognised value is refused when the workflow is saved, instead of compiling into a test that holds for nearly every torrent: a flag that is not true/false (or a flag compared with anything but is / is not), a blank tag, a blank text value for contains, starts with, ends with, matches or (outside category and tracker fields) is / is not, and a number that is `nan`, infinite or negative. A blank category or tracker error stays valid, since "no category" is a real state. A workflow already stored with such a condition now reports a compile error on its next pass instead of acting.
 - Saving or previewing a workflow compiles it off the async runtime, a `matches` pattern is capped at 1 MiB of compiled size (as RSS rules are), and a workflow may hold at most 200 conditions and groups.
 - A workflow `cap` is held to 5000 torrents per pass, at save and when a stored workflow is read. A delete workflow that would take more than half of a catalogue of 20 torrents or more is stopped whole and reports `breaker: true`, instead of being applied up to its cap.
+- The Transmission import answers one thing, "no torrents folder found there, or it cannot be read", whatever stops it from reading the folder, and names a `.torrent` it cannot parse by its file name rather than its full path. It no longer repeats the folder it was given or the operating system's error.
 
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
