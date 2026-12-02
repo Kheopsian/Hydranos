@@ -88,8 +88,9 @@ their state rather than ours. Both run on every push. In short:
   window autobrr uses. BEP 12 tier order is
   respected, and `tracker id` is echoed back.
 - **One identity.** Peer id `-HY####-`, the same to every tracker and every
-  peer, `User-Agent: Hydranos/<version>`, a stable secret `key`. No client
-  spoofing.
+  peer, `User-Agent: Hydranos/<version>`, a stable secret `key`. An explicit,
+  restart-only [identity override](docs/CLIENT-IDENTITY.md) is available; native
+  identity remains the default.
 - **Private torrents stay private** (BEP 27): no DHT, PEX, hole punching or
   LSD, and peers named by other peers are ignored.
 - **Scrape only for what is not announced yet.** Swarm counts come from the

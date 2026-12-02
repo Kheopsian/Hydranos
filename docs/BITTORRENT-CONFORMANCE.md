@@ -270,10 +270,12 @@ Hydranos presents **one identity**, the same to every tracker and every peer:
   the peer id and a secret drawn at startup. It cannot be computed from the
   peer id alone, which every peer reads in the handshake.
 
-**Client spoofing does not exist.** An earlier version could present another
-client's peer id and User-Agent to chosen trackers. It was removed along with
-its configuration and API: a client that asks an operator to trust what it
-reports cannot misreport the one thing the operator can check directly.
+An optional process-wide [identity override](CLIENT-IDENTITY.md) can replace
+both the peer-id prefix and the shared User-Agent/BEP 10 version string.
+Native identity remains the default. The old per-tracker configuration and API
+remain removed: a torrent cannot advertise inconsistent identities to its
+trackers and peers. The override does not make the implementation qBittorrent
+or establish tracker approval.
 
 ## Interoperability
 

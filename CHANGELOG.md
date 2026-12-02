@@ -21,6 +21,10 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- optional client identity
+
+- Add an explicit, restart-only `HYDRANOS_CLIENT_IDENTITY=qBittorrent/X.Y.Z` preset. It changes the peer-id prefix and shared User-Agent/BEP 10 version together for every engine; native Hydranos remains the default. Invalid values stop startup before listeners or engines start. Legacy per-tracker settings remain ignored, and this does not imply tracker approval or qBittorrent protocol compatibility.
+
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
 ### Added

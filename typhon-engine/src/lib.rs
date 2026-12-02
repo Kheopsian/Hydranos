@@ -1,6 +1,7 @@
 //! Library entry point for typhon-engine.
 //! Binary (main.rs) re-uses these modules via `use typhon_engine::*;`.
 //! Benchmarks in `benches/*.rs` access internals via `typhon_engine::...`.
+pub mod client_identity;
 pub mod config;
 pub mod crypto;
 pub mod dht;

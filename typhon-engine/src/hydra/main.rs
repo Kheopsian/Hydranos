@@ -596,6 +596,19 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     // for the first time in the last log lines of a shutdown nobody watches.
     let stop_budget = stop_budget();
 
+    let identity = match std::env::var("HYDRANOS_CLIENT_IDENTITY") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(err) => anyhow::bail!("HYDRANOS_CLIENT_IDENTITY: {err}"),
+    };
+    typhon_engine::client_identity::configure(&identity)
+        .map_err(|err| anyhow::anyhow!("HYDRANOS_CLIENT_IDENTITY: {err}"))?;
+    if let Some(identity) = typhon_engine::client_identity::current() {
+        tracing::warn!(
+            identity = %identity.user_agent,
+            "client identity override enabled for all engines, trackers and peers; tracker acceptance is not guaranteed"
+        );
+    }
     let mut config = Config::load(&config_path)?;
     // The log was opened before the config could be read, so it is tightened
     // here with the rest; see privfiles.

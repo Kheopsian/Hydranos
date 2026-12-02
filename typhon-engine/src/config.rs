@@ -160,9 +160,9 @@ pub struct EngineConfig {
     pub download_limit: u64,
     #[serde(default = "default_file_pool_size")]
     pub file_pool_size: usize,
-    /// The `-HY<version>-` fingerprint and the user agent are the client's own
-    /// identity, never a setting: `skip` keeps a configuration file from
-    /// naming another client here, whatever it contains.
+    /// Identity is selected once at process startup (native by default).
+    /// `skip` keeps legacy freeform config values from overriding that choice
+    /// independently of the HTTP and BEP 10 identity.
     #[serde(skip, default = "default_peer_fingerprint")]
     pub peer_fingerprint: String,
     #[serde(skip, default = "default_user_agent")]
@@ -352,6 +352,9 @@ pub fn set_version(version: &str) {
 /// keep its own story straight, which is the one thing it can verify without
 /// taking our word for anything.
 pub fn user_agent() -> String {
+    if let Some(identity) = crate::client_identity::current() {
+        return identity.user_agent.clone();
+    }
     format!(
         "Hydranos/{}",
         VERSION.get().map(String::as_str).unwrap_or("0.0.0")
@@ -359,6 +362,9 @@ pub fn user_agent() -> String {
 }
 
 fn default_peer_fingerprint() -> String {
+    if let Some(identity) = crate::client_identity::current() {
+        return identity.fingerprint.clone();
+    }
     peer_fingerprint_for(VERSION.get().map(String::as_str).unwrap_or("0.0.0"))
 }
 
