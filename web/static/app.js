@@ -8715,6 +8715,11 @@ function _openHoardSSE() {
             if (data.mode === "hoard") _applyFacets(data.facets);
             return;
         }
+        if (type === "library_changed") {
+            if (data.mode === "race") _scheduleRaceRefetch();
+            if (data.mode === "hoard") _scheduleHoardMembership(300);
+            return;
+        }
         if (type === "active_changed") {
             if (data.mode === "hoard") _applyActiveChanged(data);
             return;
@@ -8996,6 +9001,7 @@ function _scheduleHoardMembership(gap) {
     const wait = Math.max(150, gap - (Date.now() - _hoardMembershipAt));
     _hoardMembershipTimer = setTimeout(() => {
         _hoardMembershipTimer = null;
+        if (_hoardPageBusy) { _scheduleHoardMembership(300); return; }
         _hoardMembershipAt = Date.now();
         fetchHoardPage(true);
     }, wait);

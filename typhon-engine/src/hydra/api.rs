@@ -7318,6 +7318,7 @@ async fn stream_events(
                 // dropping either would leave the page wrong until a reload.
                 use typhon_engine::rpc::events::{Event, TorrentStatsMini};
                 let mut held_rows: std::collections::HashMap<String, TorrentStatsMini> = Default::default();
+                let mut held_library = false;
                 let mut held_removed: std::collections::BTreeSet<String> = Default::default();
                 let stats = |rows: Vec<TorrentStatsMini>| {
                     serde_json::json!({"event": "stats_snapshot", "data": {"mode": mode, "torrents": rows}})
@@ -7341,13 +7342,16 @@ async fn stream_events(
                         "data": {"mode": mode, "agent": agent, "added": added, "removed": gone, "count": count}})
                 };
                 loop {
-                    let holding = !held_rows.is_empty()
+                    let holding = held_library || !held_rows.is_empty()
                         || !held_removed.is_empty()
                         || held_active.is_some();
                     tokio::select! {
                         permit = tx.reserve(), if holding => {
                             let Ok(permit) = permit else { return };
-                            if let Some((add, gone, count)) = held_active.take() {
+                            if held_library {
+                                held_library = false;
+                                permit.send(serde_json::json!({"event": "library_changed", "data": {"mode": mode, "agent": agent}}));
+                            } else if let Some((add, gone, count)) = held_active.take() {
                                 permit.send(active_frame(
                                     add.into_values().collect(),
                                     gone.into_iter().collect(),
@@ -7360,6 +7364,7 @@ async fn stream_events(
                             }
                         }
                         ev = bus.recv() => match ev {
+                            Ok(Event::TorrentAdded { .. }) => { held_library = true; }
                             Ok(Event::StatsSnapshot { torrents }) => {
                                 if torrents.is_empty() {
                                     continue;
@@ -7409,11 +7414,8 @@ async fn stream_events(
                                     Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => return,
                                 }
                             }
-                            // Other events carry no field the list reads.
-                            Ok(_) => {}
-                            // Lagged means the bus overran this relay; the next
-                            // snapshot carries what moved since.
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            // A lag may have lost an add: ask the page to reconcile.
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { held_library = true; }
                             Err(_) => return,
                         },
                     }
