@@ -21,6 +21,10 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- skip incompatible uTP address families
+
+- Skip IPv6 uTP fallbacks on the IPv4 engine socket before dispatching a SYN. TCP attempts and IPv4 uTP remain available; incompatible peers no longer produce address-family errors or failed-uTP counts.
+
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
 ### Added

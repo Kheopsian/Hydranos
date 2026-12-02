@@ -921,6 +921,12 @@ async fn try_tcp(
     }
 }
 async fn try_utp(addr: std::net::SocketAddr, sock: &Arc<UtpSocketUdp>) -> Option<PeerTransport> {
+    // The engine currently binds uTP to IPv4. Peers learned from trackers or
+    // PEX may still be IPv6: TCP can try them, but this UDP socket cannot.
+    // Reject before connection tracking and counters, not after a failed SYN.
+    if sock.bind_addr().is_ipv4() != addr.is_ipv4() {
+        return None;
+    }
     if !utp_inflight().insert(addr) {
         DIAL_UTP_SKIPPED_INFLIGHT.fetch_add(1, AtomicOrdering::Relaxed);
         return None;
@@ -2194,3 +2200,51 @@ mod audit_d98 {
 
 #[cfg(test)]
 mod unit_tests;
+
+#[cfg(test)]
+mod utp_address_family_tests {
+    use super::*;
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn ipv6_is_skipped_before_dispatch_on_an_ipv4_socket() {
+        let sock = UtpSocketUdp::new_udp("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        for peer in ["[2001:db8::1]:6881", "[::ffff:192.0.2.1]:6881"] {
+            let addr = peer.parse().unwrap();
+            let mut dial = std::pin::pin!(try_utp(addr, &sock));
+            // A real connect queues work to the dispatcher and yields. A
+            // family mismatch must finish before any such work is scheduled.
+            assert!(matches!(
+                dial.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(None)
+            ));
+            assert!(!utp_inflight().contains(&addr));
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv4_utp_still_connects_and_transfers() {
+        let client = UtpSocketUdp::new_udp("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let server = UtpSocketUdp::new_udp("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (out, incoming) =
+                tokio::join!(try_utp(server.bind_addr(), &client), server.accept());
+            let mut out = out.expect("IPv4 uTP must remain available");
+            let mut incoming = incoming.unwrap();
+            out.write_all(b"utp4").await.unwrap();
+            let mut bytes = [0; 4];
+            incoming.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"utp4");
+        })
+        .await
+        .expect("loopback uTP exchange timed out");
+    }
+}
