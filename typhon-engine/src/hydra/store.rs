@@ -71,7 +71,7 @@ pub struct Node {
 pub struct DuplicateMember {
     pub save_path: String,
     pub category: String,
-    pub tags: String,
+    pub tags: Vec<String>,
     pub stats: Option<Vec<u8>>,
 }
 
@@ -5240,19 +5240,20 @@ impl Store {
                FROM content_index c
                JOIN torrents t ON t.info_hash = c.info_hash AND t.session = c.session
                LEFT JOIN link_index l ON l.info_hash = t.info_hash AND l.session = t.session
-                    AND l.save_path = t.save_path AND l.measured_at >= unixepoch() - 86400
+                    AND l.save_path = t.save_path AND l.measured_at >= unixepoch() - ?1
               WHERE c.content_key IN (
                     SELECT content_key FROM content_index
                      GROUP BY content_key HAVING COUNT(DISTINCT info_hash) > 1)
               ORDER BY c.content_key",
         )?;
-        let rows = q.query_map([], |r| {
+        let max_age = crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS;
+        let rows = q.query_map([max_age], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 DuplicateMember {
                     save_path: r.get(1)?,
                     category: r.get(2)?,
-                    tags: r.get(3)?,
+                    tags: split_tags(&r.get::<_, String>(3)?),
                     stats: r.get(4)?,
                 },
             ))
@@ -8733,7 +8734,7 @@ mod duplicate_measurement_tests {
         s.ensure_link_index().unwrap();
         for (hash, path, tags) in [
             ("a", "/data/original", ""),
-            ("b", "/data/links", "cross-seed"),
+            ("b", "/data/links", r#"["cross-seed"],noHL"#),
         ] {
             s.conn.execute("INSERT INTO torrents (info_hash,session,torrent,save_path,category,tags) VALUES (?1,'hoard',x'00',?2,'cross-seed-link',?3)", rusqlite::params![hash,path,tags]).unwrap();
             s.conn.execute("INSERT INTO content_index (info_hash,session,content_key) VALUES (?1,'hoard','payload')", [hash]).unwrap();
@@ -8743,7 +8744,18 @@ mod duplicate_measurement_tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 2);
         assert!(groups[0].iter().all(|m| m.stats.is_some()));
-        assert!(groups[0].iter().any(|m| m.tags == "cross-seed"));
+        assert!(groups[0].iter().any(|m| m.tags == ["cross-seed", "noHL"]));
+        // A scanner walk can pass 24 h before it reaches these files again.
+        // Keep the measurements during its slack window, not just one day.
+        s.conn
+            .execute(
+                "UPDATE link_index SET measured_at=unixepoch()-?1",
+                [crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS / 2],
+            )
+            .unwrap();
+        assert!(s.content_duplicate_groups().unwrap()[0]
+            .iter()
+            .all(|m| m.stats.is_some()));
         s.conn
             .execute(
                 "UPDATE link_index SET save_path='/old' WHERE info_hash='a'",
@@ -8752,8 +8764,8 @@ mod duplicate_measurement_tests {
             .unwrap();
         s.conn
             .execute(
-                "UPDATE link_index SET measured_at=unixepoch()-86401 WHERE info_hash='b'",
-                [],
+                "UPDATE link_index SET measured_at=unixepoch()-?1 WHERE info_hash='b'",
+                [crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS + 60],
             )
             .unwrap();
         assert!(s.content_duplicate_groups().unwrap()[0]

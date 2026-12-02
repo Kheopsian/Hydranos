@@ -3349,9 +3349,7 @@ async fn get_dedup_stats(
         }
         for m in g {
             // Metadata identifies management, never physical disk sharing.
-            let tags: Vec<String> = serde_json::from_str(&m.tags)
-                .unwrap_or_else(|_| m.tags.split(',').map(|s| s.trim().to_owned()).collect());
-            if m.category == "cross-seed-link" || tags.iter().any(|t| t == "cross-seed") {
+            if m.category == "cross-seed-link" || m.tags.iter().any(|t| t == "cross-seed") {
                 cross_seed_torrents += 1;
             }
         }

@@ -317,7 +317,8 @@ counts different save folders, **including hardlinks**, and does not measure dis
 (volume and file id); `groups_distinct_files` counts measured distinct files, which
 may still share storage through reflinks. `groups_unmeasured` has no complete,
 current measurement. Measurements come from the background link scanner, must
-match the current save path and be at most 24 hours old; this request does not scan
+match the current save path and fit the scanner refresh plus walk slack
+(`REFRESH_SECS + WALK_SLACK_SECS`, currently 26 hours); this request does not scan
 the filesystem. `cross_seed_torrents` counts group members tagged `cross-seed` or
 categorised `cross-seed-link`; the metadata alone never proves physical sharing.
 The Off/Hardlink/Reflink setting applies to future adds, not existing XSeed links.
