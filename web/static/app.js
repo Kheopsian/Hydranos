@@ -9702,13 +9702,16 @@ async function loadDedup() {
             box.innerHTML = '<span class="sr-desc">' + t("No duplicated payload found.") + "</span>";
             return;
         }
-        // Separate locations are the ones actually costing disk: a group whose
-        // members share a save path already shares its bytes.
+        // Locations alone say nothing about physical copies: cross-seed uses hardlinks.
         box.innerHTML =
             '<div class="dedup-grid">' +
             '<div><span class="dd-n">' + d.groups + '</span><span class="dd-l">' + t("groups of identical payload") + "</span></div>" +
             '<div><span class="dd-n">' + d.torrents + '</span><span class="dd-l">' + t("torrents in them") + "</span></div>" +
-            '<div><span class="dd-n">' + d.groups_separate_location + '</span><span class="dd-l">' + t("stored in more than one place") + "</span></div>" +
+            '<div><span class="dd-n">' + d.groups_separate_location + '</span><span class="dd-l">' + t("different folders (including links)") + "</span></div>" +
+            (d.groups_shared_files === undefined ? "" :
+                '<div><span class="dd-n">' + d.groups_shared_files + '</span><span class="dd-l">' + t("groups sharing the same files") + '</span></div>' +
+                '<div><span class="dd-n">' + d.cross_seed_torrents + '</span><span class="dd-l">' + t("cross-seed torrents in these groups") + '</span></div>' +
+                '<div><span class="dd-n">' + d.groups_unmeasured + '</span><span class="dd-l">' + t("groups awaiting file measurements") + '</span></div>') +
             "</div>";
     } catch (e) {
         box.innerHTML = '<span class="sr-desc">' + t("Could not read the content index.") + "</span>";

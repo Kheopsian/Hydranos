@@ -3331,29 +3331,44 @@ async fn get_dedup_stats(
         }
     };
 
-    // A group whose members all sit at one save path already shares its bytes.
-    // Only differing locations are duplicated payload.
     let mut same_location = 0usize;
     let mut separate = 0usize;
     let mut torrents = 0usize;
+    let mut shared_files = 0usize;
+    let mut distinct_files = 0usize;
+    let mut unmeasured = 0usize;
+    let mut cross_seed_torrents = 0usize;
     for g in &groups {
         torrents += g.len();
         let locations: std::collections::HashSet<&str> =
-            g.iter().map(|(_, _, sp)| sp.as_str()).collect();
+            g.iter().map(|m| m.save_path.as_str()).collect();
         if locations.len() == 1 {
             same_location += 1;
         } else {
             separate += 1;
         }
+        for m in g {
+            // Metadata identifies management, never physical disk sharing.
+            let tags: Vec<String> = serde_json::from_str(&m.tags)
+                .unwrap_or_else(|_| m.tags.split(',').map(|s| s.trim().to_owned()).collect());
+            if m.category == "cross-seed-link" || tags.iter().any(|t| t == "cross-seed") {
+                cross_seed_torrents += 1;
+            }
+        }
+        let measurements: Vec<_> = g.iter().map(|m| m.stats.as_deref()).collect();
+        match crate::linkindex::shared_payload_files(&measurements) {
+            Some(true) => shared_files += 1,
+            Some(false) => distinct_files += 1,
+            None => unmeasured += 1,
+        }
     }
 
     Json(serde_json::json!({
-        "enabled": cfg.dedup.enabled,
-        "method": cfg.dedup.method,
-        "groups": groups.len(),
-        "torrents": torrents,
-        "groups_same_location": same_location,
-        "groups_separate_location": separate,
+        "enabled": cfg.dedup.enabled, "method": cfg.dedup.method,
+        "groups": groups.len(), "torrents": torrents,
+        "groups_same_location": same_location, "groups_separate_location": separate,
+        "groups_shared_files": shared_files, "groups_distinct_files": distinct_files,
+        "groups_unmeasured": unmeasured, "cross_seed_torrents": cross_seed_torrents,
     }))
     .into_response()
 }

@@ -21,6 +21,10 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- distinguish cross-seeds from separate payload copies
+
+- Duplicate-data statistics recognise existing hardlinks using the background file-identity index, and display cross-seed-tagged/category members separately. Different save folders are no longer presented as proof of duplicated disk usage. Missing, moved or stale measurements remain unknown; reflinks are not mistaken for proven disk waste. Existing links are recognised even with automatic deduplication Off.
+
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
 ### Added

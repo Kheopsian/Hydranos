@@ -1585,5 +1585,9 @@
   "{up} uploaded over {base} downloaded, all time, by this engine": "{up} envoyés pour {base} téléchargés, depuis toujours, par ce moteur",
   "Torrents with at least one connected peer": "Torrents avec au moins un pair connecté",
   "Our ratio spread over the other seeds in the swarm, averaged over the seeding torrents": "Notre ratio réparti sur les autres seeds du swarm, en moyenne sur les torrents en partage",
-  "Torrents added since the daemon started": "Torrents ajoutés depuis le démarrage du démon"
+  "Torrents added since the daemon started": "Torrents ajoutés depuis le démarrage du démon",
+  "different folders (including links)": "dossiers distincts (liens inclus)",
+  "groups sharing the same files": "groupes partageant les mêmes fichiers",
+  "cross-seed torrents in these groups": "torrents cross-seed dans ces groupes",
+  "groups awaiting file measurements": "groupes en attente de mesure des fichiers"
 }
