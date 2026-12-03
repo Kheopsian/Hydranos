@@ -146,3 +146,122 @@ async fn no_route_writes_the_download_roots() {
     assert_eq!(roots, [base.display().to_string()]);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+fn torrent_bytes(name: &str) -> Vec<u8> {
+    let mut info = Vec::new();
+    info.extend_from_slice(format!("d6:lengthi16384e4:name{}:{name}", name.len()).as_bytes());
+    info.extend_from_slice(b"12:piece lengthi16384e6:pieces20:");
+    let mut piece = [0xCDu8; 20];
+    piece[0] = name.as_bytes()[0];
+    info.extend_from_slice(&piece);
+    info.push(b'e');
+    let mut out = Vec::new();
+    out.extend_from_slice(b"d4:info");
+    out.extend_from_slice(&info);
+    out.push(b'e');
+    out
+}
+
+fn is_held(s: &TestState, bytes: &[u8]) -> bool {
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(bytes).unwrap();
+    find_torrent(&s.state, &typhon_engine::torrent::hex_encode(&meta.info_hash)).is_some()
+}
+
+async fn call_bytes(
+    s: &TestState,
+    method: &str,
+    uri: &str,
+    ctype: &str,
+    body: Vec<u8>,
+) -> StatusCode {
+    let req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("X-API-Key", KEY)
+        .header("content-type", ctype)
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    super::router(s.state.clone())
+        .oneshot(req)
+        .await
+        .unwrap()
+        .status()
+}
+
+fn multipart(fields: &[(&str, &str)], file: &[u8]) -> (String, Vec<u8>) {
+    let b = "dlrootsboundary";
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        out.extend_from_slice(
+            format!("--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
+        );
+    }
+    if !file.is_empty() {
+        out.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"torrents\"; filename=\"a.torrent\"\r\nContent-Type: application/x-bittorrent\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(file);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={b}"), out)
+}
+
+/// An add (native by path, native upload, shim file, shim magnet) cannot name
+/// a save path outside the roots: nothing is added, so `skip_checking` never
+/// vouches for data there. The same adds under a root work.
+#[tokio::test]
+async fn an_add_cannot_name_a_save_path_outside_the_download_roots() {
+    let base = scratch("addroots");
+    let (root, outside) = (base.join("downloads"), base.join("elsewhere"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let s = with_root("dlroots-add", &root);
+    let out = outside.display().to_string();
+    let inside = root.join("films").display().to_string();
+    let json = "application/json";
+
+    // Native add from a file (kept under the root: only the save path is judged).
+    let (a, b) = (torrent_bytes("a.bin"), torrent_bytes("b.bin"));
+    let file = root.join("a.torrent");
+    std::fs::write(&file, &a).unwrap();
+    let body = |sp: &str| {
+        format!(
+            r#"{{"torrent_path":"{}","save_path":"{sp}","stopped":true,"seed_mode":true,"category":""}}"#,
+            file.display()
+        )
+    };
+    let code = call(&s, "POST", "/api/torrents", json, &body(&out)).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "native add outside");
+    assert!(!is_held(&s, &a), "nothing added outside the roots");
+
+    // Native upload.
+    let (ct, mp) = multipart(&[("save_path", &out), ("stopped", "true")], &b);
+    let code = call_bytes(&s, "POST", "/api/torrents/upload", &ct, mp).await;
+    assert!(!is_held(&s, &b), "upload outside the roots adds nothing ({code})");
+
+    // Shim: a file, and a magnet.
+    let c = torrent_bytes("c.bin");
+    let (ct, mp) = multipart(&[("savepath", &out), ("skip_checking", "true")], &c);
+    let code = call_bytes(&s, "POST", "/api/v2/torrents/add", &ct, mp).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "shim add outside");
+    assert!(!is_held(&s, &c), "shim file outside the roots adds nothing");
+    let magnet = format!("magnet:?xt=urn:btih:{}", "ab".repeat(20));
+    let (ct, mp) = multipart(&[("urls", &magnet), ("savepath", &out)], &[]);
+    let code = call_bytes(&s, "POST", "/api/v2/torrents/add", &ct, mp).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "shim magnet outside");
+
+    // Under a root (a folder not made yet too) the same adds are taken.
+    let code = call(&s, "POST", "/api/torrents", json, &body(&inside)).await;
+    assert_eq!(code, StatusCode::OK, "native add under a root");
+    assert!(is_held(&s, &a));
+    let (ct, mp) = multipart(&[("savepath", &inside), ("paused", "true")], &c);
+    let code = call_bytes(&s, "POST", "/api/v2/torrents/add", &ct, mp).await;
+    assert_eq!(code, StatusCode::OK, "shim add under a root");
+    assert!(is_held(&s, &c));
+    let _ = std::fs::remove_dir_all(&base);
+}

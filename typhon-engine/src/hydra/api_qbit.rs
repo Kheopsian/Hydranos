@@ -2085,6 +2085,11 @@ pub(super) async fn qbit_torrent_add(
     if save_path.is_empty() && placement(&state, &category, "").1.is_empty() {
         save_path = qbit_default_save_path(&state);
     }
+    // A folder the caller named lies under a download root, or nothing is
+    // added: `skip_checking` only ever vouches for data inside them.
+    if let Some(why) = category_path_refusal(&state, &save_path, None).await {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     // (give a single-file torrent a folder, strip a multi-file torrent's).
     // The engine writes a multi-file torrent under its name and cannot strip
     // that folder, so NoSubfolder on one is refused rather than accepted into

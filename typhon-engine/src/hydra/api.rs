@@ -5768,7 +5768,7 @@ fn stored_category(state: &AppState, name: &str) -> Option<serde_json::Value> {
 /// folder has to lie under a download root (`pathroots`), so a category is no
 /// way to widen what a caller may name. A path the category already has is not
 /// asked again. Off the async runtime: it stats the disk.
-async fn category_path_refusal(state: &AppState, new: &str, old: Option<&str>) -> Option<String> {
+pub(crate) async fn category_path_refusal(state: &AppState, new: &str, old: Option<&str>) -> Option<String> {
     let new = new.trim().to_string();
     if new.is_empty() || old.is_some_and(|o| o == new) {
         return None;
@@ -13747,6 +13747,9 @@ pub(crate) async fn post_torrent_add(
                 Err(e) => return refuse(refusal_code(&e), e),
             }
         }
+        if let Some(why) = category_path_refusal(&state, &s("save_path"), None).await {
+            return refuse(StatusCode::FORBIDDEN, why);
+        }
         let st = state.clone();
         let (cat, sp, tags) = (s("category"), s("save_path"), s("tags"));
         let res = tokio::task::spawn_blocking(move || {
@@ -13855,6 +13858,9 @@ pub(crate) async fn post_torrent_add(
         }
     }
 
+    if let Some(why) = category_path_refusal(&state, &s("save_path"), None).await {
+        return refuse(StatusCode::FORBIDDEN, why);
+    }
     let save_path = match add_save_path(
         &state,
         &bytes,
@@ -14049,6 +14055,14 @@ fn upload_one(state: &AppState, f: &UploadFields, bytes: &[u8]) -> UploadOutcome
             .ok()
             .map(|m| typhon_engine::torrent::hex_encode(&m.info_hash))
     };
+    if !f.save_path.is_empty() {
+        if let Err(error) = crate::pathroots::confine_save_path(state, &f.save_path) {
+            return UploadOutcome::Refused {
+                info_hash: hash_of(),
+                error,
+            };
+        }
+    }
     let save_path = match add_save_path(
         state,
         bytes,

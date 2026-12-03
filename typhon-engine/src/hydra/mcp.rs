@@ -1324,6 +1324,9 @@ async fn add_torrent(state: &AppState, args: &Value) -> Result<Value, String> {
             })
             .unwrap_or_default();
         let paused = arg_bool(args, "paused");
+        if let Some(why) = api::category_path_refusal(state, &sp, None).await {
+            return Err(why);
+        }
         let hash = tokio::task::spawn_blocking(move || {
             crate::magnets::request(&st, &uri, &category, &sp, &tags.join(","), paused, &eng)
         })
@@ -1347,6 +1350,9 @@ async fn add_torrent(state: &AppState, args: &Value) -> Result<Value, String> {
     let engine = arg_str(args, "engine").unwrap_or_default();
     if !engine.is_empty() {
         pick_engine(state, args)?;
+    }
+    if let Some(why) = api::category_path_refusal(state, &save_path, None).await {
+        return Err(why);
     }
     let tags: Vec<String> = args
         .get("tags")
