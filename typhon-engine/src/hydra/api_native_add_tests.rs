@@ -49,7 +49,11 @@ async fn a_refused_add_is_not_a_server_error() {
 /// single file. 4.3 read none of them on this route.
 #[tokio::test]
 async fn the_add_options_are_applied() {
-    let s = state_from("native-add", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let mut s = state_from("native-add", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    // The .torrent is read from under a download root: the test's own folder.
+    let mut roots = (*s.state.boot_roots).clone();
+    roots.download_roots = vec![s.dir.clone()];
+    s.state.boot_roots = std::sync::Arc::new(roots);
     let file = s.dir.join("book.epub.torrent");
     std::fs::write(&file, torrent_bytes("book.epub")).unwrap();
     let base = s.dir.join("lib").display().to_string();
@@ -90,7 +94,9 @@ async fn a_refusal_says_what_was_wrong() {
         serde_json::json!({"torrent_path": "/nonexistent/x.torrent", "save_path": "/tmp"}),
     )
     .await;
-    assert_eq!(code, StatusCode::NOT_FOUND);
+    // A .torrent that cannot be read from under a download root is one answer
+    // for every reason, missing included.
+    assert_eq!(code, StatusCode::FORBIDDEN);
     assert!(!v["error"].as_str().unwrap().starts_with("race:"), "{v}");
     let (code, _) = add(
         &s,

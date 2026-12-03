@@ -2733,7 +2733,10 @@ mod tests {
             x.to_string_lossy(),
             "the file has it"
         );
-        s.state.boot_roots = std::sync::Arc::new(crate::pathroots::BootRoots::from_config(&reread));
+        let mut roots = crate::pathroots::BootRoots::from_config(&reread);
+        // Only the `.torrent` roots are on trial here, not where the add saves.
+        roots.lenient_saves = true;
+        s.state.boot_roots = std::sync::Arc::new(roots);
 
         error_text(&add_from_path(&s, &x.join("t.torrent")).await);
         let ok = add_from_path(&s, &root.join("t.torrent")).await;
