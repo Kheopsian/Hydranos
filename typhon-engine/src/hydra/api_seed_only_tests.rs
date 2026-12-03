@@ -559,10 +559,15 @@ async fn the_category_seed_only_field_round_trips() {
         &s,
         "POST",
         "/api/categories",
-        &format!(
-            r#"{{"name":"films","save_path":"{}","mode":"race","seed_only":true}}"#,
-            save_dir(&s)
-        ),
+        // Built as JSON, not spliced into a string: a Windows path has
+        // backslashes, which are escapes in JSON.
+        &serde_json::json!({
+            "name": "films",
+            "save_path": save_dir(&s),
+            "mode": "race",
+            "seed_only": true,
+        })
+        .to_string(),
     )
     .await;
     assert_eq!(code, StatusCode::CREATED, "{body}");
