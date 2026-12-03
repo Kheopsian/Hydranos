@@ -3056,6 +3056,12 @@ pub(crate) fn place_torrent_bytes(
         ));
     };
 
+    // The single funnel every add goes through: the folder it lands in, whether
+    // the caller named it or a stored category did, must lie under a download
+    // root. A folder enters the engines' save path table only through here, a
+    // move or a graduation, all of them judged by the same check.
+    crate::pathroots::confine_save_path(state, &save_path)?;
+
     let Some(engine) = state.engines.get(&engine_id) else {
         return Err(format!("no engine {engine_id}"));
     };
@@ -9141,6 +9147,11 @@ fn queue_data_move_core(
     to: Option<String>,
     allow: bool,
 ) -> Result<serde_json::Value, (StatusCode, serde_json::Value)> {
+    // Whoever asked (a client's location, a stored category's folder, a
+    // graduation target), the data lands under a download root or not at all.
+    if let Err(why) = crate::pathroots::confine_save_path(state, &plan.new_root.to_string_lossy()) {
+        return Err((StatusCode::FORBIDDEN, serde_json::json!({"error": why})));
+    }
     // Refused whatever the operator agrees to: these are not a cost to accept
     // but a move that would damage something that is not this torrent.
     if let Some((reason, why)) = plan.refusal() {

@@ -451,3 +451,140 @@ async fn a_location_move_cannot_leave_the_download_roots() {
     assert_eq!(move_jobs(&s), 1);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A category stored before the roots existed (so kept) can name a folder
+/// outside them. Neither an add into it nor a move to it (what a graduation
+/// does too: it moves to the target category's folder) may land a torrent
+/// there, or that folder would become allowed for everything under the
+/// ancestor rule.
+#[tokio::test]
+async fn a_stored_category_outside_the_roots_receives_no_torrent() {
+    let base = scratch("legacycat");
+    let (root, outside) = (base.join("downloads"), base.join("elsewhere"));
+    let from = root.join("films");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let s = with_root("dlroots-legacycat", &root);
+    // Written the way an older version stored it, past the roots check.
+    put_category(&s.state, "legacy", "hoard", &outside.display().to_string());
+    let json = "application/json";
+
+    // An add that names the category and no save path.
+    let a = torrent_bytes("a.bin");
+    let file = root.join("a.torrent");
+    std::fs::write(&file, &a).unwrap();
+    let add = format!(
+        r#"{{"torrent_path":"{}","category":"legacy","stopped":true,"seed_mode":true}}"#,
+        file.display()
+    );
+    let code = call(&s, "POST", "/api/torrents", json, &add).await;
+    assert!(!is_held(&s, &a), "added into a category outside the roots ({code})");
+    assert_ne!(code, StatusCode::OK);
+
+    // A move to the category of a torrent held under the root.
+    let b = torrent_bytes("b.bin");
+    std::fs::write(from.join("b.bin"), vec![0u8; 16384]).unwrap();
+    let hash = add_torrent_bytes(
+        &s.state,
+        &b,
+        "",
+        &from.display().to_string(),
+        "",
+        true,
+        true,
+        "hoard",
+    )
+    .expect("add under the root")
+    .0;
+    let uri = format!("/api/hoard/torrents/{hash}/category");
+    let body = r#"{"category":"legacy","move_files":true}"#;
+    let code = call(&s, "POST", &uri, json, body).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "category move outside the roots");
+    assert_eq!(move_jobs(&s), 0, "no move queued");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// With no `download_roots`, the rule reads the engines' save path table, so
+/// every way a client's folder can get into that table has to refuse a folder
+/// the table does not already cover: otherwise one request would widen the
+/// rule for the next. Each path below is tried with an arbitrary folder and
+/// then the folder is shown to be as unallowed as before.
+#[tokio::test]
+async fn no_client_path_widens_the_rule_without_download_roots() {
+    let base = scratch("immut");
+    let (root, outside) = (base.join("library"), base.join("arbitrary"));
+    let from = root.join("films");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let mut s = state_from(
+        "dlroots-immut",
+        &format!("[daemon]\napi_key = \"{KEY}\"\napi_port = 8199\n"),
+    );
+    let json = "application/json";
+    let out = outside.display().to_string();
+
+    // The seed of trust: a torrent the daemon already holds. From here on the
+    // harness confines saves as a daemon with no list does.
+    let held = torrent_bytes("held.bin");
+    std::fs::write(from.join("held.bin"), vec![0u8; 16384]).unwrap();
+    let hash = add_torrent_bytes(
+        &s.state,
+        &held,
+        "",
+        &from.display().to_string(),
+        "",
+        true,
+        true,
+        "hoard",
+    )
+    .expect("seed torrent")
+    .0;
+    let mut roots = (*s.state.boot_roots).clone();
+    roots.lenient_saves = false;
+    s.state.boot_roots = std::sync::Arc::new(roots);
+    // A category stored before the check existed.
+    put_category(&s.state, "legacy", "hoard", &out);
+
+    let unallowed = |s: &TestState| crate::pathroots::confine_save_path(&s.state, &out).is_err();
+    assert!(unallowed(&s), "the folder starts outside the rule");
+
+    // Adds: an explicit folder, and a stored category's folder.
+    for (i, cat, sp) in [(0, "", out.as_str()), (1, "legacy", "")] {
+        let bytes = torrent_bytes(&format!("add{i}.bin"));
+        let file = root.join(format!("add{i}.torrent"));
+        std::fs::write(&file, &bytes).unwrap();
+        let body = format!(
+            r#"{{"torrent_path":"{}","save_path":"{sp}","category":"{cat}","stopped":true,"seed_mode":true}}"#,
+            file.display()
+        );
+        let code = call(&s, "POST", "/api/torrents", json, &body).await;
+        assert!(!is_held(&s, &bytes), "add {i} outside the rule ({code})");
+        assert!(unallowed(&s), "add {i} widened the rule");
+    }
+    // Moves: native location, shim setLocation, a move to a stored category.
+    let loc = format!(r#"{{"location":"{out}"}}"#);
+    let native = format!("/api/hoard/torrents/{hash}/location");
+    assert_eq!(call(&s, "POST", &native, json, &loc).await, StatusCode::FORBIDDEN);
+    let form = format!("hashes={hash}&location={out}");
+    assert_eq!(
+        call(&s, "POST", "/api/v2/torrents/setLocation", FORM, &form).await,
+        StatusCode::FORBIDDEN
+    );
+    let cat = r#"{"category":"legacy","move_files":true}"#;
+    let uri = format!("/api/hoard/torrents/{hash}/category");
+    assert_eq!(call(&s, "POST", &uri, json, cat).await, StatusCode::FORBIDDEN);
+    // The jobs themselves (the worker's graduation, a queued move).
+    assert!(crate::jobsrun::queue_move(&s.state, &hash, "n", "hoard", "", &out, false, 1).is_none());
+    assert!(crate::jobsrun::queue_graduation_allowing(
+        &s.state, &hash, "n", "hoard", "race", "legacy", &out, false, 1
+    )
+    .is_none());
+    assert_eq!(move_jobs(&s), 0);
+    assert!(unallowed(&s), "a request widened the rule");
+
+    // The rule still serves what it covers: a new folder below the held one.
+    let inside = from.join("series").display().to_string();
+    let loc = format!(r#"{{"location":"{inside}"}}"#);
+    assert_eq!(call(&s, "POST", &native, json, &loc).await, StatusCode::ACCEPTED);
+    let _ = std::fs::remove_dir_all(&base);
+}
