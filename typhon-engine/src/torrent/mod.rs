@@ -224,6 +224,11 @@ pub struct TorrentManager {
     #[cfg(test)]
     #[allow(clippy::type_complexity)]
     before_map_insert: std::sync::Mutex<Option<Box<dyn FnOnce(&TorrentManager) + Send>>>,
+    /// Run by the exit step of `update_rates` between a torrent's flag going
+    /// down and its removal from the hot set, for the tests.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    during_hot_exit: std::sync::Mutex<Option<Box<dyn FnOnce(&TorrentManager) + Send>>>,
     active_view: std::sync::RwLock<Arc<std::collections::HashSet<InfoHash>>>,
     /// Torrents per `TorrentStatus`, indexed by its discriminant, plus the
     /// paused ones at `STATUS_PAUSED`. Counted by the same walk, so /metrics
@@ -767,6 +772,8 @@ impl TorrentManager {
             tracker_walks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             before_map_insert: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            during_hot_exit: std::sync::Mutex::new(None),
             active_view: Default::default(),
             cached_status_counts: Default::default(),
             restore_total: std::sync::atomic::AtomicUsize::new(0),
@@ -2749,14 +2756,29 @@ impl TorrentManager {
             }
         }
         // Leaving is decided after the walk and in this order: flag down, out
-        // of the set, THEN a last look at the peer count. A peer registering
-        // meanwhile counted itself before it looked at the flag, so either
-        // this look sees it and the torrent stays, or its `mark_hot` sees the
-        // flag down and puts the torrent back after the removal.
+        // of the set, THEN a last look at the peer count and the flag. A peer
+        // registering meanwhile counted itself before it looked at the flag:
+        // either this look sees it, or its `mark_hot` raised the flag (and the
+        // torrent goes back in here, whether or not the removal undid its
+        // insert), or it will raise it after this look and insert itself.
         for t in tick.leaving.drain(..) {
             t.in_hot.store(false, Ordering::SeqCst);
+            #[cfg(test)]
+            if let Some(f) = self
+                .during_hot_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                f(self);
+            }
             self.link.hot.remove(&t.info_hash);
-            if t.peers_connected.load(Ordering::SeqCst) > 0 {
+            // A source that raised the flag after it went down has put the
+            // torrent back, and the removal just undid that: a raised flag says
+            // so, even when the peer behind it is already gone. Left as it is,
+            // the flag would stay up over a torrent outside the set, and the
+            // next peer, trusting it, would never put it back.
+            if t.peers_connected.load(Ordering::SeqCst) > 0 || t.in_hot.load(Ordering::SeqCst) {
                 t.in_hot.store(true, Ordering::SeqCst);
                 self.link.hot.insert(t.info_hash);
             }
@@ -8062,6 +8084,40 @@ mod lifecycle_tests {
         assert_eq!(hot_len(&mgr), 0);
         mgr.update_rates();
         assert_eq!(visited(&mgr), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A peer that comes and goes between the exit's flag-down and its removal
+    /// from the set raised the flag and put the torrent back, which the removal
+    /// then undid. The flag must not stay up over a torrent outside the set:
+    /// the next peer would trust it and never put the torrent back.
+    #[test]
+    fn a_peer_that_comes_and_goes_during_an_exit_leaves_no_stale_flag() {
+        let (mgr, root) = manager("hot-stale-exit");
+        let ih = add(&mgr, &root, "stale-exit");
+        mgr.update_rates();
+        // Armed while the torrent is in the set: its first exit runs it.
+        let ih2 = ih;
+        *mgr.during_hot_exit.lock().unwrap() = Some(Box::new(move |m: &TorrentManager| {
+            let p = connect(m, &ih2, 2);
+            drop(p);
+        }));
+        {
+            let _p = connect(&mgr, &ih, 1);
+            assert_eq!(hot_len(&mgr), 1);
+            mgr.update_rates();
+        }
+        for _ in 0..40 {
+            mgr.update_rates();
+            if mgr.during_hot_exit.lock().unwrap().is_none() {
+                break;
+            }
+            sleep_past_the_rate_window();
+        }
+        assert!(mgr.during_hot_exit.lock().unwrap().is_none(), "no exit");
+
+        let _last = connect(&mgr, &ih, 3);
+        assert_eq!(hot_len(&mgr), 1, "a torrent with a peer is in the set");
         let _ = std::fs::remove_dir_all(root);
     }
 
