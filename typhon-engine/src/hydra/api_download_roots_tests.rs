@@ -321,3 +321,51 @@ async fn a_torrent_path_is_read_only_from_under_a_download_root() {
     assert!(is_held(&s, &bytes));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `GET /api/fs/browse` (the save-path picker) lists folders only under a
+/// download root, and answers every other path the same way.
+#[tokio::test]
+async fn the_folder_picker_lists_only_under_a_download_root() {
+    let base = scratch("browse");
+    let (root, outside) = (base.join("downloads"), base.join("elsewhere"));
+    std::fs::create_dir_all(root.join("films")).unwrap();
+    std::fs::create_dir_all(root.join("series")).unwrap();
+    std::fs::create_dir_all(outside.join("private-name")).unwrap();
+    let s = with_root("dlroots-browse", &root);
+
+    let browse = |path: String| {
+        let uri = format!("/api/fs/browse?path={path}");
+        let s = &s;
+        async move {
+            let req = axum::http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("X-API-Key", KEY)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = super::router(s.state.clone()).oneshot(req).await.unwrap();
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8_lossy(&body).into_owned())
+        }
+    };
+
+    let (code, body) = browse(root.display().to_string()).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body.contains("films") && body.contains("series"), "{body}");
+
+    let mut refused = Vec::new();
+    for p in [
+        outside.display().to_string(),
+        outside.join("missing").display().to_string(),
+        format!("{}/../elsewhere", root.display()),
+        "/".to_string(),
+    ] {
+        let (code, body) = browse(p.clone()).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{p}: {body}");
+        assert!(!body.contains("private-name"), "{body}");
+        refused.push(body);
+    }
+    assert!(refused.windows(2).all(|w| w[0] == w[1]), "one answer: {refused:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}

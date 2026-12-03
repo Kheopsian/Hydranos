@@ -6550,7 +6550,9 @@ fn engine_lists_udp(state: &AppState, engine_id: &str) -> bool {
     })
 }
 
-/// Directory listing, used by the save-path picker.
+/// Directory listing, used by the save-path picker: only the folders under a
+/// download root, and the same answer for every other path (missing, outside,
+/// not a folder). Without a `path`, the first root.
 async fn get_fs_browse(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -6559,18 +6561,35 @@ async fn get_fs_browse(
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
 
-    let path = query_param(&query, "path").unwrap_or_else(|| "/".to_string());
-    let mut dirs: Vec<String> = std::fs::read_dir(&path)
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.sort();
-    Json(serde_json::json!({"dirs": dirs, "path": path})).into_response()
+    let asked = query_param(&query, "path");
+    let st = state.clone();
+    let listed = tokio::task::spawn_blocking(move || {
+        let path = asked.unwrap_or_else(|| {
+            st.boot_roots
+                .effective()
+                .first()
+                .map(|r| r.display().to_string())
+                .unwrap_or_else(|| "/".to_string())
+        });
+        let real = crate::pathroots::within_roots(&st, &path)?;
+        let mut dirs: Vec<String> = std::fs::read_dir(&real)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .map_err(|_| crate::pathroots::OUTSIDE_ROOTS.to_string())?;
+        dirs.sort();
+        Ok::<_, String>((dirs, path))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match listed {
+        Ok((dirs, path)) => Json(serde_json::json!({"dirs": dirs, "path": path})).into_response(),
+        Err(why) => outside_roots_response(why),
+    }
 }
 
 /// Per-tracker figures, one row per (engine, tracker), as the sampler's last
