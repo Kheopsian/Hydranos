@@ -37,6 +37,17 @@ class Validation(unittest.TestCase):
             g.route_rule(1, '-4', 79, {'oif': 'hgvpn1'}, 19975)
             self.assertEqual(command.call_count, 1)
 
+    def test_absent_fib_table_with_truncated_json(self):
+        g = gw.Gateway(dict(BASE))
+        with patch.object(g, 'ns') as command:
+            command.return_value.returncode = 2
+            command.return_value.stdout = '['
+            command.return_value.stderr = 'Error: ipv4: FIB table does not exist.\nDump terminated\n'
+            self.assertEqual(g.routes(1, '-4', 19975), [])
+            command.return_value.stderr = 'Operation not permitted'
+            with self.assertRaises(RuntimeError):
+                g.routes(1, '-4', 19975)
+
     def test_existing_firewall_rule_is_not_duplicated(self):
         g = gw.Gateway(dict(BASE))
         with patch.object(g, 'ipt') as command:

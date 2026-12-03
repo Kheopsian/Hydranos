@@ -81,6 +81,15 @@ class Gateway:
             args += [{'oif': 'oif', 'src': 'from', 'dst': 'to'}[k], str(v)]
         self.ns(pid, *args, 'lookup', str(table))
 
+    def routes(self, pid, family, table):
+        result = self.ns(pid, 'ip', family, '-j', 'route', 'show', 'table', str(table), check=False)
+        if result.returncode:
+            # Some iproute2 releases print just "[" for an absent FIB table.
+            if 'FIB table does not exist' in result.stderr:
+                return []
+            raise RuntimeError(f'cannot inspect routing table: {result.stderr.strip()}')
+        return json.loads(result.stdout)
+
     def reconcile(self):
         c = self.c
         h, g = inspect(c['hydranos']), inspect(c['gluetun'])
@@ -128,7 +137,7 @@ class Gateway:
         self.ns(gp, 'sysctl', '-q', '-w', 'net.ipv4.ip_forward=1')
         table = c['table']
         for family in ('-4', '-6'):
-            routes = json.loads(self.ns(hp, 'ip', family, '-j', 'route', 'show', 'table', str(table), check=False).stdout or '[]')
+            routes = self.routes(hp, family, table)
             for route in routes:
                 if (route.get('dst') not in ('default', c['subnet'])
                         or (route.get('type') != 'unreachable' and route.get('dev', hi) != hi)
