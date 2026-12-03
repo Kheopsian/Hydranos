@@ -5764,6 +5764,27 @@ fn stored_category(state: &AppState, name: &str) -> Option<serde_json::Value> {
     doc.get(name).cloned()
 }
 
+/// Why a category may not take `new` as its save path, if it may not: the
+/// folder has to lie under a download root (`pathroots`), so a category is no
+/// way to widen what a caller may name. A path the category already has is not
+/// asked again. Off the async runtime: it stats the disk.
+async fn category_path_refusal(state: &AppState, new: &str, old: Option<&str>) -> Option<String> {
+    let new = new.trim().to_string();
+    if new.is_empty() || old.is_some_and(|o| o == new) {
+        return None;
+    }
+    let st = state.clone();
+    tokio::task::spawn_blocking(move || crate::pathroots::confine_save_path(&st, &new))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .err()
+}
+
+/// The 403 a refused path answers, the same for every reason.
+fn outside_roots_response(why: String) -> Response {
+    (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": why}))).into_response()
+}
+
 fn checked_category(mut incoming: serde_json::Value) -> Result<serde_json::Value, String> {
     let obj = incoming
         .as_object_mut()
@@ -9387,6 +9408,15 @@ async fn category_create(
         )
             .into_response();
     }
+    if let Some(why) = category_path_refusal(
+        &state,
+        incoming.get("save_path").and_then(|v| v.as_str()).unwrap_or(""),
+        None,
+    )
+    .await
+    {
+        return outside_roots_response(why);
+    }
     if let Some(e) = targets_refusal(&state, None, &incoming).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -9438,6 +9468,18 @@ async fn category_update(
                 .into_response()
         }
     };
+    if let Some(why) = category_path_refusal(
+        &state,
+        incoming.get("save_path").and_then(|v| v.as_str()).unwrap_or(""),
+        stored
+            .as_ref()
+            .and_then(|c| c.get("save_path"))
+            .and_then(|v| v.as_str()),
+    )
+    .await
+    {
+        return outside_roots_response(why);
+    }
     if let Some(e) = targets_refusal(&state, stored.as_ref(), &incoming).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -15601,6 +15643,28 @@ async fn post_settings_reset(
         }
     }
 
+    let roots: Vec<&str> = live
+        .get("daemon")
+        .and_then(|m| m.get("download_roots"))
+        .and_then(|r| r.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    if !roots.is_empty() {
+        let list = roots
+            .iter()
+            .map(|r| crate::tomledit::quote_toml_key(r))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Ok(next) = crate::tomledit::set_toml_table(
+            &doc,
+            "daemon",
+            &[("download_roots".to_string(), format!("[{list}]"))],
+        ) {
+            doc = next;
+            kept.push("daemon.download_roots".to_string());
+        }
+    }
+
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -18635,7 +18699,14 @@ pub(crate) mod testing {
 
         let state = AppState {
             imports: Default::default(),
-            boot_roots: Arc::new(crate::pathroots::BootRoots::from_config(&config)),
+            // Tests name save folders anywhere (`/data/films`): a harness
+            // daemon with no roots does not confine a SAVE path, unless the
+            // test lists `download_roots` or runs the start-up capture.
+            boot_roots: Arc::new({
+                let mut roots = crate::pathroots::BootRoots::from_config(&config);
+                roots.lenient_saves = true;
+                roots
+            }),
             config: Arc::new(std::sync::RwLock::new(Arc::new(config))),
             config_path,
             update_check: Arc::new(tokio::sync::Mutex::new(None)),
@@ -18808,6 +18879,10 @@ mod api_body_route_tests;
 #[cfg(test)]
 #[path = "api_shim_fidelity_tests.rs"]
 mod api_shim_fidelity_tests;
+
+#[cfg(test)]
+#[path = "api_download_roots_tests.rs"]
+mod api_download_roots_tests;
 
 #[cfg(test)]
 #[path = "api_category_lifecycle_tests.rs"]

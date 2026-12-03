@@ -1074,7 +1074,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     }
     let odometer: api::Odo = Arc::new(std::sync::Mutex::new(odo));
 
-    let state = api::AppState {
+    let mut state = api::AppState {
         imports: Default::default(),
         boot_roots: Arc::new(pathroots::BootRoots::from_config(&config)),
         config: Arc::new(std::sync::RwLock::new(Arc::new(config))),
@@ -1098,6 +1098,19 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         spread: Default::default(),
         chips: Default::default(),
     };
+    // The folders a path named through the API may lie under, when the
+    // operator listed none in `[daemon] download_roots`: what this daemon
+    // already works with, read once, here, and never grown by a route.
+    {
+        let mut roots = (*state.boot_roots).clone();
+        roots.auto_roots = pathroots::capture_auto_roots(&state);
+        tracing::info!(
+            explicit = roots.download_roots.len(),
+            captured = roots.auto_roots.len(),
+            "download roots"
+        );
+        state.boot_roots = Arc::new(roots);
+    }
     pathclaim::install_claim_probe(&state);
     // Started once the shared config exists, so a changed `[daemon] exit_probe`
     // applies at the next pass.

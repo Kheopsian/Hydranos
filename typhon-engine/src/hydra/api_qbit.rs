@@ -308,6 +308,9 @@ pub(super) async fn qbit_create_category(
         return (StatusCode::CONFLICT, "Category already exists").into_response();
     }
     let save_path = form.get("savePath").cloned().unwrap_or_default();
+    if let Some(why) = category_path_refusal(&state, &save_path, None).await {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     if let Err(e) = edit_categories(&state, |doc| {
         doc.insert(
             name,
@@ -330,6 +333,19 @@ pub(super) async fn qbit_edit_category(
 
     let name = form.get("category").cloned().unwrap_or_default();
     let save_path = form.get("savePath").cloned().unwrap_or_default();
+    let stored = stored_category(&state, &name);
+    if let Some(why) = category_path_refusal(
+        &state,
+        &save_path,
+        stored
+            .as_ref()
+            .and_then(|c| c.get("save_path"))
+            .and_then(|v| v.as_str()),
+    )
+    .await
+    {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     if let Err(e) = edit_categories(&state, |doc| {
         // Edit in place so anything the category carries beyond save_path
         // survives; only a category that does not exist is created whole.
@@ -2359,6 +2375,9 @@ pub(super) async fn qbit_set_preferences(
                 format!("save_path must be absolute: {p}"),
             )
                 .into_response();
+        }
+        if let Some(why) = category_path_refusal(&state, p, Some(&qbit_default_save_path(&state))).await {
+            return (StatusCode::FORBIDDEN, why).into_response();
         }
     }
     let change = crate::sharelimits::change_from_qbit_preferences(&doc);
