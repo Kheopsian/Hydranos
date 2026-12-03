@@ -25,10 +25,8 @@
 //! The MCP `.torrent` path is narrower than both: [`within_torrent_roots`],
 //! the folders of `[mcp] torrent_roots` and nothing else.
 
-#[cfg(test)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::Mutex;
 
 /// The answer for every refusal, whatever the reason (relative, missing, not a
@@ -158,16 +156,25 @@ impl BootRoots {
 pub(crate) const OUTSIDE_ROOTS: &str = "the path is not under a download root; \
 add its folder to [daemon] download_roots in the config file and restart";
 
-/// Whether `canon` (canonical) or one of its ancestors is a save path an engine
-/// holds a torrent in. A handful of lookups in the engines' own tables (no
-/// copy, no walk of the catalogue). A folder with fewer than two components
-/// (`/`, `/mnt`) never counts: it would make a whole disk allowed.
-fn held_ancestor(state: &crate::api::AppState, canon: &Path) -> bool {
+/// Whether the path asked lies under a folder a torrent is saved in.
+///
+/// The table keys are the folders as the torrents were added; `canon` is the
+/// path asked, resolved. A key found among the ancestors of `raw` (as asked) or
+/// of `canon` is resolved too ([`canonical`], remembered), and only counts when
+/// `canon` lies under THAT: both sides in the same form, so a folder reached
+/// through a link works (`/home` -> `/var/home`, or `\\?\C:\` on Windows) and
+/// a link that leads out of the held folder does not. A handful of lookups; the
+/// table is never walked. A folder with fewer than two components (`/`, `/mnt`)
+/// never counts: it would make a whole disk allowed.
+fn held_ancestor(state: &crate::api::AppState, raw: &Path, canon: &Path) -> bool {
     let engines = state.engines.engines();
-    canon
-        .ancestors()
-        .take_while(|a| a.components().count() >= 3)
-        .any(|a| engines.iter().any(|e| e.manager.holds_save_path(a)))
+    let deep = |a: &&Path| a.components().count() >= 3;
+    raw.ancestors()
+        .take_while(deep)
+        .chain(canon.ancestors().take_while(deep))
+        .filter(|k| engines.iter().any(|e| e.manager.holds_save_path(k)))
+        .filter_map(canonical)
+        .any(|resolved| resolved.components().count() >= 3 && canon.starts_with(&resolved))
 }
 
 /// `path`, canonicalised, if it exists and lies under an effective download
@@ -179,16 +186,16 @@ pub(crate) fn within_roots(state: &crate::api::AppState, path: &str) -> Result<P
         return Err(OUTSIDE_ROOTS.to_string());
     }
     let canon = std::fs::canonicalize(p).map_err(|_| OUTSIDE_ROOTS.to_string())?;
-    under_roots(state, &canon)
+    under_roots(state, p, &canon)
 }
 
-fn under_roots(state: &crate::api::AppState, canon: &Path) -> Result<PathBuf, String> {
+fn under_roots(state: &crate::api::AppState, raw: &Path, canon: &Path) -> Result<PathBuf, String> {
     let data = state.boot_roots.data_dir.clone();
     if lies_under(canon, std::slice::from_ref(&data)) {
         return Err(OUTSIDE_ROOTS.to_string());
     }
     let allowed = match state.boot_roots.explicit() {
-        [] => held_ancestor(state, canon),
+        [] => held_ancestor(state, raw, canon),
         roots => lies_under(canon, roots),
     };
     if allowed {
@@ -229,7 +236,7 @@ pub(crate) fn confine_save_path(state: &crate::api::AppState, path: &str) -> Res
     for part in rest.iter().rev() {
         full.push(part);
     }
-    under_roots(state, &full).map(|_| ())
+    under_roots(state, p, &full).map(|_| ())
 }
 
 /// The bytes of a `.torrent` at `path`, only from under a download root, only
@@ -330,7 +337,6 @@ fn torrent_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
 /// reaches [`CANONICAL_CAP`]. A link retargeted after it was remembered keeps
 /// its old answer until then: the comparison stays against where the folder
 /// WAS resolved, never against somewhere wider.
-#[cfg(test)]
 fn canonical(path: &Path) -> Option<PathBuf> {
     const CANONICAL_CAP: usize = 4096;
     static MEMORY: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
@@ -617,6 +623,39 @@ mod tests {
         roots.download_roots = vec![other.clone()];
         s.state.boot_roots = std::sync::Arc::new(roots);
         assert!(listed(&s, &files[3]) && !listed(&s, &files[1]));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder reached through a link (`/home` -> `/var/home`) is allowed when
+    /// a torrent is saved in it under the name it was added with: the keys of
+    /// the save path table are as the torrents were added, the path asked is
+    /// resolved, and both are compared in the same form. A link that leads out
+    /// of the held folder is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_folder_reached_through_a_link_is_allowed_without_a_list() {
+        let base = scratch("linked");
+        let (real, elsewhere) = (base.join("real"), base.join("elsewhere"));
+        std::fs::create_dir_all(real.join("films")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, real.join("films").join("out")).unwrap();
+        let s = st("pr-linked", "");
+        add_at(&s, "linked", &link.join("films").to_string_lossy());
+        let f = file_in(&real.join("films").join("sub"), "a.torrent");
+        let via_link = link.join("films").join("sub").join("a.torrent");
+        assert!(
+            within_download_dirs(&s.state, &via_link.to_string_lossy()).is_ok(),
+            "a file below the held folder, reached through the link"
+        );
+        assert!(confine_save_path(&s.state, &link.join("films/new").to_string_lossy()).is_ok());
+        let _ = f;
+        // A link inside the held folder that leads out of it is no way out.
+        let leaked = file_in(&elsewhere, "b.torrent");
+        assert!(within_download_dirs(&s.state, &leaked.to_string_lossy()).is_err());
+        let via_out = link.join("films").join("out").join("b.torrent");
+        assert!(within_download_dirs(&s.state, &via_out.to_string_lossy()).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 
