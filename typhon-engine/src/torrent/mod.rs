@@ -1160,6 +1160,12 @@ impl TorrentManager {
         self.counts().keys().cloned().collect()
     }
 
+    /// Whether at least one torrent is saved exactly in `path`: one lookup in
+    /// the table the counts keep, no walk and no copy.
+    pub fn holds_save_path(&self, path: &std::path::Path) -> bool {
+        self.counts().contains_key(path)
+    }
+
     pub fn all(&self) -> Vec<Arc<TorrentState>> {
         self.torrents.iter().map(|r| r.value().clone()).collect()
     }

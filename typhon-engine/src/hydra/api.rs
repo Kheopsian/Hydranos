@@ -6566,8 +6566,16 @@ async fn get_fs_browse(
     let listed = tokio::task::spawn_blocking(move || {
         let path = asked.unwrap_or_else(|| {
             st.boot_roots
-                .effective()
+                .explicit()
                 .first()
+                .cloned()
+                .or_else(|| {
+                    st.engines
+                        .engines()
+                        .iter()
+                        .flat_map(|e| e.manager.save_paths())
+                        .next()
+                })
                 .map(|r| r.display().to_string())
                 .unwrap_or_else(|| "/".to_string())
         });

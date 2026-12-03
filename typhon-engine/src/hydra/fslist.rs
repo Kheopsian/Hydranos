@@ -218,12 +218,28 @@ mod tests {
         state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
     }
 
-    /// What the daemon does once at start: the folders it already works with
-    /// become the download roots (no `download_roots` in these configs).
-    fn capture(s: &mut TestState) {
-        let mut roots = (*s.state.boot_roots).clone();
-        roots.auto_roots = crate::pathroots::capture_auto_roots(&s.state);
-        s.state.boot_roots = std::sync::Arc::new(roots);
+    /// A torrent saved in `dir`: the engines' table now holds it, so `dir` and
+    /// what lies under it are download folders (no `download_roots` in these
+    /// configs).
+    fn hold(s: &TestState, dir: &std::path::Path) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use typhon_engine::torrent::meta::TorrentState;
+        static N: AtomicU64 = AtomicU64::new(1);
+        let mut info = Vec::new();
+        info.extend_from_slice(b"d6:lengthi16384e4:name1:x12:piece lengthi16384e6:pieces20:");
+        info.extend_from_slice(&[0xCD; 20]);
+        info.push(b'e');
+        let mut bytes = b"d4:info".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+        let mut meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+        meta.info_hash[..8].copy_from_slice(&N.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+        let manager = s.state.engines.engines()[0].manager.clone();
+        manager.insert_prebuilt(std::sync::Arc::new(TorrentState::new(
+            meta,
+            dir.to_path_buf(),
+            true,
+        )));
     }
 
     /// `<dir>/dl` is a download folder (a category's); `<dir>/elsewhere` is not.
@@ -236,7 +252,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("secret.txt"), b"x").unwrap();
         put_category(&s.state, "films", "hoard", root.to_str().unwrap());
-        capture(s);
+        hold(s, &root);
         (root, other)
     }
 
@@ -340,8 +356,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_lists_the_default_save_path_too() {
-        let mut s = st("fsl-default");
+    async fn native_lists_a_folder_a_torrent_is_saved_in() {
+        let s = st("fsl-default");
         let d = s.dir.join("incoming");
         std::fs::create_dir_all(d.join("x")).unwrap();
         s.state
@@ -350,7 +366,7 @@ mod tests {
             .unwrap()
             .put_setting("qbit_default_save_path", d.to_str().unwrap())
             .unwrap();
-        capture(&mut s);
+        hold(&s, &d);
         let (code, v) = native(&s, d.to_str().unwrap()).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(
@@ -493,7 +509,7 @@ mod tests {
         let data = base.join("dl").join("config");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("default.toml"), b"x").unwrap();
-        let mut s = state_from(
+        let s = state_from(
             "fsl-data",
             &format!(
                 "[daemon]\napi_key = \"{KEY}\"\ndata_dir = '{}'\n",
@@ -506,7 +522,7 @@ mod tests {
             "hoard",
             base.join("dl").to_str().unwrap(),
         );
-        capture(&mut s);
+        hold(&s, &base.join("dl"));
         let (code, v) = native(&s, base.join("dl").to_str().unwrap()).await;
         assert_eq!(code, StatusCode::OK, "{v}");
         let (code, _) = native(&s, data.to_str().unwrap()).await;

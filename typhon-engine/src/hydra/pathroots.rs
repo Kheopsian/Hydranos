@@ -13,11 +13,14 @@
 //!   never reachable through it. For a listing a browser shows.
 //!
 //! The download roots are `[daemon] download_roots` (config file only: no
-//! route writes it) or, while that list is empty, what the daemon already
-//! worked with at startup ([`capture_auto_roots`]): held in memory, never
-//! grown by a route. A path a caller names for a save folder, a `.torrent` to
-//! read or a listing is judged against them ([`confine_save_path`],
-//! [`read_torrent_under_roots`], [`within_roots`]).
+//! route writes it) or, while that list is empty, a membership rule: a path
+//! is allowed when one of its ancestors is a save path some torrent is already
+//! saved in (the engines' own table, [`held_ancestor`]). Nothing is copied at
+//! start, and a route cannot widen it: a torrent enters that table only after
+//! its save path, or the folder it is moved to, passed this same check. A path
+//! a caller names for a save folder, a `.torrent` to read or a listing is
+//! judged against them ([`confine_save_path`], [`read_torrent_under_roots`],
+//! [`within_roots`]).
 //!
 //! The MCP `.torrent` path is narrower than both: [`within_torrent_roots`],
 //! the folders of `[mcp] torrent_roots` and nothing else.
@@ -112,10 +115,6 @@ pub(crate) struct BootRoots {
     /// `[daemon] download_roots`, as the config file said at startup: when not
     /// empty, the only folders a caller's path may lie under.
     pub(crate) download_roots: Vec<PathBuf>,
-    /// What the daemon already worked with when it started (see
-    /// [`capture_auto_roots`]), used while `download_roots` is empty. Held in
-    /// memory only, never written, and never grown by a route.
-    pub(crate) auto_roots: Vec<PathBuf>,
     /// Tests only: with no root at all, a save path is not confined (see
     /// `api::testing::state_from`).
     #[cfg(test)]
@@ -128,20 +127,18 @@ impl BootRoots {
             data_dir: PathBuf::from(&cfg.daemon.data_dir),
             torrent_roots: cfg.mcp.torrent_roots.iter().map(PathBuf::from).collect(),
             download_roots: cfg.daemon.download_roots.iter().map(PathBuf::from).collect(),
-            auto_roots: Vec::new(),
             #[cfg(test)]
             lenient_saves: false,
         }
     }
 
-    /// The folders a path named by a caller may lie under: `[daemon]
-    /// download_roots` when the operator listed some (they replace the
-    /// capture), else what the daemon already worked with at startup.
-    pub(crate) fn effective(&self) -> &[PathBuf] {
+    /// The operator's `[daemon] download_roots`, or none: with none, the
+    /// rule is the one of [`held_ancestor`].
+    pub(crate) fn explicit(&self) -> &[PathBuf] {
         if self.download_roots.iter().any(|r| !r.as_os_str().is_empty()) {
             &self.download_roots
         } else {
-            &self.auto_roots
+            &[]
         }
     }
 }
@@ -152,34 +149,16 @@ impl BootRoots {
 pub(crate) const OUTSIDE_ROOTS: &str = "the path is not under a download root; \
 add its folder to [daemon] download_roots in the config file and restart";
 
-/// The download roots implied by what the daemon holds at startup, when the
-/// operator listed none: the default save path, every category's folders and
-/// the save path of every torrent an engine holds (where the race engine and
-/// cross-seed folders show up). Read ONCE, at boot, from the state; nothing
-/// here is a path written in the code. `/` is never a root.
-pub(crate) fn capture_auto_roots(state: &crate::api::AppState) -> Vec<PathBuf> {
-    let mut raw: Vec<PathBuf> = crate::api::category_save_paths(state)
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    raw.push(PathBuf::from(crate::api::qbit_default_save_path(state)));
-    raw.extend(
-        state
-            .engines
-            .engines()
-            .iter()
-            .flat_map(|e| e.manager.save_paths())
-            .map(PathBuf::from),
-    );
-    let mut out: Vec<PathBuf> = raw
-        .into_iter()
-        .filter(|p| p.is_absolute())
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .filter(|p| p.parent().is_some())
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+/// Whether `canon` (canonical) or one of its ancestors is a save path an engine
+/// holds a torrent in. A handful of lookups in the engines' own tables (no
+/// copy, no walk of the catalogue). A folder with fewer than two components
+/// (`/`, `/mnt`) never counts: it would make a whole disk allowed.
+fn held_ancestor(state: &crate::api::AppState, canon: &Path) -> bool {
+    let engines = state.engines.engines();
+    canon
+        .ancestors()
+        .take_while(|a| a.components().count() >= 3)
+        .any(|a| engines.iter().any(|e| e.manager.holds_save_path(a)))
 }
 
 /// `path`, canonicalised, if it exists and lies under an effective download
@@ -199,7 +178,11 @@ fn under_roots(state: &crate::api::AppState, canon: &Path) -> Result<PathBuf, St
     if lies_under(canon, std::slice::from_ref(&data)) {
         return Err(OUTSIDE_ROOTS.to_string());
     }
-    if lies_under(canon, state.boot_roots.effective()) {
+    let allowed = match state.boot_roots.explicit() {
+        [] => held_ancestor(state, canon),
+        roots => lies_under(canon, roots),
+    };
+    if allowed {
         Ok(canon.to_path_buf())
     } else {
         Err(OUTSIDE_ROOTS.to_string())
@@ -213,7 +196,7 @@ fn under_roots(state: &crate::api::AppState, canon: &Path) -> Result<PathBuf, St
 /// Blocking.
 pub(crate) fn confine_save_path(state: &crate::api::AppState, path: &str) -> Result<(), String> {
     #[cfg(test)]
-    if state.boot_roots.lenient_saves && state.boot_roots.effective().is_empty() {
+    if state.boot_roots.lenient_saves && state.boot_roots.explicit().is_empty() {
         return Ok(());
     }
     let p = Path::new(path);
@@ -570,71 +553,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// With no `download_roots`, the roots are what the daemon already held
-    /// when it started (default save path, categories, torrents), read once:
-    /// what is added afterwards does not widen them, and a list in the config
-    /// replaces them.
+    /// With no `download_roots`, a path is allowed when one of its ancestors is
+    /// a folder a torrent is saved in (the engines' own table): nothing is
+    /// copied, the rule follows the torrents as they come and go, a category or
+    /// the default save path alone makes nothing allowed, and a list in the
+    /// config replaces the rule.
     #[test]
-    fn without_a_list_the_roots_are_what_the_daemon_held_at_start() {
+    fn without_a_list_a_path_is_allowed_below_a_folder_a_torrent_is_saved_in() {
         let base = scratch("auto");
-        let (cat_dir, def_dir, torrent_dir, later_dir, other) = (
+        let (cat_dir, held, later, other) = (
             base.join("cat"),
-            base.join("def"),
-            base.join("held"),
+            base.join("held").join("lib"),
             base.join("later"),
             base.join("other"),
         );
-        let files: Vec<PathBuf> = [&cat_dir, &def_dir, &torrent_dir, &later_dir, &other]
+        let files: Vec<PathBuf> = [&cat_dir, &held, &later, &other]
             .iter()
             .map(|d| file_in(d, "a.torrent"))
             .collect();
+        let deep = file_in(&held.join("sub").join("deeper"), "b.torrent");
+        let parent = file_in(held.parent().unwrap(), "p.torrent");
         let mut s = st("pr-auto", "");
-        {
-            let store = s.state.store.lock().unwrap();
-            store
-                .put_meta(
-                    "categories",
-                    &serde_json::json!({"films": {"save_path": cat_dir, "mode": "hoard"}})
-                        .to_string(),
-                )
-                .unwrap();
-            store
-                .put_setting("qbit_default_save_path", &def_dir.to_string_lossy())
-                .unwrap();
-        }
-        add_at(&s, "held", &torrent_dir.to_string_lossy());
-        let listed = |s: &TestState, f: &PathBuf| {
-            within_download_dirs(&s.state, &f.to_string_lossy()).is_ok()
-        };
-        assert!(!listed(&s, &files[0]), "nothing is a root before the capture");
-
-        let mut roots = (*s.state.boot_roots).clone();
-        roots.auto_roots = capture_auto_roots(&s.state);
-        s.state.boot_roots = std::sync::Arc::new(roots);
-        assert!(listed(&s, &files[0]), "a category's folder");
-        assert!(listed(&s, &files[1]), "the default save path");
-        assert!(listed(&s, &files[2]), "the folder of a held torrent");
-        assert!(!listed(&s, &files[4]), "anything else");
-
-        // A category made after the start does not widen the captured roots.
         s.state
             .store
             .lock()
             .unwrap()
             .put_meta(
                 "categories",
-                &serde_json::json!({"later": {"save_path": later_dir, "mode": "hoard"}})
+                &serde_json::json!({"films": {"save_path": cat_dir, "mode": "hoard"}})
                     .to_string(),
             )
             .unwrap();
-        assert!(!listed(&s, &files[3]), "a later category");
+        let listed = |s: &TestState, f: &PathBuf| {
+            within_download_dirs(&s.state, &f.to_string_lossy()).is_ok()
+        };
+        assert!(!listed(&s, &files[1]), "nothing is allowed with no torrent");
 
-        // A list in the config replaces the capture.
+        add_at(&s, "held", &held.to_string_lossy());
+        assert!(listed(&s, &files[1]), "the folder a torrent is saved in");
+        assert!(listed(&s, &deep), "an ancestor of the path is that folder");
+        assert!(!listed(&s, &parent), "its parent is not");
+        assert!(!listed(&s, &files[0]), "a category's folder alone is not");
+        assert!(!listed(&s, &files[3]), "anything else");
+
+        // The table grows only with a torrent saved there.
+        assert!(!listed(&s, &files[2]));
+        let h2 = add_at(&s, "later", &later.to_string_lossy());
+        assert!(listed(&s, &files[2]));
+        let (m, ih) = manager_and_hash(&s, &h2);
+        m.remove_torrent(&ih, true).unwrap();
+        assert!(!listed(&s, &files[2]), "gone with its last torrent");
+        assert!(listed(&s, &files[1]));
+
+        // A list in the config replaces the rule.
         let mut roots = (*s.state.boot_roots).clone();
         roots.download_roots = vec![other.clone()];
         s.state.boot_roots = std::sync::Arc::new(roots);
-        assert!(listed(&s, &files[4]) && !listed(&s, &files[0]));
+        assert!(listed(&s, &files[3]) && !listed(&s, &files[1]));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A torrent saved at `/` or one folder below it (a whole mount) does not
+    /// make a disk allowed under the rule.
+    #[test]
+    fn a_shallow_save_path_allows_nothing_without_a_list() {
+        let s = st("pr-shallow", "");
+        add_at(&s, "rooted", "/");
+        add_at(&s, "shallow", "/tmp");
+        let out = scratch("shallow");
+        let f = file_in(&out, "a.torrent");
+        assert!(within_download_dirs(&s.state, &f.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// A save folder is judged by its nearest folder that exists, so a folder
