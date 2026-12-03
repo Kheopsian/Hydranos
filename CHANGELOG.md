@@ -1,3 +1,7 @@
+## Unreleased
+
+- WebUI : les ajouts externes déclenchent une actualisation de la liste Race ou Hoard sans rechargement de page, y compris si une requête est déjà en cours.
+
 # Changelog
 
 All notable changes to Hydranos are documented here.
