@@ -164,7 +164,11 @@ fn torrent_bytes(name: &str) -> Vec<u8> {
 
 fn is_held(s: &TestState, bytes: &[u8]) -> bool {
     let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(bytes).unwrap();
-    find_torrent(&s.state, &typhon_engine::torrent::hex_encode(&meta.info_hash)).is_some()
+    find_torrent(
+        &s.state,
+        &typhon_engine::torrent::hex_encode(&meta.info_hash),
+    )
+    .is_some()
 }
 
 async fn call_bytes(
@@ -242,7 +246,10 @@ async fn an_add_cannot_name_a_save_path_outside_the_download_roots() {
     // Native upload.
     let (ct, mp) = multipart(&[("save_path", &out), ("stopped", "true")], &b);
     let code = call_bytes(&s, "POST", "/api/torrents/upload", &ct, mp).await;
-    assert!(!is_held(&s, &b), "upload outside the roots adds nothing ({code})");
+    assert!(
+        !is_held(&s, &b),
+        "upload outside the roots adds nothing ({code})"
+    );
 
     // Shim: a file, and a magnet.
     let c = torrent_bytes("c.bin");
@@ -282,9 +289,8 @@ async fn a_torrent_path_is_read_only_from_under_a_download_root() {
     std::fs::write(outside.join("junk"), b"not a torrent").unwrap();
     std::fs::write(root.join("t.torrent"), &bytes).unwrap();
     let save = root.join("films").display().to_string();
-    let add = |p: String| {
-        format!(r#"{{"torrent_path":"{p}","save_path":"{save}","stopped":true}}"#)
-    };
+    let add =
+        |p: String| format!(r#"{{"torrent_path":"{p}","save_path":"{save}","stopped":true}}"#);
 
     // A file that exists outside, a file that does not, a folder, a relative path.
     let mut answers = Vec::new();
@@ -305,7 +311,9 @@ async fn a_torrent_path_is_read_only_from_under_a_download_root() {
             .unwrap();
         let resp = super::router(s.state.clone()).oneshot(req).await.unwrap();
         let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let body = String::from_utf8_lossy(&body).replace(&p, "<p>");
         answers.push((status, body));
     }
@@ -316,7 +324,14 @@ async fn a_torrent_path_is_read_only_from_under_a_download_root() {
     assert!(!is_held(&s, &bytes), "nothing added from outside the roots");
 
     // Under a root it is read and added.
-    let code = call(&s, "POST", "/api/torrents", json, &add(root.join("t.torrent").display().to_string())).await;
+    let code = call(
+        &s,
+        "POST",
+        "/api/torrents",
+        json,
+        &add(root.join("t.torrent").display().to_string()),
+    )
+    .await;
     assert_eq!(code, StatusCode::OK);
     assert!(is_held(&s, &bytes));
     let _ = std::fs::remove_dir_all(&base);
@@ -345,7 +360,9 @@ async fn the_folder_picker_lists_only_under_a_download_root() {
                 .unwrap();
             let resp = super::router(s.state.clone()).oneshot(req).await.unwrap();
             let status = resp.status();
-            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
             (status, String::from_utf8_lossy(&body).into_owned())
         }
     };
@@ -366,7 +383,10 @@ async fn the_folder_picker_lists_only_under_a_download_root() {
         assert!(!body.contains("private-name"), "{body}");
         refused.push(body);
     }
-    assert!(refused.windows(2).all(|w| w[0] == w[1]), "one answer: {refused:?}");
+    assert!(
+        refused.windows(2).all(|w| w[0] == w[1]),
+        "one answer: {refused:?}"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -429,11 +449,19 @@ async fn a_location_move_cannot_leave_the_download_roots() {
         answers.push((p, status, String::from_utf8_lossy(&text).into_owned()));
     }
     for (p, status, text) in &answers {
-        assert_eq!(*status, StatusCode::FORBIDDEN, "native move to {p:?}: {text}");
+        assert_eq!(
+            *status,
+            StatusCode::FORBIDDEN,
+            "native move to {p:?}: {text}"
+        );
     }
     assert_eq!(
-        answers[0].2.replace(&answers[0].0.display().to_string(), "<p>"),
-        answers[1].2.replace(&answers[1].0.display().to_string(), "<p>"),
+        answers[0]
+            .2
+            .replace(&answers[0].0.display().to_string(), "<p>"),
+        answers[1]
+            .2
+            .replace(&answers[1].0.display().to_string(), "<p>"),
         "one answer for every refusal"
     );
     assert_eq!(move_jobs(&s), 0, "no move queued outside the roots");
@@ -442,7 +470,11 @@ async fn a_location_move_cannot_leave_the_download_roots() {
     let form = format!("hashes={hash}&location={}", outside.display());
     let code = call(&s, "POST", "/api/v2/torrents/setLocation", FORM, &form).await;
     assert_eq!(code, StatusCode::FORBIDDEN, "shim setLocation outside");
-    assert_eq!(move_jobs(&s), 0, "no move queued by the shim outside the roots");
+    assert_eq!(
+        move_jobs(&s),
+        0,
+        "no move queued by the shim outside the roots"
+    );
 
     // Under a root the same move is queued.
     let inside = root.join("series");
@@ -478,7 +510,10 @@ async fn a_stored_category_outside_the_roots_receives_no_torrent() {
         file.display()
     );
     let code = call(&s, "POST", "/api/torrents", json, &add).await;
-    assert!(!is_held(&s, &a), "added into a category outside the roots ({code})");
+    assert!(
+        !is_held(&s, &a),
+        "added into a category outside the roots ({code})"
+    );
     assert_ne!(code, StatusCode::OK);
 
     // A move to the category of a torrent held under the root.
@@ -499,7 +534,11 @@ async fn a_stored_category_outside_the_roots_receives_no_torrent() {
     let uri = format!("/api/hoard/torrents/{hash}/category");
     let body = r#"{"category":"legacy","move_files":true}"#;
     let code = call(&s, "POST", &uri, json, body).await;
-    assert_eq!(code, StatusCode::FORBIDDEN, "category move outside the roots");
+    assert_eq!(
+        code,
+        StatusCode::FORBIDDEN,
+        "category move outside the roots"
+    );
     assert_eq!(move_jobs(&s), 0, "no move queued");
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -564,7 +603,10 @@ async fn no_client_path_widens_the_rule_without_download_roots() {
     // Moves: native location, shim setLocation, a move to a stored category.
     let loc = format!(r#"{{"location":"{out}"}}"#);
     let native = format!("/api/hoard/torrents/{hash}/location");
-    assert_eq!(call(&s, "POST", &native, json, &loc).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&s, "POST", &native, json, &loc).await,
+        StatusCode::FORBIDDEN
+    );
     let form = format!("hashes={hash}&location={out}");
     assert_eq!(
         call(&s, "POST", "/api/v2/torrents/setLocation", FORM, &form).await,
@@ -572,9 +614,14 @@ async fn no_client_path_widens_the_rule_without_download_roots() {
     );
     let cat = r#"{"category":"legacy","move_files":true}"#;
     let uri = format!("/api/hoard/torrents/{hash}/category");
-    assert_eq!(call(&s, "POST", &uri, json, cat).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&s, "POST", &uri, json, cat).await,
+        StatusCode::FORBIDDEN
+    );
     // The jobs themselves (the worker's graduation, a queued move).
-    assert!(crate::jobsrun::queue_move(&s.state, &hash, "n", "hoard", "", &out, false, 1).is_none());
+    assert!(
+        crate::jobsrun::queue_move(&s.state, &hash, "n", "hoard", "", &out, false, 1).is_none()
+    );
     assert!(crate::jobsrun::queue_graduation_allowing(
         &s.state, &hash, "n", "hoard", "race", "legacy", &out, false, 1
     )
@@ -585,7 +632,10 @@ async fn no_client_path_widens_the_rule_without_download_roots() {
     // The rule still serves what it covers: a new folder below the held one.
     let inside = from.join("series").display().to_string();
     let loc = format!(r#"{{"location":"{inside}"}}"#);
-    assert_eq!(call(&s, "POST", &native, json, &loc).await, StatusCode::ACCEPTED);
+    assert_eq!(
+        call(&s, "POST", &native, json, &loc).await,
+        StatusCode::ACCEPTED
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -668,17 +718,44 @@ async fn a_torrent_pulled_from_a_node_lands_only_where_this_node_allows() {
 
     let hash = "ab".repeat(20);
     let pull = |cat: &str| {
-        format!(r#"{{"info_hash":"{hash}","engine":"hoard","from_engine":"hoard","category":"{cat}"}}"#)
+        format!(
+            r#"{{"info_hash":"{hash}","engine":"hoard","from_engine":"hoard","category":"{cat}"}}"#
+        )
     };
-    let code = call(&s, "POST", "/api/nodes/far/fetch", "application/json", &pull("legacy")).await;
-    assert!(!is_held(&s, &blob), "pulled into a folder outside the rule ({code})");
+    let code = call(
+        &s,
+        "POST",
+        "/api/nodes/far/fetch",
+        "application/json",
+        &pull("legacy"),
+    )
+    .await;
+    assert!(
+        !is_held(&s, &blob),
+        "pulled into a folder outside the rule ({code})"
+    );
     assert!(crate::pathroots::confine_save_path(&s.state, &outside.display().to_string()).is_err());
 
-    let code = call(&s, "POST", "/api/nodes/far/fetch", "application/json", &pull("films")).await;
+    let code = call(
+        &s,
+        "POST",
+        "/api/nodes/far/fetch",
+        "application/json",
+        &pull("films"),
+    )
+    .await;
     assert_eq!(code, StatusCode::OK, "pulled into an allowed category");
     assert!(is_held(&s, &blob));
     let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob).unwrap();
-    let (_, t) = find_torrent(&s.state, &typhon_engine::torrent::hex_encode(&meta.info_hash)).unwrap();
-    assert_eq!(*t.save_path.read(), from, "the node's offered save_path is never used");
+    let (_, t) = find_torrent(
+        &s.state,
+        &typhon_engine::torrent::hex_encode(&meta.info_hash),
+    )
+    .unwrap();
+    assert_eq!(
+        *t.save_path.read(),
+        from,
+        "the node's offered save_path is never used"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }

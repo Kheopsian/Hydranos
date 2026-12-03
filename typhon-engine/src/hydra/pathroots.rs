@@ -126,7 +126,12 @@ impl BootRoots {
         BootRoots {
             data_dir: PathBuf::from(&cfg.daemon.data_dir),
             torrent_roots: cfg.mcp.torrent_roots.iter().map(PathBuf::from).collect(),
-            download_roots: cfg.daemon.download_roots.iter().map(PathBuf::from).collect(),
+            download_roots: cfg
+                .daemon
+                .download_roots
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
             #[cfg(test)]
             lenient_saves: false,
         }
@@ -135,7 +140,11 @@ impl BootRoots {
     /// The operator's `[daemon] download_roots`, or none: with none, the
     /// rule is the one of [`held_ancestor`].
     pub(crate) fn explicit(&self) -> &[PathBuf] {
-        if self.download_roots.iter().any(|r| !r.as_os_str().is_empty()) {
+        if self
+            .download_roots
+            .iter()
+            .any(|r| !r.as_os_str().is_empty())
+        {
             &self.download_roots
         } else {
             &[]
@@ -188,7 +197,6 @@ fn under_roots(state: &crate::api::AppState, canon: &Path) -> Result<PathBuf, St
         Err(OUTSIDE_ROOTS.to_string())
     }
 }
-
 
 /// Whether `path`, a folder to save into (which need not exist yet), lies
 /// under an effective download root. The deepest folder that exists is
@@ -580,8 +588,7 @@ mod tests {
             .unwrap()
             .put_meta(
                 "categories",
-                &serde_json::json!({"films": {"save_path": cat_dir, "mode": "hoard"}})
-                    .to_string(),
+                &serde_json::json!({"films": {"save_path": cat_dir, "mode": "hoard"}}).to_string(),
             )
             .unwrap();
         let listed = |s: &TestState, f: &PathBuf| {
@@ -648,7 +655,10 @@ mod tests {
         );
         assert!(ok(format!("{}/../outside", root.display())).is_err());
         assert!(ok(format!("{}/new/../../outside", root.display())).is_err());
-        assert!(ok(format!("{}/link/x", root.display())).is_err(), "link out");
+        assert!(
+            ok(format!("{}/link/x", root.display())).is_err(),
+            "link out"
+        );
         assert!(ok("relative/path".into()).is_err());
         assert!(ok("/".into()).is_err());
         let _ = std::fs::remove_dir_all(&base);

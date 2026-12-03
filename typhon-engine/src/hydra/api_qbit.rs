@@ -2381,7 +2381,9 @@ pub(super) async fn qbit_set_preferences(
             )
                 .into_response();
         }
-        if let Some(why) = category_path_refusal(&state, p, Some(&qbit_default_save_path(&state))).await {
+        if let Some(why) =
+            category_path_refusal(&state, p, Some(&qbit_default_save_path(&state))).await
+        {
             return (StatusCode::FORBIDDEN, why).into_response();
         }
     }

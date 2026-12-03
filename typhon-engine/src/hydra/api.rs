@@ -14,6 +14,7 @@
 mod api_qbit;
 #[cfg(test)]
 pub(crate) use api_qbit::engine_qbit_rows;
+#[cfg(test)]
 pub(crate) use api_qbit::qbit_default_save_path;
 use api_qbit::*;
 
@@ -2724,6 +2725,7 @@ pub(crate) fn category_names(state: &AppState) -> Vec<String> {
 }
 
 /// Every folder a category names: where its files go, and where they graduate to.
+#[cfg(test)]
 pub(crate) fn category_save_paths(state: &AppState) -> Vec<String> {
     categories_map(state)
         .into_values()
@@ -5774,7 +5776,11 @@ fn stored_category(state: &AppState, name: &str) -> Option<serde_json::Value> {
 /// folder has to lie under a download root (`pathroots`), so a category is no
 /// way to widen what a caller may name. A path the category already has is not
 /// asked again. Off the async runtime: it stats the disk.
-pub(crate) async fn category_path_refusal(state: &AppState, new: &str, old: Option<&str>) -> Option<String> {
+pub(crate) async fn category_path_refusal(
+    state: &AppState,
+    new: &str,
+    old: Option<&str>,
+) -> Option<String> {
     let new = new.trim().to_string();
     if new.is_empty() || old.is_some_and(|o| o == new) {
         return None;
@@ -5788,7 +5794,11 @@ pub(crate) async fn category_path_refusal(state: &AppState, new: &str, old: Opti
 
 /// The 403 a refused path answers, the same for every reason.
 fn outside_roots_response(why: String) -> Response {
-    (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": why}))).into_response()
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({"error": why})),
+    )
+        .into_response()
 }
 
 fn checked_category(mut incoming: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -9453,7 +9463,10 @@ async fn category_create(
     }
     if let Some(why) = category_path_refusal(
         &state,
-        incoming.get("save_path").and_then(|v| v.as_str()).unwrap_or(""),
+        incoming
+            .get("save_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         None,
     )
     .await
@@ -9513,7 +9526,10 @@ async fn category_update(
     };
     if let Some(why) = category_path_refusal(
         &state,
-        incoming.get("save_path").and_then(|v| v.as_str()).unwrap_or(""),
+        incoming
+            .get("save_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         stored
             .as_ref()
             .and_then(|c| c.get("save_path"))
