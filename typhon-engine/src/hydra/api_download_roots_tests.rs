@@ -588,3 +588,97 @@ async fn no_client_path_widens_the_rule_without_download_roots() {
     assert_eq!(call(&s, "POST", &native, json, &loc).await, StatusCode::ACCEPTED);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A torrent pulled from a node (`POST /api/nodes/:name/fetch`) is placed by
+/// this node's own category, through the same add funnel: what the node says
+/// (its answers can be forged, the control plane is plain HTTP) never names a
+/// folder, even when it offers a `save_path` of its own.
+#[tokio::test]
+async fn a_torrent_pulled_from_a_node_lands_only_where_this_node_allows() {
+    use axum::routing::get;
+    let base = scratch("nodepull");
+    let (root, outside) = (base.join("library"), base.join("arbitrary"));
+    let from = root.join("films");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let mut s = state_from(
+        "dlroots-nodepull",
+        &format!("[daemon]\napi_key = \"{KEY}\"\napi_port = 8199\n"),
+    );
+    // The seed of trust, then a daemon that confines saves with no list.
+    add_torrent_bytes(
+        &s.state,
+        &torrent_bytes("held.bin"),
+        "",
+        &from.display().to_string(),
+        "",
+        true,
+        true,
+        "hoard",
+    )
+    .expect("seed torrent");
+    let mut roots = (*s.state.boot_roots).clone();
+    roots.lenient_saves = false;
+    s.state.boot_roots = std::sync::Arc::new(roots);
+    put_category(&s.state, "legacy", "hoard", &outside.display().to_string());
+    put_category(&s.state, "films", "hoard", &from.display().to_string());
+
+    // The node: a metainfo, and an engine list that also offers a save path.
+    let blob = torrent_bytes("pulled.bin");
+    let offered = outside.display().to_string();
+    let app = axum::Router::new()
+        .route(
+            "/api/torrents/:hash/torrent",
+            get({
+                let blob = blob.clone();
+                move || {
+                    let blob = blob.clone();
+                    async move { blob }
+                }
+            }),
+        )
+        .route(
+            "/api/engines",
+            get(move || {
+                let offered = offered.clone();
+                async move {
+                    axum::Json(serde_json::json!([
+                        {"id": "hoard", "listen_port": 9, "save_path": offered}
+                    ]))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    s.state
+        .store
+        .lock()
+        .unwrap()
+        .put_node(&crate::store::Node {
+            name: "far".into(),
+            url,
+            api_key: "k".into(),
+            enabled: true,
+            added_at: 0,
+        })
+        .unwrap();
+
+    let hash = "ab".repeat(20);
+    let pull = |cat: &str| {
+        format!(r#"{{"info_hash":"{hash}","engine":"hoard","from_engine":"hoard","category":"{cat}"}}"#)
+    };
+    let code = call(&s, "POST", "/api/nodes/far/fetch", "application/json", &pull("legacy")).await;
+    assert!(!is_held(&s, &blob), "pulled into a folder outside the rule ({code})");
+    assert!(crate::pathroots::confine_save_path(&s.state, &outside.display().to_string()).is_err());
+
+    let code = call(&s, "POST", "/api/nodes/far/fetch", "application/json", &pull("films")).await;
+    assert_eq!(code, StatusCode::OK, "pulled into an allowed category");
+    assert!(is_held(&s, &blob));
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob).unwrap();
+    let (_, t) = find_torrent(&s.state, &typhon_engine::torrent::hex_encode(&meta.info_hash)).unwrap();
+    assert_eq!(*t.save_path.read(), from, "the node's offered save_path is never used");
+    let _ = std::fs::remove_dir_all(&base);
+}
