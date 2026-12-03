@@ -622,6 +622,7 @@ mod tests {
 
     /// A torrent saved at `/` or one folder below it (a whole mount) does not
     /// make a disk allowed under the rule.
+    #[cfg(unix)]
     #[test]
     fn a_shallow_save_path_allows_nothing_without_a_list() {
         let s = st("pr-shallow", "");
@@ -641,6 +642,7 @@ mod tests {
         let (root, outside) = (base.join("root"), base.join("outside"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
         let s = st(
             "pr-confine",
@@ -655,6 +657,7 @@ mod tests {
         );
         assert!(ok(format!("{}/../outside", root.display())).is_err());
         assert!(ok(format!("{}/new/../../outside", root.display())).is_err());
+        #[cfg(unix)]
         assert!(
             ok(format!("{}/link/x", root.display())).is_err(),
             "link out"

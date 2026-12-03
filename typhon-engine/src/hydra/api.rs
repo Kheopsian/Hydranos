@@ -18956,7 +18956,8 @@ mod api_body_route_tests;
 #[path = "api_shim_fidelity_tests.rs"]
 mod api_shim_fidelity_tests;
 
-#[cfg(test)]
+// Unix semantics (`/`, `/proc`, bodies written with plain `/` paths).
+#[cfg(all(test, unix))]
 #[path = "api_download_roots_tests.rs"]
 mod api_download_roots_tests;
 
