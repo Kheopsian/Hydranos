@@ -127,6 +127,12 @@ pub async fn measure(
             _ if engine.blocked.get().is_some() => (None, None),
             // An engine with a proxy of its own does not leave where the
             // daemon does: it is measured through that proxy, below.
+            // Explicit direct engines remain measurable when the daemon's
+            // own default route is refused by the global kill switch.
+            None if proxy.is_empty() && engine.session.allow_direct && probe.enabled => (
+                echo(None, &proxy, &probe.v4).await,
+                echo_v6(None, &proxy, probe).await,
+            ),
             None if proxy.is_empty() && daemon_route.is_direct() => {
                 (proc_v4.clone(), proc_v6.clone())
             }
