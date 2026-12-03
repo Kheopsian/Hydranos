@@ -1,0 +1,12 @@
+{
+  "hydranos": "hydranos",
+  "gluetun": "gluetun",
+  "network": "hydranos-gateway",
+  "engine_interface": "hgvpn1",
+  "vpn_interface": "tun0",
+  "subnet": "172.31.254.0/29",
+  "hydranos_ip": "172.31.254.2",
+  "gluetun_ip": "172.31.254.3",
+  "table": 19975,
+  "port": 0
+}

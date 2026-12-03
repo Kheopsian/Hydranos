@@ -23,6 +23,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  gluetun-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Valider les garde-fous de la passerelle
+        run: python3 -m unittest discover -s packaging/gluetun-gateway -p test_gateway.py -v
+      - name: Tester TCP, UDP, DNS, coupure et recréation en espaces réseau isolés
+        run: sudo python3 packaging/gluetun-gateway/test_netns.py
   leaks:
     # This repository is public and tied to a named account. The check that was
     # missing let a real public IP sit in three files for seven weeks, entered

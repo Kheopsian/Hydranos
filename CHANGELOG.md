@@ -1,3 +1,7 @@
+## Unreleased -- external Gluetun engine gateway
+
+- Add a host-managed gateway for one engine through an existing Gluetun, with interface-bound DNS, TCP/UDP forwarding and recovery after gateway recreation. Other engines can stay direct. IPv4 only; requires explicit Docker networking and host setup.
+
 # Changelog
 
 All notable changes to Hydranos are documented here.

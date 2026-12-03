@@ -31,6 +31,10 @@ Pin a release tag (`:v4.7.0`) instead if you want to choose when you upgrade, an
 - Bare metal: unpack the Linux tarball (amd64 or arm64) from the [releases](https://github.com/Kheopsian/Hydranos/releases) and run `sudo ./install.sh` (systemd, see [`packaging/install.sh`](packaging/install.sh)). Windows: the zip from the same page, see [`packaging/README-windows.md`](packaging/README-windows.md).
 - Full walkthrough: [Installation & First Run](https://github.com/Kheopsian/Hydranos/wiki/Installation-and-First-Run).
 
+## Existing Gluetun, one engine only
+
+An extra engine can use an existing Gluetun tunnel through a dedicated internal Docker network while other engines stay direct. The VPN profile remains in Gluetun. See the [host gateway setup, DNS configuration and limitations](packaging/gluetun-gateway/README.md).
+
 ## What sets it apart
 
 - **Two engines, two jobs.** **Race** is for releases you race: torrents in a race-mode category (the default) live there for a while — aggressive (it re-announces every 5 s while the tracker has not registered the upload yet), with a detailed per-torrent timeline and metrics — and are usually removed once your tracker's rules allow it; the few you want to keep can **graduate** to hoard. **Hoard** is the long-term library engine, built to stay light at a million torrents (no piece-hash tables kept for seeds, about 10 KiB per torrent); categories in hoard mode (cross-seeds, long-term imports) send torrents straight there. Each engine has its own port and its own rules ([`docs/API.md`](docs/API.md)).

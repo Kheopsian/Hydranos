@@ -472,3 +472,9 @@ password_hash = ""
 # # hand: no route of the API writes this list, so a caller of the API cannot
 # # widen what it reads.
 # torrent_roots = []             # e.g. ["/mnt/user/watch"]
+
+# DNS for an engine pinned to an external gateway interface (restart required).
+# Queries use that interface exclusively, without host-resolver fallback.
+# See packaging/gluetun-gateway/README.md for an existing Gluetun gateway.
+# [network.interface_dns]
+# hgvpn1 = ["172.31.254.3"]
