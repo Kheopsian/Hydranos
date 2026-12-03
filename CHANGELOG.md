@@ -21,6 +21,10 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- readable torrent details in Daylight
+
+- Torrent detail drawers and their collapse control use theme surfaces and borders, fixing dark text on a hardcoded dark background in Daylight for both Hoard and Race.
+
 ## v4.11.0 -- a round of security hardening across the engine, with one look for every tab and a complete French interface
 
 ### Added
