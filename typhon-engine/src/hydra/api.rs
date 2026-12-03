@@ -6586,11 +6586,14 @@ async fn get_fs_browse(
                 .first()
                 .cloned()
                 .or_else(|| {
+                    // Without a list: a folder torrents are saved in that the
+                    // rule itself allows (a shallow one, `/downloads`, would
+                    // open the picker on a refusal).
                     st.engines
                         .engines()
                         .iter()
-                        .flat_map(|e| e.manager.save_paths())
-                        .next()
+                        .flat_map(|e| e.manager.some_save_paths(64))
+                        .find(|p| crate::pathroots::within_roots(&st, &p.to_string_lossy()).is_ok())
                 })
                 .map(|r| r.display().to_string())
                 .unwrap_or_else(|| "/".to_string())

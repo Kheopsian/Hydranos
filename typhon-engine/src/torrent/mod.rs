@@ -1160,6 +1160,12 @@ impl TorrentManager {
         self.counts().keys().cloned().collect()
     }
 
+    /// Up to `n` of the folders at least one torrent is saved in, in no
+    /// particular order: a sample, without copying the whole table.
+    pub fn some_save_paths(&self, n: usize) -> Vec<std::path::PathBuf> {
+        self.counts().keys().take(n).cloned().collect()
+    }
+
     /// Whether at least one torrent is saved exactly in `path`: one lookup in
     /// the table the counts keep, no walk and no copy.
     pub fn holds_save_path(&self, path: &std::path::Path) -> bool {
