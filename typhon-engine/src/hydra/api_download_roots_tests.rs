@@ -265,3 +265,59 @@ async fn an_add_cannot_name_a_save_path_outside_the_download_roots() {
     assert!(is_held(&s, &c));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// The `.torrent` an add names by path is read only from under a download root,
+/// and every other case (outside, missing, not a file) gets the same answer, so
+/// the route is no way to ask whether a path exists.
+#[tokio::test]
+async fn a_torrent_path_is_read_only_from_under_a_download_root() {
+    let base = scratch("tpath");
+    let (root, outside) = (base.join("downloads"), base.join("elsewhere"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let s = with_root("dlroots-tpath", &root);
+    let json = "application/json";
+    let bytes = torrent_bytes("t.bin");
+    std::fs::write(outside.join("t.torrent"), &bytes).unwrap();
+    std::fs::write(outside.join("junk"), b"not a torrent").unwrap();
+    std::fs::write(root.join("t.torrent"), &bytes).unwrap();
+    let save = root.join("films").display().to_string();
+    let add = |p: String| {
+        format!(r#"{{"torrent_path":"{p}","save_path":"{save}","stopped":true}}"#)
+    };
+
+    // A file that exists outside, a file that does not, a folder, a relative path.
+    let mut answers = Vec::new();
+    for p in [
+        outside.join("t.torrent").display().to_string(),
+        outside.join("junk").display().to_string(),
+        outside.join("missing").display().to_string(),
+        outside.display().to_string(),
+        "relative/t.torrent".to_string(),
+        "/proc/self/environ".to_string(),
+    ] {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/torrents")
+            .header("X-API-Key", KEY)
+            .header("content-type", json)
+            .body(axum::body::Body::from(add(p.clone())))
+            .unwrap();
+        let resp = super::router(s.state.clone()).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&body).replace(&p, "<p>");
+        answers.push((status, body));
+    }
+    for (status, body) in &answers {
+        assert_eq!(*status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body, &answers[0].1, "one answer for every refusal");
+    }
+    assert!(!is_held(&s, &bytes), "nothing added from outside the roots");
+
+    // Under a root it is read and added.
+    let code = call(&s, "POST", "/api/torrents", json, &add(root.join("t.torrent").display().to_string())).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(is_held(&s, &bytes));
+    let _ = std::fs::remove_dir_all(&base);
+}

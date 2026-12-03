@@ -241,6 +241,31 @@ pub(crate) fn confine_save_path(state: &crate::api::AppState, path: &str) -> Res
     under_roots(state, &full).map(|_| ())
 }
 
+/// The bytes of a `.torrent` at `path`, only from under a download root, only
+/// a regular file of at most `max` bytes. Every failure is the same answer.
+/// Blocking.
+pub(crate) fn read_torrent_under_roots(
+    state: &crate::api::AppState,
+    path: &str,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let canon = within_roots(state, path)?;
+    let refused = || OUTSIDE_ROOTS.to_string();
+    let file = std::fs::File::open(&canon).map_err(|_| refused())?;
+    let meta = file.metadata().map_err(|_| refused())?;
+    if !meta.is_file() || meta.len() as usize > max {
+        return Err(refused());
+    }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| refused())?;
+    if bytes.len() > max {
+        return Err(refused());
+    }
+    Ok(bytes)
+}
 #[cfg(test)]
 fn check(state: &crate::api::AppState, path: &str, with_data_dir: bool) -> Result<PathBuf, String> {
     let p = Path::new(path);

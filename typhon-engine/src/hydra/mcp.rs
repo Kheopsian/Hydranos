@@ -56,7 +56,7 @@ const MAX_PER_TORRENT: usize = 100;
 const MAX_RECHECK: usize = 50;
 
 /// A .torrent is a few hundred KB; trackers commonly refuse above 15 MiB, so will we.
-const MAX_TORRENT_BYTES: usize = 15 << 20;
+pub(crate) const MAX_TORRENT_BYTES: usize = 15 << 20;
 
 const INSTRUCTIONS: &str = "Hydranos is a BitTorrent seedbox. Each torrent lives in one \
 engine (usually `race` for fresh releases and `hoard` for the long-term library). \

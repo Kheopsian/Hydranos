@@ -13794,15 +13794,18 @@ pub(crate) async fn post_torrent_add(
             }
         }
     } else {
-        match std::fs::read(&torrent_path) {
+        // Only from under a download root, a regular file, size-capped, off
+        // the async runtime; one refusal for every reason (missing, outside,
+        // not a file), so the answer is no way to ask what the disk holds.
+        let (st, path) = (state.clone(), torrent_path.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            crate::pathroots::read_torrent_under_roots(&st, &path, crate::mcp::MAX_TORRENT_BYTES)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match read {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return refuse(
-                    StatusCode::NOT_FOUND,
-                    format!("{torrent_path}: no such file"),
-                )
-            }
-            Err(e) => return refuse(StatusCode::BAD_REQUEST, format!("{torrent_path}: {e}")),
+            Err(why) => return refuse(StatusCode::FORBIDDEN, why),
         }
     };
 
