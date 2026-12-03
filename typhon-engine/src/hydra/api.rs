@@ -9278,6 +9278,10 @@ async fn post_location(
                 .into_response()
         }
     };
+    // Before anything is read of the destination: one 403 for every reason.
+    if let Err(why) = crate::pathroots::confine_save_path(state, &location.to_string_lossy()) {
+        return outside_roots_response(why);
+    }
     let Some(torrent) = find_copy(state, &engine, &hash) else {
         return not_found();
     };
@@ -9300,6 +9304,7 @@ pub(crate) fn queue_location_move(
     allow: bool,
 ) -> Result<(), String> {
     let location = location_path(location)?;
+    crate::pathroots::confine_save_path(state, &location.to_string_lossy())?;
     let Some(torrent) = find_copy(state, engine, hash) else {
         return Err("torrent not found".into());
     };

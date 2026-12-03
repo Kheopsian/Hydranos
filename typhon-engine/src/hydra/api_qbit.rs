@@ -2649,6 +2649,9 @@ pub(super) async fn qbit_set_location(
         }
     }
     if queued == 0 && !refusal.is_empty() {
+        if refusal == crate::pathroots::OUTSIDE_ROOTS {
+            return qbit_refuse(StatusCode::FORBIDDEN, &refusal);
+        }
         return qbit_refuse(StatusCode::CONFLICT, &refusal);
     }
     qbit_ok()

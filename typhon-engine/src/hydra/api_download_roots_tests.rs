@@ -369,3 +369,85 @@ async fn the_folder_picker_lists_only_under_a_download_root() {
     assert!(refused.windows(2).all(|w| w[0] == w[1]), "one answer: {refused:?}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+fn move_jobs(s: &TestState) -> usize {
+    s.state
+        .store
+        .lock()
+        .unwrap()
+        .list_jobs(100)
+        .unwrap()
+        .iter()
+        .filter(|j| j.kind == "move_data")
+        .count()
+}
+
+/// A move (native "location" and the shim's `setLocation`) cannot take a
+/// torrent's data outside the download roots, with one 403 for every reason;
+/// under a root the same move is queued.
+#[tokio::test]
+async fn a_location_move_cannot_leave_the_download_roots() {
+    let base = scratch("setloc");
+    let (root, outside) = (base.join("downloads"), base.join("elsewhere"));
+    let from = root.join("films");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let s = with_root("dlroots-setloc", &root);
+    let bytes = torrent_bytes("m.bin");
+    std::fs::write(from.join("m.bin"), vec![0u8; 16384]).unwrap();
+    let hash = add_torrent_bytes(
+        &s.state,
+        &bytes,
+        "",
+        &from.display().to_string(),
+        "",
+        true,
+        true,
+        "hoard",
+    )
+    .expect("add under the root")
+    .0;
+    let json = "application/json";
+    let native = format!("/api/hoard/torrents/{hash}/location");
+    let body = |p: &std::path::Path| format!(r#"{{"location":"{}"}}"#, p.display());
+
+    // Native: an existing folder outside, and one that does not exist.
+    let mut answers = Vec::new();
+    for p in [outside.clone(), outside.join("missing")] {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(&native)
+            .header("X-API-Key", KEY)
+            .header("content-type", json)
+            .body(axum::body::Body::from(body(&p)))
+            .unwrap();
+        let resp = super::router(s.state.clone()).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let text = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        answers.push((p, status, String::from_utf8_lossy(&text).into_owned()));
+    }
+    for (p, status, text) in &answers {
+        assert_eq!(*status, StatusCode::FORBIDDEN, "native move to {p:?}: {text}");
+    }
+    assert_eq!(
+        answers[0].2.replace(&answers[0].0.display().to_string(), "<p>"),
+        answers[1].2.replace(&answers[1].0.display().to_string(), "<p>"),
+        "one answer for every refusal"
+    );
+    assert_eq!(move_jobs(&s), 0, "no move queued outside the roots");
+
+    // Shim.
+    let form = format!("hashes={hash}&location={}", outside.display());
+    let code = call(&s, "POST", "/api/v2/torrents/setLocation", FORM, &form).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "shim setLocation outside");
+    assert_eq!(move_jobs(&s), 0, "no move queued by the shim outside the roots");
+
+    // Under a root the same move is queued.
+    let inside = root.join("series");
+    let code = call(&s, "POST", &native, json, &body(&inside)).await;
+    assert_eq!(code, StatusCode::ACCEPTED, "native move under a root");
+    assert_eq!(move_jobs(&s), 1);
+    let _ = std::fs::remove_dir_all(&base);
+}
