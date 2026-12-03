@@ -29,6 +29,14 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Changed
 - The notes of a GitHub release are now that version's section of this changelog, grouped as Added / Changed / Fixed, instead of the list of commits since the previous tag. A tag whose version has no section here, or an empty one, stops the release instead of publishing empty notes.
+- **Download roots.** Paths named through the API are now judged against one list of download folders. Set it in the config file, `[daemon] download_roots = ["/path/one", "/path/two"]`, and restart: it is read at startup, and no API route can write it (a settings reset keeps it). While it is empty (the default), the roots are what the daemon already works with when it starts: the default save path, every category's folder and the folders of the torrents it holds, captured once and never widened by a request. A non-empty list replaces that capture. A fresh install that has none of those yet needs `download_roots` before it can take an add with a save path or a category.
+
+### Security
+
+- A save path named by an add (native add by file, URL or magnet, native upload, qBittorrent API add, agent endpoint) must lie under a download root; otherwise the add is refused with a 403 that says to add the folder to `[daemon] download_roots`. A folder that does not exist yet is judged by its nearest existing parent, with links and `..` resolved first.
+- `torrent_path` on the native add is read only from under a download root, only a regular file within the size cap, off the async runtime, and every refusal gives the same 403, so the answer does not tell whether a path exists.
+- `GET /api/fs/browse` and the qBittorrent `getDirectoryContent` list only under a download root, with the same answer for every other path.
+- Creating or editing a category (native or qBittorrent API) or setting the default save path through `setPreferences` with a folder outside the download roots is refused, so a request can no longer make another folder listable or addable. Categories and a default save path already stored are kept.
 
 ### Fixed
 

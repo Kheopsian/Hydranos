@@ -19,6 +19,12 @@ api_port = 8199
 api_key = ""
 data_dir = "/config"
 create_torrent_folder = false
+# Folders a path named through the API (an add's save path, a category's folder,
+# a .torrent read by path, the folder picker) must lie under. Empty = what the
+# daemon already works with at start (default save path, categories, folders of
+# the torrents it holds). Set HERE, by hand, then restart: no route of the API
+# writes this list.
+# download_roots = []            # e.g. ["/mnt/user/downloads"]
 # where the daemon's own requests (tracker lists, IP filter lists, update check, webhooks, .torrent URLs) go:
 #   "auto"        follow the network mode (default): direct in direct mode and
 #                 inside gluetun; behind SOCKS5 / PROXY v2 the proxy of the race
