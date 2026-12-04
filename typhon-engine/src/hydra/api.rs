@@ -17242,6 +17242,75 @@ async fn delete_job(
     Json(serde_json::json!({"status": status})).into_response()
 }
 
+/// Change only one engine's interface. Proxy, DNS and kill-switch policy stay intact.
+async fn post_engine_network(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let query = query.unwrap_or_default();
+    guard!(state, headers, query);
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Change {
+        bind_interface: String,
+    }
+    let Ok(change) = serde_json::from_str::<Change>(&body) else {
+        return bad_request("expected bind_interface only");
+    };
+    let iface = change.bind_interface.trim();
+    if iface.len() > 15
+        || !iface
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.:".contains(c))
+    {
+        return bad_request("invalid interface name");
+    }
+    if let Err(e) = interface_pin_allowed(
+        typhon_engine::netpin::DEVICE_PIN_SUPPORTED,
+        &serde_json::json!({"bind_interface": iface}),
+    ) {
+        return bad_request(&e);
+    }
+    let Some(engine) = state.engines.get(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"no such engine"})),
+        )
+            .into_response();
+    };
+    if !iface.is_empty() {
+        let known: Vec<String> = interfaces()
+            .iter()
+            .filter_map(|i| i.get("name").and_then(|n| n.as_str()).map(String::from))
+            .collect();
+        if !known.iter().any(|n| n == iface) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!("no interface named {iface} is up"),
+                    "interfaces": known,
+                })),
+            )
+                .into_response();
+        }
+    }
+    let literal = match crate::tomledit::toml_scalar(&serde_json::json!(iface)) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    if let Err(e) = write_engine_key(&state, &id, "bind_interface", &literal) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error":e})),
+        )
+            .into_response();
+    }
+    Json(serde_json::json!({"restart_required":engine.bind_interface != iface})).into_response()
+}
+
 /// Declare one more engine on THIS node.
 ///
 /// Writes a `[[agent]]` block and asks for a restart: engines are built once,
@@ -18031,6 +18100,10 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/jobs", get(get_jobs))
         .route("/changelog.md", get(get_changelog))
         .route("/api/race/torrents", get(get_race_torrents))
+        .route(
+            "/api/engines/:id/network",
+            axum::routing::post(post_engine_network),
+        )
         .route("/api/engines/:id/torrents", get(get_engine_torrents))
         .route("/api/engines/:id/page", get(get_engine_page_by_id))
         .route("/api/engines/:id/pinned", get(get_engine_pinned_by_id))

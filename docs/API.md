@@ -507,3 +507,7 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 | `POST /api/arr-cleanup/execute` | `{"errors":null,"removed":0}`. | 404 | — |
 | `/api/agents`, `/api/agents/*` (every method) | See *Nodes* above. | 410, body names `/api/engines` and `/api/nodes` | `/api/engines`, `/api/nodes`. |
 | `POST /api/jobs/move-remote` | Always 400. | 410, body names `/api/selection/handoff` | `POST /api/selection/handoff`. |
+
+### Per-engine network interface
+
+`POST /api/engines/:id/network` accepts `{ "bind_interface": "wg0" }` (or an empty string for the default interface). It requires API authentication and updates only the named engine's saved interface. Unknown engines return 404; unsupported interface pinning, invalid names and additional fields are refused. Proxy, DNS and `allow_direct` settings are preserved: selecting the default interface does not authorize direct traffic. The response includes `restart_required`; running connections keep their current route until restart.
