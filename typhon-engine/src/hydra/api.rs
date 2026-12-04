@@ -4778,6 +4778,26 @@ pub(crate) async fn fleet_page(
     engine_id: &str,
     query: &str,
 ) -> serde_json::Value {
+    // A named local engine is a scoped view, including its Ctrl+A universe.
+    // Unknown or wrong-role ids must never silently broaden the selection.
+    if let Some(selected) = query_param(query, "local_engine").filter(|s| !s.is_empty()) {
+        let role = state
+            .engines
+            .engines()
+            .iter()
+            .find(|e| e.id == engine_id)
+            .map(|e| e.role.as_str())
+            .unwrap_or(engine_id);
+        if state
+            .engines
+            .engines()
+            .iter()
+            .any(|e| e.id == selected && e.role == role)
+        {
+            return engine_page_value(state, &selected, query).await;
+        }
+        return serde_json::json!({"total":0,"filtered":0,"rows":[],"hashes":[],"copies":[],"facets":{}});
+    }
     let nodes: Vec<crate::store::Node> = {
         let store = state.store.lock().unwrap();
         store.nodes().unwrap_or_default()
@@ -10596,10 +10616,8 @@ fn engine_param(query: &str, fallback: &str) -> String {
 /// The copy a request is about: the one `?agent=` names, or the first found.
 ///
 /// Used by the routes whose ANSWER differs between copies -- live rates, peers,
-/// progress, and the reannounce, which each copy makes with its own peer_id from
-/// its own port. Routes that read the metainfo (files, tracker list) are left
-/// alone: two copies of one torrent are the same file on disk and the same
-/// announce URLs, so there is nothing to choose between.
+/// progress, trackers and reannounce. Each copy can have its own edited tracker
+/// list, and announces with its own peer_id from its own port.
 fn find_selected(
     state: &AppState,
     query: &str,
@@ -11066,7 +11084,7 @@ async fn get_torrent_trackers(
     let cfg = state.cfg();
     let _ = cfg;
 
-    let Some((engine, torrent)) = find_torrent(&state, &info_hash) else {
+    let Some((engine, torrent)) = find_selected(&state, &query, &info_hash) else {
         return not_found();
     };
     // The LIVE list, not the one baked into the .torrent: an operator who edited
@@ -11416,7 +11434,7 @@ struct TrackerEdit {
 
 /// Edit the tracker list of one torrent.
 fn edit_trackers(state: &AppState, info_hash: &str, req: &TrackerEdit) -> Response {
-    match edit_trackers_core(state, info_hash, req) {
+    match edit_trackers_core_selected(state, info_hash, req, "") {
         Ok((next, changed)) => {
             Json(serde_json::json!({"trackers": next, "changed": changed})).into_response()
         }
@@ -11483,7 +11501,17 @@ fn edit_trackers_core(
     info_hash: &str,
     req: &TrackerEdit,
 ) -> Result<(Vec<Vec<String>>, bool), (StatusCode, String)> {
-    let Some((engine_id, torrent)) = find_torrent(state, info_hash) else {
+    edit_trackers_core_selected(state, info_hash, req, "")
+}
+
+#[allow(clippy::type_complexity)]
+fn edit_trackers_core_selected(
+    state: &AppState,
+    info_hash: &str,
+    req: &TrackerEdit,
+    query: &str,
+) -> Result<(Vec<Vec<String>>, bool), (StatusCode, String)> {
+    let Some((engine_id, torrent)) = find_selected(state, query, info_hash) else {
         return Err((StatusCode::NOT_FOUND, "torrent not found".into()));
     };
 
@@ -11564,7 +11592,12 @@ async fn post_torrent_trackers(
         )
             .into_response();
     };
-    edit_trackers(&state, &info_hash.to_lowercase(), &req)
+    match edit_trackers_core_selected(&state, &info_hash.to_lowercase(), &req, &query) {
+        Ok((trackers, changed)) => {
+            Json(serde_json::json!({"trackers": trackers, "changed": changed})).into_response()
+        }
+        Err((code, message)) => (code, Json(serde_json::json!({"error": message}))).into_response(),
+    }
 }
 
 /// Add one tracker.

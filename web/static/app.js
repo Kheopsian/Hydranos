@@ -1788,6 +1788,7 @@ async function _updateExtraEngines() {
 }
 
 function _renderExtraEngines(list) {
+    _renderEngineTabs(list);
     const box = document.getElementById("ov-extra-engines");
     if (!box) return;
     const extra =(list || []).filter(e => e.id !== "race" && e.id !== "hoard" && e.stats);
@@ -2025,7 +2026,7 @@ async function showDetail(infoHash, agent) {
     // Not on the 3 s refresh: this only moves when the torrent announces, and
     // re-fetching every tick would be a request per panel per 3 seconds for a
     // value that changes every half hour.
-    loadPeerIdState(infoHash, "detail-peerid-state");
+    loadPeerIdState(infoHash, "detail-peerid-state", selectedTorrentAgent);
     selectedTorrentAgent = agent || "local";
     const panel = document.getElementById("torrent-detail");
     panel.style.display = "block";
@@ -2273,7 +2274,7 @@ async function loadTorrentContent(infoHash, bodyId, summaryId, agent, mode, quie
     const remote = !!(agent && !_isLocalAgent(agent));
     try {
         const params = new URLSearchParams();
-        if (agent && !_isLocalAgent(agent)) params.set("agent", agent);
+        if (agent && agent !== "local") params.set("agent", agent);
         if (mode && agent && !_isLocalAgent(agent)) params.set("mode", mode);
         const q = params.toString() ? `?${params.toString()}` : "";
         const d = await api(`/api/torrents/${infoHash}/files${q}`);
@@ -2840,7 +2841,7 @@ function _detailPart(name, draw) {
 async function refreshDetail() {
     if (!selectedTorrent) return;
     try {
-        const q = selectedTorrentAgent && !_isLocalAgent(selectedTorrentAgent)
+        const q = selectedTorrentAgent && selectedTorrentAgent !== "local"
             ? `?agent=${encodeURIComponent(selectedTorrentAgent)}` : "";
         const d = await api(`/api/race/torrents/${selectedTorrent}${q}`);
 
@@ -3073,6 +3074,7 @@ function formatAgo(secs) {
 
 let _trkEditHash = null;
 let _trkEditEngine = null;
+let _trkEditAgent = null;
 
 function trackersToText(tiers) {
     return (tiers || []).map(tier => (tier || []).join("\n")).join("\n\n");
@@ -3093,8 +3095,9 @@ function textToTiers(text) {
     return tiers;
 }
 
-async function openTrackerEditor(infoHash) {
+async function openTrackerEditor(infoHash, agent) {
     _trkEditHash = infoHash;
+    _trkEditAgent = agent || "local";
     const box = document.getElementById("trk-edit-modal");
     const ta = document.getElementById("trk-edit-text");
     const out = document.getElementById("trk-edit-result");
@@ -3104,7 +3107,8 @@ async function openTrackerEditor(infoHash) {
     ta.disabled = true;
     box.style.display = "flex";
     try {
-        const res = await api(`/api/torrents/${infoHash}/trackers`);
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${infoHash}/trackers${q}`);
         _trkEditEngine = res.engine || "";
         ta.value = trackersToText(res.trackers);
         ta.disabled = false;
@@ -3138,7 +3142,8 @@ async function saveTrackerEditor() {
     out.className = "trk-edit-msg";
     out.textContent = t("Saving...");
     try {
-        const res = await api(`/api/torrents/${_trkEditHash}/trackers`, {
+        const q = _trkEditAgent && _trkEditAgent !== "local" ? `?agent=${encodeURIComponent(_trkEditAgent)}` : "";
+        const res = await api(`/api/torrents/${_trkEditHash}/trackers${q}`, {
             method: "POST",
             body: JSON.stringify({ op: "set", tiers }),
         });
@@ -3440,7 +3445,7 @@ const HOARD_REFRESH_LIVE_MS = 5000;
 const _HOARD_LIVE_SORTS = new Set(["upload_rate", "download_rate", "num_peers", "ratio",
     "total_upload", "total_download", "progress", "eta", "state", "uploaded", "downloaded"]);
 function _hoardRefreshMs() {
-    return (_hoardStateFilter || _HOARD_LIVE_SORTS.has(_hoardSortCol))
+    return (_hoardEngine || _hoardStateFilter || _HOARD_LIVE_SORTS.has(_hoardSortCol))
         ? HOARD_REFRESH_LIVE_MS : HOARD_REFRESH_MS;
 }
 let _hoardInFlightQuery = "";
@@ -3459,7 +3464,41 @@ function _hoardPageQuery() {
 // The list's filter parameters, and only those: the page adds its paging and
 // sorting, a Ctrl+A selection keeps exactly this. One definition for both, so
 // the set acted on is the set shown.
+// Keep routing identifiers intact; show the names chosen by the operator.
+function _locationLabel(agent) {
+    return agent && agent.startsWith("local-") ? agent.slice(6) : (agent || "local");
+}
+let _hoardEngine = "";
+let _hoardEngineList = [];
+function _renderEngineTabs(engines) {
+    _hoardEngineList = (engines || []).filter(e => e.role === "hoard");
+    const box = document.getElementById("hoard-engine-tabs");
+    if (!box) return;
+    if (_hoardEngine && !_hoardEngineList.some(e => e.id === _hoardEngine)) _selectHoardEngine("");
+    const choices = [{id:"", label:t("All")}, ..._hoardEngineList.map(e => ({id:e.id, label:e.id}))];
+    const html = choices.map(e => `<button class="btn-small${e.id === _hoardEngine ? " btn-accent" : ""}" role="tab" aria-selected="${e.id === _hoardEngine}" data-engine="${esc(e.id)}" onclick="_selectHoardEngine(this.dataset.engine)">${esc(e.label)}</button>`).join(" ");
+    if (box.innerHTML !== html) box.innerHTML = html;
+    const strip = document.querySelector("#tab-hoard .engine-stats");
+    if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
+    const summary = document.getElementById("hoard-engine-summary");
+    const shown = _hoardEngineList.filter(e => !_hoardEngine || e.id === _hoardEngine);
+    if (summary) summary.textContent = `${shown.reduce((n,e) => n + (e.torrents ?? e.stats?.torrents ?? 0), 0)} ${t("Torrents")} · ${t("Upload")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.upload_rate || 0), 0))} · ${t("Download")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.download_rate || 0), 0))}`;
+}
+function _selectHoardEngine(id) {
+    if (id && !_hoardEngineList.some(e => e.id === id)) return;
+    _hoardEngine = id;
+    _clearSelection();
+    closeHoardDetail();
+    _hoardPageSeq++;
+    _hoardPageApplied = _hoardPageSeq;
+    _hoardAllTorrents = [];
+    _renderEngineTabs(_hoardEngineList);
+    renderHoardTable();
+    fetchHoardPage(true);
+}
+
 function _hoardFilterParams(q) {
+    if (_hoardEngine) q.set("local_engine", _hoardEngine);
     const search = document.getElementById("hoard-search")?.value || "";
     if (search) q.set("search", search);
     if (_hoardCatInc.length) q.set("category", _hoardCatInc.join(","));
@@ -3944,6 +3983,7 @@ function _paintEngineStrip(pfx, d) {
 //      every HOARD_FETCH_INTERVAL, backstop for name / category / scrape.
 async function updateHoardStats() {
     try {
+        if (!_hoardEngineList.length) _renderEngineTabs(await api("/api/engines"));
         // The hoard torrent list is now hydrated + kept live entirely over SSE
         // (torrent_batch on connect, then torrent_added/removed + stats_snapshot).
         // Here we only ensure the stats HEADER is painted on a cold tab open
@@ -4035,7 +4075,7 @@ async function showHoardDetail(infoHash, agent) {
     if (hoardDetailTimer) clearInterval(hoardDetailTimer);
     _syncHoardDetailChrome();
     if (_hoardDetailCollapsed) return;
-    loadPeerIdState(infoHash, "h-detail-peerid-state");
+    loadPeerIdState(infoHash, "h-detail-peerid-state", selectedHoardTorrentAgent);
     switchHoardDetailTab("info");
     document.getElementById("hoard-detail-panel").style.display = "block";
     await refreshHoardDetail();
@@ -4453,6 +4493,8 @@ async function openNode(name) {
 }
 
 function _hoardMatches(t, search, skip) {
+    const agent = !t.agent || t.agent === "local" ? "local-hoard" : t.agent;
+    if (_hoardEngine && agent !== "local-" + _hoardEngine) return false;
     if (skip !== "search" && search && !_searchMatches(t, search)) return false;
     if (skip !== "cat") {
         const cv = t.category || "__none__";
@@ -4959,7 +5001,7 @@ async function _selectAllFiltered() {
         hydraNotify(t("Could not count the torrents this filter matches."));
         return;
     }
-    if (!count) return;
+    if (!count || filter !== _hoardFilterQuery()) return;
     _clearSelection();
     _selAll = { filter: filter, view: "hoard", count: count, exclude: new Map() };
     _anchorHash = null;
@@ -5085,6 +5127,10 @@ function _showCtxMenu(x, y) {
     // Over a filter, the rows are not in the page: offer every action and let
     // the daemon skip what does not apply to a given torrent.
     const bulk = !!_selAll;
+    for (const id of ["ctx-copy-passkey", "ctx-edit-announce"]) {
+        const item = document.getElementById(id);
+        if (item) item.style.display = (id === "ctx-edit-announce" ? count > 0 : !bulk && count === 1) ? "" : "none";
+    }
     document.getElementById("ctx-label").textContent =
         tp(count, "{n} torrent selected", "{n} torrents selected");
     // Changing category works on both engines now: the category carries the
@@ -5406,6 +5452,7 @@ function _clampCtxMenuToViewport() {
 }
 
 function _hideCtxMenu() {
+    _passkeyChoices = [];
     document.getElementById("ctx-menu").style.display = "none";
     _hideCtxSubmenu();
 }
@@ -5469,6 +5516,116 @@ function _openCtxSubmenu(html, anchor) {
         sub.style.top = top + "px";
         sub.style.visibility = "";
     });
+}
+
+// Only explicit credential parameters or a key adjacent to /announce qualify.
+// Never guess a passkey from an arbitrary path or show it in a menu label.
+function _announcePasskey(raw) {
+    try {
+        const url = new URL(raw);
+        for (const name of ["passkey", "authkey", "torrent_pass", "key", "auth"]) {
+            const value = url.searchParams.get(name);
+            if (value) return value;
+        }
+        const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+        const i = parts.findIndex(p => /^announce(?:\.php)?$/i.test(p));
+        if (i < 0) return null;
+        for (const value of [parts[i + 1], parts[i - 1]]) {
+            if (value && /^[a-zA-Z0-9_-]{16,}$/.test(value)) return value;
+        }
+    } catch (_) {}
+    return null;
+}
+
+let _announceSelection = null;
+function _editAnnounceSelected() {
+    if (!_selAll && _selected.size === 1) {
+        const entry = [..._selected.values()][0];
+        _hideCtxMenu();
+        openTrackerEditor(_selHash(entry), _selAgent(entry));
+        return;
+    }
+    if (_selCount() === 0) return;
+    _announceSelection = _selectionPayload();
+    _hideCtxMenu();
+    document.getElementById("announce-bulk-count").textContent = tp(_selCount(), "{n} torrent selected", "{n} torrents selected");
+    document.getElementById("announce-bulk-from").value = "";
+    document.getElementById("announce-bulk-to").value = "";
+    document.getElementById("announce-bulk-error").textContent = "";
+    document.getElementById("announce-bulk-modal").style.display = "flex";
+}
+function closeBulkAnnounce() {
+    document.getElementById("announce-bulk-modal").style.display = "none";
+    _announceSelection = null;
+}
+async function saveBulkAnnounce() {
+    if (!_announceSelection) return;
+    const from = document.getElementById("announce-bulk-from").value.trim();
+    const to = document.getElementById("announce-bulk-to").value.trim();
+    try {
+        for (const raw of [from, to]) {
+            const url = new URL(raw);
+            if (!["http:", "https:", "udp:"].includes(url.protocol) || !url.hostname) throw new Error();
+        }
+    } catch (_) {
+        document.getElementById("announce-bulk-error").textContent = t("Enter two valid announce URLs.");
+        return;
+    }
+    const selection = _announceSelection;
+    closeBulkAnnounce();
+    await _runSelection("replace-announce", { from, to }, t("Replace announce URL"), selection);
+}
+
+let _passkeyChoices = [];
+async function _showPasskeyPicker(ev) {
+    if (ev) ev.stopPropagation();
+    if (_selAll || _selected.size !== 1) return;
+    const entry = [..._selected.values()][0];
+    const anchor = ev && ev.currentTarget;
+    const hash = _selHash(entry), agent = _selAgent(entry);
+    _passkeyChoices = [];
+    try {
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${hash}/trackers${q}`);
+        // A late response must not reopen a dismissed menu or target another row.
+        if (document.getElementById("ctx-menu").style.display === "none" ||
+            _selAll || _selected.size !== 1 || [..._selected.values()][0] !== entry) return;
+        _passkeyChoices = [...new Set((res.trackers || []).flat())].map(raw => {
+            try { return { host: new URL(raw).host, key: _announcePasskey(raw) }; }
+            catch (_) { return null; }
+        }).filter(v => v && v.key);
+        const html = _passkeyChoices.map((v, i) =>
+            `<div class="ctx-item" data-index="${i}" onclick="_copyPasskeyChoice(Number(this.dataset.index))">${esc(v.host)} (${i + 1})</div>`).join("");
+        _openCtxSubmenu(html || `<div class="ctx-label">${esc(t("No passkey found in the announce URLs."))}</div>`, anchor);
+    } catch (_) {
+        _hideCtxMenu();
+        hydraNotify(t("Could not read the tracker list"));
+    }
+}
+
+async function _copyPasskeyChoice(index) {
+    const choice = _passkeyChoices[index];
+    if (!choice) return;
+    try {
+        if (window.isSecureContext && navigator.clipboard) {
+            await navigator.clipboard.writeText(choice.key);
+        } else {
+            const input = document.createElement("textarea");
+            input.value = choice.key;
+            input.style.position = "fixed";
+            input.style.opacity = "0";
+            document.body.appendChild(input);
+            try {
+                input.select();
+                if (!document.execCommand("copy")) throw new Error("copy failed");
+            } finally { input.remove(); }
+        }
+        _hideCtxMenu();
+        hydraNotify(t("Passkey copied."));
+    } catch (_) {
+        _hideCtxMenu();
+        hydraNotify(t("Could not copy the passkey."));
+    } finally { _passkeyChoices = []; }
 }
 
 async function _showCategoryPicker(ev, move) {
@@ -6110,7 +6267,7 @@ async function _removeSelected(deleteFiles) {
 async function refreshHoardDetail() {
     if (!selectedHoardTorrent) return;
     try {
-        const q = selectedHoardTorrentAgent && !_isLocalAgent(selectedHoardTorrentAgent)
+        const q = selectedHoardTorrentAgent && selectedHoardTorrentAgent !== "local"
             ? `?agent=${encodeURIComponent(selectedHoardTorrentAgent)}` : "";
         const d = await api(`/api/hoard/torrents/${selectedHoardTorrent}${q}`);
 
@@ -8754,6 +8911,13 @@ function _openHoardSSE() {
             if (data.mode === "hoard") _scheduleHoardMembership(300);
             return;
         }
+        // Legacy row events describe the default hoard engine. Extra local
+        // engines are refreshed through their scoped page, never overwritten
+        // with another engine's state merely because a hash is shared.
+        if (_hoardEngine && _hoardEngine !== "hoard" && data.mode === "hoard") {
+            _scheduleHoardMembership(HOARD_REFRESH_LIVE_MS);
+            return;
+        }
         if (type === "active_changed") {
             if (data.mode === "hoard") _applyActiveChanged(data);
             return;
@@ -8845,7 +9009,7 @@ function _openHoardSSE() {
                 const row = _hoardAllTorrents[i];
                 // Local-engine stats: an agent's copy of the same hash keeps its
                 // own figures, which arrive with the next hydration.
-                if (!_isLocalAgent(row.agent)) continue;
+                if (row.agent !== "local-hoard" && row.agent !== "local") continue;
                 byHash.set(row.info_hash, row);
             }
             let touched = 0;
@@ -9009,6 +9173,9 @@ function _applyActiveChanged(d) {
 const _HOARD_STATE_FACETS = ["all", "active", "tracker_error", "torrent_error", "pinned", "check_waiting", "state"];
 function _applyFacets(f) {
     if (f) _libFacets = f;
+    // The stream counts the whole fleet, so it remains valid on All.
+    // A named engine gets its own facets from its scoped page.
+    if (_hoardEngine) return;
     if (!f || !_hoardFacets || !_hoardOnlyStateFilter()) return;
     if (_hoardStateFilter === "") _hoardFacets = f;
     else for (const k of _HOARD_STATE_FACETS) if (k in f) _hoardFacets[k] = f[k];
@@ -10635,12 +10802,13 @@ function _trkResult(msg, ok) {
 // tells "not applied yet" from "not applied at all".
 // Pulled when a detail panel opens: the identity a torrent announced with is
 // per torrent, so it cannot come from the list payload shared by all of them.
-async function loadPeerIdState(infoHash, boxId) {
+async function loadPeerIdState(infoHash, boxId, agent) {
     const box = document.getElementById(boxId);
     if (!box) return;
     box.innerHTML = "";
     try {
-        const res = await api(`/api/torrents/${infoHash}/trackers`);
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${infoHash}/trackers${q}`);
         renderPeerIdState(res, boxId);
     } catch (e) {
         // A torrent the engine no longer holds: leave the row empty rather
@@ -11181,7 +11349,7 @@ const TABLE_COLS = {
         // and the NODE name for one held elsewhere, so it answers "where does this
         // torrent live" across both levels of the model. Unifying the two spellings
         // is a separate decision -- a node does not know its own name today.
-        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(t.agent || "local")}</td>` },
+        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(_locationLabel(t.agent))}</td>` },
     ],
     // The detail panels' peer lists. `p` is the peer: `t` is the translation
     // function and must not be shadowed.
@@ -11204,7 +11372,7 @@ const TABLE_COLS = {
         // and the NODE name for one held elsewhere, so it answers "where does this
         // torrent live" across both levels of the model. Unifying the two spellings
         // is a separate decision -- a node does not know its own name today.
-        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(t.agent || "local")}</td>` },
+        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(_locationLabel(t.agent))}</td>` },
     ],
 };
 // A header sorts through the function its table names, found from the header
