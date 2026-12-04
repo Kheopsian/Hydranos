@@ -1,4 +1,6 @@
 {
+  "Landing page": "Page d’accueil",
+  "Page opened when no visible tab is specified in the URL. Saved in this browser only.": "Page ouverte lorsqu’aucun onglet visible n’est indiqué dans l’URL. Choix enregistré uniquement dans ce navigateur.",
   "Duplicate data": "Données en double",
   "RSS feeds": "Flux RSS",
   "Refresh all": "Tout rafraîchir",

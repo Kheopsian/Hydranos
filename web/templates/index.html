@@ -1338,6 +1338,12 @@
                     <div id="perso-themes" class="theme-grid"></div>
 
                     <div class="perso-head">
+                        <label class="sr-key" for="perso-landing">Landing page</label>
+                        <span class="sr-desc">Page opened when no visible tab is specified in the URL. Saved in this browser only.</span>
+                    </div>
+                    <select id="perso-landing" onchange="chooseLandingPage(this.value)"></select>
+
+                    <div class="perso-head">
                         <span class="sr-key">Tabs</span>
                         <span class="sr-desc">Untick a tab to take it out of the bar. It hides the link, not the feature: nothing stops working and no endpoint closes. Overview and Config always stay, because Config is the way back here.</span>
                     </div>

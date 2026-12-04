@@ -272,9 +272,25 @@ function hiddenTabs() {
     }
 }
 
+// Only visible navigation destinations can be used as a landing page.
+function landingPage(hash = "") {
+    const hidden = hiddenTabs();
+    const available = Array.from(document.querySelectorAll("nav .tab"))
+        .map(tab => tab.dataset.tab).filter(id => !hidden.includes(id));
+    const requested = hash.replace(/^#/, "");
+    if (available.includes(requested)) return requested;
+    const saved = localStorage.getItem("hydra_landing_page");
+    return available.includes(saved) ? saved : "overview";
+}
+
+function chooseLandingPage(id) {
+    localStorage.setItem("hydra_landing_page", landingPage("#" + id));
+}
+
 function setHiddenTabs(list) {
     localStorage.setItem("hydra_hidden_tabs", JSON.stringify(list.filter(x => !UNHIDEABLE_TABS.includes(x))));
     applyHiddenTabs();
+    renderPersonalisation();
 }
 
 function applyHiddenTabs() {
@@ -306,6 +322,19 @@ function renderPersonalisation() {
                 </span>
                 <span class="theme-name">${esc(th.name)}</span>
             </button>`).join("");
+    }
+
+    const landing = document.getElementById("perso-landing");
+    if (landing) {
+        const hidden = hiddenTabs();
+        landing.innerHTML = Array.from(document.querySelectorAll("nav .tab"))
+            .filter(tab => !hidden.includes(tab.dataset.tab))
+            .map(tab => {
+                const label = Array.from(tab.childNodes).filter(n => n.nodeType === Node.TEXT_NODE)
+                    .map(n => n.nodeValue).join("").trim() || tab.dataset.tab;
+                return `<option value="${esc(tab.dataset.tab)}">${esc(label)}</option>`;
+            }).join("");
+        landing.value = landingPage();
     }
 
     const tabBox = document.getElementById("perso-tabs");
@@ -351,6 +380,7 @@ function toggleTabVisible(input) {
 function resetPersonalisation() {
     localStorage.removeItem("hydra_theme");
     localStorage.removeItem("hydra_hidden_tabs");
+    localStorage.removeItem("hydra_landing_page");
     applyTheme(DEFAULT_THEME);
     applyHiddenTabs();
     renderPersonalisation();
@@ -1325,8 +1355,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // Before the hash is honoured: a bookmark pointing at a hidden tab has to
     // land somewhere visible, and applyHiddenTabs is what decides that.
     applyHiddenTabs();
-    const _hashTab = window.location.hash.replace("#", "");
-    if (!_hashTab || !document.getElementById("tab-" + _hashTab)) return;
+    const _hashTab = landingPage(window.location.hash);
     activateTab(_hashTab);
     // Start the list request HERE, in parallel with the startup overlay, rather
     // than after it fades. The overlay, its 750 ms fade-out and the first poll

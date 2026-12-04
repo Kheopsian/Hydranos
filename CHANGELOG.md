@@ -25,6 +25,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Added
 
+- Personalisation can select the page opened without an explicit visible URL tab, including Hoard. The browser-local preference respects hidden tabs and resets with personalisation.
+
 - Torrents can be born seed-only, so they can never download, even when added started: set `seed_only` on a category (every torrent added into it from then on, by any route: upload, magnet, qBittorrent API, RSS, watched folders, workflows) or send `seed_only=true` with one add (`/api/torrents/upload`, `/api/torrents/add`, `/api/v2/torrents/add`). The flag is set and saved before the torrent is registered, so there is no moment when it runs without it. A seed-only add ignores `skip_checking`/`seed_mode`: its data is always checked, and it serves only the pieces that pass. Setting it on a category does not change torrents already in it. Limit: an incomplete seed-only torrent is not credited by many private trackers (it never reports everything held) and stays incomplete until the flag is cleared. A magnet still fetches its metadata.
 
 ### Changed
