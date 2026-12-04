@@ -1215,14 +1215,14 @@ async fn engine_network_edit_is_scoped_and_keeps_protections() {
         Path("extra".into()),
         RawQuery(None),
         keyed(KEY),
-        r#"{"bind_interface":"newvpn"}"#.into(),
+        r#"{"bind_interface":""}"#.into(),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let cfg = Config::load(&s.state.config_path).unwrap();
     let engines = cfg.local_engines();
     let extra = engines.iter().find(|e| e.id == "extra").unwrap();
-    assert_eq!(extra.session.bind_interface, "newvpn");
+    assert_eq!(extra.session.bind_interface, "");
     assert!(!extra.session.allow_direct);
     assert_eq!(
         s.state.engines.get("extra").unwrap().bind_interface,
@@ -1232,6 +1232,11 @@ async fn engine_network_edit_is_scoped_and_keeps_protections() {
     assert!(cfg.hoard.allow_direct);
     let before = std::fs::read_to_string(&s.state.config_path).unwrap();
     for (id, body, status) in [
+        (
+            "extra",
+            r#"{"bind_interface":"missingdev987"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
         (
             "missing",
             r#"{"bind_interface":"vpn0"}"#,

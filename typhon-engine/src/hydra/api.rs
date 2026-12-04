@@ -17242,15 +17242,6 @@ async fn delete_job(
     Json(serde_json::json!({"status": status})).into_response()
 }
 
-/// Declare one more engine on THIS node.
-///
-/// Writes a `[[agent]]` block and asks for a restart: engines are built once,
-/// at boot, from the config. Nothing is started here.
-///
-/// The port check is the point. `connect` used to hand every engine that was
-/// not race the hoard session, so two engines quietly shared one socket; that
-/// is fixed, but a form that lets the operator ASK for the same port would
-/// reproduce it by another road, and the failure would again be silent.
 /// Change only one engine's interface. Proxy, DNS and kill-switch policy stay intact.
 async fn post_engine_network(
     State(state): State<AppState>,
@@ -17290,6 +17281,22 @@ async fn post_engine_network(
         )
             .into_response();
     };
+    if !iface.is_empty() {
+        let known: Vec<String> = interfaces()
+            .iter()
+            .filter_map(|i| i.get("name").and_then(|n| n.as_str()).map(String::from))
+            .collect();
+        if !known.iter().any(|n| n == iface) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!("no interface named {iface} is up"),
+                    "interfaces": known,
+                })),
+            )
+                .into_response();
+        }
+    }
     let literal = match crate::tomledit::toml_scalar(&serde_json::json!(iface)) {
         Ok(v) => v,
         Err(e) => return bad_request(&e),
@@ -17304,6 +17311,15 @@ async fn post_engine_network(
     Json(serde_json::json!({"restart_required":engine.bind_interface != iface})).into_response()
 }
 
+/// Declare one more engine on THIS node.
+///
+/// Writes a `[[agent]]` block and asks for a restart: engines are built once,
+/// at boot, from the config. Nothing is started here.
+///
+/// The port check is the point. `connect` used to hand every engine that was
+/// not race the hoard session, so two engines quietly shared one socket; that
+/// is fixed, but a form that lets the operator ASK for the same port would
+/// reproduce it by another road, and the failure would again be silent.
 async fn post_engine_create(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
