@@ -1615,13 +1615,21 @@
             <div class="add-form-container">
                 <h2>Add Torrent</h2>
                 <form id="add-torrent-form">
+                    <p class="form-hint">Drop one or more .torrent files anywhere on this page, then choose an engine and confirm Add.</p>
+                    <div class="form-group">
+                        <label for="torrent-engine">Destination engine</label>
+                        <select id="torrent-engine" required disabled><option value="">Choose an engine</option></select>
+                        <button type="button" class="btn-small" onclick="refreshAddEngines()">Refresh engines</button>
+                        <div id="add-engine-error" role="status" class="form-hint"></div>
+                        <div class="form-hint">The chosen engine receives every selected torrent. Nothing is uploaded until you press Add.</div>
+                    </div>
                     <div class="form-group">
                         <label for="torrent-category">Category</label>
                         <div style="display:flex;gap:8px;align-items:center">
                             <select id="torrent-category" style="flex:1"></select>
                             <button type="button" class="btn-small" onclick="activateTab('categories');showCategoryForm()" title="Create a category">+ New</button>
                         </div>
-                        <div class="form-hint">Sets the save path and mode automatically. Change them under Advanced.</div>
+                        <div class="form-hint">Sets the save path automatically. The destination engine chosen above takes priority.</div>
                     </div>
 
                     <div class="form-group" id="torrent-path-group">
@@ -1648,14 +1656,7 @@
                     </div>
 
                     <details class="add-advanced">
-                        <summary>Advanced, override mode &amp; save path</summary>
-                        <div class="form-group" style="margin-top:12px">
-                            <label>Mode</label>
-                            <div class="mode-selector">
-                                <button type="button" class="mode-btn active" data-mode="race">Race</button>
-                                <button type="button" class="mode-btn" data-mode="hoard">Hoard</button>
-                            </div>
-                        </div>
+                        <summary>Advanced, override save path</summary>
 
                         <div class="form-group">
                             <label for="save-path">Save Path</label>
@@ -1878,5 +1879,6 @@
 
     <script src="/static/i18n.js?v=1.0.1"></script>
     <script src="/static/app.js?v=1.6.134"></script>
+<div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

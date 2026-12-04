@@ -1,0 +1,77 @@
+"use strict";
+const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+const section = src.slice(src.indexOf('// A file drop only prepares'), src.indexOf('// ─── Categories'));
+function setup() {
+    const elements = {}, events = {}, calls = [], notices = [], tabs = [];
+    const el = id => elements[id] ||= {value:'', files:[], disabled:false, dataset:{}, style:{}, textContent:'', focus(){this.focused=true}, addEventListener(type, cb){events[id+':'+type]=cb}};
+    const context = {
+        document: {getElementById:el, body:{classList:{add(){},remove(){}}}, addEventListener(type, cb){events[type]=cb}},
+        window:{addEventListener(){}},
+        api: async (url, opts) => {calls.push({url,opts}); return url === '/api/engines' ? [{id:'hoard',role:'hoard'},{id:'VPN1',role:'hoard'}] : {engine:'VPN1',mode:'hoard'}},
+        fetch: async (url, opts) => {calls.push({url,opts});return {ok:true,json:async()=>({engine:'VPN1',mode:'hoard'})}},
+        API_KEY: "test-key",
+        DataTransfer: class {constructor(){this.files=[];this.items={add:f=>this.files.push(f)}}},
+        FormData: class {constructor(){this.values={}} append(k,v){this.values[k]=v}},
+        hydraNotify: x=>notices.push(x), hydraConfirm: async()=>true,
+        renderTorrentPreview:()=>{}, activateTab:tab=>tabs.push(tab),
+        esc:String, t:s=>s, tp:(n,a,b)=>n===1?a:b,
+        _addOverrides:()=>({}), updateOverview(){},updateRaceTorrents(){},updateHoardStats(){},updateMagnets(){},
+        setTimeout:()=>0, clearTimeout(){}, console,
+    };
+    vm.createContext(context);vm.runInContext(section,context);
+    return {context,el,events,calls,notices,tabs,submit:()=>events['add-torrent-form:submit']({preventDefault(){}})};
+}
+(async()=>{
+    let h=setup();
+    const files=[{name:'a.torrent'},{name:'b.TORRENT'}];
+    await h.context.prepareTorrentDrop({files});
+    assert.deepStrictEqual(Array.from(h.el('torrent-upload').files),files);
+    assert.strictEqual(h.el('torrent-engine').value,'');
+    assert.deepStrictEqual(h.tabs,['add']);
+    assert.strictEqual(h.calls.length,0,'dropping files must never upload');
+    await h.submit();
+    assert.strictEqual(h.calls.length,0,'no destination means no add');
+    assert(h.notices.includes('Choose an engine before adding.'));
+    h.el('torrent-engine').value='VPN1';
+    await h.submit();
+    assert.strictEqual(h.calls.length,2,'each selected file is uploaded: '+h.el('add-result').textContent);
+    for (const call of h.calls) {
+        assert.strictEqual(call.opts.body.values.engine,'VPN1');
+        assert(!('mode' in call.opts.body.values));
+    }
+    h=setup();
+    await h.context.prepareTorrentDrop({files:[{name:'a.torrent'},{name:'not-a-torrent.txt'}]});
+    assert.strictEqual(h.el('torrent-upload').files.length,0,'mixed drops are refused whole');
+    assert.strictEqual(h.tabs.length,0);
+    h.el('torrent-upload').files=[{name:'pending.torrent'}];
+    h.context.hydraConfirm=async()=>false;
+    await h.context.prepareTorrentDrop({files});
+    assert.strictEqual(h.el('torrent-upload').files[0].name,'pending.torrent','cancel preserves pending input');
+    h=setup();
+    h.el('torrent-engine').value='VPN1';
+    h.el('torrent-upload').files=[{name:'a.torrent'}];
+    await h.submit();
+    assert.strictEqual(h.calls[0].opts.body.values.engine,'VPN1','single upload targets named engine');
+    assert(h.el('add-result').innerHTML.includes('VPN1'),'success reports actual engine, not just role');
+    for (const source of ['torrent-path','magnet-uri']) {
+        h=setup();h.el('torrent-engine').value='VPN1';h.el(source).value=source==='magnet-uri'?'magnet:?xt=test':'/data/a.torrent';
+        await h.submit();
+        assert.strictEqual(JSON.parse(h.calls[0].opts.body).engine,'VPN1',source+' carries the explicit engine');
+    }
+    h=setup();h.el('torrent-engine').value='removed';
+    await h.context.refreshAddEngines();
+    assert.strictEqual(h.el('torrent-engine').value,'','removed engines are never silently replaced');
+    h.context.api=async()=>{throw new Error('offline')};
+    await h.context.refreshAddEngines();
+    assert(h.el('torrent-engine').disabled);
+    await h.submit();
+    assert.strictEqual(h.calls.length,1,'failed engine discovery cannot fall back to another engine');
+    h=setup();let prevented=false,stopped=false;
+    h.events.dragover({dataTransfer:{types:['Files']},preventDefault(){prevented=true},stopPropagation(){stopped=true}});
+    assert(prevented&&stopped,'file drag does not reach column reorder handlers');
+    prevented=false;
+    h.events.dragover({dataTransfer:{types:['text/plain']},preventDefault(){prevented=true},stopPropagation(){}});
+    assert(!prevented,'non-file drags keep existing behavior');
+    console.log('torrent drop: preview, validation, cancellation, engine routing and discovery failures OK');
+})().catch(err=>{console.error(err);process.exit(1)});

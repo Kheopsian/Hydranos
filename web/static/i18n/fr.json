@@ -1587,5 +1587,18 @@
   "Our ratio spread over the other seeds in the swarm, averaged over the seeding torrents": "Notre ratio réparti sur les autres seeds du swarm, en moyenne sur les torrents en partage",
   "Torrents added since the daemon started": "Torrents ajoutés depuis le démarrage du démon",
   "Seed only": "Partage seul",
-  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Tout torrent ajouté dans cette catégorie à partir de maintenant naît en partage seul : il sert les pièces qu'il possède et vérifiées, et ne télécharge jamais, même ajouté démarré. Les torrents déjà dans la catégorie ne changent pas. Un torrent en partage seul incomplet n'est pas crédité par beaucoup de trackers privés et reste incomplet tant que l'option n'est pas retirée."
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Tout torrent ajouté dans cette catégorie à partir de maintenant naît en partage seul : il sert les pièces qu'il possède et vérifiées, et ne télécharge jamais, même ajouté démarré. Les torrents déjà dans la catégorie ne changent pas. Un torrent en partage seul incomplet n'est pas crédité par beaucoup de trackers privés et reste incomplet tant que l'option n'est pas retirée.",
+  "Choose an engine": "Choisir un moteur",
+  "Destination engine": "Moteur de destination",
+  "Refresh engines": "Actualiser les moteurs",
+  "No engine available.": "Aucun moteur disponible.",
+  "Could not load engines. Retry before adding.": "Impossible de charger les moteurs. Réessayez avant l’ajout.",
+  "Drop only .torrent files.": "Déposez uniquement des fichiers .torrent.",
+  "Replace the pending torrent selection?": "Remplacer la sélection de torrents en attente ?",
+  "Choose an engine before adding.": "Choisissez un moteur avant l’ajout.",
+  "Drop one or more .torrent files anywhere on this page, then choose an engine and confirm Add.": "Déposez un ou plusieurs fichiers .torrent n’importe où sur cette page, puis choisissez un moteur et confirmez l’ajout.",
+  "The chosen engine receives every selected torrent. Nothing is uploaded until you press Add.": "Le moteur choisi reçoit tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter.",
+  "Sets the save path automatically. The destination engine chosen above takes priority.": "Définit automatiquement le dossier de destination. Le moteur choisi ci-dessus reste prioritaire.",
+  "Advanced, override save path": "Options avancées : modifier le dossier de destination",
+  "Drop .torrent files to choose their destination": "Déposez les fichiers .torrent pour choisir leur destination"
 }

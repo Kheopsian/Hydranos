@@ -4732,3 +4732,7 @@ tbody > tr:only-child:hover > td[colspan] { background: transparent; }
     #tab-add .add-form-container, .add-preview-col { padding: 14px; }
     .changelog-card { padding: 4px 14px 16px; }
 }
+
+/* File drops are previews, never an immediate upload. */
+#torrent-drop-overlay { display: none; position: fixed; inset: 12px; z-index: 10000; pointer-events: none; border: 3px dashed var(--accent); border-radius: 12px; background: var(--bg-primary); opacity: .95; align-items: center; justify-content: center; color: var(--text-primary); font-size: 1.4rem; text-align: center; padding: 24px; }
+body.torrent-dragging #torrent-drop-overlay { display: flex; }
