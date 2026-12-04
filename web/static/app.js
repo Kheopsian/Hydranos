@@ -10453,21 +10453,42 @@ async function updateTabBadges() {
     _updateRaceBadge();
     try {
         const h = await api("/api/announce/health");
-        const b = (h && h.badges) || {};
-        const el = document.querySelector('.tab[data-tab="trackers"]');
-        if (!el) return;
-        let dot = el.querySelector(".tab-badge");
-        const n = (b.trackers_red || 0) + (b.trackers_amber || 0);
-        if (!n) { if (dot) dot.remove(); return; }
-        if (!dot) {
-            dot = document.createElement("span");
-            dot.className = "tab-badge";
-            el.appendChild(dot);
-        }
-        dot.textContent = String(n);
-        dot.className = "tab-badge " + (b.trackers_red ? "red" : "amber");
-        dot.title = (b.trackers_red || 0) + " needing action, " + (b.trackers_amber || 0) + " throttled or unreachable";
+        if (h && h.badges) _renderTrackerAlerts(h.badges);
     } catch (e) { /* the tab still works without its badge */ }
+}
+
+// Keep actionable faults apart from connection/rate-limit warnings. Counts
+// already come deduplicated by tracker from the API, excluding hidden/muted hosts.
+function _renderTrackerAlerts(badges) {
+    const red = badges.trackers_red || 0;
+    const amber = badges.trackers_amber || 0;
+    const hint = t("Distinct trackers, not torrents or errors. Hidden and muted trackers are excluded. Errors cover the last hour; address checks use the latest result.");
+    const action = t("Action: {n}", { n: red });
+    const connection = t("Connection: {n}", { n: amber });
+    const actionHint = t("Tracker rejects the passkey, or an address check reports an IPv4/IPv6 discrepancy.");
+    const connectionHint = t("Tracker unreachable (timeout, DNS or connection failure), or requests rate-limited.");
+    const tab = document.querySelector('.tab[data-tab="trackers"]');
+    if (tab) {
+        let badgesEl = tab.querySelector(".tracker-alert-badges");
+        if (!red && !amber) {
+            if (badgesEl) badgesEl.remove();
+        } else {
+            if (!badgesEl) {
+                badgesEl = document.createElement("span");
+                badgesEl.className = "tracker-alert-badges";
+                tab.appendChild(badgesEl);
+            }
+            const html = (red ? `<span class="tab-badge red" title="${esc(actionHint + " " + hint)}">${esc(action)}</span>` : "")
+                + (amber ? `<span class="tab-badge amber" title="${esc(connectionHint + " " + hint)}">${esc(connection)}</span>` : "");
+            if (badgesEl.innerHTML !== html) badgesEl.innerHTML = html;
+        }
+    }
+    const summary = document.getElementById("tracker-alert-summary");
+    if (summary) {
+        const text = (red || amber ? action + " · " + connection : t("No tracker alerts."))
+            + " " + hint + " " + t("Action") + ": " + actionHint + " " + t("Connection") + ": " + connectionHint;
+        if (summary.textContent !== text) summary.textContent = text;
+    }
 }
 
 // Whether the hidden list is unfolded. A view choice about a view choice, so

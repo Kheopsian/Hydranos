@@ -1226,6 +1226,11 @@ input[type="file"] {
 .tab-badge.red { background: var(--accent-red); color: #fff; }
 .tab-badge.amber { background: var(--accent-yellow); color: #241a00; }
 
+/* Tracker warnings retain their meaning without relying on colour or hover. */
+.tracker-alert-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
+.tracker-alert-badges .tab-badge { margin-left: 0; white-space: nowrap; }
+#tracker-alert-summary { line-height: 1.6; margin-bottom: 12px; }
+
 /* Filesystem Dropdown */
 .fs-dropdown {
     position: fixed;
