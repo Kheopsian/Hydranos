@@ -9730,7 +9730,7 @@ function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], sup
                 <div class="sr-desc">${esc(t("Active interface"))}: ${esc(e.bind_interface || t("Default interface"))}</div>
                 <div class="sr-desc">${esc(policy)}</div></div>
             <div class="sr-field" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
-                <select id="config-net-${i}" aria-label="${esc(t("Network interface"))} ${esc(e.id)}"${supported ? "" : " disabled"}>${options}</select>
+                <select id="config-net-${i}" style="width:auto;min-width:180px;max-width:100%;flex:0 1 240px" aria-label="${esc(t("Network interface"))} ${esc(e.id)}"${supported ? "" : " disabled"}>${options}</select>
                 <button class="btn-small" data-engine="${esc(e.id)}" data-index="${i}" onclick="saveConfigEngineNetwork(this.dataset.engine, this.dataset.index)"${supported ? "" : " disabled"}>${t("Save")}</button>
                 <span>${esc(t("Exit IP"))}: ${esc(probe.exit_ip ? incoExitIP(probe.exit_ip) : "—")}</span>${status}
             </div>
