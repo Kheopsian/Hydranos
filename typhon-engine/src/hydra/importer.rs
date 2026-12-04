@@ -2647,8 +2647,13 @@ pub fn scan_transmission(
     import_labels: bool,
 ) -> Result<TransmissionScan, String> {
     let tdir = dir.join("torrents");
-    let entries = std::fs::read_dir(&tdir)
-        .map_err(|e| format!("no torrents folder at {}: {e}", tdir.display()))?;
+    // One answer whatever the cause (missing, not a folder, not readable), and
+    // neither the path nor the OS error in it: this is reachable with any
+    // folder name, so a detailed refusal would tell what exists where.
+    let entries = std::fs::read_dir(&tdir).map_err(|e| {
+        tracing::debug!(error = %e, "transmission import: torrents folder not readable");
+        "no torrents folder found there, or it cannot be read".to_string()
+    })?;
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "torrent"))
@@ -2667,7 +2672,12 @@ pub fn scan_transmission(
         {
             Ok(m) => m,
             Err(e) => {
-                out.problems.push(format!("{}: {e}", path.display()));
+                // The file name only: the folder is the caller's, not a result.
+                let shown = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                out.problems.push(format!("{shown}: {e}"));
                 continue;
             }
         };
@@ -2887,6 +2897,41 @@ mod transmission_tests {
         assert!(scan_transmission(&dir.join("nope"), true, true)
             .unwrap_err()
             .contains("no torrents folder"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_transmission_scan_refusal_does_not_echo_the_path_or_the_os_error() {
+        let dir = std::env::temp_dir().join(format!("hy-tr-uniform-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("torrents")).unwrap();
+        std::fs::write(dir.join("torrents/C.c3.torrent"), b"junk").unwrap();
+        let shown = dir.to_string_lossy().into_owned();
+
+        // Missing folder, and a folder that is a plain file: one answer.
+        let missing = scan_transmission(&dir.join("nope"), true, true).unwrap_err();
+        let plain_file = dir.join("afile");
+        std::fs::write(&plain_file, b"x").unwrap();
+        let not_dir = scan_transmission(&plain_file, true, true).unwrap_err();
+        assert_eq!(
+            missing, not_dir,
+            "not-found and not-a-directory must read alike"
+        );
+        assert!(
+            !missing.contains(&shown),
+            "the probed path is echoed: {missing}"
+        );
+        assert!(!missing.to_lowercase().contains("os error"), "{missing}");
+
+        // A torrent that does not parse is named by its file name, not its path.
+        let s = scan_transmission(&dir, true, true).unwrap();
+        assert_eq!(s.problems.len(), 1);
+        assert!(
+            !s.problems[0].contains(&shown),
+            "a full path is echoed: {}",
+            s.problems[0]
+        );
+        assert!(s.problems[0].contains("C.c3.torrent"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

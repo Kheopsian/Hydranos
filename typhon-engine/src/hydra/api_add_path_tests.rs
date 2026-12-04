@@ -201,14 +201,14 @@ fn the_recheck_decision_follows_seed_mode_and_what_is_on_disk() {
 /// arriving in thirty seconds each fit in what is free at the moment they
 /// are looked at, and together they fill the disk.
 ///
-/// Off unless `add_block_enabled`: on a default config nothing is refused.
+/// A default config admits a race that fits the volume's projected room.
 #[tokio::test]
-async fn race_admission_is_off_unless_the_operator_turned_it_on() {
+async fn race_admission_admits_what_fits_on_a_default_config() {
     let s = st("admission-off");
     let engines = s.engines.engines();
     let race = engines.iter().find(|e| e.id == "race").expect("race");
-    let out = race_admission(&s.state, race, 1 << 40, "/tmp");
-    assert!(out.is_ok(), "a default config admits everything: {out:?}");
+    let out = race_admission(&s.state, race, 1 << 20, "/tmp");
+    assert!(out.is_ok(), "a default config admits what fits: {out:?}");
 }
 
 /// Linking an existing copy is an optimisation, not a requirement: when

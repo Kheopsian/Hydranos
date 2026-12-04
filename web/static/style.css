@@ -1423,8 +1423,8 @@ input[type="file"] {
     overflow-y: auto;
     z-index: 200;
     padding: 24px 20px;
-    background: rgba(14, 14, 20, 0.97);
-    border-left: 1px solid rgba(255, 255, 255, 0.1);
+    background: var(--bg-tertiary);
+    border-left: 1px solid var(--border-strong);
     box-shadow: -12px 0 40px rgba(0, 0, 0, 0.6);
     backdrop-filter: blur(24px);
     -webkit-backdrop-filter: blur(24px);
@@ -1462,7 +1462,7 @@ input[type="file"] {
     cursor: col-resize;
     z-index: 201;
 }
-.detail-resizer:hover, .detail-resizer.dragging { background: rgba(255, 255, 255, 0.15); }
+.detail-resizer:hover, .detail-resizer.dragging { background: var(--border-strong); }
 .detail-toggle {
     position: fixed;
     top: 50%;
@@ -1474,9 +1474,9 @@ input[type="file"] {
     padding: 0;
     font-size: 18px;
     line-height: 1;
-    color: inherit;
-    background: rgba(14, 14, 20, 0.97);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--text-primary);
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-strong);
     border-right: none;
     border-radius: 6px 0 0 6px;
     cursor: pointer;

@@ -46,14 +46,11 @@ fn boot(s: &TestState) {
 }
 
 fn upload(s: &TestState, engine_id: &str, ih: &[u8; 20], n: u64) {
-    s.engines
-        .get(engine_id)
-        .unwrap()
-        .manager
-        .get(ih)
-        .unwrap()
-        .total_uploaded
-        .fetch_add(n, Ordering::Relaxed);
+    let t = s.engines.get(engine_id).unwrap().manager.get(ih).unwrap();
+    t.total_uploaded.fetch_add(n, Ordering::Relaxed);
+    // The bytes are poked in with no peer behind them; a real source says the
+    // torrent is hot, and the once-a-second tick only looks at those.
+    t.mark_hot();
 }
 
 fn tick(s: &TestState) {

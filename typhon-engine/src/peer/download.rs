@@ -401,6 +401,28 @@ impl DownloadState {
         }
     }
 
+    /// The piece is in, from whoever sent it (the torrent's Have broadcast).
+    /// In the endgame several peers were asked for it: what this session still
+    /// has on the wire for it is void now, and every byte it sent back would be
+    /// a duplicate (a private tracker counts them). Drops the piece from the
+    /// pipeline and the queue and returns the requests still on the wire, for
+    /// the caller to Cancel (BEP 3). Nothing for a piece this session was never
+    /// asked to fetch.
+    pub fn on_piece_complete(&mut self, piece: u32) -> Vec<(u32, u32, u32)> {
+        let cancels: Vec<(u32, u32, u32)> = self
+            .inflight
+            .iter()
+            .filter(|r| r.0 == piece)
+            .copied()
+            .collect();
+        if self.started.contains_key(&piece) || !cancels.is_empty() {
+            self.release(&[piece]);
+        } else {
+            self.pending_block_queue.retain(|r| r.0 != piece);
+        }
+        cancels
+    }
+
     /// Check if we should send Interested to this peer.
     pub fn should_be_interested(&self) -> bool {
         if !self.is_downloading() {
@@ -408,7 +430,8 @@ impl DownloadState {
         }
         if let Some(picker) = self.torrent.picker.get() {
             let p = picker.lock().unwrap();
-            p.pick_piece(&self.peer_bitfield).is_some()
+            p.pick_piece_for(&self.peer_bitfield, Some(self.owner))
+                .is_some()
         } else {
             false
         }
@@ -505,16 +528,16 @@ impl DownloadState {
             if self.empty_pick_epoch == Some(picker.epoch()) && !picker.has_parole() {
                 break;
             }
-            let piece = match picker.pick_piece(&self.peer_bitfield) {
-                // Already started by THIS peer. In endgame -- the last sixteen
-                // pieces -- `pick_piece` stops excluding pieces that are
-                // already pending, which is the point: the same piece is meant
-                // to be asked of several peers at once. It is not meant to be
-                // asked of the same peer twice, and without this guard the
-                // loop below refilled the whole pipeline with copies of the
-                // block it had just requested.
+            // In the endgame (no free piece left) the picker hands out pieces
+            // already reserved by others: the same piece is meant to be asked
+            // of several peers at once, never of the same peer twice. Passing
+            // our identity makes it skip what we already hold, so we get
+            // another piece, or nothing and the loop ends.
+            let piece = match picker.pick_piece_for(&self.peer_bitfield, Some(self.owner)) {
                 Some(p) if self.started.contains_key(&p) => {
                     if picker.holds(p, self.owner) {
+                        // Not reachable now that the picker skips our own
+                        // pieces; never loop on it if it ever is.
                         self.empty_pick_epoch = Some(picker.epoch());
                         break;
                     }
@@ -808,6 +831,9 @@ async fn commit(
     match disk.write_piece(torrent, index, piece_data).await {
         Ok(true) => {
             torrent.total_downloaded.fetch_add(len, Ordering::Relaxed);
+            // A web seed lands pieces with no peer connected: this is the one
+            // place such traffic enters the hot set the 1 Hz tick walks.
+            torrent.mark_hot();
             {
                 let mut p = picker.lock().unwrap();
                 p.set_have(index);
@@ -827,6 +853,7 @@ async fn commit(
                 torrent
                     .status
                     .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
+                torrent.note_status_changed();
                 // BEP 3: a tracker only learns a download finished if we say
                 // so. Private trackers count snatches from this event.
                 torrent.pending_announce_event.fetch_or(
@@ -1465,6 +1492,81 @@ mod tests {
         t.seed_only.store(false, Ordering::Relaxed);
         assert!(dl.should_be_interested());
         assert!(!dl.get_requests().is_empty(), "lifted: it downloads again");
+    }
+
+    /// Mid-download a partial peer whose few pieces are all reserved by
+    /// others is not asked for them twice: plenty of other pieces are free, so
+    /// it is not the endgame.
+    #[test]
+    fn a_partial_peer_is_not_sent_to_duplicate_while_pieces_are_free() {
+        let t = downloading(100, 16384);
+        {
+            let mut p = t.picker.get().unwrap().lock().unwrap();
+            for i in 0..10 {
+                p.set_have(i);
+            }
+            for i in 10..20 {
+                p.start_piece(i, 16384, 16384, 1000 + i as u64);
+            }
+        }
+        let mut dl = state(t.clone());
+        let mut bf = vec![0u8; 13];
+        for i in 10..20usize {
+            bf[i / 8] |= 1 << (7 - i % 8);
+        }
+        dl.on_bitfield(&bf);
+        dl.on_unchoke();
+        assert!(!dl.should_be_interested());
+        assert!(dl.get_requests().is_empty());
+    }
+
+    /// Two peers race for the same last piece. When it is in, the one that did
+    /// not send it is told to cancel what it has on the wire, and asks for
+    /// nothing of that piece again.
+    #[test]
+    fn a_piece_completed_elsewhere_cancels_the_duplicate_requests() {
+        let t = downloading(1, 32768);
+        let mut a = state(t.clone());
+        let mut b = state(t.clone());
+        ready(&mut a);
+        ready(&mut b);
+        let ra = a.get_requests();
+        let rb = b.get_requests();
+        assert_eq!(ra.len(), 2, "the first owner asks for both blocks");
+        assert_eq!(rb, ra, "the second joins the same piece in the endgame");
+
+        // `a` got the piece in and it was verified.
+        t.picker.get().unwrap().lock().unwrap().set_have(0);
+        let mut cancels = b.on_piece_complete(0);
+        cancels.sort();
+        assert_eq!(cancels, ra, "every request on the wire is cancelled");
+        assert!(b.get_requests().is_empty(), "and none is asked again");
+        assert!(!b.has_started());
+        assert!(b.on_piece_complete(0).is_empty(), "nothing more to cancel");
+    }
+
+    /// ⭐ The stall: every missing piece (more than sixteen) is reserved by a
+    /// different slow peer. A complete peer must still be declared interest to
+    /// and given blocks, twins of those pieces, and must not ask itself twice.
+    #[test]
+    fn a_seed_is_interesting_when_slow_owners_hold_every_missing_piece() {
+        let t = downloading(40, 16384);
+        {
+            let mut p = t.picker.get().unwrap().lock().unwrap();
+            for i in 0..9 {
+                p.set_have(i);
+            }
+            for i in 9..40 {
+                p.start_piece(i, 16384, 16384, 1000 + i as u64);
+            }
+        }
+        let mut dl = state(t.clone());
+        ready(&mut dl);
+        assert!(dl.should_be_interested());
+        let reqs = dl.get_requests();
+        assert!(!reqs.is_empty(), "it is asked to help");
+        let mut seen = std::collections::HashSet::new();
+        assert!(reqs.iter().all(|r| seen.insert(*r)), "no block twice");
     }
 
     /// A piece that was in flight when the flag was set is not kept, and the

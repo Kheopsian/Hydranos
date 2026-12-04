@@ -687,6 +687,10 @@
                             <label><input type="checkbox" id="cat-transit"> Transit area</label>
                             <div class="sr-desc">For a category things graduate INTO. A torrent that arrives here is deleted once its tracker&#39;s minimum seed time is paid. Leave it off and this is a library: torrents that graduate here stay for good.</div>
                         </div>
+                        <div class="form-group" id="cat-seed-only-wrap" style="grid-column:1/-1">
+                            <label><input type="checkbox" id="cat-seed-only"> Seed only</label>
+                            <div class="sr-desc">Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.</div>
+                        </div>
                         <div class="form-group" id="cat-graduate-wrap" style="grid-column:1/-1;display:none">
                             <label>Graduate to (hoard category)</label>
                             <select id="cat-graduate-to"><option value="">- none (no graduation) -</option></select>
@@ -1879,6 +1883,6 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.133"></script>
+    <script src="/static/app.js?v=1.6.134"></script>
 </body>
 </html>

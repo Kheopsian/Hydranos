@@ -505,6 +505,22 @@ fn prefer_wal(conn: &Connection, path: &Path) {
     }
 }
 
+/// The most rows one range query may return per series. The graphs ask for at
+/// most 4 000 points, so this stays well above anything the page draws.
+const MAX_RANGE_ROWS: f64 = 10_000.0;
+
+/// A bucket no finer than what keeps `start..end` within `MAX_RANGE_ROWS`: a
+/// caller asking for 5 s buckets over months of history gets coarser ones, not
+/// every row of the table.
+fn bucket_floor(start: f64, end: f64, bucket: f64) -> f64 {
+    let span = (end - start).max(0.0);
+    if span.is_finite() {
+        bucket.max(span / MAX_RANGE_ROWS)
+    } else {
+        bucket
+    }
+}
+
 impl BenchDb {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         if crate::privfiles::enabled() {
@@ -758,6 +774,7 @@ impl BenchDb {
         end: f64,
         bucket: f64,
     ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let bucket = bucket_floor(start, end, bucket);
         if bucket <= 5.0 {
             return self.samples_in_range(start, end);
         }
@@ -841,7 +858,8 @@ impl BenchDb {
                FROM engine_samples WHERE ts >= ?1 AND ts <= ?2 \
               GROUP BY engine, b ORDER BY engine, b",
         )?;
-        let rows = stmt.query_map(rusqlite::params![start, end, bucket.max(1.0)], |r| {
+        let bucket = bucket_floor(start, end, bucket.max(1.0));
+        let rows = stmt.query_map(rusqlite::params![start, end, bucket], |r| {
             let engine: String = r.get(0)?;
             let n = |i: usize| crate::row::num_json(r.get::<_, f64>(i).unwrap_or(0.0));
             Ok((
@@ -1467,6 +1485,45 @@ mod tests {
             .unwrap()["value"]
             .clone();
         assert_eq!(peers, 6.0, "race_peers + hoard_peers + extra_peers");
+    }
+
+    /// A wide window never comes back as every row of the table, whatever
+    /// bucket the caller names: the bucket is coarsened to keep the answer
+    /// bounded, and the newest sample is still covered.
+    #[test]
+    fn a_wide_window_is_bounded_whatever_bucket_is_asked() {
+        let db = BenchDb::open_in_memory().unwrap();
+        let n = 10_500;
+        for i in 0..n {
+            let ts = 1_000.0 + i as f64 * 5.0;
+            db.record_sample(&serde_json::json!({"ts": ts, "race_upload_rate": 1.0}))
+                .unwrap();
+        }
+        let end = 1_000.0 + n as f64 * 5.0;
+        let rows = db.samples_bucketed(0.0, end, 5.0).unwrap();
+        assert!(!rows.is_empty() && rows.len() <= 10_001, "{}", rows.len());
+        let last = rows.last().unwrap()["ts"].as_f64().unwrap();
+        assert!(last > end - 100.0, "the newest samples are covered: {last}");
+
+        let ts_list: Vec<f64> = (0..n).map(|i| 1_000.0 + i as f64).collect();
+        for ts in ts_list {
+            db.record_engine_samples(
+                ts,
+                &[EngineSample {
+                    engine: "vpn1".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        }
+        let by_engine = db
+            .engine_samples_in_range(0.0, 1_000.0 + n as f64 * 2.0, 1.0)
+            .unwrap();
+        assert!(
+            by_engine["vpn1"].len() <= 10_001,
+            "{}",
+            by_engine["vpn1"].len()
+        );
     }
 
     /// A long window comes back as buckets, not as every sample: rates are

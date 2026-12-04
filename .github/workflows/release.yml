@@ -55,12 +55,9 @@ jobs:
           [ "$lin" = 1 ] && PLATS="linux"
           [ "$win" = 1 ] && PLATS="${PLATS:+$PLATS, }windows"
           echo "Computed platforms: $PLATS  (range $RANGE)"
-          {
-            echo "Platforms: $PLATS"
-            echo
-            echo "Changes in ${RANGE}:"
-            git log --format='- %s' "$RANGE"
-          } > body.md
+          # The notes are this version's section of CHANGELOG.md, not the commit
+          # log; the script refuses a tag the changelog has no section for.
+          sh packaging/release-notes.sh "$TAG" "$PLATS" CHANGELOG.md > body.md
 
       - name: Create/update the release with the platform label
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4

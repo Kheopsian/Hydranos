@@ -1,4 +1,6 @@
 {
+  "Landing page": "Page d’accueil",
+  "Page opened when no visible tab is specified in the URL. Saved in this browser only.": "Page ouverte lorsqu’aucun onglet visible n’est indiqué dans l’URL. Choix enregistré uniquement dans ce navigateur.",
   "Duplicate data": "Données en double",
   "RSS feeds": "Flux RSS",
   "Refresh all": "Tout rafraîchir",
@@ -1586,6 +1588,6 @@
   "Torrents with at least one connected peer": "Torrents avec au moins un pair connecté",
   "Our ratio spread over the other seeds in the swarm, averaged over the seeding torrents": "Notre ratio réparti sur les autres seeds du swarm, en moyenne sur les torrents en partage",
   "Torrents added since the daemon started": "Torrents ajoutés depuis le démarrage du démon",
-  "Landing page": "Page d’accueil",
-  "Page opened when no visible tab is specified in the URL. Saved in this browser only.": "Page ouverte lorsqu’aucun onglet visible n’est indiqué dans l’URL. Choix enregistré uniquement dans ce navigateur."
+  "Seed only": "Partage seul",
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Tout torrent ajouté dans cette catégorie à partir de maintenant naît en partage seul : il sert les pièces qu'il possède et vérifiées, et ne télécharge jamais, même ajouté démarré. Les torrents déjà dans la catégorie ne changent pas. Un torrent en partage seul incomplet n'est pas crédité par beaucoup de trackers privés et reste incomplet tant que l'option n'est pas retirée."
 }
