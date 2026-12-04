@@ -1,7 +1,6 @@
 {
-  "Action: {n}": "À corriger : {n}",
   "Connection: {n}": "Connexion : {n}",
-  "Action": "À corriger",
+  "Action": "Action",
   "Connection": "Connexion",
   "No tracker alerts.": "Aucune alerte tracker.",
   "Distinct trackers, not torrents or errors. Hidden and muted trackers are excluded. Errors cover the last hour; address checks use the latest result.": "Ces nombres comptent des trackers distincts, pas des torrents ni des erreurs. Les trackers masqués ou mis en sourdine sont exclus. Les erreurs couvrent la dernière heure ; les vérifications d’adresse utilisent le dernier résultat.",
@@ -1653,5 +1652,7 @@
   "Choose a destination folder before adding.": "Choisissez un dossier de destination avant l’ajout.",
   "From category": "Selon la catégorie",
   "By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.": "Par défaut, la catégorie détermine le placement. Choisir un moteur le remplace pour tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter.",
-  "Optional with a category; otherwise enter a path": "Facultatif avec une catégorie ; sinon, saisir un chemin"
+  "Optional with a category; otherwise enter a path": "Facultatif avec une catégorie ; sinon, saisir un chemin",
+  "Action needed": "À corriger",
+  "Action needed: {n}": "À corriger : {n}"
 }

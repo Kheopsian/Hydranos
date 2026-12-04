@@ -10463,7 +10463,7 @@ function _renderTrackerAlerts(badges) {
     const red = badges.trackers_red || 0;
     const amber = badges.trackers_amber || 0;
     const hint = t("Distinct trackers, not torrents or errors. Hidden and muted trackers are excluded. Errors cover the last hour; address checks use the latest result.");
-    const action = t("Action: {n}", { n: red });
+    const action = t("Action needed: {n}", { n: red });
     const connection = t("Connection: {n}", { n: amber });
     const actionHint = t("Tracker rejects the passkey, or an address check reports an IPv4/IPv6 discrepancy.");
     const connectionHint = t("Tracker unreachable (timeout, DNS or connection failure), or requests rate-limited.");
@@ -10486,7 +10486,7 @@ function _renderTrackerAlerts(badges) {
     const summary = document.getElementById("tracker-alert-summary");
     if (summary) {
         const text = (red || amber ? action + " · " + connection : t("No tracker alerts."))
-            + " " + hint + " " + t("Action") + ": " + actionHint + " " + t("Connection") + ": " + connectionHint;
+            + " " + hint + " " + t("Action needed") + ": " + actionHint + " " + t("Connection") + ": " + connectionHint;
         if (summary.textContent !== text) summary.textContent = text;
     }
 }
