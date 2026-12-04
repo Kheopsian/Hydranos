@@ -9714,7 +9714,7 @@ async function changePassword() {
     }
 }
 
-function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], supported = true) {
+function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], supported = true, killSwitchArmed = false) {
     return engines.map((e, i) => {
         const probe = measured.find(p => p.engine === e.id) || {};
         const extra = (cfg.engine || []).find(x => x.name === e.id);
@@ -9722,7 +9722,7 @@ function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], sup
         const configured = session.bind_interface || "";
         const names = [...new Set([configured, ...interfaces.map(n => n.name)].filter(Boolean))];
         const options = ["", ...names].map(n => `<option value="${esc(n)}"${n === configured ? " selected" : ""}>${esc(n || t("Default interface"))}</option>`).join("");
-        const policy = session.allow_direct === false ? t("Direct fallback forbidden (configuration)") : "";
+        const policy = killSwitchArmed && session.allow_direct !== true ? t("Direct fallback forbidden (configuration)") : "";
         const pending = configured !== (e.bind_interface || "");
         const status = probe.state === "ok" && probe.exit_ip ? "" : `<span class="sr-desc">${esc(_netStateWord(probe.state || "unknown"))}</span>`;
         return `<div class="settings-row" style="flex-wrap:wrap;gap:12px">
@@ -9751,16 +9751,16 @@ async function saveConfigEngineNetwork(engine, index) {
             ` <button class="btn-small" onclick="restartDaemon()">${t("Apply &amp; restart")}</button>`);
     } catch (e) { result.textContent = t("Error: {msg}", { msg: e.message }); }
 }
-async function loadConfigEngineNetwork() {
+async function loadConfigEngineNetwork(refresh = false) {
     const box = document.getElementById("config-engine-network");
     if (!box) return;
     box.textContent = t("Loading…");
     try {
         const [engines, measured, cfg, interfaces, mode] = await Promise.all([
-            api("/api/engines"), api("/api/network/engines?refresh=1"), api("/api/settings"),
+            api("/api/engines"), api("/api/network/engines" + (refresh ? "?refresh=1" : "")), api("/api/settings"),
             api("/api/network/interfaces"), api("/api/network/mode")
         ]);
-        box.innerHTML = _configEngineNetworkMarkup(engines, measured.engines || [], cfg, interfaces.interfaces || [], !(mode.bind_interface && mode.bind_interface.supported === false));
+        box.innerHTML = _configEngineNetworkMarkup(engines, measured.engines || [], cfg, interfaces.interfaces || [], !(mode.bind_interface && mode.bind_interface.supported === false), !!(mode.kill_switch && mode.kill_switch.armed));
     } catch (_) { box.textContent = t("Network status unavailable. Retry."); }
 }
 function openEngineCreation() {
