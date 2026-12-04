@@ -1,0 +1,11 @@
+'use strict';
+const assert = require('assert'), fs = require('fs'), path = require('path');
+const src = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
+const start=src.indexOf('function _configEngineNetworkMarkup(');
+const fn=src.slice(start,src.indexOf('\n}\n',start)+2);
+const render=new Function('t','esc','_netStateWord','incoExitIP',fn+';return _configEngineNetworkMarkup;')((s,p={})=>s.replace('{iface}',p.iface),s=>String(s).replaceAll('<','&lt;'),s=>s,s=>s);
+const text=render([{id:'VPN1',role:'hoard',bind_interface:'hgvpn1'},{id:'hoard',role:'hoard',bind_interface:''}], [{engine:'VPN1',state:'ok',exit_ip:'203.0.113.1'}], {engine:[{name:'VPN1',session:{allow_direct:false}}]});
+assert(text.includes('Dedicated interface: hgvpn1'));assert(text.includes('Direct fallback forbidden'));assert(text.includes('203.0.113.1'));assert(text.includes('No dedicated interface'));assert(text.includes('unknown'));
+assert(!render([{id:'test',role:'hoard',bind_interface:'<unsafe>'}],[],{}).includes('<unsafe>'));
+console.log('config engine network: OK');

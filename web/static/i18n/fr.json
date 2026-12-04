@@ -1612,5 +1612,12 @@
   "API key copied.": "Clé API copiée.",
   "Could not copy the API key.": "Impossible de copier la clé API.",
   "Sign in with the API key to copy it.": "Connectez-vous avec la clé API pour pouvoir la copier.",
-  "Copied": "Copié"
+  "Copied": "Copié",
+  "Network per engine": "Réseau par moteur",
+  "Race and Hoard describe torrent management, not whether a VPN is used. The interface below is the running engine's binding.": "Race et Hoard désignent la gestion des torrents, pas la présence d’un VPN. L’interface indiquée est celle du moteur en cours d’exécution.",
+  "Refresh network status": "Actualiser l’état réseau",
+  "Dedicated interface: {iface}": "Interface dédiée : {iface}",
+  "No dedicated interface; see network routing settings.": "Sans interface dédiée ; voir les réglages de routage réseau.",
+  "Direct fallback forbidden (configuration)": "Repli direct interdit (configuration)",
+  "Network status unavailable. Retry.": "État réseau indisponible. Réessayez."
 }

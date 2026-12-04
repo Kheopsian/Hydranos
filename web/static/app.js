@@ -9714,6 +9714,33 @@ async function changePassword() {
     }
 }
 
+function _configEngineNetworkMarkup(engines, measured, cfg) {
+    return engines.map(e => {
+        const probe = measured.find(p => p.engine === e.id) || {};
+        const extra = (cfg.engine || []).find(x => x.name === e.id);
+        const session = extra ? extra.session || {} : cfg[e.id] || {};
+        const route = e.bind_interface
+            ? t("Dedicated interface: {iface}", { iface: e.bind_interface })
+            : t("No dedicated interface; see network routing settings.");
+        const policy = session.allow_direct === false ? t("Direct fallback forbidden (configuration)") : "";
+        return `<div class="settings-row"><div class="sr-label"><strong>${esc(e.id)} · ${esc(e.role)}</strong>
+            <div class="sr-desc">${esc(route)}</div><div class="sr-desc">${esc(policy)}</div></div>
+            <div class="sr-field"><strong>${esc(_netStateWord(probe.state || "unknown"))}</strong>
+            <div>${esc(t("Exit IP"))}: ${esc(probe.exit_ip ? incoExitIP(probe.exit_ip) : "—")}</div></div></div>`;
+    }).join("");
+}
+async function loadConfigEngineNetwork() {
+    const box = document.getElementById("config-engine-network");
+    if (!box) return;
+    box.textContent = t("Loading…");
+    try {
+        const [engines, measured, cfg] = await Promise.all([
+            api("/api/engines"), api("/api/network/engines?refresh=1"), api("/api/settings")
+        ]);
+        box.innerHTML = _configEngineNetworkMarkup(engines, measured.engines || [], cfg);
+    } catch (_) { box.textContent = t("Network status unavailable. Retry."); }
+}
+
 async function updateSettings() {
     hideAccountApiKey();
     const editor = document.getElementById("settings-editor");
@@ -9722,6 +9749,7 @@ async function updateSettings() {
     // rather than on a timer: the counts only move when torrents are added.
     loadDedup();
     loadPreallocate();
+    loadConfigEngineNetwork();
     try {
         const cfg = _withLiveEngineKeys(await api("/api/settings"));
         _settingsOrig = {};

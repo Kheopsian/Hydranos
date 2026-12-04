@@ -14,6 +14,8 @@ Same machine, ~290,000 torrents, four clients ([method and caveats](docs/scale-2
 
 <!-- GIF: scrolling the 100k-row list -->
 
+Configuration shows a read-only network summary for each running engine: bound interface, measured exit address and connectivity, alongside the configured direct-fallback restriction. Race and Hoard are torrent-management roles, not VPN indicators.
+
 ## Quick start
 
 ```sh

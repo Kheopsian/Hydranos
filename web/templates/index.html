@@ -1403,6 +1403,13 @@
                     <div id="prealloc-result" class="result-msg" style="display:none;margin-top:8px"></div>
                 </div>
             </div>
+            <div class="card" id="cfg-engine-network">
+                <div class="card-header-row"><h3>Network per engine</h3></div>
+                <div class="card-body"><p class="sr-desc">Race and Hoard describe torrent management, not whether a VPN is used. The interface below is the running engine's binding.</p>
+                    <div id="config-engine-network" role="status"></div>
+                    <button class="btn-small" onclick="loadConfigEngineNetwork()">Refresh network status</button>
+                </div>
+            </div>
             <div class="card" id="cfg-advanced">
                 <div class="card-header-row">
                     <h3>Advanced settings (default.toml)</h3>
@@ -1915,6 +1922,6 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.134-api-key"></script>
+    <script src="/static/app.js?v=1.6.134-network"></script>
 </body>
 </html>
