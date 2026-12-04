@@ -3770,7 +3770,14 @@ mod decision_tests {
         after(60).await;
         eventually("the drain removed the torrent", || {
             std::thread::sleep(Duration::from_millis(10));
+            // The engine drops its handle before the blocking worker finishes
+            // removing the stored row and files. Wait for the whole operation.
             mgr.all().is_empty()
+                && !in_store(&s, &h)
+                && !f.exists()
+                && history(&s)
+                    .iter()
+                    .any(|r| r["deleted"] == 1 && r["volume"] == mount.as_str())
         })
         .await;
         assert!(!in_store(&s, &h));

@@ -10603,10 +10603,8 @@ fn engine_param(query: &str, fallback: &str) -> String {
 /// The copy a request is about: the one `?agent=` names, or the first found.
 ///
 /// Used by the routes whose ANSWER differs between copies -- live rates, peers,
-/// progress, and the reannounce, which each copy makes with its own peer_id from
-/// its own port. Routes that read the metainfo (files, tracker list) are left
-/// alone: two copies of one torrent are the same file on disk and the same
-/// announce URLs, so there is nothing to choose between.
+/// progress, trackers and reannounce. Each copy can have its own edited tracker
+/// list, and announces with its own peer_id from its own port.
 fn find_selected(
     state: &AppState,
     query: &str,
