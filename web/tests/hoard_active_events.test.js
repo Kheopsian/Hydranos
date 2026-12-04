@@ -13,6 +13,7 @@ assert.ok(from > 0 && to > from, "_applyActiveChanged not found in app.js");
 function env(filter, rows, extra = {}) {
     return new Function("filter", "rows", "extra", `
         const HOARD_RENDER_LIMIT = 500, HOARD_REFRESH_LIVE_MS = 5000;
+        let _hoardEngine = extra.engine || "", _hoardEngineList = extra.engines || [];
         const _isLocalAgent = a => !a || a === "local";
         let _hoardStateFilter = filter, _hoardAllTorrents = rows, _hoardPageApplied = 1;
         let _hoardServerFiltered = 0, _hoardServerTotal = 0, _hoardFacets = { active: 0, category: { tv: 2 } };
@@ -86,4 +87,7 @@ e.facets(F);
 assert.strictEqual(e.state().facets.active, 0, "a narrowed chip is not the library's count");
 assert.strictEqual(e.state().painted.counts, 0);
 
+e = env("", [], { engine: "VPN1" });
+e.facets(F);
+assert.strictEqual(e.state().total, 0, "default-engine facets cannot overwrite a scoped engine count");
 console.log("hoard_active_events: ok");

@@ -1047,3 +1047,96 @@ async fn race_and_hoard_publish_the_same_strip() {
     }
     assert!(hoard.get("avg_share").is_some(), "{hoard}");
 }
+
+#[tokio::test]
+async fn tracker_identity_respects_the_selected_local_copy() {
+    let s = st("tracker-selected-copy");
+    let mut hash = String::new();
+    for engine in ["race", "hoard"] {
+        hash = add_torrent_bytes(
+            &s.state,
+            &torrent_bytes("same-copy"),
+            "",
+            "/tmp",
+            "fr",
+            true,
+            true,
+            engine,
+        )
+        .unwrap()
+        .0;
+    }
+    for engine in ["race", "hoard"] {
+        let response = get_torrent_trackers(
+            State(s.state.clone()),
+            Path(hash.clone()),
+            RawQuery(Some(format!("agent=local-{engine}"))),
+            keyed(KEY),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["engine"], engine);
+    }
+    let response = get_torrent_trackers(
+        State(s.state.clone()),
+        Path(hash),
+        RawQuery(Some("agent=local-missing".into())),
+        keyed(KEY),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn local_engine_tab_scopes_pages_and_selection_hashes() {
+    let s = state_from(
+        "engine-tabs",
+        &format!("[daemon]\napi_key=\"{KEY}\"\n[[engine]]\nname=\"VPN1\"\nrole=\"hoard\"\n"),
+    );
+    let mut hashes = Vec::new();
+    for (engine, name) in [("hoard", "direct-only"), ("VPN1", "vpn-only")] {
+        hashes.push(
+            add_torrent_bytes(
+                &s.state,
+                &torrent_bytes(name),
+                "",
+                "/tmp",
+                "fr",
+                true,
+                true,
+                engine,
+            )
+            .unwrap()
+            .0,
+        );
+    }
+    let all = fleet_page(&s.state, "hoard", "").await;
+    assert_eq!(all["filtered"], 2);
+    let vpn = fleet_page(&s.state, "hoard", "local_engine=VPN1").await;
+    assert_eq!(vpn["filtered"], 1);
+    assert_eq!(vpn["rows"][0]["agent"], "local-VPN1");
+    let selected = fleet_page(&s.state, "hoard", "fields=hash&local_engine=VPN1").await;
+    assert_eq!(selected["engine"], "VPN1");
+    assert_eq!(selected["hashes"], serde_json::json!([hashes[1]]));
+    assert!(crate::selection::check_filter("local_engine=VPN1").is_ok());
+    let selection: crate::selection::Selection = serde_json::from_value(serde_json::json!({
+        "view":"hoard", "filter":"local_engine=VPN1", "expect":1
+    }))
+    .unwrap();
+    let targets = crate::selection::resolve(&s.state, &selection)
+        .await
+        .unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].agent, "local-VPN1");
+    assert_eq!(targets[0].hash, hashes[1]);
+    for invalid in ["missing", "race"] {
+        let empty = fleet_page(
+            &s.state,
+            "hoard",
+            &format!("fields=hash&local_engine={invalid}"),
+        )
+        .await;
+        assert_eq!(empty["filtered"], 0);
+        assert_eq!(empty["copies"], serde_json::json!([]));
+    }
+}

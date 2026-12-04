@@ -42,6 +42,7 @@ use crate::api::AppState;
 /// The list page's filter parameters, and nothing else: paging, sorting and
 /// `fields` belong to a page, not to a set.
 pub const FILTER_KEYS: &[&str] = &[
+    "local_engine",
     "search",
     "category",
     "category_not",

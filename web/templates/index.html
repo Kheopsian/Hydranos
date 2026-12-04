@@ -230,6 +230,7 @@
             <div class="section-header">
                 <h2>Race Torrents</h2>
             </div>
+            <p class="sr-desc">Right-click a torrent for actions. Ctrl+A selects all torrents matching the current filters.</p>
             <!-- The same strip as Hoard's: one figure per cell, the engine's
                  colour on its edge. -->
             <div class="engine-stats engine-race">
@@ -370,7 +371,7 @@
                 <div class="card" style="margin-top:16px">
                     <div class="card-head-row">
                         <h3>Trackers</h3>
-                        <button class="btn-small" onclick="openTrackerEditor(selectedTorrent)">Edit trackers</button>
+                        <button class="btn-small" onclick="openTrackerEditor(selectedTorrent, selectedTorrentAgent)">Edit trackers</button>
                     </div>
                     <div id="detail-peerid-state" class="pid-state"></div>
                     <table id="detail-trackers-table">
@@ -457,6 +458,9 @@
             <div class="section-header">
                 <h2>Hoard Torrents</h2>
             </div>
+            <div id="hoard-engine-tabs" role="tablist" aria-label="Engines" style="margin-bottom:8px"></div>
+            <p id="hoard-engine-summary" class="sr-desc"></p>
+            <p class="sr-desc">Right-click a torrent for actions. Ctrl+A selects all torrents matching the current filters.</p>
             <!-- Was one sentence at the right of the title ("10 torrents: 0
                  uploading, ..."), where Race had a strip of figures: the
                  same engine summary, read two ways. Now the same strip. -->
@@ -629,7 +633,7 @@
                 <div class="card" style="margin-top:16px">
                     <div class="card-head-row">
                         <h3>Trackers</h3>
-                        <button class="btn-small" onclick="openTrackerEditor(selectedHoardTorrent)">Edit trackers</button>
+                        <button class="btn-small" onclick="openTrackerEditor(selectedHoardTorrent, selectedHoardTorrentAgent)">Edit trackers</button>
                     </div>
                     <div id="h-detail-peerid-state" class="pid-state"></div>
                     <table id="h-detail-trackers-table">

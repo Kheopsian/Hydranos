@@ -4765,6 +4765,26 @@ pub(crate) async fn fleet_page(
     engine_id: &str,
     query: &str,
 ) -> serde_json::Value {
+    // A named local engine is a scoped view, including its Ctrl+A universe.
+    // Unknown or wrong-role ids must never silently broaden the selection.
+    if let Some(selected) = query_param(query, "local_engine").filter(|s| !s.is_empty()) {
+        let role = state
+            .engines
+            .engines()
+            .iter()
+            .find(|e| e.id == engine_id)
+            .map(|e| e.role.as_str())
+            .unwrap_or(engine_id);
+        if state
+            .engines
+            .engines()
+            .iter()
+            .any(|e| e.id == selected && e.role == role)
+        {
+            return engine_page_value(state, &selected, query).await;
+        }
+        return serde_json::json!({"total":0,"filtered":0,"rows":[],"hashes":[],"copies":[],"facets":{}});
+    }
     let nodes: Vec<crate::store::Node> = {
         let store = state.store.lock().unwrap();
         store.nodes().unwrap_or_default()
@@ -11053,7 +11073,7 @@ async fn get_torrent_trackers(
     let cfg = state.cfg();
     let _ = cfg;
 
-    let Some((engine, torrent)) = find_torrent(&state, &info_hash) else {
+    let Some((engine, torrent)) = find_selected(&state, &query, &info_hash) else {
         return not_found();
     };
     // The LIVE list, not the one baked into the .torrent: an operator who edited
