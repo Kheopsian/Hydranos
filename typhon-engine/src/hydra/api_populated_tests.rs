@@ -1206,6 +1206,7 @@ async fn tracker_editor_changes_only_the_selected_copy() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn engine_network_edit_is_scoped_and_keeps_protections() {
     let s = state_from("engine-network-scoped", &format!("[daemon]\napi_key=\"{KEY}\"\n[race]\nbind_interface=\"race0\"\n[hoard]\nallow_direct=true\n[[engine]]\nname=\"extra\"\nrole=\"hoard\"\n[engine.session]\nbind_interface=\"oldvpn\"\nallow_direct=false\n"));
