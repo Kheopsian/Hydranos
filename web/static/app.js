@@ -3450,7 +3450,7 @@ function _renderEngineTabs(engines) {
     const html = choices.map(e => `<button class="btn-small${e.id === _hoardEngine ? " btn-accent" : ""}" role="tab" aria-selected="${e.id === _hoardEngine}" data-engine="${esc(e.id)}" onclick="_selectHoardEngine(this.dataset.engine)">${esc(e.label)}</button>`).join(" ");
     if (box.innerHTML !== html) box.innerHTML = html;
     const strip = document.querySelector("#tab-hoard .engine-stats");
-    if (strip) strip.style.display = _hoardEngine === "hoard" ? "" : "none";
+    if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
     const summary = document.getElementById("hoard-engine-summary");
     const shown = _hoardEngineList.filter(e => !_hoardEngine || e.id === _hoardEngine);
     if (summary) summary.textContent = `${shown.reduce((n,e) => n + (e.torrents ?? e.stats?.torrents ?? 0), 0)} ${t("Torrents")} · ${t("Upload")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.upload_rate || 0), 0))} · ${t("Download")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.download_rate || 0), 0))}`;
@@ -4464,7 +4464,8 @@ async function openNode(name) {
 }
 
 function _hoardMatches(t, search, skip) {
-    if (_hoardEngine && t.agent !== "local-" + _hoardEngine) return false;
+    const agent = !t.agent || t.agent === "local" ? "local-hoard" : t.agent;
+    if (_hoardEngine && agent !== "local-" + _hoardEngine) return false;
     if (skip !== "search" && search && !_searchMatches(t, search)) return false;
     if (skip !== "cat") {
         const cv = t.category || "__none__";
@@ -9143,7 +9144,9 @@ function _applyActiveChanged(d) {
 const _HOARD_STATE_FACETS = ["all", "active", "tracker_error", "torrent_error", "pinned", "check_waiting", "state"];
 function _applyFacets(f) {
     if (f) _libFacets = f;
-    if (_hoardEngine || _hoardEngineList.length > 1) return;
+    // The stream counts the whole fleet, so it remains valid on All.
+    // A named engine gets its own facets from its scoped page.
+    if (_hoardEngine) return;
     if (!f || !_hoardFacets || !_hoardOnlyStateFilter()) return;
     if (_hoardStateFilter === "") _hoardFacets = f;
     else for (const k of _HOARD_STATE_FACETS) if (k in f) _hoardFacets[k] = f[k];
