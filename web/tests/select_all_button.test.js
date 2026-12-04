@@ -22,6 +22,7 @@ const h = new Function(`
  const t = (s, p) => p ? s.replace("{n}", p.n) : s, fmtInt = n => String(n);
  const _selCount = () => count;
  const _clearSelection = () => { calls.push("clear"); count = 0; };
+ const _hideCtxMenu = () => calls.push("hide-menu");
  const _updateRowHighlights = () => { highlights++; };
  const _selectAllFiltered = () => { calls.push("hoard"); count = 89000; };
  const _selectAllRace = () => { calls.push("race"); count = 12; };
@@ -33,10 +34,10 @@ assert.strictEqual(h.buttons["hoard-select-all"].textContent, "Select all");
 h.toggleSelectAll("hoard");
 assert.deepStrictEqual(h.calls, ["hoard"], "nothing selected: select the whole filter");
 h.toggleSelectAll("race");
-assert.deepStrictEqual(h.calls, ["hoard", "clear"], "something selected: clear it");
+assert.deepStrictEqual(h.calls, ["hoard", "hide-menu", "clear"], "something selected: close the menu, clear it");
 assert.strictEqual(h.anchor(), null);
 h.set(0); h.toggleSelectAll("race");
-assert.deepStrictEqual(h.calls, ["hoard", "clear", "race"]);
+assert.deepStrictEqual(h.calls, ["hoard", "hide-menu", "clear", "race"]);
 h.set(5); h.sync();
 assert.strictEqual(h.buttons["race-select-all"].textContent, "Clear selection (5)");
 // The Actions button: shown only with a selection, opens the row menu under itself.

@@ -4996,6 +4996,9 @@ function _selectAllRace() {
 // empty space or Escape, neither of which a phone offers either.
 function toggleSelectAll(view) {
     if (_selCount() > 0) {
+        // The document's click handler stops at this button now, so the
+        // actions menu it used to close is closed here.
+        _hideCtxMenu();
         _clearSelection();
         _anchorHash = null;
         _updateRowHighlights();
