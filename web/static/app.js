@@ -1332,7 +1332,7 @@ function _activateTabNow(name) {
     // restores the tab from the URL without a click, and the watched folders
     // came up empty -- one Save away from erasing them all.
     if (name === "config") { updateSettings(); renderPersonalisation(); loadIpFilter(); loadWatch(); }
-    else if (name === "add") { refreshCategoryOptions(); updateMagnets(); }
+    else if (name === "add") { refreshCategoryOptions(); refreshAddEngines(); updateMagnets(); }
     else if (name === "changelog") loadChangelog();
     else if (name === "nodes") { updateNodes(); }
     else if (name === "workflows") { updateWorkflows(); }
@@ -1528,16 +1528,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", () => { localStorage.setItem("hydra_netfs_ack", kind); bar.remove(); });
     bar.appendChild(btn);
     document.body.prepend(bar);
-});
-
-// ─── Mode selector ──────────────────────────────────────
-
-document.querySelectorAll(".mode-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-        document.querySelectorAll(".mode-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        // Both engines take magnets now; the group stays visible.
-    });
 });
 
 // ─── Health check ───────────────────────────────────────
@@ -5416,7 +5406,7 @@ async function _sendToEngineSelected(nodeName, engine, then) {
     _hideCtxMenu();
     // The daemon reads each torrent's category from its store: the far side
     // routes by category, and one it does not know would land it in the wrong tier.
-    const j = await _runSelection("handoff", { node: nodeName, engine: engine, then: then }, t("Send to engine"));
+    const j = await _runSelection("handoff", { node: nodeName, engine: engine || undefined, then: then }, t("Send to engine"));
     if (!j) return;
     const sent = (j.tally && j.tally.ok) || 0;
     const target = nodeName + "-" + engine;
@@ -6527,13 +6517,107 @@ function _addOverrides() {
     };
 }
 
+// A file drop only prepares the Add form. The explicit submit owns all uploads.
+let _addEnginesRequest = 0;
+async function refreshAddEngines() {
+    const select = document.getElementById("torrent-engine");
+    const request = ++_addEnginesRequest;
+    select.disabled = true;
+    try {
+        const engines = await api("/api/engines");
+        if (request !== _addEnginesRequest) return;
+        const selected = select.value;
+        select.innerHTML = `<option value="">${esc(t("From category"))}</option>` +
+            engines.map(e => `<option value="${esc(e.id)}">${esc(e.id)} (${esc(e.role)})</option>`).join("");
+        select.value = engines.some(e => e.id === selected) ? selected : "";
+        document.getElementById("add-engine-error").textContent = engines.length ? "" : t("No engine available.");
+        select.disabled = false;
+    } catch (_) {
+        if (request !== _addEnginesRequest) return;
+        select.value = "";
+        document.getElementById("add-engine-error").textContent = t("Could not load engines. Retry before adding.");
+    }
+}
+
+function _torrentDropFiles(transfer) {
+    const files = Array.from(transfer.files || []);
+    return files.length && files.every(f => /\.torrent$/i.test(f.name)) ? files : null;
+}
+
+let _torrentDropBusy = false;
+async function prepareTorrentDrop(transfer) {
+    if (_torrentDropBusy || document.getElementById("add-btn").disabled) return;
+    const files = _torrentDropFiles(transfer);
+    if (!files) {
+        hydraNotify(t("Drop only .torrent files."));
+        return;
+    }
+    _torrentDropBusy = true;
+    try {
+        const input = document.getElementById("torrent-upload");
+        if ((input.files.length || document.getElementById("torrent-path").value || document.getElementById("magnet-uri").value) &&
+            !await hydraConfirm(t("Replace the pending torrent selection?"))) return;
+        const selected = new DataTransfer();
+        for (const file of files) selected.items.add(file);
+        input.files = selected.files;
+        document.getElementById("torrent-path").value = "";
+        document.getElementById("magnet-uri").value = "";
+        document.getElementById("torrent-engine").value = "";
+        document.getElementById("add-result").style.display = "none";
+        renderTorrentPreview();
+        activateTab("add");
+        document.getElementById("torrent-engine").focus();
+    } finally { _torrentDropBusy = false; }
+}
+
+(function initTorrentDrop() {
+    let depth = 0;
+    const isFiles = e => Array.from(e.dataTransfer?.types || []).includes("Files");
+    const clear = () => { depth = 0; document.body.classList.remove("torrent-dragging"); };
+    document.addEventListener("dragenter", e => {
+        if (!isFiles(e)) return;
+        e.preventDefault();
+        depth++;
+        document.body.classList.add("torrent-dragging");
+    }, true);
+    document.addEventListener("dragover", e => {
+        if (!isFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+    }, true);
+    document.addEventListener("dragleave", e => {
+        if (depth && --depth === 0) clear();
+    }, true);
+    document.addEventListener("drop", e => {
+        clear();
+        if (!isFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void prepareTorrentDrop(e.dataTransfer);
+    }, true);
+    window.addEventListener("blur", clear);
+    document.addEventListener("dragend", clear, true);
+})();
+
 let _addMsgTimer = null;
 document.getElementById("add-torrent-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const resultEl = document.getElementById("add-result");
     const btn = document.getElementById("add-btn");
-    const _modeBtn = document.querySelector(".mode-btn.active");
-    const mode = _modeBtn ? _modeBtn.dataset.mode : "race";
+    const target = document.getElementById("torrent-engine");
+    const engine = target.value;
+    if (target.disabled) {
+        hydraNotify(t("Choose an engine before adding."));
+        target.focus();
+        return;
+    }
+    const pathInput = document.getElementById("save-path");
+    if (!pathInput.value.trim() && !document.getElementById("torrent-category").value) {
+        hydraNotify(t("Choose a destination folder before adding."));
+        pathInput.focus();
+        return;
+    }
     const fileInput = document.getElementById("torrent-upload");
 
     btn.disabled = true;
@@ -6555,7 +6639,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
                 // Upload simple
                 const formData = new FormData();
                 formData.append("file", files[0]);
-                formData.append("mode", mode);
+                if (engine) formData.append("engine", engine);
                 formData.append("save_path", savePath);
                 if (category) formData.append("category", category);
                 const ov = _addOverrides();
@@ -6579,7 +6663,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
                     try {
                         const formData = new FormData();
                         formData.append("file", files[i]);
-                        formData.append("mode", mode);
+                        if (engine) formData.append("engine", engine);
                         formData.append("save_path", savePath);
                         if (category) formData.append("category", category);
                         const ov = _addOverrides();
@@ -6618,7 +6702,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
             // Path or magnet mode
             const ov = _addOverrides();
             const body = {
-                mode: mode,
+                engine: engine || undefined,
                 save_path: document.getElementById("save-path").value,
                 category: category || undefined,
                 create_subfolder: ov.create_subfolder,
@@ -6661,7 +6745,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
             ? fileInput.files[0].name.replace(/\.torrent$/i, "")
             : ((document.getElementById("torrent-path").value.split("/").pop() || "").replace(/\.torrent$/i, "") || (result.info_hash || "").slice(0, 16));
         const _cat = document.getElementById("torrent-category").value;
-        resultEl.innerHTML = `Added <b>${esc(_fname)}</b> \u2192 <b>${esc(result.mode)}</b>${_cat ? " \u00b7 " + esc(_cat) : ""}`;
+        resultEl.innerHTML = `Added <b>${esc(_fname)}</b> \u2192 <b>${esc(result.engine || engine)}</b>${_cat ? " \u00b7 " + esc(_cat) : ""}`;
         resultEl.className = "result-msg success";
         resultEl.style.display = "";
         clearTimeout(_addMsgTimer);
@@ -7316,23 +7400,9 @@ async function deleteCategory(name) {
     }
 }
 
-// Auto-fill mode/save_path when a category is selected in add-torrent form
-document.getElementById("torrent-category").addEventListener("change", async (e) => {
-    const name = e.target.value;
-    if (!name) return;
-    try {
-        const cats = await api("/api/categories");
-        // /api/categories returns an ARRAY of {name, save_path, mode, ...}.
-        const cat = Array.isArray(cats) ? cats.find(c => c.name === name) : (cats || {})[name];
-        if (cat) {
-            // Always replaced: keeping the previous category's path when the
-            // new one has none sent the torrent to the wrong folder.
-            document.getElementById("save-path").value = cat.save_path || "";
-            document.querySelectorAll(".mode-btn").forEach(b => {
-                b.classList.toggle("active", b.dataset.mode === cat.mode);
-            });
-        }
-    } catch {}
+// Keep category placement server-side, including each remote node's own folder.
+document.getElementById("torrent-category").addEventListener("change", (e) => {
+    document.getElementById("save-path").required = !e.target.value;
 });
 
 // ─── Benchmark ──────────────────────────────────────────
