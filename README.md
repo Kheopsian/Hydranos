@@ -33,7 +33,7 @@ Pin a release tag (`:v4.7.0`) instead if you want to choose when you upgrade, an
 - Bare metal: unpack the Linux tarball (amd64 or arm64) from the [releases](https://github.com/Kheopsian/Hydranos/releases) and run `sudo ./install.sh` (systemd, see [`packaging/install.sh`](packaging/install.sh)). Windows: the zip from the same page, see [`packaging/README-windows.md`](packaging/README-windows.md).
 - Full walkthrough: [Installation & First Run](https://github.com/Kheopsian/Hydranos/wiki/Installation-and-First-Run).
 
-The destination folder is visible in the add form and must be supplied before upload, either manually or by choosing a category with a save path. Choosing an engine alone does not choose a folder.
+The destination folder is visible in the add form. With a category selected, leave it empty to let the server use the category path or each destination node’s own folder; an explicit path overrides that choice. Without a category, a folder is required before upload. Choosing an engine alone does not choose a folder.
 
 ## Adding torrents from the browser
 
