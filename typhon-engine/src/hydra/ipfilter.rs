@@ -168,9 +168,16 @@ pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
             use std::io::Read;
             // A regular file only: a device or a FIFO reports a length of 0
             // whatever it will deliver, and reading one never ends or blocks.
-            let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+            // One answer for a missing path, a directory, a device and a file
+            // that cannot be read: the status row is not a way to probe the
+            // filesystem. The cause goes to the log.
+            let unreadable = || "cannot read this file".to_string();
+            let meta = std::fs::metadata(&path).map_err(|e| {
+                tracing::debug!(error = %e, "ip filter source not readable");
+                unreadable()
+            })?;
             if !meta.is_file() {
-                return Err("not a regular file".to_string());
+                return Err(unreadable());
             }
             if meta.len() > MAX_SOURCE_BYTES as u64 {
                 return Err(too_big());
@@ -179,7 +186,10 @@ pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
             let mut out = Vec::new();
             std::fs::File::open(&path)
                 .and_then(|f| f.take(MAX_SOURCE_BYTES as u64 + 1).read_to_end(&mut out))
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    tracing::debug!(error = %e, "ip filter source not readable");
+                    unreadable()
+                })?;
             if out.len() > MAX_SOURCE_BYTES {
                 return Err(too_big());
             }
@@ -692,6 +702,24 @@ mod bounds {
         let got = fetch(p.to_str().unwrap()).await;
         let _ = std::fs::remove_file(&p);
         assert_eq!(got.unwrap(), b"10.0.0.0/8\n");
+    }
+
+    /// The status row is shown to whoever holds the key: a path that is
+    /// missing, a directory, a device and an unreadable file must read alike,
+    /// with no operating-system text, or the filter tells what exists where.
+    #[tokio::test]
+    async fn a_local_source_refusal_is_one_answer() {
+        let dir = std::env::temp_dir().join(format!("ipf-uniform-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("nope.txt");
+        let a = fetch(missing.to_str().unwrap()).await.unwrap_err();
+        let b = fetch(dir.to_str().unwrap()).await.unwrap_err();
+        let c = fetch("/dev/null").await.unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(a, b, "not found and a directory differ");
+        assert_eq!(a, c, "not found and a device differ");
+        assert!(!a.to_lowercase().contains("os error"), "{a}");
+        assert!(!a.contains("ipf-uniform"), "the path is echoed: {a}");
     }
 
     /// The cap on a decompressed list is a total across the archive, not one

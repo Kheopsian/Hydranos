@@ -124,6 +124,20 @@ fn is_local(agent: &str) -> bool {
     agent.is_empty() || agent == "local" || agent.starts_with("local-")
 }
 
+/// The prefix a remote node's rows carry in `agent`.
+///
+/// Locality is read off the agent string, so a node whose own name is `local`
+/// or starts with `local-` would label its rows as this instance's. Such a
+/// name (one already saved in a config keeps working) is prefixed so the label
+/// can never read as local; every other name is used as is.
+pub(crate) fn node_label(name: &str) -> String {
+    if is_local(name) {
+        format!("node.{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// A refusal before any work: what was wrong, as JSON.
 #[derive(Debug)]
 pub struct Refusal {
@@ -780,13 +794,14 @@ fn split_remote(state: &AppState, agent: &str) -> Option<(crate::store::Node, St
     nodes
         .into_iter()
         .filter(|n| {
-            agent.len() > n.name.len() + 1
-                && agent.starts_with(&n.name)
-                && agent.as_bytes()[n.name.len()] == b'-'
+            let label = node_label(&n.name);
+            agent.len() > label.len() + 1
+                && agent.starts_with(&label)
+                && agent.as_bytes()[label.len()] == b'-'
         })
-        .max_by_key(|n| n.name.len())
+        .max_by_key(|n| node_label(&n.name).len())
         .map(|n| {
-            let engine = agent[n.name.len() + 1..].to_string();
+            let engine = agent[node_label(&n.name).len() + 1..].to_string();
             (n, engine)
         })
 }
@@ -3975,5 +3990,39 @@ mod remote_tests {
         let (n, e) = split_remote(&s.state, "nas-vpn-1").expect("found");
         assert_eq!((n.name.as_str(), e.as_str()), ("nas", "vpn-1"));
         assert!(split_remote(&s.state, "other-race").is_none());
+    }
+
+    /// A node named like this instance (`local`, `local-x`) must not have its
+    /// rows read as local copies: its label is not local and still resolves
+    /// back to the node.
+    #[test]
+    fn a_node_named_like_this_instance_is_not_read_as_local() {
+        let s = state_from("sel-node-named-local", "");
+        {
+            let store = s.state.store.lock().unwrap();
+            for name in ["local", "local-x", "nas"] {
+                store
+                    .put_node(&crate::store::Node {
+                        name: name.into(),
+                        url: "http://192.0.2.10:8199".into(),
+                        api_key: "k".into(),
+                        enabled: true,
+                        added_at: 0,
+                    })
+                    .unwrap();
+            }
+        }
+        for name in ["local", "local-x"] {
+            let agent = format!("{}-hoard", node_label(name));
+            let t = Target {
+                hash: "h".into(),
+                agent: agent.clone(),
+                mode: "hoard".into(),
+            };
+            assert!(!t.is_local(), "{agent}");
+            let (n, e) = split_remote(&s.state, &agent).expect("resolves to the node");
+            assert_eq!((n.name.as_str(), e.as_str()), (name, "hoard"));
+        }
+        assert_eq!(node_label("nas"), "nas");
     }
 }

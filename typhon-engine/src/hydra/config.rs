@@ -710,11 +710,14 @@ pub struct Agent {
     pub session: toml::value::Table,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RaceDrain {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
+    /// Refuse a race that does not fit the volume's projected free space. On
+    /// when the file says nothing: admitting it would leave the drain to make
+    /// room by deleting what is already there.
+    #[serde(default = "default_true")]
     pub add_block_enabled: bool,
     #[serde(default)]
     pub check_interval_seconds: i64,
@@ -724,6 +727,19 @@ pub struct RaceDrain {
     pub low_watermark_pct: i64,
     #[serde(default)]
     pub reserve_free_gb: i64,
+}
+
+impl Default for RaceDrain {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            add_block_enabled: true,
+            check_interval_seconds: 0,
+            high_watermark_pct: 0,
+            low_watermark_pct: 0,
+            reserve_free_gb: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

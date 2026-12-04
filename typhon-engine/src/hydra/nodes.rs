@@ -371,6 +371,8 @@ pub struct RemoteAdd<'a> {
     pub engine: &'a str,
     pub paused: bool,
     pub seed_mode: bool,
+    /// Born seed-only on the node (its own category may ask for it as well).
+    pub seed_only: bool,
     pub tags: &'a str,
     /// Empty = the node's own category folder.
     pub save_path: &'a str,
@@ -430,8 +432,13 @@ pub async fn add_torrent(
     if opts.paused {
         form = form.text("paused", "true");
     }
-    if opts.seed_mode {
+    // Seed-only wins over skip_checking, said here too for a node that does
+    // not apply it itself.
+    if opts.seed_mode && !opts.seed_only {
         form = form.text("skip_checking", "true");
+    }
+    if opts.seed_only {
+        form = form.text("seed_only", "true");
     }
     let client = reqwest::Client::builder()
         .timeout(ADD_TIMEOUT)
@@ -478,7 +485,8 @@ pub async fn add_magnet(
         "tags": opts.tags,
         "save_path": opts.save_path,
         "paused": opts.paused,
-        "seed_mode": opts.seed_mode,
+        "seed_mode": opts.seed_mode && !opts.seed_only,
+        "seed_only": opts.seed_only,
     });
     match forward(
         url,

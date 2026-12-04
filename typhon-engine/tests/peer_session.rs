@@ -913,3 +913,57 @@ fn a_seed_whose_file_is_whole_still_says_it_has_everything() {
         let _ = std::fs::remove_dir_all(dir);
     });
 }
+
+/// Endgame: the piece is asked of this peer while another peer is fetching it
+/// too. When it is in (the torrent's Have broadcast), what is still on the
+/// wire to this peer is cancelled, so it stops sending bytes we would throw
+/// away.
+#[test]
+fn a_request_in_flight_is_cancelled_when_another_peer_completes_the_piece() {
+    rt().block_on(async {
+        let torrent = Arc::new(TorrentState::new(meta(1), PathBuf::from("/tmp"), false));
+        torrent
+            .status
+            .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+        // Subscribed at session start only when the channel exists.
+        let have = torrent.have_sender();
+        // Another peer already fetches the only piece: no free piece, endgame.
+        torrent
+            .picker
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .start_piece(0, 16384, 16384, 777);
+
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), true, ours, theirs);
+        peer.send(Message::HaveAll).await.expect("sent");
+        peer.send(Message::Unchoke).await.expect("sent");
+        let req = wait_for(&mut peer, "request", |m| {
+            matches!(m, Message::Request { .. })
+        })
+        .await;
+
+        // The other peer finishes it.
+        torrent.picker.get().unwrap().lock().unwrap().set_have(0);
+        have.send(0).ok();
+
+        let cancel = wait_for(&mut peer, "cancel", |m| matches!(m, Message::Cancel { .. })).await;
+        match (req, cancel) {
+            (
+                Message::Request {
+                    index,
+                    begin,
+                    length,
+                },
+                Message::Cancel {
+                    index: ci,
+                    begin: cb,
+                    length: cl,
+                },
+            ) => assert_eq!((index, begin, length), (ci, cb, cl)),
+            other => panic!("{other:?}"),
+        }
+    });
+}

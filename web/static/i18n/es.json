@@ -1509,5 +1509,7 @@
   "force start ({n})": "inicio forzado ({n})",
   "super seeding ({n})": "super seeding ({n})",
   "automatic torrent management ({n})": "gestión automática de torrents ({n})",
-  "queue position ({n})": "posición en la cola ({n})"
+  "queue position ({n})": "posición en la cola ({n})",
+  "Seed only": "Solo sembrar",
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Todo torrent añadido a esta categoría a partir de ahora nace en modo solo siembra: sirve las piezas que tiene y ha verificado, y nunca descarga, aunque se añada iniciado. Los torrents que ya están en la categoría no cambian. Muchos trackers privados no contabilizan un torrent de solo siembra incompleto, que sigue incompleto hasta que se quite la opción."
 }

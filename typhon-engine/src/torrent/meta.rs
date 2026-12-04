@@ -732,7 +732,11 @@ impl PeerGuard {
 
     /// The rest of registering, once `stats` is in `torrent.peers`.
     fn counted(torrent: Arc<TorrentState>, stats: Arc<PeerStats>) -> Self {
-        torrent.peers_connected.fetch_add(1, Ordering::Relaxed);
+        // SeqCst, and before `mark_hot`: the exit step of `update_rates` reads
+        // this after clearing the flag, and must not miss a peer that is
+        // about to look for it.
+        torrent.peers_connected.fetch_add(1, Ordering::SeqCst);
+        torrent.mark_hot();
         // Process-wide live connection count backing `max_connections`.
         // Maintained here rather than at the dial site so inbound sessions are
         // counted too, and so the decrement is RAII-guaranteed below.
@@ -1212,6 +1216,135 @@ struct CheckSeen {
     bits: Box<[u64]>,
 }
 
+/// What a torrent can tell the manager that holds it, without holding the
+/// manager: one `Arc` per engine, handed to each torrent when it is inserted.
+///
+/// A torrent holds it as one pointer, set once when the manager inserts it
+/// (see `TrackerTiers`): 8 bytes a torrent, 8 MB at a million.
+#[derive(Default)]
+pub struct ManagerLink {
+    /// Bumped whenever the set of tracker hosts the catalogue names can have
+    /// changed (see `TrackerTiers`); read by `tracker_host_counts`.
+    pub(crate) tracker_gen: AtomicU64,
+    /// The torrents `update_rates` looks at every second: those with a peer,
+    /// or whose rates have not yet fallen to zero. See `TorrentState::mark_hot`.
+    pub(crate) hot: dashmap::DashSet<InfoHash>,
+    /// Something `update_rates` only learns from a full sweep has changed (a
+    /// torrent came or went, a state changed): the next tick sweeps.
+    pub(crate) dirty: AtomicBool,
+}
+
+/// A torrent's tracker tiers, with a change signal.
+///
+/// The list is replaced from a dozen places (the editor, the rehost, rules,
+/// workers, the API, MCP). Whoever caches something derived from every
+/// torrent's trackers -- the per-host counts behind the Trackers tab -- would
+/// otherwise have to be told by each of them. The write guard bumps the
+/// generation its manager attached when it is dropped, so no writer has to
+/// know the cache exists, and a new writer cannot forget.
+pub struct TrackerTiers {
+    list: RwLock<Vec<Vec<String>>>,
+    /// A strong count of the manager's `Arc<ManagerLink>` held as a raw
+    /// pointer (null until the torrent is inserted), released in `Drop`. A
+    /// `OnceLock<Arc<_>>` says the same in 16 bytes; this is 8, and
+    /// `per_torrent_types_do_not_grow` counts every one of a million.
+    link: std::sync::atomic::AtomicPtr<ManagerLink>,
+}
+
+impl TrackerTiers {
+    pub fn new(tiers: Vec<Vec<String>>) -> Self {
+        Self {
+            list: RwLock::new(tiers),
+            link: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+
+    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, Vec<Vec<String>>> {
+        self.list.read()
+    }
+
+    /// Exclusive access. Dropping the guard counts as a change, whether or not
+    /// the caller touched the list: a spurious bump costs one recount, a missed
+    /// one a stale row.
+    pub fn write(&self) -> TrackerTiersWrite<'_> {
+        TrackerTiersWrite {
+            guard: self.list.write(),
+            link: self.link(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn try_write_for(&self, wait: std::time::Duration) -> Option<TrackerTiersWrite<'_>> {
+        Some(TrackerTiersWrite {
+            guard: self.list.try_write_for(wait)?,
+            link: self.link(),
+        })
+    }
+
+    /// Hand the manager's link to this torrent. Set once; a torrent only ever
+    /// belongs to one manager.
+    pub(crate) fn attach(&self, link: &Arc<ManagerLink>) {
+        let raw = Arc::into_raw(link.clone()) as *mut ManagerLink;
+        let won = self.link.compare_exchange(
+            std::ptr::null_mut(),
+            raw,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if won.is_err() {
+            // SAFETY: `raw` came from `Arc::into_raw` just above and was not
+            // stored anywhere.
+            drop(unsafe { Arc::from_raw(raw) });
+        }
+    }
+
+    pub(crate) fn link(&self) -> Option<&ManagerLink> {
+        let p = self.link.load(Ordering::Acquire);
+        // SAFETY: non-null means `attach` stored a pointer from
+        // `Arc::into_raw`, whose strong count this struct owns until `Drop`;
+        // the reference cannot outlive `&self`, and `Drop` needs `&mut self`.
+        unsafe { p.as_ref() }
+    }
+}
+
+impl Drop for TrackerTiers {
+    fn drop(&mut self) {
+        let p = *self.link.get_mut();
+        if !p.is_null() {
+            // SAFETY: the count `attach` took, released exactly once here.
+            drop(unsafe { Arc::from_raw(p) });
+        }
+    }
+}
+
+pub struct TrackerTiersWrite<'a> {
+    guard: parking_lot::RwLockWriteGuard<'a, Vec<Vec<String>>>,
+    link: Option<&'a ManagerLink>,
+}
+
+impl std::ops::Deref for TrackerTiersWrite<'_> {
+    type Target = Vec<Vec<String>>;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for TrackerTiersWrite<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl Drop for TrackerTiersWrite<'_> {
+    fn drop(&mut self) {
+        // Still under the write lock: a reader that sees the new generation
+        // and walks waits for the lock, so it reads the new list.
+        if let Some(l) = self.link {
+            l.tracker_gen.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
 // A one-off shape; naming it would add an alias that nothing else uses.
 #[allow(clippy::type_complexity)]
 pub struct TorrentState {
@@ -1223,7 +1356,10 @@ pub struct TorrentState {
     /// The tracker list actually announced to, in tiers. Edited in place by
     /// the set_trackers command; the announce loop takes a snapshot each
     /// pass, so a change lands on the next announce without a restart.
-    pub live_trackers: RwLock<Vec<Vec<String>>>,
+    pub live_trackers: TrackerTiers,
+    /// In the manager's hot set (`ManagerLink::hot`). Only `mark_hot` and the
+    /// manager's exit step write it.
+    pub(crate) in_hot: AtomicBool,
     /// The peer id a tracker was last actually told, and when.
     ///
     /// Written AFTER an announce succeeds, never from the policy: the policy
@@ -1622,6 +1758,34 @@ impl TorrentState {
             self.total_uploaded.load(Ordering::Relaxed),
             self.total_downloaded.load(Ordering::Relaxed),
         )
+    }
+
+    /// Say that this torrent may now move bytes or has a peer, so the
+    /// once-a-second `update_rates` walk must look at it.
+    ///
+    /// Called wherever traffic can start: a peer session registering, a
+    /// piece landing from a source that has no peer (web seeds), a block
+    /// served. A no-op once the torrent is in the set, which is nearly every
+    /// call, so it can sit on the per-block path; and a no-op for a torrent
+    /// no manager holds.
+    pub fn mark_hot(&self) {
+        if self.in_hot.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(l) = self.live_trackers.link() {
+            if !self.in_hot.swap(true, Ordering::SeqCst) {
+                l.hot.insert(self.info_hash);
+            }
+        }
+    }
+
+    /// Say that this torrent's state changed, so the next `update_rates` tick
+    /// recounts the catalogue's per-state figures instead of waiting for its
+    /// periodic sweep.
+    pub fn note_status_changed(&self) {
+        if let Some(l) = self.live_trackers.link() {
+            l.dirty.store(true, Ordering::Release);
+        }
     }
 
     /// BEP 3 `uploaded`: bytes sent to peers since the session began.
@@ -2042,8 +2206,9 @@ impl TorrentState {
         // so skip the 256-slot ring allocation for every seeder.
         // Built lazily by `have_sender`; a seeder never asks for one.
         Self {
-            live_trackers: RwLock::new(std::mem::take(&mut meta.trackers)),
+            live_trackers: TrackerTiers::new(std::mem::take(&mut meta.trackers)),
             announced_peer_id: RwLock::new(None),
+            in_hot: AtomicBool::new(false),
             meta,
             save_path: RwLock::new(save_path),
             info_hash: ih,
@@ -2255,6 +2420,7 @@ impl TorrentState {
         }
         self.status
             .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+        self.note_status_changed();
         self.serving_suspended.store(true, Ordering::Relaxed);
         tracing::warn!("torrent {:?} parked in error: {}", self.meta.name, msg);
     }
@@ -2275,6 +2441,7 @@ impl TorrentState {
         }
         self.status
             .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+        self.note_status_changed();
         tracing::error!(torrent = %self.meta.name, "stopped fetching: {}", msg);
     }
 
@@ -2567,6 +2734,7 @@ impl TorrentState {
         if cur == TorrentStatus::Seeding as u8 || cur == TorrentStatus::Downloading as u8 {
             self.status
                 .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+            self.note_status_changed();
         }
         tracing::error!(torrent = %self.meta.name, "{}", msg);
     }
@@ -2656,6 +2824,7 @@ impl TorrentState {
         if cur == TorrentStatus::Seeding as u8 || cur == TorrentStatus::Downloading as u8 {
             self.status
                 .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+            self.note_status_changed();
         }
     }
 
@@ -2777,6 +2946,7 @@ impl TorrentState {
         if cur == TorrentStatus::Seeding as u8 || cur == TorrentStatus::Downloading as u8 {
             self.status
                 .store(TorrentStatus::Error as u8, Ordering::Relaxed);
+            self.note_status_changed();
         }
     }
 
@@ -3057,7 +3227,13 @@ mod tests {
         // Raised on purpose: the swarm-measured flag (`scrape_known`) tells a
         // never-measured swarm apart from a measured zero, so a rule cannot act
         // on a count no tracker has answered for.
-        let bound = if cfg!(windows) { 976 } else { 968 };
+        //
+        // Raised again by 8: a torrent holds a pointer to what its manager
+        // shares with it (`ManagerLink`: the hot set `update_rates` walks, the
+        // tracker generation), so that a peer registering or a tracker list
+        // written can say so without a handle on the manager. One pointer,
+        // not an `OnceLock<Arc<_>>` (16): 8 MB at a million torrents.
+        let bound = if cfg!(windows) { 984 } else { 976 };
         assert!(state <= bound, "TorrentState grew to {state} bytes");
         let meta = size_of::<TorrentMeta>();
         assert!(meta <= 160, "TorrentMeta grew to {meta} bytes");
