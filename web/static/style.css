@@ -3811,6 +3811,17 @@ th.col-drop { box-shadow: inset 3px 0 0 var(--accent, #4a9eff); }
 
 /* Clears every filter family at once. Quiet by default: it is a way out, not
  * an action worth drawing the eye away from the list. */
+/* Select all / Clear selection, beside the filter count (Ctrl+A for a phone). */
+.btn-select-all {
+    padding: 4px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: inherit;
+    font-size: 0.85em;
+    white-space: nowrap;
+    cursor: pointer;
+}
 .btn-reset-filters {
     padding: 4px 10px;
     font-size: 11px;

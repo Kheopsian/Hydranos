@@ -4990,6 +4990,33 @@ function _selectAllRace() {
     _updateRowHighlights();
 }
 
+// The button beside the filter count: Ctrl+A for a phone, which has none.
+// Nothing selected, it selects what Ctrl+A would on that list; something
+// selected, it clears the selection, the only other way being a click on
+// empty space or Escape, neither of which a phone offers either.
+function toggleSelectAll(view) {
+    if (_selCount() > 0) {
+        _clearSelection();
+        _anchorHash = null;
+        _updateRowHighlights();
+        return;
+    }
+    if (view === "hoard") _selectAllFiltered();
+    else _selectAllRace();
+}
+
+// Its label follows the selection: called by every highlight refresh, which
+// is what every selection change ends with.
+function _syncSelectAllButtons() {
+    const n = _selCount();
+    for (const id of ["race-select-all", "hoard-select-all"]) {
+        const b = document.getElementById(id);
+        if (!b) continue;
+        b.textContent = n > 0 ? t("Clear selection ({n})", { n: fmtInt(n) }) : t("Select all");
+    }
+}
+// end of the select-all button
+
 function handleRowClick(e, hash, mode) {
     const row = e.target.closest(".t-row");
     const key = row ? _rowSelKey(row) : _selKeyOf(hash, "local");
@@ -5048,6 +5075,7 @@ function _updateRowHighlights() {
     document.querySelectorAll(".t-row").forEach(row => {
         row.classList.toggle("row-selected", _isKeySelected(_rowSelKey(row), row));
     });
+    _syncSelectAllButtons();
 }
 
 function _showCtxMenu(x, y) {
