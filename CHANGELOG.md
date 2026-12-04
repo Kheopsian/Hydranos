@@ -25,7 +25,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Added
 
-- Drop `.torrent` files anywhere on the WebUI to preview them and explicitly choose a local destination engine before adding. File uploads, server paths and magnets share the engine selector.
+- Drop `.torrent` files anywhere on the WebUI to preview them and optionally override category placement with a local destination engine before adding. File uploads, server paths and magnets share the engine selector.
 
 - Personalisation can select the page opened without an explicit visible URL tab, including Hoard. The browser-local preference respects hidden tabs and resets with personalisation.
 

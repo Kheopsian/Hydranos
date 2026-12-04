@@ -37,7 +37,7 @@ The destination folder is visible in the add form and must be supplied before up
 
 ## Adding torrents from the browser
 
-Drop one or more `.torrent` files anywhere on the WebUI to open **Add Torrent** with a local preview. Choose the **Destination engine** explicitly (Race, Hoard or an additional local engine such as VPN1), check the category and save path, then press **Add Torrent**. No file is uploaded on drop. All files in the selection go to that engine; its explicit choice takes priority over category placement. The same selector also applies to files chosen with the file picker, server paths and magnets. Remote nodes are not listed in this selector.
+Drop one or more `.torrent` files anywhere on the WebUI to open **Add Torrent** with a local preview. Keep **From category** to use the category placement (including targets, spread and remote nodes), or explicitly choose a local **Destination engine** to override it. Check the category and save path, then press **Add Torrent**. No file is uploaded on drop. When an engine is explicitly chosen, all files in the selection go to it; otherwise no engine is sent and the category controls placement. The same selector also applies to files chosen with the file picker, server paths and magnets. Remote nodes are not listed in this selector.
 
 ## What sets it apart
 
