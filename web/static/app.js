@@ -5099,7 +5099,7 @@ function _showCtxMenu(x, y) {
     const bulk = !!_selAll;
     for (const id of ["ctx-copy-passkey", "ctx-edit-announce"]) {
         const item = document.getElementById(id);
-        if (item) item.style.display = !bulk && count === 1 ? "" : "none";
+        if (item) item.style.display = (id === "ctx-edit-announce" ? count > 0 : !bulk && count === 1) ? "" : "none";
     }
     document.getElementById("ctx-label").textContent =
         tp(count, "{n} torrent selected", "{n} torrents selected");
@@ -5507,11 +5507,43 @@ function _announcePasskey(raw) {
     return null;
 }
 
+let _announceSelection = null;
 function _editAnnounceSelected() {
-    if (_selAll || _selected.size !== 1) return;
-    const entry = [..._selected.values()][0];
+    if (!_selAll && _selected.size === 1) {
+        const entry = [..._selected.values()][0];
+        _hideCtxMenu();
+        openTrackerEditor(_selHash(entry), _selAgent(entry));
+        return;
+    }
+    if (_selCount() === 0) return;
+    _announceSelection = _selectionPayload();
     _hideCtxMenu();
-    openTrackerEditor(_selHash(entry), _selAgent(entry));
+    document.getElementById("announce-bulk-count").textContent = tp(_selCount(), "{n} torrent selected", "{n} torrents selected");
+    document.getElementById("announce-bulk-from").value = "";
+    document.getElementById("announce-bulk-to").value = "";
+    document.getElementById("announce-bulk-error").textContent = "";
+    document.getElementById("announce-bulk-modal").style.display = "flex";
+}
+function closeBulkAnnounce() {
+    document.getElementById("announce-bulk-modal").style.display = "none";
+    _announceSelection = null;
+}
+async function saveBulkAnnounce() {
+    if (!_announceSelection) return;
+    const from = document.getElementById("announce-bulk-from").value.trim();
+    const to = document.getElementById("announce-bulk-to").value.trim();
+    try {
+        for (const raw of [from, to]) {
+            const url = new URL(raw);
+            if (!["http:", "https:", "udp:"].includes(url.protocol) || !url.hostname) throw new Error();
+        }
+    } catch (_) {
+        document.getElementById("announce-bulk-error").textContent = t("Enter two valid announce URLs.");
+        return;
+    }
+    const selection = _announceSelection;
+    closeBulkAnnounce();
+    await _runSelection("replace-announce", { from, to }, t("Replace announce URL"), selection);
 }
 
 let _passkeyChoices = [];

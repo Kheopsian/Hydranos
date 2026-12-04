@@ -18,9 +18,6 @@ for (const url of ['garbage','https://example.test/announce','https://example.te
  const edit=new Function('_selected','_selAll','_selHash','_selAgent','_hideCtxMenu','openTrackerEditor',grab('_editAnnounceSelected')+';return _editAnnounceSelected;');
  edit(new Map([['abc',entry]]),null,v=>v.hash,v=>v.agent,()=>{},(...args)=>opened=args)();
  assert.deepEqual(opened,['abc','local-VPN1']);
- opened=null;
- edit(new Map([['abc',entry]]),{},v=>v.hash,v=>v.agent,()=>{},(...args)=>opened=args)();
- assert.equal(opened,null);
  const urls=[];
  const save=new Function('api','document','t','textToTiers','closeTrackerEditor',`let _trkEditHash='abc',_trkEditAgent='local-VPN1';${grab('saveTrackerEditor')};return saveTrackerEditor;`)(async (url,options)=>{urls.push([url,JSON.parse(options.body)]);return {changed:false};},{getElementById(){return {value:'https://example.test/announce'};}},v=>v,()=>[['https://example.test/announce']],()=>{});
  await save();

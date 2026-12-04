@@ -1593,5 +1593,10 @@
   "Edit announce URL": "Modifier l’URL d’annonce",
   "No passkey found in the announce URLs.": "Aucune passkey reconnue dans les URL d’annonce.",
   "Passkey copied.": "Passkey copiée.",
-  "Could not copy the passkey.": "Impossible de copier la passkey."
+  "Could not copy the passkey.": "Impossible de copier la passkey.",
+  "Replace announce URL": "Remplacer l’URL d’annonce",
+  "Current announce URL": "URL d’annonce actuelle",
+  "New announce URL": "Nouvelle URL d’annonce",
+  "Enter two valid announce URLs.": "Saisissez deux URL d’annonce valides.",
+  "Only the exact source URL is replaced. Other trackers and tiers are preserved. Torrents without this URL are reported as failures and remain unchanged.": "Seule l’URL source exacte est remplacée. Les autres trackers et leurs niveaux sont conservés. Les torrents sans cette URL sont signalés en échec et restent inchangés."
 }

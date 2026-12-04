@@ -1794,6 +1794,23 @@
         </div>
     </div>
 
+    <div id="announce-bulk-modal" class="modal-overlay" style="display:none">
+        <div class="modal trk-edit-box">
+            <h3>Replace announce URL</h3>
+            <p id="announce-bulk-count"></p>
+            <p>Only the exact source URL is replaced. Other trackers and tiers are preserved. Torrents without this URL are reported as failures and remain unchanged.</p>
+            <label for="announce-bulk-from">Current announce URL</label>
+            <input id="announce-bulk-from" type="text" autocomplete="off" spellcheck="false" style="width:100%">
+            <label for="announce-bulk-to">New announce URL</label>
+            <input id="announce-bulk-to" type="text" autocomplete="off" spellcheck="false" style="width:100%">
+            <p id="announce-bulk-error" class="trk-edit-msg error"></p>
+            <div class="modal-actions">
+                <button class="btn-modal btn-keep" onclick="saveBulkAnnounce()">Replace announce URL</button>
+                <button class="btn-modal btn-cancel" onclick="closeBulkAnnounce()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Remove modal -->
     <div id="trk-edit-modal" class="modal-overlay" style="display:none">
         <div class="modal trk-edit-box">
