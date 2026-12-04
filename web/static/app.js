@@ -1314,6 +1314,7 @@ function activateTab(name) {
 }
 
 function _activateTabNow(name) {
+    hideAccountApiKey();
     const tab = document.querySelector(`.tab[data-tab="${name}"]`);
     const content = document.getElementById("tab-" + name);
     if (!tab || !content) return;
@@ -9581,27 +9582,70 @@ function genApiKey(id) {
     crypto.getRandomValues(b);
     el.value = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
 }
+// Copy the actual credential, including on HTTP LANs where Clipboard API is absent.
+// A temporary field avoids selecting the masked settings input.
+async function copyCredentialText(text) {
+    if (!text || text === "********") throw new Error("missing credential");
+    if (window.isSecureContext && navigator.clipboard) {
+        try { await navigator.clipboard.writeText(text); return; } catch (_) {}
+    }
+    const input = document.createElement("textarea");
+    input.value = text;
+    input.style.position = "fixed";
+    input.style.opacity = "0";
+    document.body.appendChild(input);
+    try {
+        input.select();
+        if (!document.execCommand("copy")) throw new Error("clipboard unavailable");
+    } finally { input.remove(); }
+}
+
 async function copyField(id, btn) {
     const el = document.getElementById(id);
     if (!el) return;
-    // The settings read answers the mask for the daemon key: copy the one this
-    // browser holds instead of eight stars.
-    let text = el.value;
-    if (text === "********" && id === "set__daemon__api_key") {
-        try { text = localStorage.getItem("hydra_api_key") || text; } catch (_) {}
-    }
+    const text = el.value === "********" && id === "set__daemon__api_key" ? API_KEY : el.value;
     try {
-        await navigator.clipboard.writeText(text);
-    } catch (e) {
-        el.select();
-        try { document.execCommand("copy"); } catch (e2) {}
-    }
-    if (btn) {
-        const t = btn.textContent;
-        btn.textContent = "";
-        setTimeout(() => { btn.textContent = t; }, 1200);
-    }
+        await copyCredentialText(text);
+        if (btn) {
+            const label = btn.textContent;
+            btn.textContent = t("Copied");
+            setTimeout(() => { btn.textContent = label; }, 1200);
+        }
+    } catch (_) { hydraNotify(t("Could not copy the API key.")); }
 }
+
+function hideAccountApiKey() {
+    const input = document.getElementById("account-api-key");
+    const show = document.getElementById("account-api-key-show");
+    if (!input || !show) return;
+    input.type = "password";
+    input.value = "********";
+    show.textContent = t("Show API key");
+    show.setAttribute("aria-pressed", "false");
+    show.disabled = !API_KEY;
+    document.getElementById("account-api-key-copy").disabled = !API_KEY;
+    document.getElementById("account-api-key-result").textContent = API_KEY ? "" : t("Sign in with the API key to copy it.");
+}
+function toggleAccountApiKey() {
+    const input = document.getElementById("account-api-key");
+    if (!input || !API_KEY) return;
+    if (input.type === "text") { hideAccountApiKey(); return; }
+    input.value = API_KEY;
+    input.type = "text";
+    const show = document.getElementById("account-api-key-show");
+    show.textContent = t("Hide API key");
+    show.setAttribute("aria-pressed", "true");
+}
+async function copyAccountApiKey() {
+    const out = document.getElementById("account-api-key-result");
+    try {
+        await copyCredentialText(API_KEY);
+        out.textContent = t("API key copied.");
+    } catch (_) { out.textContent = t("Could not copy the API key."); }
+}
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) hideAccountApiKey();
+});
 
 let _detectedIfaces = [];
 
@@ -9671,6 +9715,7 @@ async function changePassword() {
 }
 
 async function updateSettings() {
+    hideAccountApiKey();
     const editor = document.getElementById("settings-editor");
     if (!editor) return;
     // The duplicate-data card lives in this tab, so it refreshes with it
