@@ -1613,6 +1613,7 @@
   "Could not copy the API key.": "Impossible de copier la clé API.",
   "Sign in with the API key to copy it.": "Connectez-vous avec la clé API pour pouvoir la copier.",
   "Copied": "Copié",
+  "Copying API key...": "Copie de la clé API en cours…",
   "Choose an engine": "Choisir un moteur",
   "Destination engine": "Moteur de destination",
   "Refresh engines": "Actualiser les moteurs",

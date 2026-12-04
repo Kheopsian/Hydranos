@@ -9657,7 +9657,14 @@ function genApiKey(id) {
 async function copyCredentialText(text) {
     if (!text || text === "********") throw new Error("missing credential");
     if (window.isSecureContext && navigator.clipboard) {
-        try { await navigator.clipboard.writeText(text); return; } catch (_) {}
+        let timer;
+        try {
+            await Promise.race([
+                navigator.clipboard.writeText(text),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("clipboard timeout")), 1500); }),
+            ]);
+            return;
+        } catch (_) {} finally { clearTimeout(timer); }
     }
     const input = document.createElement("textarea");
     input.value = text;
@@ -9708,6 +9715,7 @@ function toggleAccountApiKey() {
 }
 async function copyAccountApiKey() {
     const out = document.getElementById("account-api-key-result");
+    out.textContent = t("Copying API key...");
     try {
         await copyCredentialText(API_KEY);
         out.textContent = t("API key copied.");
