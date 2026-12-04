@@ -10583,7 +10583,7 @@ async function updateTrackers() {
             // red said a failure had happened when none had.
             const st = r.status || (r.ok ? "ok" : "error");
             let status = st === "ok"
-                ? '<span class="mode-tag mode-hoard">ok</span>'
+                ? `<span class="mode-tag mode-hoard">${esc(t("announce OK"))}</span>`
                 : (st === "never"
                     ? `<span class="mode-tag" title="${esc(t("no announce yet"))}">${esc(t("not announced"))}</span>`
                     : '<span class="mode-tag mode-race">error</span>');
@@ -10592,13 +10592,7 @@ async function updateTrackers() {
             // peer from its own reply, so an absence alone proves nothing. What
             // does prove something is v4_missing / v6_missing, an asymmetry.
             const vv = agg[r.host] && agg[r.host].verify;
-            if (vv) {
-                const cls = vv.verdict === "ok" ? "mode-hoard"
-                    : (vv.verdict === "unknown" ? "" : "mode-race");
-                status += ' <span class="mode-tag ' + cls + '" title="'
-                    + esc("announce self-check, " + vv.age_secs + "s ago, swarm " + vv.swarm)
-                    + '">' + esc(vv.verdict) + '</span>';
-            }
+            if (vv) status += " " + _trackerVerifyTag(vv);
             // "set, not applied": the override exists but a torrent's URL has
             // no place for it, so those torrents keep announcing with their own key.
             const passkey = r.passkey_set
@@ -10782,6 +10776,17 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape" && _trkErrHost) closeTrackerErrors();
 });
 
+// A tracker may omit the requesting peer: absence is not an announce failure.
+function _trackerVerifyTag(vv) {
+    const unconfirmed = vv.verdict === "absent" || vv.verdict === "unknown";
+    const cls = vv.verdict === "ok" ? "mode-hoard" : (unconfirmed ? "" : "mode-race");
+    const label = unconfirmed ? t("presence unconfirmed") : vv.verdict;
+    const hint = unconfirmed
+        ? t("The tracker did not confirm our address in its peer list. It may omit the requesting peer; this does not prove a seeding problem.")
+        : t("Our address in the tracker's peer list");
+    return `<span class="mode-tag ${cls}" title="${esc(hint)}">${esc(label)}</span>`;
+}
+
 // --- Per-tracker bench stats (Trackers tab) ---
 let _trkStatsChart = null;
 let _trackersSig = "";
@@ -10803,16 +10808,15 @@ function _renderTrackerStatsTable(rows) {
         tbody.innerHTML = '<tr><td colspan="10" class="empty">' + t("No tracker stats yet") + '</td></tr>';
         return;
     }
-    const byTracker = {};
+    const byTracker = Object.create(null);
     rows.forEach(r => { (byTracker[r.tracker] = byTracker[r.tracker] || []).push(r); });
     const trackers = Object.keys(byTracker).sort();
     let html = "";
     trackers.forEach(trk => {
         const engs = byTracker[trk].sort((a, b) => a.engine.localeCompare(b.engine));
         engs.forEach((r, i) => {
-            const tag = r.engine === "hoard"
-                ? '<span class="mode-tag mode-hoard">hoard</span>'
-                : '<span class="mode-tag mode-race">race</span>';
+            // The API returns engine IDs, not Race/Hoard roles. Keep custom names.
+            const tag = `<span class="mode-tag">${esc(r.engine)}</span>`;
             const ratio = r.cum_downloaded > 0 ? (r.cum_uploaded / r.cum_downloaded).toFixed(2) : "∞";
             html += `<tr>` +
                 // The name on every row, shown on the first only: on a phone
@@ -10864,18 +10868,31 @@ async function loadTrackerStatsChart(tracker) {
 function _renderTrackerStatsChart(rows) {
     if (typeof Chart === "undefined") return;
     const tsSet = [...new Set(rows.map(r => r.ts))].sort((a, b) => a - b);
-    const hoardMap = {}, raceMap = {};
-    rows.forEach(r => { (r.engine === "hoard" ? hoardMap : raceMap)[r.ts] = r.upload_rate; });
+    const byEngine = new Map();
+    rows.forEach(r => {
+        if (!byEngine.has(r.engine)) byEngine.set(r.engine, new Map());
+        byEngine.get(r.engine).set(r.ts, r.upload_rate);
+    });
     const labels = tsSet.map(t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-    const hoardSeries = tsSet.map(t => hoardMap[t] ?? null);
-    const raceSeries = tsSet.map(t => raceMap[t] ?? null);
     if (!_trkStatsChart) {
-        _trkStatsChart = _mkDualChart("trkstats-chart", t("hoard ↑"), "#2ea043", t("race ↑"), "#d29922", formatSpeed);
+        _trkStatsChart = _mkDualChart("trkstats-chart", "", "#2ea043", "", "#d29922", formatSpeed);
         _trkStatsChart.options.plugins.legend.display = true;
     }
     _trkStatsChart.data.labels = labels;
-    _trkStatsChart.data.datasets[0].data = hoardSeries;
-    _trkStatsChart.data.datasets[1].data = raceSeries;
+    // One series per actual engine: custom engines must neither overwrite each
+    // other's samples nor be silently folded into a fictitious Race series.
+    _trkStatsChart.data.datasets = [...byEngine.keys()].sort().map(engine => {
+        let hash = 0;
+        for (const c of engine) hash = ((hash * 31) + c.charCodeAt(0)) >>> 0;
+        const color = engine === "hoard" ? "#2ea043" : engine === "race" ? "#d29922" : `hsl(${hash % 360}, 65%, 60%)`;
+        return {
+            label: engine + " ↑",
+            data: tsSet.map(ts => byEngine.get(engine).get(ts) ?? null),
+            borderColor: color, backgroundColor: color,
+            borderWidth: 1.5, pointRadius: 0, pointHitRadius: 10,
+            pointHoverRadius: 4, tension: 0.3, fill: false,
+        };
+    });
     _trkStatsChart.update();
 }
 
