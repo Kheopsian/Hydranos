@@ -1604,5 +1604,13 @@
   "different folders (including links)": "dossiers distincts (liens inclus)",
   "groups sharing the same files": "groupes partageant les mêmes fichiers",
   "cross-seed torrents in these groups": "torrents cross-seed dans ces groupes",
-  "groups awaiting file measurements": "groupes en attente de mesure des fichiers"
+  "groups awaiting file measurements": "groupes en attente de mesure des fichiers",
+  "Use this key to connect your applications to Hydranos.": "Utilisez cette clé pour connecter vos applications à Hydranos.",
+  "Show API key": "Afficher la clé API",
+  "Hide API key": "Masquer la clé API",
+  "Copy API key": "Copier la clé API",
+  "API key copied.": "Clé API copiée.",
+  "Could not copy the API key.": "Impossible de copier la clé API.",
+  "Sign in with the API key to copy it.": "Connectez-vous avec la clé API pour pouvoir la copier.",
+  "Copied": "Copié"
 }
