@@ -1262,6 +1262,7 @@
             <!-- Six cards on one long page: the bar stays put so each is one
                  click away. Buttons, not #anchors: the hash is the tab. -->
             <div class="config-nav" role="navigation" aria-label="Configuration">
+                <button type="button" onclick="document.getElementById('cfg-engine-network').scrollIntoView({behavior:'smooth'})">Network per engine</button>
                 <button type="button" onclick="document.getElementById('cfg-account').scrollIntoView({behavior:'smooth'})">Account</button>
                 <button type="button" onclick="document.getElementById('cfg-ipfilter').scrollIntoView({behavior:'smooth'})">IP filter</button>
                 <button type="button" onclick="document.getElementById('cfg-watch').scrollIntoView({behavior:'smooth'})">Watched folders</button>
@@ -1401,6 +1402,15 @@
                         </div>
                     </div>
                     <div id="prealloc-result" class="result-msg" style="display:none;margin-top:8px"></div>
+                </div>
+            </div>
+            <div class="card" id="cfg-engine-network">
+                <div class="card-header-row"><h3>Network per engine</h3></div>
+                <div class="card-body"><p class="sr-desc">Race and Hoard describe torrent management, not whether a VPN is used. The interface below is the running engine's binding.</p>
+                    <div id="config-engine-network" role="status"></div>
+                    <p class="sr-desc">Select the interface used by each engine. External VPNs must already be configured on the host. Saving preserves proxy, DNS and kill-switch settings; choosing the default interface does not authorize direct traffic.</p>
+                    <button class="btn-small" onclick="loadConfigEngineNetwork(true)">Refresh network status</button>
+                    <button class="btn-small" onclick="openEngineCreation()">+ Add an engine</button>
                 </div>
             </div>
             <div class="card" id="cfg-advanced">
@@ -1915,6 +1925,6 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.134-api-key-2"></script>
+    <script src="/static/app.js?v=1.6.135-review-2"></script>
 </body>
 </html>

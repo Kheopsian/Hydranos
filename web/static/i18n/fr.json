@@ -1613,5 +1613,18 @@
   "Could not copy the API key.": "Impossible de copier la clé API.",
   "Sign in with the API key to copy it.": "Connectez-vous avec la clé API pour pouvoir la copier.",
   "Copied": "Copié",
-  "Copying API key...": "Copie de la clé API en cours…"
+  "Copying API key...": "Copie de la clé API en cours…",
+  "Network per engine": "Réseau par moteur",
+  "Race and Hoard describe torrent management, not whether a VPN is used. The interface below is the running engine's binding.": "Race et Hoard désignent la gestion des torrents, pas la présence d’un VPN. L’interface indiquée est celle du moteur en cours d’exécution.",
+  "Refresh network status": "Actualiser l’état réseau",
+  "Dedicated interface: {iface}": "Interface dédiée : {iface}",
+  "No dedicated interface; see network routing settings.": "Sans interface dédiée ; voir les réglages de routage réseau.",
+  "Direct fallback forbidden (configuration)": "Repli direct interdit (configuration)",
+  "Network status unavailable. Retry.": "État réseau indisponible. Réessayez.",
+  "Active interface": "Interface active",
+  "Default interface": "Interface par défaut",
+  "Network interface": "Interface réseau",
+  "Saved interface differs from the active one. Restart to apply.": "Interface enregistrée différente de l’interface active. Redémarrez pour l’appliquer.",
+  "Saved. Restart required; the active route is unchanged until then.": "Enregistré. Redémarrage nécessaire ; la route active reste inchangée jusque-là.",
+  "Select the interface used by each engine. External VPNs must already be configured on the host. Saving preserves proxy, DNS and kill-switch settings; choosing the default interface does not authorize direct traffic.": "Choisissez l’interface de chaque moteur. Les VPN externes doivent déjà être configurés sur l’hôte. L’enregistrement conserve le proxy, le DNS et le coupe-circuit ; choisir l’interface par défaut n’autorise pas le trafic direct."
 }

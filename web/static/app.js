@@ -9722,6 +9722,67 @@ async function changePassword() {
     }
 }
 
+function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], supported = true, killSwitchArmed = false) {
+    return engines.map((e, i) => {
+        const probe = measured.find(p => p.engine === e.id) || {};
+        const extra = (cfg.engine || []).find(x => x.name === e.id);
+        const session = extra ? extra.session || {} : cfg[e.id] || {};
+        const configured = session.bind_interface || "";
+        const names = [...new Set([configured, ...interfaces.map(n => n.name)].filter(Boolean))];
+        const options = ["", ...names].map(n => `<option value="${esc(n)}"${n === configured ? " selected" : ""}>${esc(n || t("Default interface"))}</option>`).join("");
+        const policy = killSwitchArmed && session.allow_direct !== true ? t("Direct fallback forbidden (configuration)") : "";
+        const pending = configured !== (e.bind_interface || "");
+        const status = probe.state === "ok" && probe.exit_ip ? "" : `<span class="sr-desc">${esc(_netStateWord(probe.state || "unknown"))}</span>`;
+        return `<div class="settings-row" style="flex-wrap:wrap;gap:12px">
+            <div class="sr-label"><strong>${esc(e.id)} · ${esc(e.role)}</strong>
+                <div class="sr-desc">${esc(t("Active interface"))}: ${esc(e.bind_interface || t("Default interface"))}</div>
+                <div class="sr-desc">${esc(policy)}</div></div>
+            <div class="sr-field" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+                <select id="config-net-${i}" style="width:auto;min-width:180px;max-width:100%;flex:0 1 240px" aria-label="${esc(t("Network interface"))} ${esc(e.id)}"${supported ? "" : " disabled"}>${options}</select>
+                <button class="btn-small" data-engine="${esc(e.id)}" data-index="${i}" onclick="saveConfigEngineNetwork(this.dataset.engine, this.dataset.index)"${supported ? "" : " disabled"}>${t("Save")}</button>
+                <span>${esc(t("Exit IP"))}: ${esc(probe.exit_ip ? incoExitIP(probe.exit_ip) : "—")}</span>${status}
+            </div>
+            <div id="config-net-result-${i}" role="status" class="sr-desc" style="flex-basis:100%">${pending ? esc(t("Saved interface differs from the active one. Restart to apply.")) : ""}</div>
+        </div>`;
+    }).join("");
+}
+async function saveConfigEngineNetwork(engine, index) {
+    const result = document.getElementById(`config-net-result-${index}`);
+    const iface = document.getElementById(`config-net-${index}`).value;
+    try {
+        const r = await api(`/api/engines/${encodeURIComponent(engine)}/network`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bind_interface: iface })
+        });
+        result.textContent = t(r.restart_required ? "Saved. Restart required; the active route is unchanged until then." : "Saved.");
+        if (r.restart_required) _setRestartBanner(t("Saved. The engines need a restart to apply the new network settings.") +
+            ` <button class="btn-small" onclick="restartDaemon()">${t("Apply &amp; restart")}</button>`);
+    } catch (e) { result.textContent = t("Error: {msg}", { msg: e.message }); }
+}
+async function loadConfigEngineNetwork(refresh = false) {
+    const box = document.getElementById("config-engine-network");
+    if (!box) return;
+    box.textContent = t("Loading…");
+    try {
+        const [engines, measured, cfg, interfaces, mode] = await Promise.all([
+            api("/api/engines"), api("/api/network/engines" + (refresh ? "?refresh=1" : "")), api("/api/settings"),
+            api("/api/network/interfaces"), api("/api/network/mode")
+        ]);
+        box.innerHTML = _configEngineNetworkMarkup(engines, measured.engines || [], cfg, interfaces.interfaces || [], !(mode.bind_interface && mode.bind_interface.supported === false), !!(mode.kill_switch && mode.kill_switch.armed));
+    } catch (_) { box.textContent = t("Network status unavailable. Retry."); }
+}
+function openEngineCreation() {
+    const open = async () => {
+        _activateTabNow("nodes");
+        await showEngineForm();
+        document.getElementById("engine-form").scrollIntoView({ block: "center", behavior: "smooth" });
+        document.getElementById("en-id").focus();
+    };
+    const dirty = _settingsDirtyCount();
+    if (dirty > 0) _confirmLeaveSettings(dirty, open);
+    else open();
+}
+
 async function updateSettings() {
     hideAccountApiKey();
     const editor = document.getElementById("settings-editor");
@@ -9730,6 +9791,7 @@ async function updateSettings() {
     // rather than on a timer: the counts only move when torrents are added.
     loadDedup();
     loadPreallocate();
+    loadConfigEngineNetwork();
     try {
         const cfg = _withLiveEngineKeys(await api("/api/settings"));
         _settingsOrig = {};
