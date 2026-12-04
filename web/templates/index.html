@@ -230,6 +230,7 @@
             <div class="section-header">
                 <h2>Race Torrents</h2>
             </div>
+            <p class="sr-desc">Right-click a torrent for actions. Ctrl+A selects all torrents matching the current filters.</p>
             <!-- The same strip as Hoard's: one figure per cell, the engine's
                  colour on its edge. -->
             <div class="engine-stats engine-race">
@@ -370,7 +371,7 @@
                 <div class="card" style="margin-top:16px">
                     <div class="card-head-row">
                         <h3>Trackers</h3>
-                        <button class="btn-small" onclick="openTrackerEditor(selectedTorrent)">Edit trackers</button>
+                        <button class="btn-small" onclick="openTrackerEditor(selectedTorrent, selectedTorrentAgent)">Edit trackers</button>
                     </div>
                     <div id="detail-peerid-state" class="pid-state"></div>
                     <table id="detail-trackers-table">
@@ -457,6 +458,9 @@
             <div class="section-header">
                 <h2>Hoard Torrents</h2>
             </div>
+            <div id="hoard-engine-tabs" role="tablist" aria-label="Engines" style="margin-bottom:8px"></div>
+            <p id="hoard-engine-summary" class="sr-desc"></p>
+            <p class="sr-desc">Right-click a torrent for actions. Ctrl+A selects all torrents matching the current filters.</p>
             <!-- Was one sentence at the right of the title ("10 torrents: 0
                  uploading, ..."), where Race had a strip of figures: the
                  same engine summary, read two ways. Now the same strip. -->
@@ -629,7 +633,7 @@
                 <div class="card" style="margin-top:16px">
                     <div class="card-head-row">
                         <h3>Trackers</h3>
-                        <button class="btn-small" onclick="openTrackerEditor(selectedHoardTorrent)">Edit trackers</button>
+                        <button class="btn-small" onclick="openTrackerEditor(selectedHoardTorrent, selectedHoardTorrentAgent)">Edit trackers</button>
                     </div>
                     <div id="h-detail-peerid-state" class="pid-state"></div>
                     <table id="h-detail-trackers-table">
@@ -1338,6 +1342,12 @@
                     <div id="perso-themes" class="theme-grid"></div>
 
                     <div class="perso-head">
+                        <label class="sr-key" for="perso-landing">Landing page</label>
+                        <span class="sr-desc">Page opened when no visible tab is specified in the URL. Saved in this browser only.</span>
+                    </div>
+                    <select id="perso-landing" onchange="chooseLandingPage(this.value)"></select>
+
+                    <div class="perso-head">
                         <span class="sr-key">Tabs</span>
                         <span class="sr-desc">Untick a tab to take it out of the bar. It hides the link, not the feature: nothing stops working and no endpoint closes. Overview and Config always stay, because Config is the way back here.</span>
                     </div>
@@ -1791,6 +1801,23 @@
         </div>
     </div>
 
+    <div id="announce-bulk-modal" class="modal-overlay" style="display:none">
+        <div class="modal trk-edit-box">
+            <h3>Replace announce URL</h3>
+            <p id="announce-bulk-count"></p>
+            <p>Only the exact source URL is replaced. Other trackers and tiers are preserved. Torrents without this URL are reported as failures and remain unchanged.</p>
+            <label for="announce-bulk-from">Current announce URL</label>
+            <input id="announce-bulk-from" type="text" autocomplete="off" spellcheck="false" style="width:100%">
+            <label for="announce-bulk-to">New announce URL</label>
+            <input id="announce-bulk-to" type="text" autocomplete="off" spellcheck="false" style="width:100%">
+            <p id="announce-bulk-error" class="trk-edit-msg error"></p>
+            <div class="modal-actions">
+                <button class="btn-modal btn-keep" onclick="saveBulkAnnounce()">Replace announce URL</button>
+                <button class="btn-modal btn-cancel" onclick="closeBulkAnnounce()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Remove modal -->
     <div id="trk-edit-modal" class="modal-overlay" style="display:none">
         <div class="modal trk-edit-box">
@@ -1829,6 +1856,8 @@
         <div class="ctx-group" id="ctx-grp-torrent">
             <div class="ctx-group-title">Torrent</div>
             <div class="ctx-item" onclick="_reannounceSelected()">Reannounce</div>
+            <div class="ctx-item" id="ctx-copy-passkey" onclick="_showPasskeyPicker(event)">Copy passkey &rsaquo;</div>
+            <div class="ctx-item" id="ctx-edit-announce" onclick="_editAnnounceSelected()">Edit announce URL</div>
             <div class="ctx-item" id="ctx-recheck" onclick="_recheckSelected()">Recheck</div>
             <div class="ctx-item" id="ctx-change-category" onclick="_showCategoryPicker(event,false)">Change category &rsaquo;</div>
             <div class="ctx-item" id="ctx-change-category-move" onclick="_showCategoryPicker(event,true)">Change category + move files &rsaquo;</div>

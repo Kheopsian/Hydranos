@@ -27,12 +27,18 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - Drop `.torrent` files anywhere on the WebUI to preview them and explicitly choose a local destination engine before adding. File uploads, server paths and magnets share the engine selector.
 
+- Personalisation can select the page opened without an explicit visible URL tab, including Hoard. The browser-local preference respects hidden tabs and resets with personalisation.
+
 - Torrents can be born seed-only, so they can never download, even when added started: set `seed_only` on a category (every torrent added into it from then on, by any route: upload, magnet, qBittorrent API, RSS, watched folders, workflows) or send `seed_only=true` with one add (`/api/torrents/upload`, `/api/torrents/add`, `/api/v2/torrents/add`). The flag is set and saved before the torrent is registered, so there is no moment when it runs without it. A seed-only add ignores `skip_checking`/`seed_mode`: its data is always checked, and it serves only the pieces that pass. Setting it on a category does not change torrents already in it. Limit: an incomplete seed-only torrent is not credited by many private trackers (it never reports everything held) and stays incomplete until the flag is cleared. A magnet still fetches its metadata.
 
 ### Changed
+
+- Duplicate-data statistics recognise existing hardlinks using the background file-identity index, and display cross-seed-tagged/category members separately. Different save folders are no longer presented as proof of duplicated disk usage. Missing, moved or stale measurements remain unknown; reflinks are not mistaken for proven disk waste. Existing links are recognised even with automatic deduplication Off.
 - The notes of a GitHub release are now that version's section of this changelog, grouped as Added / Changed / Fixed, instead of the list of commits since the previous tag. A tag whose version has no section here, or an empty one, stops the release instead of publishing empty notes.
 
 ### Fixed
+
+- Skip IPv6 uTP fallbacks on the IPv4 engine socket before dispatching a SYN. TCP attempts and IPv4 uTP remain available; incompatible peers no longer produce address-family errors or failed-uTP counts.
 
 - A torrent added from outside the web interface (API, qBittorrent clients, RSS, watched folders) now shows up in the Race or Hoard list without reloading the page, even when a refresh of that list is already under way.
 - Torrent detail drawers and their collapse control use theme surfaces and borders, fixing dark text on a hardcoded dark background in Daylight for both Hoard and Race.
