@@ -64,7 +64,7 @@ function setup() {
         assert.strictEqual(JSON.parse(h.calls[0].opts.body).engine,'VPN1',source+' carries the explicit engine');
     }
     for (const kind of ['single','bulk','torrent-path','magnet-uri']) {
-        h=setup();h.el('torrent-category').value='hoard-category';
+        h=setup();h.el('torrent-category').value='hoard-category';h.el('save-path').value='';
         if(kind==='single'||kind==='bulk') h.el('torrent-upload').files=kind==='single'?[files[0]]:files;
         else h.el(kind).value=kind==='magnet-uri'?'magnet:?xt=test':'/data/a.torrent';
         await h.submit();
@@ -73,6 +73,7 @@ function setup() {
             const body=call.opts.body.values || JSON.parse(call.opts.body);
             assert(!('engine' in body),'category placement must omit engine: '+kind);
             assert.strictEqual(body.category,'hoard-category');
+            assert.strictEqual(body.save_path,'','server must choose category/node folder');
         }
     }
     h=setup();h.el('torrent-engine').value='removed';

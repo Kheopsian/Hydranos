@@ -6613,7 +6613,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
         return;
     }
     const pathInput = document.getElementById("save-path");
-    if (!pathInput.value.trim()) {
+    if (!pathInput.value.trim() && !document.getElementById("torrent-category").value) {
         hydraNotify(t("Choose a destination folder before adding."));
         pathInput.focus();
         return;
@@ -7400,21 +7400,9 @@ async function deleteCategory(name) {
     }
 }
 
-// Auto-fill the save path; the explicit destination engine stays selected.
-document.getElementById("torrent-category").addEventListener("change", async (e) => {
-    const name = e.target.value;
-    if (!name) return;
-    try {
-        const cats = await api("/api/categories");
-        // /api/categories returns an ARRAY of {name, save_path, mode, ...}.
-        const cat = Array.isArray(cats) ? cats.find(c => c.name === name) : (cats || {})[name];
-        if (cat) {
-            // Always replaced: keeping the previous category's path when the
-            // new one has none sent the torrent to the wrong folder.
-            document.getElementById("save-path").value = cat.save_path || "";
-            // Category changes never override the explicitly selected engine.
-        }
-    } catch {}
+// Keep category placement server-side, including each remote node's own folder.
+document.getElementById("torrent-category").addEventListener("change", (e) => {
+    document.getElementById("save-path").required = !e.target.value;
 });
 
 // ─── Benchmark ──────────────────────────────────────────

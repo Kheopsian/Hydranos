@@ -1631,5 +1631,6 @@
   "Advanced options": "Options avancées",
   "Choose a destination folder before adding.": "Choisissez un dossier de destination avant l’ajout.",
   "From category": "Selon la catégorie",
-  "By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.": "Par défaut, la catégorie détermine le placement. Choisir un moteur le remplace pour tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter."
+  "By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.": "Par défaut, la catégorie détermine le placement. Choisir un moteur le remplace pour tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter.",
+  "Optional with a category; otherwise enter a path": "Facultatif avec une catégorie ; sinon, saisir un chemin"
 }
