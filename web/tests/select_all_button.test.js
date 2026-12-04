@@ -49,4 +49,28 @@ h.set(0); h.sync();
 assert.strictEqual(h.buttons["hoard-sel-actions"].style.display, "none", "hidden without a selection");
 h.open({ stopPropagation: () => {} }, h.buttons["race-sel-actions"]);
 assert.strictEqual(h.menus.length, 1, "nothing to act on: no menu");
+// The click on the button must survive the document's click handler, which
+// clears the selection for any click outside the list and its panels: a test
+// of toggleSelectAll alone passed while the button undid its own work.
+{
+    const anchor = src.indexOf('e.target.closest("#bulk-dock")');
+    const hStart = src.lastIndexOf('document.addEventListener("click", e => {', anchor);
+    const hEnd = src.indexOf("\n});", anchor) + 4;
+    assert.ok(hStart >= 0 && anchor > hStart, "the document click handler is found");
+    const doc = new Function(`
+     let cleared = 0, handler = null;
+     const document = { addEventListener: (k, f) => { handler = f; } };
+     const _hideCtxMenu = () => {}, _updateRowHighlights = () => {};
+     const closeDetail = () => {}, closeHoardDetail = () => {};
+     const _clearSelection = () => { cleared++; };
+     ${src.slice(hStart, hEnd)}
+     return { click: target => handler({ target }), cleared: () => cleared };`)();
+    // The two buttons share the class; closest() answers for it only.
+    const onButton = { isConnected: true, closest: sel => sel === ".btn-select-all" ? {} : null };
+    doc.click(onButton);
+    assert.strictEqual(doc.cleared(), 0, "a click on Select all or Actions does not clear the selection");
+    const outside = { isConnected: true, closest: () => null };
+    doc.click(outside);
+    assert.strictEqual(doc.cleared(), 1, "a click in empty space still does");
+}
 console.log("select_all_button: ok");

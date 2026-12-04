@@ -5884,7 +5884,10 @@ document.addEventListener("click", e => {
         e.target.closest("#ctx-menu") ||
         e.target.closest("#ctx-submenu") ||
         e.target.closest(".modal-overlay") ||
-        e.target.closest("#bulk-dock")) return;
+        e.target.closest("#bulk-dock") ||
+        // Select all / Actions: a click that makes or acts on the selection
+        // is not a click in empty space.
+        e.target.closest(".btn-select-all")) return;
     _hideCtxMenu();
     _clearSelection();
     _updateRowHighlights();
