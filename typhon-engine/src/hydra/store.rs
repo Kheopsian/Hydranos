@@ -67,6 +67,14 @@ pub struct Node {
     pub added_at: i64,
 }
 
+/// A member of an identical-payload group, with background file measurements.
+pub struct DuplicateMember {
+    pub save_path: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub stats: Option<Vec<u8>>,
+}
+
 /// One torrent's hardlink measurement, as the link scanner writes it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinkRow {
@@ -5271,40 +5279,41 @@ impl Store {
         Ok(done)
     }
 
-    /// Groups of torrents that hold the same payload, with their save paths.
-    ///
-    /// The caller decides what counts as waste: a group whose members share a
-    /// location already shares its bytes, and only differing locations cost
-    /// disk.
-    pub fn content_duplicate_groups(&self) -> anyhow::Result<Vec<Vec<(String, String, String)>>> {
+    /// Identical payloads, with cached physical file identities when measured
+    /// under the current path. No filesystem walk on an API request.
+    pub fn content_duplicate_groups(&self) -> anyhow::Result<Vec<Vec<DuplicateMember>>> {
         let mut q = self.conn.prepare(
-            "SELECT c.content_key, t.info_hash, t.session, t.save_path
+            "SELECT c.content_key, t.save_path, t.category, t.tags, l.stats
                FROM content_index c
                JOIN torrents t ON t.info_hash = c.info_hash AND t.session = c.session
+               LEFT JOIN link_index l ON l.info_hash = t.info_hash AND l.session = t.session
+                    AND l.save_path = t.save_path AND l.measured_at >= unixepoch() - ?1
               WHERE c.content_key IN (
                     SELECT content_key FROM content_index
                      GROUP BY content_key HAVING COUNT(DISTINCT info_hash) > 1)
               ORDER BY c.content_key",
         )?;
-        let rows = q
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut out: Vec<Vec<(String, String, String)>> = Vec::new();
+        let max_age = crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS;
+        let rows = q.query_map([max_age], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                DuplicateMember {
+                    save_path: r.get(1)?,
+                    category: r.get(2)?,
+                    tags: split_tags(&r.get::<_, String>(3)?),
+                    stats: r.get(4)?,
+                },
+            ))
+        })?;
+        let mut out: Vec<Vec<DuplicateMember>> = Vec::new();
         let mut cur = String::new();
-        for (key, ih, sess, sp) in rows {
+        for row in rows {
+            let (key, member) = row?;
             if key != cur {
                 cur = key;
                 out.push(Vec::new());
             }
-            out.last_mut().unwrap().push((ih, sess, sp));
+            out.last_mut().unwrap().push(member);
         }
         Ok(out)
     }
@@ -8782,5 +8791,56 @@ mod tag_overflow_tests {
         let t0 = f.tag_bits_of(vec!["t0".to_string()]);
         assert_ne!(t0 & f.tag_bit_exclude("t0"), 0);
         assert_eq!(keep & f.tag_bit_exclude("t0"), 0);
+    }
+}
+
+#[cfg(test)]
+mod duplicate_measurement_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_groups_keep_cross_seed_metadata_and_only_current_measurements() {
+        let s = Store::open_in_memory().unwrap();
+        s.ensure_content_index().unwrap();
+        s.ensure_link_index().unwrap();
+        for (hash, path, tags) in [
+            ("a", "/data/original", ""),
+            ("b", "/data/links", r#"["cross-seed"],noHL"#),
+        ] {
+            s.conn.execute("INSERT INTO torrents (info_hash,session,torrent,save_path,category,tags) VALUES (?1,'hoard',x'00',?2,'cross-seed-link',?3)", rusqlite::params![hash,path,tags]).unwrap();
+            s.conn.execute("INSERT INTO content_index (info_hash,session,content_key) VALUES (?1,'hoard','payload')", [hash]).unwrap();
+            s.conn.execute("INSERT INTO link_index (info_hash,session,save_path,measured_at,files,missing,stats) VALUES (?1,'hoard',?2,unixepoch(),1,0,x'01')", rusqlite::params![hash,path]).unwrap();
+        }
+        let groups = s.content_duplicate_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 2);
+        assert!(groups[0].iter().all(|m| m.stats.is_some()));
+        assert!(groups[0].iter().any(|m| m.tags == ["cross-seed", "noHL"]));
+        // A scanner walk can pass 24 h before it reaches these files again.
+        // Keep the measurements during its slack window, not just one day.
+        s.conn
+            .execute(
+                "UPDATE link_index SET measured_at=unixepoch()-?1",
+                [crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS / 2],
+            )
+            .unwrap();
+        assert!(s.content_duplicate_groups().unwrap()[0]
+            .iter()
+            .all(|m| m.stats.is_some()));
+        s.conn
+            .execute(
+                "UPDATE link_index SET save_path='/old' WHERE info_hash='a'",
+                [],
+            )
+            .unwrap();
+        s.conn
+            .execute(
+                "UPDATE link_index SET measured_at=unixepoch()-?1 WHERE info_hash='b'",
+                [crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS + 60],
+            )
+            .unwrap();
+        assert!(s.content_duplicate_groups().unwrap()[0]
+            .iter()
+            .all(|m| m.stats.is_none()));
     }
 }

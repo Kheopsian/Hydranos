@@ -3024,6 +3024,7 @@ mod stalled_writer_tests {
 
     const PIECE: u32 = 16384;
     static PEER_SEQ: AtomicU64 = AtomicU64::new(1);
+    static SCENARIO_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn torrent_bytes() -> Vec<u8> {
         let mut info = Vec::new();
@@ -3121,8 +3122,13 @@ mod stalled_writer_tests {
         let (step, rounds) = pace.unwrap_or((0, 0));
         let paced = step > 0;
         const STALLED: usize = 4;
-        let root =
-            std::env::temp_dir().join(format!("stalled-writer-{}-{trickle}", std::process::id()));
+        // Several parallel scenarios have trickle=false. Give each invocation
+        // its own files so setup/cleanup cannot delete another scenario's data.
+        let root = std::env::temp_dir().join(format!(
+            "stalled-writer-{}-{}",
+            std::process::id(),
+            SCENARIO_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let (data, resume) = (root.join("data"), root.join("resume"));
         std::fs::create_dir_all(&data).unwrap();

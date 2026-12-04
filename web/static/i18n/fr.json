@@ -1589,5 +1589,9 @@
   "Our ratio spread over the other seeds in the swarm, averaged over the seeding torrents": "Notre ratio réparti sur les autres seeds du swarm, en moyenne sur les torrents en partage",
   "Torrents added since the daemon started": "Torrents ajoutés depuis le démarrage du démon",
   "Seed only": "Partage seul",
-  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Tout torrent ajouté dans cette catégorie à partir de maintenant naît en partage seul : il sert les pièces qu'il possède et vérifiées, et ne télécharge jamais, même ajouté démarré. Les torrents déjà dans la catégorie ne changent pas. Un torrent en partage seul incomplet n'est pas crédité par beaucoup de trackers privés et reste incomplet tant que l'option n'est pas retirée."
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Tout torrent ajouté dans cette catégorie à partir de maintenant naît en partage seul : il sert les pièces qu'il possède et vérifiées, et ne télécharge jamais, même ajouté démarré. Les torrents déjà dans la catégorie ne changent pas. Un torrent en partage seul incomplet n'est pas crédité par beaucoup de trackers privés et reste incomplet tant que l'option n'est pas retirée.",
+  "different folders (including links)": "dossiers distincts (liens inclus)",
+  "groups sharing the same files": "groupes partageant les mêmes fichiers",
+  "cross-seed torrents in these groups": "torrents cross-seed dans ces groupes",
+  "groups awaiting file measurements": "groupes en attente de mesure des fichiers"
 }

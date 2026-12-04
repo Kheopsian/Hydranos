@@ -56,7 +56,7 @@ pub const REFRESH_SECS: i64 = 24 * 3600;
 /// `REFRESH_SECS`, give or take its bounds and the time it spends working: a
 /// row written at the start of one cycle and met at the end of the next by a
 /// walk a few minutes quicker would be skipped, and wait for a third cycle.
-const WALK_SLACK_SECS: i64 = 2 * 3600;
+pub(crate) const WALK_SLACK_SECS: i64 = 2 * 3600;
 
 /// Torrents the walk looks at per step. A packet is a hundred indexed lookups
 /// and, at most, a hundred torrents' files to stat: a few milliseconds of the
