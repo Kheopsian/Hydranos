@@ -56,4 +56,10 @@ const form = (over) => Object.assign({
     assert.strictEqual(out.min_free_bytes, 7);
 }
 
+// Seed only: sent as set, and false (which the server drops) when unset.
+{
+    assert.strictEqual(_catBuildPayload(null, form({ seed_only: true })).seed_only, true);
+    assert.strictEqual(_catBuildPayload({ name: "tv", seed_only: true }, form()).seed_only, false);
+}
+
 console.log("category_payload: ok");

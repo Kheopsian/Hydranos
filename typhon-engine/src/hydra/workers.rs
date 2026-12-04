@@ -1313,6 +1313,96 @@ fn seed_obligation_met(
     (seeded >= hours * 3600, host, hours)
 }
 
+/// What one drain pass will do with one torrent.
+enum Fate {
+    Delete,
+    Graduate {
+        to_engine: String,
+        to_category: String,
+        save_path: String,
+    },
+    Stuck(Why),
+}
+
+/// Why a torrent can leave the volume neither by deletion nor by moving.
+enum Why {
+    NoTarget,
+    PointsHere(String),
+    DestTaken(String),
+    HeldByTarget(String),
+}
+
+/// The fate of a torrent is a property of the TORRENT, not of the pressure and
+/// not of an operator switch. Decides it and touches nothing, so the drain can
+/// add up what a pass could free before it removes anything.
+///
+/// The obligation comes FIRST, before size or age. Sorting by added_time and
+/// deleting the oldest is a proxy for "has earned its keep" that breaks exactly
+/// when a tracker has a minimum: under high churn the oldest race on the disk
+/// can still be six hours old.
+///
+///   obligation met     -> delete, the ratio is earned
+///   obligation not met -> graduate, it has to keep seeding elsewhere
+///
+/// An UNDECLARED tracker counts as not met: an unknown rule and no rule are not
+/// the same thing, and the cost of confusing them is a hit-and-run. But it no
+/// longer blocks the drain -- the torrent leaves the SSD by moving instead of by
+/// being deleted.
+fn fate_of(
+    state: &crate::api::AppState,
+    cfg: &crate::config::Config,
+    torrent: &Arc<typhon_engine::torrent::meta::TorrentState>,
+    hash: &str,
+    engine_id: &str,
+    now: i64,
+) -> (Fate, String) {
+    let (met, host, _hours) = seed_obligation_met(torrent, cfg, now);
+    if met {
+        return (Fate::Delete, host);
+    }
+    let Some((to_engine, to_category, save_path)) =
+        crate::api::category_graduation(state, hash, engine_id)
+    else {
+        return (Fate::Stuck(Why::NoTarget), host);
+    };
+    let category = || crate::api::category_of_hash(state, hash, engine_id);
+    // A file in a folder of its own keeps it in the new category.
+    let save_path = crate::jobsrun::category_destination(torrent, std::path::Path::new(&save_path))
+        .to_string_lossy()
+        .to_string();
+    if to_engine == engine_id {
+        // Graduating onto the engine it is already on moves nothing.
+        return (Fate::Stuck(Why::PointsHere(category())), host);
+    }
+    // Checked here as well as in the job, and only the cheap half (the
+    // destination, no scan of the other torrents): a refusal is a property of
+    // the disk, and it would come back every tick.
+    if crate::jobsrun::plan_move(torrent, std::path::Path::new(&save_path))
+        .refusal()
+        .is_some()
+    {
+        return (Fate::Stuck(Why::DestTaken(category())), host);
+    }
+    // The target engine already has this torrent: the job refuses it before
+    // moving a file, so queueing it only fails every tick. Nothing is removed
+    // from either engine here.
+    if state
+        .engines
+        .get(&to_engine)
+        .is_some_and(|d| d.manager.get(&torrent.info_hash).is_some())
+    {
+        return (Fate::Stuck(Why::HeldByTarget(category())), host);
+    }
+    (
+        Fate::Graduate {
+            to_engine,
+            to_category,
+            save_path,
+        },
+        host,
+    )
+}
+
 /// One pass on ONE volume. Callers gate on the watermark; this frees.
 pub fn drain_once(
     state: &crate::api::AppState,
@@ -1326,6 +1416,8 @@ pub fn drain_once(
     // written -- the drain would fire and return empty-handed.
     let target = volume.total as f64 * volume.policy.low as f64 / 100.0;
     let wanted = volume.allocated() as f64 - target;
+    // The value that fired this pass, taken before anything moves.
+    let alloc_pct = volume.alloc_pct();
     let mut to_free = wanted;
     if to_free <= 0.0 {
         return DrainOutcome::default();
@@ -1358,6 +1450,8 @@ pub fn drain_once(
 
     let now = typhon_engine::torrent::meta::now_secs();
     let mut deleted = 0usize;
+    // The declared sizes of what this pass deleted, for the history row.
+    let mut deleted_bytes = 0u64;
     let mut graduated = 0usize;
     let mut stuck = 0usize;
     // Categories whose `graduate_to` lands back on this same engine, with a
@@ -1374,139 +1468,138 @@ pub fn drain_once(
     // logged one by one, for the same reason.
     let mut stuck_held_by_target: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
-    for torrent in torrents {
+    // ⭐ Decided for every candidate BEFORE anything is removed: a drain that
+    // cannot reach its target must not start. Emptying the volume and still
+    // overflowing is the worst outcome there is -- the data is lost and
+    // nothing fits.
+    let planned: Vec<_> = torrents
+        .into_iter()
+        .map(|torrent| {
+            let hash = typhon_engine::torrent::hex_encode(&torrent.info_hash);
+            let (fate, host) = fate_of(state, cfg, &torrent, &hash, engine_id, now);
+            (torrent, hash, host, fate)
+        })
+        .collect();
+    let reclaimable: f64 = planned
+        .iter()
+        .filter(|(_, _, _, fate)| !matches!(fate, Fate::Stuck(_)))
+        .map(|(t, _, _, _)| t.meta.total_size as f64)
+        .sum();
+    let unreachable = reclaimable < wanted;
+    if unreachable {
+        let giants: Vec<String> = planned
+            .iter()
+            .filter(|(t, _, _, _)| {
+                let done = typhon_engine::rpc::dispatch::torrent_core(t).total_done;
+                t.meta.total_size.saturating_sub(done) as f64 > target
+            })
+            .map(|(t, _, _, _)| t.meta.name.clone())
+            .collect();
+        tracing::error!(
+            volume = %volume.id,
+            basis = %volume.basis(),
+            needed_gb = (wanted / 1e9 * 10.0).round() / 10.0,
+            removable_gb = (reclaimable / 1e9 * 10.0).round() / 10.0,
+            alloc_pct = volume.alloc_pct().round(),
+            larger_than_the_low_watermark = ?giants.iter().take(5).collect::<Vec<_>>(),
+            "race drain not started: removing every torrent it may remove would still leave the \
+             volume above its low watermark, so nothing is deleted. Typically a race whose remaining \
+             size alone exceeds what the volume can give: remove it, or give the volume more room"
+        );
+    }
+    for (torrent, hash, host, fate) in planned {
         if to_free <= 0.0 {
             break;
         }
-        // The obligation comes FIRST, before size or age. Sorting by added_time
-        // and deleting the oldest is a proxy for "has earned its keep" that
-        // breaks exactly when a tracker has a minimum: under high churn the
-        // oldest race on the disk can still be six hours old.
-        // ⭐ The fate of a torrent is a property of the TORRENT, not of the
-        // pressure and not of an operator switch. It owes seeding time or it
-        // does not; everything else follows. Deciding by pressure would give
-        // the same torrent a different fate depending on when the drain
-        // happened to look at it.
-        //
-        //   obligation met     -> delete, the ratio is earned
-        //   obligation not met -> graduate, it has to keep seeding elsewhere
-        //
-        // An UNDECLARED tracker counts as not met: an unknown rule and no rule
-        // are not the same thing, and the cost of confusing them is a
-        // hit-and-run. But unlike before it no longer blocks the drain -- the
-        // torrent leaves the SSD by moving instead of by being deleted.
-        let hash = typhon_engine::torrent::hex_encode(&torrent.info_hash);
         let size = torrent.meta.total_size as f64;
-        let (met, host, _hours) = seed_obligation_met(&torrent, cfg, now);
-        if !met {
-            let Some((to_engine, to_category, save_path)) =
-                crate::api::category_graduation(state, &hash, engine_id)
-            else {
-                // Nowhere to put it and no right to delete it. Said out loud,
-                // with the category, because a silent counter here is exactly
-                // how this drain spent a day doing nothing.
+        match fate {
+            Fate::Stuck(why) => {
                 stuck += 1;
-                tracing::warn!(
-                    name = %torrent.meta.name,
-                    tracker = %host,
-                    category = %crate::api::category_of_hash(state, &hash, engine_id),
-                    "still owes seeding time and its category has no graduate_to:                      it can be neither deleted nor moved"
-                );
-                continue;
-            };
-            // A file in a folder of its own keeps it in the new category.
-            let save_path =
-                crate::jobsrun::category_destination(&torrent, std::path::Path::new(&save_path))
-                    .to_string_lossy()
-                    .to_string();
-            if to_engine == engine_id {
-                // Graduating onto the engine it is already on moves nothing.
-                // Counted by category rather than logged per torrent: this runs
-                // every 60s over the whole volume, so a line each would be
-                // hundreds a minute -- and the category is the thing to fix.
-                *stuck_graduate_here
-                    .entry(crate::api::category_of_hash(state, &hash, engine_id))
-                    .or_insert(0usize) += 1;
-                stuck += 1;
-                continue;
+                match why {
+                    // Nowhere to put it and no right to delete it. Said out
+                    // loud, with the category, because a silent counter here
+                    // is exactly how this drain spent a day doing nothing.
+                    Why::NoTarget => tracing::warn!(
+                        name = %torrent.meta.name,
+                        tracker = %host,
+                        category = %crate::api::category_of_hash(state, &hash, engine_id),
+                        "still owes seeding time and its category has no graduate_to:                      it can be neither deleted nor moved"
+                    ),
+                    // Counted by category rather than logged per torrent: this
+                    // runs every 60s over the whole volume, so a line each
+                    // would be hundreds a minute -- and the category is the
+                    // thing to fix.
+                    Why::PointsHere(cat) => *stuck_graduate_here.entry(cat).or_insert(0usize) += 1,
+                    Why::DestTaken(cat) => *stuck_dest_taken.entry(cat).or_insert(0usize) += 1,
+                    Why::HeldByTarget(cat) => {
+                        *stuck_held_by_target.entry(cat).or_insert(0usize) += 1
+                    }
+                }
             }
-            // Checked here as well as in the job, and only the cheap half (the
-            // destination, no scan of the other torrents): a refusal is a
-            // property of the disk, and it would come back every tick.
-            if crate::jobsrun::plan_move(&torrent, std::path::Path::new(&save_path))
-                .refusal()
+            // Nothing is removed from a volume the target cannot be reached on.
+            Fate::Delete | Fate::Graduate { .. } if unreachable => {}
+            Fate::Graduate {
+                to_engine,
+                to_category,
+                save_path,
+            } => {
+                // Charged to the budget at QUEUE time, not at completion: the
+                // copy takes minutes and the drain ticks every 60s. Not
+                // counting it would re-queue the same torrents on every tick
+                // and flood the job table; `queue_graduation` already refuses
+                // a duplicate, so the budget is the only thing that would be
+                // wrong.
+                if crate::jobsrun::queue_graduation(
+                    state,
+                    &hash,
+                    &torrent.meta.name,
+                    engine_id,
+                    &to_engine,
+                    &to_category,
+                    &save_path,
+                    torrent.meta.total_size as i64,
+                )
                 .is_some()
-            {
-                *stuck_dest_taken
-                    .entry(crate::api::category_of_hash(state, &hash, engine_id))
-                    .or_insert(0usize) += 1;
-                stuck += 1;
-                continue;
+                {
+                    to_free -= size;
+                    graduated += 1;
+                    tracing::info!(name = %torrent.meta.name, tracker = %host,
+                        to = %to_category, "graduating: still owes seeding time");
+                }
             }
-            // The target engine already has this torrent: the job refuses it
-            // before moving a file, so queueing it only fails every tick.
-            // Counted as stuck so "cannot free" is said; nothing is removed
-            // from either engine here.
-            if state
-                .engines
-                .get(&to_engine)
-                .is_some_and(|d| d.manager.get(&torrent.info_hash).is_some())
-            {
-                *stuck_held_by_target
-                    .entry(crate::api::category_of_hash(state, &hash, engine_id))
-                    .or_insert(0usize) += 1;
-                stuck += 1;
-                continue;
+            Fate::Delete => {
+                // Through `remove_one_torrent`, the same path the DELETE route
+                // and the qBit shim take, because it drops the STORE ROW as
+                // well.
+                //
+                // ⚠ Calling `manager.remove_torrent` directly does not.
+                // Measured on the bench: 10 torrents gone from the engine and
+                // still in the store, which is the shape of a ghost -- a row
+                // nothing can reach and the reconcile refuses to clean because
+                // removing them all trips its 1% guard.
+                //
+                // ⚠ `delete_files: true` here. The engine-level call takes the
+                // OPPOSITE flag (`keep_data`), and this is the position where
+                // the two are easy to confuse: passing false would free
+                // nothing and the next tick would drain again forever.
+                match crate::api::remove_one_torrent(
+                    state,
+                    &hash,
+                    &[engine_id.to_string()],
+                    engine_id,
+                    true,
+                ) {
+                    Ok(_) => {
+                        to_free -= size;
+                        deleted += 1;
+                        deleted_bytes += torrent.meta.total_size;
+                        tracing::info!(name = %torrent.meta.name, tracker = %host, "drained");
+                    }
+                    Err(e) => {
+                        tracing::warn!(name = %torrent.meta.name, "drain could not remove it: {e}")
+                    }
+                }
             }
-            // Charged to the budget at QUEUE time, not at completion: the copy
-            // takes minutes and the drain ticks every 60s. Not counting it
-            // would re-queue the same torrents on every tick and flood the job
-            // table; `queue_graduation` already refuses a duplicate, so the
-            // budget is the only thing that would be wrong.
-            if crate::jobsrun::queue_graduation(
-                state,
-                &hash,
-                &torrent.meta.name,
-                engine_id,
-                &to_engine,
-                &to_category,
-                &save_path,
-                torrent.meta.total_size as i64,
-            )
-            .is_some()
-            {
-                to_free -= size;
-                graduated += 1;
-                tracing::info!(name = %torrent.meta.name, tracker = %host,
-                    to = %to_category, "graduating: still owes seeding time");
-            }
-            continue;
-        }
-        // Through `remove_one_torrent`, the same path the DELETE route and the
-        // qBit shim take, because it drops the STORE ROW as well.
-        //
-        // ⚠ Calling `manager.remove_torrent` directly does not. Measured on the
-        // bench: 10 torrents gone from the engine and still in the store, which
-        // is the shape of a ghost -- a row nothing can reach and the reconcile
-        // refuses to clean because removing them all trips its 1% guard.
-        //
-        // ⚠ `delete_files: true` here. The engine-level call takes the OPPOSITE
-        // flag (`keep_data`), and this is the position where the two are easy
-        // to confuse: passing false would free nothing and the next tick would
-        // drain again forever.
-        match crate::api::remove_one_torrent(
-            state,
-            &hash,
-            &[engine_id.to_string()],
-            engine_id,
-            true,
-        ) {
-            Ok(_) => {
-                to_free -= size;
-                deleted += 1;
-                tracing::info!(name = %torrent.meta.name, tracker = %host, "drained");
-            }
-            Err(e) => tracing::warn!(name = %torrent.meta.name, "drain could not remove it: {e}"),
         }
     }
 
@@ -1591,6 +1684,8 @@ pub fn drain_once(
             graduated as i64,
             stuck as i64,
             freed as i64,
+            alloc_pct,
+            deleted_bytes as i64,
         ) {
             tracing::warn!("drain history not written: {e}");
         }
@@ -3014,7 +3109,8 @@ mod decision_tests {
         let s = graduation_state("dec-drain-grad", "72", "hoard");
         let mgr = engine_manager(&s, "race");
         let (hash, _, file) = put(&s, "race", "ha", "ssd", TRACKER, 3600);
-        let v = volume_on(&s, NO_SUCH_MOUNT, 100_000, 99_000, 80);
+        // 10 000 to free, and the one candidate is 16 384: the target is reachable.
+        let v = volume_on(&s, NO_SUCH_MOUNT, 100_000, 90_000, 80);
         let out = drain_once(&s.state, &mgr, &v, &s.cfg(), "race");
         assert_eq!((out.deleted, out.graduated, out.stuck), (0, 1, 0));
         assert!(
@@ -3153,7 +3249,7 @@ mod decision_tests {
         let out = drain_once(
             &s.state,
             &engine_manager(&s, "race"),
-            &volume_on(&s, NO_SUCH_MOUNT, 100_000, 99_000, 80),
+            &volume_on(&s, NO_SUCH_MOUNT, 100_000, 90_000, 80),
             &s.cfg(),
             "race",
         );
@@ -3176,7 +3272,8 @@ mod decision_tests {
         let out = drain_once(
             &s.state,
             &mgr,
-            &volume_on(&s, NO_SUCH_MOUNT, 100_000, 99_000, 0),
+            // 30 000 to free, and the two candidates are 32 768.
+            &volume_on(&s, NO_SUCH_MOUNT, 100_000, 30_000, 0),
             &s.cfg(),
             "race",
         );
@@ -3666,6 +3763,10 @@ mod decision_tests {
             inherited: false,
         };
         crate::volumes::save_policy(&s.state, &mount, &on).unwrap();
+        // A quota the one torrent fills: the real disk is far too full for any
+        // one torrent to bring it down to 0%, and a drain that cannot reach
+        // its target deletes nothing.
+        crate::volumes::save_quota(&s.state, &mount, Some(SIZE)).unwrap();
         after(60).await;
         eventually("the drain removed the torrent", || {
             std::thread::sleep(Duration::from_millis(10));
@@ -4501,7 +4602,8 @@ mod decision_tests {
     /// A volume under `id` that has already given space back, so the disk
     /// delta of a pass measured at `id` is positive.
     fn volume_that_freed(s: &TestState, id: &str) -> crate::volumes::Volume {
-        volume_on(s, id, u64::MAX, u64::MAX / 2, 0)
+        // 8 192 over half the volume, down to half: one torrent covers it.
+        volume_on(s, id, u64::MAX, u64::MAX / 2 + 8192, 50)
     }
 
     async fn trimmed_within_a_moment(s: &TestState, id: &str) -> bool {
@@ -4844,6 +4946,105 @@ mod decision_tests {
             );
             assert_eq!(lines(&log, "drained").len(), 1, "{tag}");
         }
+    }
+
+    /// ⭐ The history row says what fired the pass: the allocation (occupancy
+    /// plus what downloads still have to write), not only the occupancy, and
+    /// the declared bytes the pass deleted beside the measured disk delta. A
+    /// pass that fired at 95% allocation on a 10% full disk, and freed nothing
+    /// the disk could see, otherwise reads as a drain that ran for no reason.
+    #[test]
+    fn the_history_row_carries_what_fired_the_pass_and_what_it_deleted() {
+        let s = st(
+            "dec-drain-history-trigger",
+            "\n[announce_min_seed_hours]\n\"tracker.example\" = \"0\"\n",
+        );
+        let mgr = engine_manager(&s, "race");
+        for n in ["xa", "xb", "xc"] {
+            put(&s, "race", n, "", TRACKER, 100);
+        }
+        let dev = crate::volumes::device_of_nearest(&s.dir).expect("device");
+        // 10 000 written and 85 000 promised: 95% allocated, 10% occupied.
+        let v = crate::volumes::Volume::measure(
+            NO_SUCH_MOUNT.into(),
+            dev,
+            (10_000, 100_000, 90_000),
+            None,
+            10_000,
+            85_000,
+            3,
+            crate::volumes::Policy {
+                enabled: true,
+                high: 90,
+                low: 80,
+                inherited: true,
+            },
+        );
+        let out = drain_once(&s.state, &mgr, &v, &s.cfg(), "race");
+        assert_eq!(out.deleted, 1);
+        let hist = history(&s);
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0]["before_pct"].as_f64(), Some(10.0), "occupancy");
+        assert_eq!(hist[0]["alloc_pct"].as_f64(), Some(95.0), "what fired it");
+        assert_eq!(
+            hist[0]["deleted_bytes"].as_i64(),
+            Some(SIZE as i64),
+            "declared, one torrent"
+        );
+        assert_eq!(hist[0]["freed"].as_i64(), Some(0), "the measured delta");
+    }
+
+    /// ⭐ A drain whose target no removal can reach does not start: it deletes
+    /// nothing and says why, loudly. Emptying the volume and still overflowing
+    /// is the worst outcome -- the data is gone and nothing fits.
+    #[test]
+    fn a_drain_that_cannot_reach_its_target_deletes_nothing_and_says_why() {
+        let log = capture();
+        let s = st(
+            "dec-drain-unreachable",
+            "\n[announce_min_seed_hours]\n\"tracker.example\" = \"0\"\n",
+        );
+        let mgr = engine_manager(&s, "race");
+        let all: Vec<_> = ["ua", "ub", "uc"]
+            .iter()
+            .map(|n| put(&s, "race", n, "", TRACKER, 100))
+            .collect();
+        // 99 000 of 100 000 used, low = 10: 89 000 to free, and the three
+        // torrents together are 49 152.
+        let out = drain_once(
+            &s.state,
+            &mgr,
+            &volume_on(&s, NO_SUCH_MOUNT, 100_000, 99_000, 10),
+            &s.cfg(),
+            "race",
+        );
+        assert_eq!((out.deleted, out.graduated, out.stuck), (0, 0, 0));
+        assert_eq!(mgr.all().len(), 3, "nothing was removed");
+        for (h, _, f) in &all {
+            assert!(f.exists() && in_store(&s, h), "payload and row untouched");
+        }
+        let said = lines(&log, "race drain not started");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("ERROR") && said[0].contains("needed_gb"),
+            "{said:?}"
+        );
+
+        // Exactly enough is enough: 49 152 to free, and the three are 49 152.
+        let out = drain_once(
+            &s.state,
+            &mgr,
+            &volume_on(&s, NO_SUCH_MOUNT, 100_000, 89_152, 40),
+            &s.cfg(),
+            "race",
+        );
+        assert_eq!(out.deleted, 3, "a reachable target is drained as before");
+        assert!(mgr.all().is_empty());
+        assert_eq!(
+            lines(&log, "race drain not started").len(),
+            1,
+            "still only the first pass's line"
+        );
     }
 
     fn running_seeds(mgr: &Arc<TorrentManager>, names: &[&str]) -> Vec<Arc<TorrentState>> {

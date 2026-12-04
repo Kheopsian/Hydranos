@@ -141,6 +141,34 @@ struct ActiveSet {
     last: std::collections::HashMap<InfoHash, std::time::Instant>,
 }
 
+/// How often `update_rates` walks the whole catalogue regardless.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What one `update_rates` tick accumulates.
+#[derive(Default)]
+struct RateTick {
+    total_ul: u64,
+    total_dl: u64,
+    active_peers: usize,
+    with_peers: usize,
+    uploading: usize,
+    moved: (u64, u64),
+    by_status: [usize; STATUS_SLOTS],
+    uploaders: Vec<InfoHash>,
+    /// Cold torrents to take out of the hot set once the walk is done.
+    leaving: Vec<Arc<TorrentState>>,
+    visited: usize,
+}
+
+/// How long a per-host tracker count is reused when nothing changed.
+const TRACKER_HOSTS_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct TrackerHostsCache {
+    at: std::time::Instant,
+    generation: u64,
+    counts: std::collections::HashMap<String, i64>,
+}
+
 // A one-off shape; naming it would add an alias that nothing else uses.
 #[allow(clippy::type_complexity)]
 pub struct TorrentManager {
@@ -173,6 +201,34 @@ pub struct TorrentManager {
     /// records through its own loader, and an adoption from another engine is
     /// a move, not a grab.
     added_session: std::sync::atomic::AtomicU64,
+    /// What this manager's torrents tell it: the tracker generation (bumped
+    /// when the set of hosts the catalogue names can have changed -- a torrent
+    /// in or out here, or any torrent's tracker list written), the hot set and
+    /// the dirty flag of `update_rates`. Every torrent holds a clone, see
+    /// `meta::ManagerLink`.
+    link: Arc<meta::ManagerLink>,
+    /// When `update_rates` last walked the whole catalogue.
+    last_sweep: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Torrents the last `update_rates` tick visited, for the tests.
+    #[cfg(test)]
+    visited_last_tick: std::sync::atomic::AtomicUsize,
+    /// The last per-host count and when it was taken, for
+    /// `tracker_host_counts`. The mutex is held to read or replace the entry,
+    /// never across the walk.
+    tracker_hosts: std::sync::Mutex<Option<TrackerHostsCache>>,
+    /// Full catalogue walks done for `tracker_host_counts`, for the tests.
+    #[cfg(test)]
+    tracker_walks: std::sync::atomic::AtomicU64,
+    /// Run by `insert_counted` just before the torrent enters the map: lets a
+    /// test put a reader exactly in the window an insert opens.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    before_map_insert: std::sync::Mutex<Option<Box<dyn FnOnce(&TorrentManager) + Send>>>,
+    /// Run by the exit step of `update_rates` between a torrent's flag going
+    /// down and its removal from the hot set, for the tests.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    during_hot_exit: std::sync::Mutex<Option<Box<dyn FnOnce(&TorrentManager) + Send>>>,
     active_view: std::sync::RwLock<Arc<std::collections::HashSet<InfoHash>>>,
     /// Torrents per `TorrentStatus`, indexed by its discriminant, plus the
     /// paused ones at `STATUS_PAUSED`. Counted by the same walk, so /metrics
@@ -707,6 +763,17 @@ impl TorrentManager {
             cached_torrents_uploading: std::sync::atomic::AtomicUsize::new(0),
             active: Default::default(),
             added_session: std::sync::atomic::AtomicU64::new(0),
+            link: Arc::new(meta::ManagerLink::default()),
+            last_sweep: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            visited_last_tick: std::sync::atomic::AtomicUsize::new(0),
+            tracker_hosts: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            tracker_walks: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            before_map_insert: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            during_hot_exit: std::sync::Mutex::new(None),
             active_view: Default::default(),
             cached_status_counts: Default::default(),
             restore_total: std::sync::atomic::AtomicUsize::new(0),
@@ -988,12 +1055,27 @@ impl TorrentManager {
     fn insert_counted(&self, ih: InfoHash, state: Arc<TorrentState>) {
         self.note_placed(ih);
         self.note_arrival(ih);
+        state.live_trackers.attach(&self.link);
         let path = state.save_path.read().clone();
         self.count_save_path(&path);
+        #[cfg(test)]
+        if let Some(f) = self
+            .before_map_insert
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            f(self);
+        }
         if let Some(old) = self.torrents.insert(ih, state) {
             let was = old.save_path.read().clone();
             self.uncount_save_path(&was);
         }
+        // After the insert, never before: a tracker count or a sweep running
+        // in between would walk the map without this torrent and store that
+        // answer as current, wrong until the next periodic recount.
+        self.link.tracker_gen.fetch_add(1, Ordering::Release);
+        self.link.dirty.store(true, Ordering::Release);
     }
 
     /// Most arrivals kept between two drains. Past it the oldest are dropped:
@@ -1153,10 +1235,42 @@ impl TorrentManager {
     /// announce -- had no row to edit. This is the list as a fact about the
     /// catalogue rather than a history of what already happened.
     ///
+    /// Walking the catalogue for it on every request cost ~10% of the CPU at a
+    /// million torrents, so the answer is kept for `TRACKER_HOSTS_TTL`. It is
+    /// dropped at once when it can be wrong: a torrent added or removed, or
+    /// any torrent's tracker list written (`ManagerLink::tracker_gen`). That is what keeps
+    /// the stopped-torrent row appearing immediately. Two callers that both
+    /// find the cache cold each walk; the answers are the same and neither
+    /// waits for the other.
+    pub fn tracker_host_counts(&self) -> std::collections::HashMap<String, i64> {
+        // Read before the walk: a change landing during it leaves the stored
+        // generation behind, so the next call walks again.
+        let generation = self.link.tracker_gen.load(Ordering::Acquire);
+        if let Some(c) = self
+            .tracker_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if c.generation == generation && c.at.elapsed() < TRACKER_HOSTS_TTL {
+                return c.counts.clone();
+            }
+        }
+        let counts = self.walk_tracker_hosts();
+        *self.tracker_hosts.lock().unwrap_or_else(|e| e.into_inner()) = Some(TrackerHostsCache {
+            at: std::time::Instant::now(),
+            generation,
+            counts: counts.clone(),
+        });
+        counts
+    }
+
     /// Iterated in place instead of through `all()`: the answer is a few dozen
     /// hosts, and cloning 300k Arcs to count them is the kind of cost that only
     /// shows up once the catalogue is large.
-    pub fn tracker_host_counts(&self) -> std::collections::HashMap<String, i64> {
+    fn walk_tracker_hosts(&self) -> std::collections::HashMap<String, i64> {
+        #[cfg(test)]
+        self.tracker_walks.fetch_add(1, Ordering::Relaxed);
         let mut out: std::collections::HashMap<String, i64> = Default::default();
         // Per torrent, not per URL: the same host across two tiers is one
         // torrent, and counting it twice would make the column disagree with
@@ -1228,7 +1342,34 @@ impl TorrentManager {
         seed_mode: bool,
         renames: &std::collections::BTreeMap<usize, String>,
     ) -> Result<(InfoHash, String), String> {
-        self.add_torrent_inner(bytes, save_path, stopped, seed_mode, renames, false)
+        self.add_torrent_inner(bytes, save_path, stopped, seed_mode, renames, false, false)
+    }
+
+    /// `add_torrent_bytes` for a torrent that is BORN seed-only: the flag is
+    /// on the state and in the persisted record before the torrent is
+    /// registered anywhere, so no peer turn can ever see it without the flag,
+    /// even when it is added started. `held` as in `add_torrent_bytes_held`.
+    ///
+    /// ⚠ `seed_mode` is ignored when `seed_only` is set: a seed-only torrent
+    /// trusted complete without a check would serve blocks that do not match
+    /// the hashes, so it is always verified and holds only proven pieces.
+    pub fn add_torrent_bytes_seed_only(
+        &self,
+        bytes: &[u8],
+        save_path: &str,
+        stopped: bool,
+        seed_mode: bool,
+        held: bool,
+    ) -> Result<(InfoHash, String), String> {
+        self.add_torrent_inner(
+            bytes,
+            save_path,
+            stopped,
+            seed_mode,
+            &Default::default(),
+            held,
+            true,
+        )
     }
 
     /// `add_torrent_bytes` for a torrent a job is about to prove: it is held
@@ -1249,9 +1390,12 @@ impl TorrentManager {
             seed_mode,
             &Default::default(),
             true,
+            false,
         )
     }
 
+    // Every argument is a distinct input of the one add path; a parameter struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
     fn add_torrent_inner(
         &self,
         bytes: &[u8],
@@ -1260,7 +1404,10 @@ impl TorrentManager {
         seed_mode: bool,
         renames: &std::collections::BTreeMap<usize, String>,
         held: bool,
+        seed_only: bool,
     ) -> Result<(InfoHash, String), String> {
+        // Seed-only never trusts the caller's word for the data: it is checked.
+        let seed_mode = seed_mode && !seed_only;
         let meta = metainfo::parse_torrent_bytes(bytes)?;
         meta.restore_renamed_files(renames);
         let ih = meta.info_hash;
@@ -1271,6 +1418,9 @@ impl TorrentManager {
         }
 
         let state = TorrentState::new(meta, save_path.into(), seed_mode);
+        // Before `adopt` and the insert below: from the first moment anything
+        // can see this torrent, it is barred from downloading.
+        state.seed_only.store(seed_only, Ordering::SeqCst);
         if held {
             state.start_held();
         }
@@ -1319,7 +1469,7 @@ impl TorrentManager {
             download_order: None,
             file_renames: state.meta.renamed_files(),
             data_lost: String::new(),
-            seed_only: false,
+            seed_only,
             data_vol: 0,
             // Set by the recheck the caller queues next, if it does.
             recheck_pending: false,
@@ -1462,6 +1612,12 @@ impl TorrentManager {
             .remove(&crate::crypto::mse::sha1_combine(b"req2", info_hash));
         self.incomplete.remove(info_hash);
         let removed = self.torrents.remove(info_hash);
+        self.link.tracker_gen.fetch_add(1, Ordering::Release);
+        self.link.dirty.store(true, Ordering::Release);
+        // Out of the hot set with it: the tick would find the hash unknown and
+        // drop it anyway, but a set that only the next tick cleans is a set
+        // that grows between two ticks of a mass delete.
+        self.link.hot.remove(info_hash);
         if let Some((_, t)) = &removed {
             let was = t.save_path.read().clone();
             self.uncount_save_path(&was);
@@ -1528,6 +1684,16 @@ impl TorrentManager {
     }
 
     pub fn start_torrent(self: &Arc<Self>, info_hash: &InfoHash) -> Result<(), String> {
+        let r = self.start_torrent_inner(info_hash);
+        // After the status moved, so a tick racing it cannot clear the flag
+        // and then count the old state.
+        if let Some(t) = self.torrents.get(info_hash) {
+            t.note_status_changed();
+        }
+        r
+    }
+
+    fn start_torrent_inner(self: &Arc<Self>, info_hash: &InfoHash) -> Result<(), String> {
         let t = self.get(info_hash).ok_or("torrent not found")?;
         let was_paused = t.is_paused.swap(false, Ordering::Relaxed);
         if was_paused {
@@ -1857,6 +2023,14 @@ impl TorrentManager {
     }
 
     pub fn stop_torrent(&self, info_hash: &InfoHash) -> Result<(), String> {
+        let r = self.stop_torrent_inner(info_hash);
+        if let Some(t) = self.torrents.get(info_hash) {
+            t.note_status_changed();
+        }
+        r
+    }
+
+    fn stop_torrent_inner(&self, info_hash: &InfoHash) -> Result<(), String> {
         let t = self.get(info_hash).ok_or("torrent not found")?;
         {
             // Not in the middle of a recheck's verdict: it either reads the
@@ -2534,81 +2708,175 @@ impl TorrentManager {
         loaded
     }
 
-    /// Update rate counters — called every second.
+    /// Update rate counters -- called every second.
+    ///
+    /// Most ticks look only at the HOT torrents: those with a peer connected,
+    /// or whose rates have not yet fallen to zero. Walking a million torrents
+    /// every second to find the few thousand that move was ~20% of the CPU.
+    /// A torrent enters the set where traffic can start (`TorrentState::
+    /// mark_hot`: a peer registering, a web-seed piece landing, a block
+    /// served) and leaves it, here, once it has no peer, no byte moved this
+    /// tick and both rates are zero -- the old cold-skip condition.
+    ///
+    /// Every `SWEEP_EVERY`, and on the tick after a torrent came or went or a
+    /// state changed (`ManagerLink::dirty`), the whole catalogue is walked as
+    /// before. The sweep is what keeps the per-state counts and the lifetime
+    /// totals exact, and it is the safety net: it puts back in the set any
+    /// torrent that has a peer, a rate or fresh bytes and is not there.
     pub fn update_rates(&self) {
-        let mut total_ul = 0u64;
-        let mut total_dl = 0u64;
-        let mut active_peers = 0usize;
-        let mut with_peers = 0usize;
-        let mut uploading = 0usize;
-        let mut moved = (0u64, 0u64);
-        let mut by_status = [0usize; STATUS_SLOTS];
-        let mut uploaders: Vec<InfoHash> = Vec::new();
-        for entry in self.torrents.iter() {
-            let t = entry.value();
-            // Two loads per torrent on a walk that already makes several: the
-            // per-state counts for /metrics come for free here.
-            let s = t.status.load(Ordering::Relaxed) as usize;
-            by_status[s.min(STATUS_PAUSED - 1)] += 1;
-            if t.is_paused.load(Ordering::Relaxed) {
-                by_status[STATUS_PAUSED] += 1;
+        self.update_rates_at(std::time::Instant::now());
+    }
+
+    /// `update_rates` with the clock a test can drive.
+    pub(crate) fn update_rates_at(&self, now: std::time::Instant) {
+        let dirty = self.link.dirty.swap(false, Ordering::AcqRel);
+        let sweep = {
+            let mut last = self.last_sweep.lock().unwrap_or_else(|e| e.into_inner());
+            let due = dirty || last.is_none_or(|t| now.saturating_duration_since(t) >= SWEEP_EVERY);
+            if due {
+                *last = Some(now);
             }
-            let ul = t.total_uploaded.load(Ordering::Relaxed);
-            let dl = t.total_downloaded.load(Ordering::Relaxed);
-            total_ul += ul;
-            total_dl += dl;
-            // Before the cold-skip: a torrent whose peers all left during the
-            // last second still moved bytes in it. Two loads and a compare when
-            // nothing moved, which is the case for nearly all of 1.1M torrents.
-            let (mu, md) = t.take_uncounted_with(ul, dl);
-            moved.0 += mu;
-            moved.1 += md;
-            // Gauges are summed before the cold-skip below: a torrent with no
-            // peers still has to be counted as zero, and one that is uploading
-            // is never cold, so the skip cannot hide either figure.
-            let peers = t.peers_connected.load(Ordering::Relaxed);
-            active_peers += peers;
-            if peers > 0 {
-                with_peers += 1;
+            due
+        };
+        let mut tick = RateTick::default();
+        if sweep {
+            for entry in self.torrents.iter() {
+                self.rate_step(entry.value(), &mut tick, true);
             }
-            if t.upload_rate.get() > 0 {
-                uploading += 1;
-                uploaders.push(t.info_hash);
+        } else {
+            // Snapshot first: the exits below change the set.
+            let hot: Vec<InfoHash> = self.link.hot.iter().map(|h| *h).collect();
+            for ih in hot {
+                match self.torrents.get(&ih) {
+                    Some(e) => self.rate_step(e.value(), &mut tick, false),
+                    None => {
+                        self.link.hot.remove(&ih);
+                    }
+                }
             }
-            // Cold torrents (no peers, rate already 0) moved no bytes since the
-            // last tick -> skip the EMA update so per-tick cost tracks the hot
-            // set, not total N. One-tick under-report on wake is harmless.
-            if t.peers_connected.load(Ordering::Relaxed) == 0
-                && t.upload_rate.get() == 0
-                && t.download_rate.get() == 0
-            {
-                continue;
-            }
-            t.upload_rate.update(ul);
-            t.download_rate.update(dl);
         }
-        self.credit_moved(moved);
+        // Leaving is decided after the walk and in this order: flag down, out
+        // of the set, THEN a last look at the peer count and the flag. A peer
+        // registering meanwhile counted itself before it looked at the flag:
+        // either this look sees it, or its `mark_hot` raised the flag (and the
+        // torrent goes back in here, whether or not the removal undid its
+        // insert), or it will raise it after this look and insert itself.
+        for t in tick.leaving.drain(..) {
+            t.in_hot.store(false, Ordering::SeqCst);
+            #[cfg(test)]
+            if let Some(f) = self
+                .during_hot_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                f(self);
+            }
+            self.link.hot.remove(&t.info_hash);
+            // A source that raised the flag after it went down has put the
+            // torrent back, and the removal just undid that: a raised flag says
+            // so, even when the peer behind it is already gone. Left as it is,
+            // the flag would stay up over a torrent outside the set, and the
+            // next peer, trusting it, would never put it back.
+            if t.peers_connected.load(Ordering::SeqCst) > 0 || t.in_hot.load(Ordering::SeqCst) {
+                t.in_hot.store(true, Ordering::SeqCst);
+                self.link.hot.insert(t.info_hash);
+            }
+        }
+        #[cfg(test)]
+        self.visited_last_tick
+            .store(tick.visited, Ordering::Relaxed);
+        self.credit_moved(tick.moved);
         // Fed from what this engine moved, not the lifetime sum: a torrent
         // adopted with 4 GB of history would otherwise read as 4 GB of
         // throughput in the next tick. The lifetime totals stay cached below.
         let (moved_ul, moved_dl) = self.moved();
         self.upload_rate.update(moved_ul);
         self.download_rate.update(moved_dl);
-        self.cached_total_uploaded
-            .store(total_ul, Ordering::Relaxed);
-        self.cached_total_downloaded
-            .store(total_dl, Ordering::Relaxed);
-        self.totals_ready.store(true, Ordering::Release);
-        self.cached_active_peers
-            .store(active_peers, Ordering::Relaxed);
-        self.cached_torrents_with_peers
-            .store(with_peers, Ordering::Relaxed);
-        self.cached_torrents_uploading
-            .store(uploading, Ordering::Relaxed);
-        for (slot, n) in self.cached_status_counts.iter().zip(by_status) {
-            slot.store(n, Ordering::Relaxed);
+        if sweep {
+            self.cached_total_uploaded
+                .store(tick.total_ul, Ordering::Relaxed);
+            self.cached_total_downloaded
+                .store(tick.total_dl, Ordering::Relaxed);
+            self.totals_ready.store(true, Ordering::Release);
+            for (slot, n) in self.cached_status_counts.iter().zip(tick.by_status) {
+                slot.store(n, Ordering::Relaxed);
+            }
+        } else {
+            // The lifetime totals grew by exactly what the hot torrents
+            // moved; a torrent that came or went made the tick a sweep.
+            self.cached_total_uploaded
+                .fetch_add(tick.moved.0, Ordering::Relaxed);
+            self.cached_total_downloaded
+                .fetch_add(tick.moved.1, Ordering::Relaxed);
         }
-        self.refresh_active(&uploaders, std::time::Instant::now());
+        self.cached_active_peers
+            .store(tick.active_peers, Ordering::Relaxed);
+        self.cached_torrents_with_peers
+            .store(tick.with_peers, Ordering::Relaxed);
+        self.cached_torrents_uploading
+            .store(tick.uploading, Ordering::Relaxed);
+        self.refresh_active(&tick.uploaders, std::time::Instant::now());
+    }
+
+    /// One torrent's share of an `update_rates` tick. `sweep`: the walk is
+    /// over the whole catalogue, so the totals and per-state counts are
+    /// summed here too.
+    fn rate_step(&self, t: &Arc<TorrentState>, tick: &mut RateTick, sweep: bool) {
+        tick.visited += 1;
+        let ul = t.total_uploaded.load(Ordering::Relaxed);
+        let dl = t.total_downloaded.load(Ordering::Relaxed);
+        if sweep {
+            let s = t.status.load(Ordering::Relaxed) as usize;
+            tick.by_status[s.min(STATUS_PAUSED - 1)] += 1;
+            if t.is_paused.load(Ordering::Relaxed) {
+                tick.by_status[STATUS_PAUSED] += 1;
+            }
+            tick.total_ul += ul;
+            tick.total_dl += dl;
+        }
+        // Before the cold-skip: a torrent whose peers all left during the
+        // last second still moved bytes in it. Two loads and a compare when
+        // nothing moved.
+        let (mu, md) = t.take_uncounted_with(ul, dl);
+        tick.moved.0 += mu;
+        tick.moved.1 += md;
+        // Gauges are summed before the cold-skip below: a torrent that is
+        // uploading is never cold, so the skip cannot hide either figure, and
+        // every torrent with a peer is in the set, so the walk over it alone
+        // is exact.
+        let peers = t.peers_connected.load(Ordering::Relaxed);
+        tick.active_peers += peers;
+        if peers > 0 {
+            tick.with_peers += 1;
+        }
+        let up_rate = t.upload_rate.get();
+        if up_rate > 0 {
+            tick.uploading += 1;
+            tick.uploaders.push(t.info_hash);
+        }
+        // Cold: no peers, rates already 0, and nothing moved this tick (a
+        // web-seed torrent has no peer and a rate of 0 until its first
+        // tick). Skip the EMA update so per-tick cost tracks the hot set,
+        // not total N. One-tick under-report on wake is harmless.
+        if peers == 0 && up_rate == 0 && t.download_rate.get() == 0 && mu == 0 && md == 0 {
+            // On the set's walk every cold torrent leaves (a stale entry has
+            // its flag down already); on a sweep only those that are in it.
+            if !sweep || t.in_hot.load(Ordering::SeqCst) {
+                tick.leaving.push(t.clone());
+            }
+            return;
+        }
+        t.upload_rate.update(ul);
+        t.download_rate.update(dl);
+        // A sweep is where a torrent the entry points missed is caught. By
+        // membership, not by the flag: a source with no peer can raise the
+        // flag between an exit's flag-down and its removal from the set, and
+        // `mark_hot` trusts a raised flag.
+        if sweep && !self.link.hot.contains(&t.info_hash) {
+            t.in_hot.store(true, Ordering::SeqCst);
+            self.link.hot.insert(t.info_hash);
+        }
     }
 
     /// Fold this tick's uploaders into the active set and say what changed.
@@ -5653,6 +5921,48 @@ mod lifecycle_tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// ⭐ A torrent added BORN seed-only, started and asked to trust the data
+    /// on disk: it is barred from downloading from the first moment it exists,
+    /// the flag is in its saved record, and `seed_mode` is ignored (the data
+    /// is wrong here, and a torrent that took it as whole would serve it).
+    #[tokio::test]
+    async fn a_torrent_born_seed_only_never_downloads_and_never_trusts_the_disk() {
+        let (mgr, root) = manager("born-seedonly");
+        let good: Vec<u8> = (0..32768u32).map(|i| (i % 241) as u8).collect();
+        std::fs::write(root.join("data").join("whole"), vec![0xAAu8; 32768]).unwrap();
+        let mut bytes =
+            b"d4:infod6:lengthi32768e4:name5:whole12:piece lengthi16384e6:pieces40:".to_vec();
+        for chunk in good.chunks(16384) {
+            bytes.extend_from_slice(&Sha1::digest(chunk));
+        }
+        bytes.extend_from_slice(b"ee");
+        let blob = bytes.clone();
+        mgr.set_blob_source(Arc::new(move |_: &str| Some(blob.clone())));
+        let save = root.join("data").to_string_lossy().into_owned();
+        let (ih, _) = mgr
+            .add_torrent_bytes_seed_only(&bytes, &save, false, true, false)
+            .expect("added");
+        let t = mgr.get(&ih).unwrap();
+        assert!(t.is_seed_only(), "born seed-only");
+        assert!(!t.seed_mode, "skip_checking is ignored");
+        assert_eq!(t.bytes_left(), 32768, "nothing is taken as held");
+        assert!(mgr.export_state(&ih).unwrap().seed_only, "and it is saved");
+        let dl = crate::peer::download::DownloadState::new(t.clone(), mgr.disk().clone());
+        assert!(!dl.is_downloading(), "never a download");
+        // Started again, as a client would.
+        let _ = mgr.start_torrent(&ih);
+        assert!(!dl.is_downloading());
+        // Checked over the wrong data: no piece is held.
+        mgr.recheck(&ih).expect("recheck starts");
+        wait_recheck_end(&t).await;
+        assert!(!t.picker.get().unwrap().lock().unwrap().has_piece(0));
+        assert!(!t.picker.get().unwrap().lock().unwrap().has_piece(1));
+        assert_eq!(t.bytes_left(), 32768);
+        assert_eq!(t.total_downloaded.load(Ordering::Relaxed), 0);
+        assert!(!dl.is_downloading());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// ⭐ A torrent added over its data and moved to another engine before its
     /// check had run left as a download at 0 %: the record carried the picker
     /// the check had not filled yet, the target took it for nothing
@@ -7361,6 +7671,487 @@ mod lifecycle_tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    fn walks(mgr: &TorrentManager) -> u64 {
+        mgr.tracker_walks.load(Ordering::Relaxed)
+    }
+
+    /// The Trackers tab polls; each poll used to walk the whole catalogue.
+    /// Calls close together must share one walk.
+    #[test]
+    fn tracker_host_counts_walks_the_catalogue_once_for_close_calls() {
+        let (mgr, root) = manager("hosts-cache");
+        add(&mgr, &root, "hosts-cache-a");
+        add(&mgr, &root, "hosts-cache-b");
+
+        let first = mgr.tracker_host_counts();
+        for _ in 0..50 {
+            assert_eq!(mgr.tracker_host_counts(), first);
+        }
+        assert_eq!(first.get("tracker.example").copied(), Some(2), "{first:?}");
+        assert_eq!(walks(&mgr), 1, "51 calls, one walk");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A torrent added stopped must have its row at once: the operator sets
+    /// the passkey before the first announce. Adding and removing are seen on
+    /// the next call, cache or not.
+    #[test]
+    fn tracker_host_counts_sees_an_added_torrent_with_a_new_host_at_once() {
+        let (mgr, root) = manager("hosts-add");
+        add(&mgr, &root, "hosts-add-a");
+        assert_eq!(mgr.tracker_host_counts().len(), 1);
+
+        let save = root.join("data").to_string_lossy().into_owned();
+        let bytes = torrent_bytes("hosts-add-b", "https://fresh.example/announce", 16384);
+        let (ih, _) = mgr
+            .add_torrent_bytes(&bytes, &save, true, false)
+            .expect("added");
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("fresh.example").copied(), Some(1), "{counts:?}");
+
+        mgr.remove_torrent(&ih, false).expect("removed");
+        let counts = mgr.tracker_host_counts();
+        assert!(!counts.contains_key("fresh.example"), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Every writer of a torrent's tracker list invalidates, the manager's own
+    /// `set_trackers` and the ones that take the lock directly (workers, rules,
+    /// the editor, MCP) alike: the guard is the single point.
+    #[test]
+    fn tracker_host_counts_sees_a_tracker_edit_at_once() {
+        let (mgr, root) = manager("hosts-edit");
+        let ih = add(&mgr, &root, "hosts-edit");
+        assert!(mgr.tracker_host_counts().contains_key("tracker.example"));
+
+        mgr.set_trackers(&ih, vec![vec!["https://one.example/announce".to_string()]])
+            .expect("set");
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("one.example").copied(), Some(1), "{counts:?}");
+        assert!(!counts.contains_key("tracker.example"), "{counts:?}");
+
+        let t = mgr.get(&ih).unwrap();
+        t.live_trackers.write()[0].push("https://two.example/announce".to_string());
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("two.example").copied(), Some(1), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A count taken while an insert is under way -- after the torrent was
+    /// built, before it is in the map -- must not be kept as the answer once
+    /// the insert is done: the next call has to see the new host.
+    #[test]
+    fn tracker_host_counts_taken_during_an_insert_is_not_kept() {
+        let (mgr, root) = manager("hosts-mid-insert");
+        add(&mgr, &root, "hosts-mid-a");
+        assert_eq!(mgr.tracker_host_counts().len(), 1);
+
+        *mgr.before_map_insert.lock().unwrap() = Some(Box::new(|m: &TorrentManager| {
+            let _ = m.tracker_host_counts();
+        }));
+        let save = root.join("data").to_string_lossy().into_owned();
+        let bytes = torrent_bytes("hosts-mid-b", "https://fresh.example/announce", 16384);
+        mgr.add_torrent_bytes(&bytes, &save, true, false)
+            .expect("added");
+        assert!(mgr.before_map_insert.lock().unwrap().is_none(), "hook ran");
+
+        let counts = mgr.tracker_host_counts();
+        assert_eq!(counts.get("fresh.example").copied(), Some(1), "{counts:?}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Same window for the 1 Hz tick: a sweep run while a torrent is being
+    /// inserted must not leave the per-state counts without it until the next
+    /// periodic sweep.
+    #[test]
+    fn a_sweep_during_an_insert_does_not_leave_the_counts_short() {
+        let (mgr, root) = manager("rates-mid-insert");
+        add(&mgr, &root, "rates-mid-a");
+        mgr.update_rates();
+        let held = |m: &TorrentManager| m.status_counts()[..STATUS_PAUSED].iter().sum::<usize>();
+        assert_eq!(held(&mgr), 1);
+
+        *mgr.before_map_insert.lock().unwrap() = Some(Box::new(|m: &TorrentManager| {
+            m.update_rates();
+        }));
+        add(&mgr, &root, "rates-mid-b");
+        assert!(mgr.before_map_insert.lock().unwrap().is_none(), "hook ran");
+
+        mgr.update_rates();
+        assert_eq!(held(&mgr), 2, "{:?}", mgr.status_counts());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // -----------------------------------------------------------------------
+    // The 1 Hz tick sees only the hot torrents
+    // -----------------------------------------------------------------------
+
+    fn visited(mgr: &TorrentManager) -> usize {
+        mgr.visited_last_tick.load(Ordering::Relaxed)
+    }
+
+    fn hot_len(mgr: &TorrentManager) -> usize {
+        mgr.link.hot.len()
+    }
+
+    /// A peer session on `ih`, registered the way a real one is.
+    fn connect(mgr: &TorrentManager, ih: &InfoHash, n: u8) -> crate::torrent::meta::PeerGuard {
+        let t = mgr.get(ih).expect("torrent");
+        let addr: std::net::SocketAddr = format!("10.0.0.{n}:6881").parse().unwrap();
+        let stats = Arc::new(crate::torrent::meta::PeerStats::new(
+            addr,
+            [n; 20],
+            "test".into(),
+            false,
+            false,
+        ));
+        crate::torrent::meta::PeerGuard::new(t, stats)
+    }
+
+    fn sleep_past_the_rate_window() {
+        std::thread::sleep(std::time::Duration::from_millis(650));
+    }
+
+    /// A torrent whose flag says hot but which is not in the set -- a
+    /// peerless source marked it in the middle of an exit -- is put back by
+    /// the next sweep as soon as it moves bytes.
+    #[test]
+    fn a_sweep_puts_back_a_moving_torrent_flagged_hot_but_out_of_the_set() {
+        let (mgr, root) = manager("hot-stale-flag");
+        let ih = add(&mgr, &root, "hot-stale-flag");
+        mgr.update_rates();
+        let t = mgr.get(&ih).unwrap();
+        assert!(!mgr.link.hot.contains(&ih));
+
+        // The state the lost window leaves: flag up, no entry.
+        t.in_hot.store(true, Ordering::SeqCst);
+        t.total_downloaded.fetch_add(1 << 20, Ordering::Relaxed);
+        mgr.link.dirty.store(true, Ordering::Release);
+        mgr.update_rates();
+        assert!(mgr.link.hot.contains(&ih), "left out of the set");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// ⭐ N cold torrents and one hot one: a tick that is not a sweep looks at
+    /// the one. The sweep, on the first call and then every 30 s, looks at all.
+    #[test]
+    fn a_tick_outside_the_sweep_visits_only_the_hot_torrents() {
+        let (mgr, root) = manager("hot-visit");
+        let hashes: Vec<InfoHash> = (0..40)
+            .map(|i| add(&mgr, &root, &format!("cold{i:02}")))
+            .collect();
+        let _peer = connect(&mgr, &hashes[7], 1);
+        assert_eq!(hot_len(&mgr), 1, "a peer registering is the way in");
+
+        let t0 = std::time::Instant::now();
+        mgr.update_rates_at(t0);
+        assert_eq!(visited(&mgr), 40, "the first tick is always a sweep");
+        for s in 1..=5 {
+            mgr.update_rates_at(t0 + std::time::Duration::from_secs(s));
+            assert_eq!(visited(&mgr), 1, "tick {s}: the hot torrent only");
+        }
+        mgr.update_rates_at(t0 + std::time::Duration::from_secs(31));
+        assert_eq!(visited(&mgr), 40, "30 s on, a sweep again");
+        mgr.update_rates_at(t0 + std::time::Duration::from_secs(32));
+        assert_eq!(visited(&mgr), 1);
+
+        // A torrent that comes or goes is a reason to count again at once.
+        add(&mgr, &root, "late");
+        mgr.update_rates_at(t0 + std::time::Duration::from_secs(33));
+        assert_eq!(visited(&mgr), 41, "an add is counted on the next tick");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A torrent whose last peer left is not cold while a rate is non-zero:
+    /// it leaves the set after both have fallen to zero, not before.
+    #[test]
+    fn a_torrent_that_lost_its_last_peer_stays_hot_until_its_rates_are_zero() {
+        let (mgr, root) = manager("hot-exit");
+        let ih = add(&mgr, &root, "leaver");
+        let t = mgr.get(&ih).unwrap();
+        let guard = connect(&mgr, &ih, 1);
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+
+        mgr.update_rates_at(at(0)); // sweep: the rates are seeded
+        t.total_uploaded.fetch_add(100_000, Ordering::Relaxed);
+        sleep_past_the_rate_window();
+        mgr.update_rates_at(at(1));
+        assert!(t.upload_rate.get() > 0, "it uploaded");
+
+        drop(guard);
+        assert_eq!(t.peers_connected.load(Ordering::Relaxed), 0);
+        mgr.update_rates_at(at(2));
+        assert_eq!(visited(&mgr), 1);
+        assert_eq!(hot_len(&mgr), 1, "no peer but a rate: still hot");
+        assert_eq!(mgr.cached_torrents_uploading.load(Ordering::Relaxed), 1);
+
+        sleep_past_the_rate_window();
+        mgr.update_rates_at(at(3)); // nothing moved: the rate falls to 0
+        assert_eq!(t.upload_rate.get(), 0);
+        assert_eq!(hot_len(&mgr), 1, "it was not cold when this tick began");
+        mgr.update_rates_at(at(4)); // now it is
+        assert_eq!(visited(&mgr), 1);
+        assert_eq!(hot_len(&mgr), 0, "no peer, both rates zero: out");
+        mgr.update_rates_at(at(5));
+        assert_eq!(visited(&mgr), 0, "and the tick no longer looks at it");
+
+        // A new peer brings it back.
+        let _again = connect(&mgr, &ih, 2);
+        assert_eq!(hot_len(&mgr), 1);
+        mgr.update_rates_at(at(6));
+        assert_eq!(visited(&mgr), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ The figures read after a mix of ticks are the ones a direct recount
+    /// gives: per-state counts, lifetime totals, what moved.
+    #[test]
+    fn the_counts_and_totals_equal_a_direct_recount_between_sweeps() {
+        let (mgr, root) = manager("hot-exact");
+        let hashes: Vec<InfoHash> = (0..12)
+            .map(|i| add(&mgr, &root, &format!("mix{i:02}")))
+            .collect();
+        for (i, ih) in hashes.iter().enumerate() {
+            let t = mgr.get(ih).unwrap();
+            t.restore_lifetime(1_000 * i as u64, 10 * i as u64);
+            if i % 3 == 0 {
+                t.status
+                    .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let _p1 = connect(&mgr, &hashes[3], 1);
+        let _p2 = connect(&mgr, &hashes[4], 2);
+        mgr.update_rates_at(at(0));
+
+        let recount = |mgr: &TorrentManager| {
+            let mut counts = [0usize; STATUS_SLOTS];
+            let (mut up, mut down) = (0u64, 0u64);
+            mgr.for_each(|t| {
+                let s = t.status.load(Ordering::Relaxed) as usize;
+                counts[s.min(STATUS_PAUSED - 1)] += 1;
+                if t.is_paused.load(Ordering::Relaxed) {
+                    counts[STATUS_PAUSED] += 1;
+                }
+                up += t.total_uploaded.load(Ordering::Relaxed);
+                down += t.total_downloaded.load(Ordering::Relaxed);
+            });
+            (counts, up, down)
+        };
+        let (counts, up, down) = recount(&mgr);
+        assert_eq!(mgr.status_counts(), counts);
+        assert_eq!(mgr.totals(), (up, down));
+
+        let mut moved = (0u64, 0u64);
+        for s in 1..=4u64 {
+            for k in [3usize, 4] {
+                let t = mgr.get(&hashes[k]).unwrap();
+                t.total_uploaded.fetch_add(500 * s, Ordering::Relaxed);
+                t.total_downloaded.fetch_add(20 * s, Ordering::Relaxed);
+                moved.0 += 500 * s;
+                moved.1 += 20 * s;
+            }
+            mgr.update_rates_at(at(s));
+            assert_eq!(visited(&mgr), 2, "no sweep: the two peers only");
+            let (counts, up, down) = recount(&mgr);
+            assert_eq!(mgr.status_counts(), counts);
+            assert_eq!(mgr.totals(), (up, down), "tick {s}");
+            assert_eq!(mgr.moved(), moved, "tick {s}");
+        }
+        assert_eq!(mgr.cached_active_peers.load(Ordering::Relaxed), 2);
+        assert_eq!(mgr.cached_torrents_with_peers.load(Ordering::Relaxed), 2);
+
+        // A change of state is counted on the next tick, not 30 s later.
+        let t3 = mgr.get(&hashes[3]).unwrap();
+        t3.status
+            .store(TorrentStatus::Stopped as u8, Ordering::Relaxed);
+        t3.note_status_changed();
+        mgr.update_rates_at(at(5));
+        let (counts, up, down) = recount(&mgr);
+        assert_eq!(mgr.status_counts(), counts);
+        assert_eq!(mgr.totals(), (up, down));
+        // And removal takes the torrent's history out of the totals.
+        mgr.remove_torrent(&hashes[9], true).expect("removed");
+        mgr.update_rates_at(at(6));
+        let (counts, up, down) = recount(&mgr);
+        assert_eq!(mgr.status_counts(), counts);
+        assert_eq!(mgr.totals(), (up, down));
+
+        // A sweep of the same state changes nothing.
+        let before = (mgr.status_counts(), mgr.totals(), mgr.moved());
+        mgr.update_rates_at(at(40));
+        assert_eq!(before, (mgr.status_counts(), mgr.totals(), mgr.moved()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ Bytes moved in the second a torrent loses its last peer are counted
+    /// in that tick, not lost with the torrent's place in the walk.
+    #[test]
+    fn bytes_moved_as_the_last_peer_leaves_are_counted() {
+        let (mgr, root) = manager("hot-lastbytes");
+        let ih = add(&mgr, &root, "lastbytes");
+        let t = mgr.get(&ih).unwrap();
+        let guard = connect(&mgr, &ih, 1);
+        let t0 = std::time::Instant::now();
+        mgr.update_rates_at(t0);
+        t.total_uploaded.fetch_add(7_000, Ordering::Relaxed);
+        t.total_downloaded.fetch_add(3_000, Ordering::Relaxed);
+        drop(guard);
+        mgr.update_rates_at(t0 + std::time::Duration::from_secs(1));
+        assert_eq!(visited(&mgr), 1);
+        assert_eq!(mgr.moved(), (7_000, 3_000), "the last second is in");
+        assert_eq!(mgr.totals(), (7_000, 3_000));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ Traffic that has no peer behind it -- a web seed's pieces -- enters
+    /// the hot set where the piece lands, and one that was never announced to
+    /// the set is credited, once, by the sweep.
+    #[test]
+    fn bytes_with_no_peer_behind_them_are_not_lost() {
+        let (mgr, root) = manager("hot-webseed");
+        let seeded = add(&mgr, &root, "webseeded");
+        let silent = add(&mgr, &root, "silent");
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        mgr.update_rates_at(at(0));
+        assert_eq!(hot_len(&mgr), 0);
+
+        // What `commit` does after a web-seed piece.
+        let t = mgr.get(&seeded).unwrap();
+        t.total_downloaded.fetch_add(16_384, Ordering::Relaxed);
+        t.mark_hot();
+        mgr.update_rates_at(at(1));
+        assert_eq!(visited(&mgr), 1);
+        assert_eq!(mgr.moved(), (0, 16_384), "credited the second it landed");
+        sleep_past_the_rate_window();
+        t.total_downloaded.fetch_add(16_384, Ordering::Relaxed);
+        mgr.update_rates_at(at(2));
+        assert!(t.download_rate.get() > 0, "and it has a rate, with no peer");
+
+        // A source nobody told the set about: the sweep is the net.
+        mgr.get(&silent)
+            .unwrap()
+            .total_uploaded
+            .fetch_add(500, Ordering::Relaxed);
+        mgr.update_rates_at(at(3));
+        assert_eq!(mgr.moved(), (0, 32_768), "not seen by a hot tick");
+        mgr.update_rates_at(at(40));
+        assert_eq!(mgr.moved(), (500, 32_768), "seen, once, by the sweep");
+        assert_eq!(hot_len(&mgr), 2, "and now in the set");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A piece that lands through the commit path -- the one a web seed
+    /// uses, with no peer connected -- puts the torrent in the set, and the
+    /// very next tick credits it.
+    #[tokio::test]
+    async fn a_piece_committed_with_no_peer_puts_the_torrent_in_the_hot_set() {
+        let (mgr, root, _ih, t) = whole_two_piece_torrent("hot-commit");
+        wait_recheck_end(&t).await;
+        let data: Vec<u8> = (0..32768u32).map(|i| (i % 241) as u8).collect();
+        let t0 = std::time::Instant::now();
+        mgr.update_rates_at(t0);
+        assert_eq!(hot_len(&mgr), 0);
+
+        let ok =
+            crate::peer::download::commit_piece(&t, mgr.disk(), 0, data[..16384].to_vec()).await;
+        assert!(ok);
+        assert_eq!(t.peers_connected.load(Ordering::Relaxed), 0);
+        assert_eq!(hot_len(&mgr), 1, "the piece is what brought it in");
+        mgr.update_rates_at(t0 + std::time::Duration::from_secs(1));
+        assert_eq!(visited(&mgr), 1);
+        assert_eq!(mgr.moved(), (0, 16_384));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A removed torrent leaves the set at once.
+    #[test]
+    fn a_removed_torrent_leaves_the_hot_set() {
+        let (mgr, root) = manager("hot-removed");
+        let ih = add(&mgr, &root, "doomed");
+        let _peer = connect(&mgr, &ih, 1);
+        assert_eq!(hot_len(&mgr), 1);
+        mgr.remove_torrent(&ih, true).expect("removed");
+        assert_eq!(hot_len(&mgr), 0);
+        mgr.update_rates();
+        assert_eq!(visited(&mgr), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A peer that comes and goes between the exit's flag-down and its removal
+    /// from the set raised the flag and put the torrent back, which the removal
+    /// then undid. The flag must not stay up over a torrent outside the set:
+    /// the next peer would trust it and never put the torrent back.
+    #[test]
+    fn a_peer_that_comes_and_goes_during_an_exit_leaves_no_stale_flag() {
+        let (mgr, root) = manager("hot-stale-exit");
+        let ih = add(&mgr, &root, "stale-exit");
+        mgr.update_rates();
+        // Armed while the torrent is in the set: its first exit runs it.
+        let ih2 = ih;
+        *mgr.during_hot_exit.lock().unwrap() = Some(Box::new(move |m: &TorrentManager| {
+            let p = connect(m, &ih2, 2);
+            drop(p);
+        }));
+        {
+            let _p = connect(&mgr, &ih, 1);
+            assert_eq!(hot_len(&mgr), 1);
+            mgr.update_rates();
+        }
+        for _ in 0..40 {
+            mgr.update_rates();
+            if mgr.during_hot_exit.lock().unwrap().is_none() {
+                break;
+            }
+            sleep_past_the_rate_window();
+        }
+        assert!(mgr.during_hot_exit.lock().unwrap().is_none(), "no exit");
+
+        let _last = connect(&mgr, &ih, 3);
+        assert_eq!(hot_len(&mgr), 1, "a torrent with a peer is in the set");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A peer registering while the torrent is leaving the set must not be
+    /// left outside it: peers come and go on one thread while another ticks.
+    #[test]
+    fn a_peer_registering_during_an_exit_is_not_left_outside_the_set() {
+        let (mgr, root) = manager("hot-race");
+        let ih = add(&mgr, &root, "racy");
+        let t = mgr.get(&ih).unwrap();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ticker = {
+            let (mgr, done) = (mgr.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    mgr.update_rates();
+                }
+            })
+        };
+        for round in 0..3_000u32 {
+            let guard = connect(&mgr, &ih, (round % 200) as u8 + 1);
+            std::thread::yield_now();
+            drop(guard);
+        }
+        let _last = connect(&mgr, &ih, 250);
+        done.store(true, Ordering::Relaxed);
+        ticker.join().unwrap();
+        assert_eq!(t.peers_connected.load(Ordering::Relaxed), 1);
+        mgr.update_rates();
+        assert_eq!(hot_len(&mgr), 1, "a torrent with a peer is in the set");
+        assert!(t.in_hot.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // -----------------------------------------------------------------------
     // Moving between engines
     // -----------------------------------------------------------------------
@@ -8915,6 +9706,9 @@ mod manager_tests {
             .unwrap()
             .total_downloaded
             .fetch_add(16_384, Ordering::Relaxed);
+        // These bytes are poked in, with no peer or piece behind them to say
+        // the torrent is hot, as a source does in production.
+        mgr.get(&a).unwrap().mark_hot();
         mgr.update_rates();
         assert_eq!(mgr.moved(), (500, 16_384));
         mgr.update_rates();
@@ -9051,6 +9845,7 @@ mod manager_tests {
             .unwrap()
             .total_uploaded
             .fetch_add(25, Ordering::Relaxed);
+        dst.get(&ih).unwrap().mark_hot();
         dst.update_rates();
         assert_eq!(dst.moved(), (25, 0), "and counts what it moves from there");
         let _ = std::fs::remove_dir_all(root);
@@ -9094,6 +9889,7 @@ mod manager_tests {
         let t = dst.get(&ih).unwrap();
         t.total_uploaded.fetch_add(6_000_000, Ordering::Relaxed);
         t.total_downloaded.fetch_add(3_000_000, Ordering::Relaxed);
+        t.mark_hot();
         std::thread::sleep(std::time::Duration::from_millis(650));
         dst.update_rates();
         assert_eq!(dst.moved(), (6_000_000, 3_000_000));

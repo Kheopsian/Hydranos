@@ -6645,6 +6645,8 @@ function _catFillForm(allCats, name) {
     _populateGraduateSelect(allCats, cat ? cat.graduate_to : "", name);
     const tr = document.getElementById("cat-transit");
     if (tr) tr.checked = !!(cat && cat.transit);
+    const so = document.getElementById("cat-seed-only");
+    if (so) so.checked = !!(cat && cat.seed_only);
     _catTargets = Array.isArray(cat && cat.targets) ? cat.targets.map(String) : [];
     const sp = document.getElementById("cat-spread");
     // An absent key is "no setting": the category stays on its mode's engine.
@@ -6782,6 +6784,8 @@ function _catBuildPayload(stored, f) {
     const out = Object.assign({}, stored || null, {
         name: f.name, save_path: f.save_path, mode: f.mode,
         graduate_to: f.graduate_to, transit: f.transit,
+        // Always sent, false when unset: the PUT merges into the stored entry.
+        seed_only: !!f.seed_only,
     });
     // Always sent, empty when unset: the server merges a PUT into the stored
     // entry, so a key left out would keep the old spread. It drops [], "" and
@@ -7090,6 +7094,7 @@ async function saveCategory() {
         }
         const payload = _catBuildPayload(_editingCategory ? _editingCategoryStored : null,
             { name, save_path, mode, graduate_to, transit,
+              seed_only: document.getElementById("cat-seed-only").checked,
               targets: _catPruneTargets(_catTargets, _catChoices, mode),
               spread: document.getElementById("cat-spread").value, reserve_bytes });
         if (_editingCategory) {
@@ -8715,6 +8720,11 @@ function _openHoardSSE() {
             if (data.mode === "hoard") _applyFacets(data.facets);
             return;
         }
+        if (type === "library_changed") {
+            if (data.mode === "race") _scheduleRaceRefetch();
+            if (data.mode === "hoard") _scheduleHoardMembership(300);
+            return;
+        }
         if (type === "active_changed") {
             if (data.mode === "hoard") _applyActiveChanged(data);
             return;
@@ -8996,6 +9006,7 @@ function _scheduleHoardMembership(gap) {
     const wait = Math.max(150, gap - (Date.now() - _hoardMembershipAt));
     _hoardMembershipTimer = setTimeout(() => {
         _hoardMembershipTimer = null;
+        if (_hoardPageBusy) { _scheduleHoardMembership(300); return; }
         _hoardMembershipAt = Date.now();
         fetchHoardPage(true);
     }, wait);

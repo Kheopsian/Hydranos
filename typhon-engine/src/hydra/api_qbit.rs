@@ -1929,6 +1929,8 @@ pub(super) async fn qbit_torrent_add(
     // skip_checking is qBit's "trust the data on disk"; cross-seed relies on it
     // and treating it as false would re-hash every cross-seeded torrent.
     let mut seed_mode = false;
+    // Born seed-only; wins over skip_checking (the torrent is verified).
+    let mut seed_only = false;
     let mut urls: Vec<String> = Vec::new();
     let mut up_limit: Option<u64> = None;
     let mut dl_limit: Option<u64> = None;
@@ -1983,6 +1985,7 @@ pub(super) async fn qbit_torrent_add(
                     "tags" => tags = value,
                     "paused" | "stopped" => paused = value == "true" || value == "1",
                     "skip_checking" => seed_mode = value == "true" || value == "1",
+                    "seed_only" => seed_only = value == "true" || value == "1",
                     // Caps at add, bytes/s; 0 or negative = none.
                     "upLimit" => {
                         up_limit = value.trim().parse::<i64>().ok().map(|v| v.max(0) as u64)
@@ -2112,6 +2115,7 @@ pub(super) async fn qbit_torrent_add(
                 first_last,
                 subfolder,
                 no_subfolder,
+                seed_only,
             };
             tokio::task::spawn_blocking(move || {
                 crate::magnets::request_with_options(
@@ -2177,8 +2181,9 @@ pub(super) async fn qbit_torrent_add(
                         continue;
                     }
                 };
-            match add_torrent_bytes(
+            match add_torrent_bytes_flagged(
                 &state, bytes, &category, &save_path, &tags, paused, seed_mode, &engine,
+                seed_only,
             ) {
                 // upLimit / dlLimit and the download order land on the torrent
                 // the moment it exists, and persist with it. A magnet keeps them

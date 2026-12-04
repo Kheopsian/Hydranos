@@ -116,6 +116,10 @@ pub struct AddOptions {
     /// `contentLayout` NoSubfolder: refused on a multi-file torrent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_subfolder: bool,
+    /// The add asked for a torrent born seed-only (metadata is still fetched:
+    /// only piece data is barred).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed_only: bool,
 }
 
 impl AddOptions {
@@ -364,7 +368,7 @@ pub(crate) fn complete(
             return false;
         }
     };
-    match crate::api::add_torrent_bytes(
+    match crate::api::add_torrent_bytes_flagged(
         state,
         &bytes,
         &row.category,
@@ -373,6 +377,7 @@ pub(crate) fn complete(
         row.paused,
         row.seed_mode,
         &row.engine,
+        opts.seed_only,
     ) {
         Ok((hash, _)) => {
             crate::api::apply_add_options(
@@ -701,6 +706,7 @@ mod flow_tests {
             first_last: false,
             subfolder: true,
             no_subfolder: false,
+            seed_only: false,
         };
         let hash =
             request_with_options(&s.state, &uri, "", "/tmp", "", true, false, "hoard", &opts)
@@ -719,6 +725,33 @@ mod flow_tests {
             *t.save_path.read(),
             std::path::PathBuf::from("/tmp/opts-book"),
             "Subfolder on a single file"
+        );
+    }
+
+    /// ⭐ A magnet asked seed-only is kept so with its request and the torrent
+    /// it becomes is born seed-only (started, no `skip_checking` involved).
+    /// The metadata itself was fetched: only piece data is barred.
+    #[test]
+    fn a_seed_only_magnet_becomes_a_seed_only_torrent() {
+        let s = st("mag-seedonly");
+        let (dict, uri) = dict_and_magnet("so-book");
+        let opts = AddOptions {
+            seed_only: true,
+            ..Default::default()
+        };
+        let hash =
+            request_with_options(&s.state, &uri, "", "/tmp", "", false, true, "hoard", &opts)
+                .expect("accepted");
+        let mut r = row(&s, &hash).expect("kept");
+        assert!(AddOptions::decode(&r.options).seed_only, "kept");
+        assert!(complete(&s.state, &mut r, &dict, crate::store::now_secs()));
+        let (_, t) = crate::api::find_torrent(&s.state, &hash).expect("added");
+        assert!(t.is_seed_only(), "born seed-only");
+        assert!(!t.seed_mode, "and checked, whatever skip_checking said");
+        assert_eq!(
+            t.total_downloaded
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
         );
     }
 

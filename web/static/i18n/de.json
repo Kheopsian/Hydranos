@@ -1508,5 +1508,7 @@
   "force start ({n})": "erzwungener Start ({n})",
   "super seeding ({n})": "Super-Seeding ({n})",
   "automatic torrent management ({n})": "automatische Torrent-Verwaltung ({n})",
-  "queue position ({n})": "Warteschlangenposition ({n})"
+  "queue position ({n})": "Warteschlangenposition ({n})",
+  "Seed only": "Nur seeden",
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Jeder Torrent, der ab jetzt zu dieser Kategorie hinzugefügt wird, entsteht im Nur-Seed-Modus: Er liefert die geprüften Teile, die er besitzt, und lädt nie herunter, auch wenn er gestartet hinzugefügt wird. Bereits vorhandene Torrents der Kategorie bleiben unverändert. Ein unvollständiger Nur-Seed-Torrent wird von vielen privaten Trackern nicht angerechnet und bleibt unvollständig, bis die Option entfernt wird."
 }

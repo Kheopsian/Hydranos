@@ -171,6 +171,38 @@ async fn a_dry_run_reports_what_it_would_do_and_does_none_of_it() {
     assert!(activity_rows(&s).is_empty(), "nor was anything logged");
 }
 
+/// ⭐ Every spelling that asks for a preview is a preview: only an explicit
+/// "no" runs for real, and a bare run (the button) still does.
+#[tokio::test]
+async fn any_spelling_of_dry_is_a_dry_run_and_never_deletes() {
+    let s = st("lot6-dry-spellings");
+    let (a, b) = (add(&s, "aaa.bin"), add(&s, "bbb.bin"));
+    let w = workflow("dry", paused(None), delete());
+    save(&s, &w, 0);
+
+    for q in [
+        "dry=true",
+        "dry=on",
+        "dry=yes",
+        "DRY=1",
+        "dryrun=1",
+        "dry",
+        "dry=0&dry=1",
+    ] {
+        let (code, v) = run_now_of(&s, "dry", q).await;
+        assert_eq!(code, StatusCode::OK, "{q}: {v}");
+        assert_eq!(v["dry_run"], true, "{q} must be a dry run: {v}");
+        assert!(held(&s, &a) && held(&s, &b), "{q} deleted something");
+    }
+    assert_eq!(last_run(&s, "dry"), 0);
+
+    // Only an explicit "no" runs for real.
+    let (code, v) = run_now_of(&s, "dry", "dry=false").await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert!(v.get("dry_run").is_none(), "dry=false is a real run: {v}");
+    assert!(!held(&s, &a) && !held(&s, &b), "the real run deleted both");
+}
+
 /// A dry run that finds nothing leaves its own line in the activity: the
 /// operator pressing it sees that it ran.
 #[tokio::test]

@@ -306,11 +306,20 @@ fn parse(body: &str) -> Result<Workflow, String> {
     if w.cap == 0 {
         w.cap = rules::DEFAULT_CAP;
     }
+    w.cap = w.cap.min(rules::MAX_CAP);
     // Compiled before it is stored. A rule that cannot compile is a rule that
     // would fail silently every interval forever, and the operator would find
     // out by noticing nothing happened.
     let _ = rules::compile_workflow(&w).map_err(|e| e.to_string())?;
     Ok(w)
+}
+
+/// `parse`, off the async runtime: it compiles the whole condition tree, and a
+/// pattern that is expensive to build must not stall the other requests.
+async fn parse_off_runtime(body: String) -> Result<Workflow, String> {
+    tokio::task::spawn_blocking(move || parse(&body))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 pub async fn save(
@@ -323,7 +332,7 @@ pub async fn save(
     if !crate::api::authorised(&state, &headers, &query) {
         return refuse();
     }
-    let w = match parse(&body) {
+    let w = match parse_off_runtime(body).await {
         Ok(w) => w,
         Err(e) => return bad(e),
     };
@@ -416,7 +425,7 @@ pub async fn preview(
     if !crate::api::authorised(&state, &headers, &query) {
         return refuse();
     }
-    let w = match parse(&body) {
+    let w = match parse_off_runtime(body).await {
         Ok(w) => w,
         Err(e) => return bad(e),
     };
@@ -469,6 +478,7 @@ pub async fn preview(
         "would_apply": matches.len(),
         "skipped": report.skipped,
         "capped": report.capped,
+        "breaker": report.breaker,
         "freed_bytes": report.freed_bytes,
         "rechecked": rechecked,
         "no_longer_true": no_longer,
@@ -498,7 +508,7 @@ fn preview_completion(state: &AppState, w: &Workflow) -> Result<serde_json::Valu
         cap: usize::MAX,
         ..w.clone()
     };
-    let (matches, report) = rulesrun::evaluate(&unbounded, &facts)?;
+    let (matches, report) = rulesrun::evaluate_each(&unbounded, &facts)?;
     let sample: Vec<serde_json::Value> = matches
         .iter()
         .take(200)
@@ -530,7 +540,7 @@ fn preview_added(state: &AppState, w: &Workflow) -> Result<serde_json::Value, St
         cap: usize::MAX,
         ..w.clone()
     };
-    let (matches, report) = rulesrun::evaluate(&unbounded, &facts)?;
+    let (matches, report) = rulesrun::evaluate_each(&unbounded, &facts)?;
     let sample: Vec<serde_json::Value> = matches
         .iter()
         .take(200)
@@ -717,7 +727,30 @@ fn gather_all_with(
     out
 }
 
-/// Run one workflow now. `?dry=1` decides, and it is not the default.
+/// Whether the query asks for a dry run.
+///
+/// A real run is still what a bare `POST .../run` does (the button, and every
+/// client written against it). But the decision is no longer a substring test:
+/// the `dry` parameter (also spelt `dry_run` or `dryrun`, any case) is decoded,
+/// and anything but an explicit "no" (`0`, `false`, `no`, `off`) is a dry run,
+/// so `dry=true`, `dry=on` or a stray `DRY=` can never execute for real.
+fn is_dry_run(query: &str) -> bool {
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if !matches!(
+            k.to_ascii_lowercase().as_str(),
+            "dry" | "dry_run" | "dryrun"
+        ) {
+            continue;
+        }
+        let v = v.trim().to_ascii_lowercase();
+        if !matches!(v.as_str(), "0" | "false" | "no" | "off") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run one workflow now. `?dry=1` previews; without `dry` it runs for real.
 pub async fn run_now(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -728,7 +761,7 @@ pub async fn run_now(
     if !crate::api::authorised(&state, &headers, &query) {
         return refuse();
     }
-    let dry = query.contains("dry=1");
+    let dry = is_dry_run(&query);
     let stored = {
         let store = state.store.lock().unwrap();
         store.workflow(&id).ok().flatten()
@@ -796,6 +829,7 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
             "would_apply": matches.len(),
             "skipped": report.skipped,
             "capped": report.capped,
+            "breaker": report.breaker,
             "rechecked": rechecked,
             "no_longer_true": no_longer,
         });
@@ -817,6 +851,7 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
         "skipped": report.skipped,
         "failed": report.failed,
         "capped": report.capped,
+        "breaker": report.breaker,
         "rechecked": rechecked,
         "no_longer_true": no_longer,
     });
@@ -1568,6 +1603,15 @@ mod tests {
         assert!(w.cap > 0);
     }
 
+    /// The cap has a ceiling: a larger one is lowered to it.
+    #[test]
+    fn a_cap_past_the_ceiling_is_lowered_to_it() {
+        let mut v: serde_json::Value = serde_json::from_str(&wf_json("huge")).unwrap();
+        v["cap"] = serde_json::json!(1_000_000_000u64);
+        let w = parse(&v.to_string()).expect("a valid workflow");
+        assert_eq!(w.cap, rules::MAX_CAP);
+    }
+
     /// ⭐ Compiled BEFORE it is stored. A rule that cannot compile would fail
     /// silently every interval forever, and the operator would find out by
     /// noticing that nothing happened.
@@ -2032,7 +2076,7 @@ mod event_tests {
     async fn an_imported_torrent_fires_no_add_workflow() {
         let s = st("wf-ev-import");
         save_wf(&s, "added", "new").await;
-        crate::api::add_torrent_bytes_as(
+        crate::api::place_torrent_bytes(
             &s.state,
             &torrent_bytes("imported"),
             "",
@@ -2041,6 +2085,8 @@ mod event_tests {
             true,
             false,
             "hoard",
+            true,
+            false,
         )
         .expect("added");
         assert_eq!(waiting(&s), 0);
@@ -2081,6 +2127,52 @@ mod event_tests {
             .as_str()
             .unwrap()
             .contains("torrent is added"));
+    }
+
+    /// 30 downloads under way, then the preview of a delete rule on `trigger`
+    /// that matches every one of them.
+    async fn delete_preview_of_thirty(tag: &str, trigger: &str) -> serde_json::Value {
+        let s = st(tag);
+        for i in 0..30 {
+            add(&s, &format!("download-{i:02}"));
+        }
+        let body = serde_json::json!({
+            "id": "", "name": "p", "trigger": trigger,
+            "when": {"kind": "all", "of": []},
+            "then": [{"type": "delete", "with_files": false}],
+        });
+        body_json(
+            preview(
+                State(s.state.clone()),
+                RawQuery(None),
+                keyed(KEY),
+                body.to_string(),
+            )
+            .await,
+        )
+        .await
+    }
+
+    /// ⭐ The preview of an event judges each torrent alone, as the event will:
+    /// the catalogue-wide breaker of a scheduled pass has no place in it. A
+    /// delete "when a download finishes" that takes all 30 downloads under way
+    /// would take each of them, one at a time, so that is what it announces.
+    #[tokio::test]
+    async fn a_completion_delete_preview_has_no_batch_breaker() {
+        let v = delete_preview_of_thirty("wf-ev-done-breaker", "completed").await;
+        assert_eq!(v["downloading"], 30, "got {v}");
+        assert_eq!(v["matched"], 30, "got {v}");
+        assert_eq!(v["would_apply"], 30, "got {v}");
+        assert_eq!(v["sample"].as_array().unwrap().len(), 30, "got {v}");
+    }
+
+    /// The same for "when a torrent is added", on the day's arrivals.
+    #[tokio::test]
+    async fn an_add_delete_preview_has_no_batch_breaker() {
+        let v = delete_preview_of_thirty("wf-ev-added-breaker", "added").await;
+        assert_eq!(v["recent"], 30, "got {v}");
+        assert_eq!(v["matched"], 30, "got {v}");
+        assert_eq!(v["would_apply"], 30, "got {v}");
     }
 
     fn torrent_bytes_private(name: &str) -> Vec<u8> {

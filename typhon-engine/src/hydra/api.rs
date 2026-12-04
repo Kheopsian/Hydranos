@@ -2645,6 +2645,11 @@ struct Category {
     /// never picked. 0 = no reserve.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     reserve_bytes: u64,
+    /// Every torrent ADDED into this category is born seed-only (see
+    /// `TorrentManager::set_seed_only`): it serves what it verifiably holds
+    /// and never downloads. Torrents already in the category are not touched.
+    #[serde(default, skip_serializing_if = "is_false")]
+    seed_only: bool,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
@@ -2836,8 +2841,11 @@ fn add_recheck_wanted(seed_mode: bool, data_on_disk: bool) -> bool {
 /// together they fill the disk: every decision correct, the outcome wrong. What
 /// the torrents already accepted still have to write is subtracted first.
 ///
-/// Off unless `add_block_enabled`, and it only ever guards a race engine: the
-/// hoard is on a pool with tens of terabytes free and a different problem.
+/// A race larger than the whole volume is refused whatever `add_block_enabled`
+/// says: it can never fit, and the drain would empty the volume trying to make
+/// room for it. The projected-space check below runs unless the file sets
+/// `add_block_enabled = false` (on by default). It only ever guards a race engine: the hoard is on a
+/// pool with tens of terabytes free and a different problem.
 fn race_admission(
     state: &AppState,
     engine: &crate::engines::Engine,
@@ -2849,6 +2857,21 @@ fn race_admission(
     }
     let cfg = state.cfg();
     let d = &cfg.race_drain;
+    let target = std::path::Path::new(save_path);
+    if let Some(capacity) = crate::volumes::capacity_at(state, target) {
+        if incoming > 0 && incoming as u64 > capacity {
+            tracing::warn!(
+                incoming_gb = (incoming as f64 / 1e9 * 10.0).round() / 10.0,
+                capacity_gb = (capacity as f64 / 1e9 * 10.0).round() / 10.0,
+                "race refused: larger than the whole volume"
+            );
+            return Err(format!(
+                "race larger than the volume: this torrent needs {} GB and the volume holds {} GB",
+                incoming / 1_000_000_000,
+                capacity / 1_000_000_000
+            ));
+        }
+    }
     if !d.add_block_enabled {
         return Ok(());
     }
@@ -2860,7 +2883,6 @@ fn race_admission(
     // panel read: free is the quota's when the volume has one, the disk's
     // otherwise, and `committed` is what the catalogue has promised to write on
     // THIS volume only.
-    let target = std::path::Path::new(save_path);
     let Some(volume) = crate::volumes::volume_at(state, &engine.manager, target, d) else {
         // Unreadable is not a reason to start refusing every race: that would
         // take the node off the air over a typo.
@@ -2904,6 +2926,35 @@ pub(crate) fn add_torrent_bytes(
     seed_mode: bool,
     engine_override: &str,
 ) -> Result<(String, String), String> {
+    add_torrent_bytes_flagged(
+        state,
+        bytes,
+        category,
+        save_path_override,
+        tags,
+        paused,
+        seed_mode,
+        engine_override,
+        false,
+    )
+}
+
+/// `add_torrent_bytes`, with `seed_only`: the torrent is born barred from
+/// downloading. Also true when the category says so, whatever the caller
+/// passes (OR, never an override).
+// Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_torrent_bytes_flagged(
+    state: &AppState,
+    bytes: &[u8],
+    category: &str,
+    save_path_override: &str,
+    tags: &str,
+    paused: bool,
+    seed_mode: bool,
+    engine_override: &str,
+    seed_only: bool,
+) -> Result<(String, String), String> {
     // The category's spread, decided ONCE and here: the engine it names is then
     // passed down as if the caller had asked for it, so the add, the "on add"
     // workflows below and whoever reports where it went all agree. Asked twice
@@ -2916,38 +2967,7 @@ pub(crate) fn add_torrent_bytes(
         None
     };
     let engine_override = spread.as_deref().unwrap_or(engine_override);
-    let added = add_torrent_bytes_as(
-        state,
-        bytes,
-        category,
-        save_path_override,
-        tags,
-        paused,
-        seed_mode,
-        engine_override,
-    )?;
-    // The "on add" workflows: after the engine holds it, so the facts they
-    // read are the torrent's, not a placeholder's.
-    let (engine_id, _) = placement(state, category, engine_override);
-    crate::rulesapi::record_added(state, &engine_id, &added.0);
-    Ok(added)
-}
-
-/// `add_torrent_bytes` without the "on add" event: for a torrent that is not
-/// new, only changing client (the import wizard).
-// Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn add_torrent_bytes_as(
-    state: &AppState,
-    bytes: &[u8],
-    category: &str,
-    save_path_override: &str,
-    tags: &str,
-    paused: bool,
-    seed_mode: bool,
-    engine_override: &str,
-) -> Result<(String, String), String> {
-    place_torrent_bytes(
+    let added = place_torrent_bytes(
         state,
         bytes,
         category,
@@ -2957,8 +2977,14 @@ pub(crate) fn add_torrent_bytes_as(
         seed_mode,
         engine_override,
         false,
+        seed_only,
     )
-    .map(|p| (p.hash, p.name))
+    .map(|p| (p.hash, p.name))?;
+    // The "on add" workflows: after the engine holds it, so the facts they
+    // read are the torrent's, not a placeholder's.
+    let (engine_id, _) = placement(state, category, engine_override);
+    crate::rulesapi::record_added(state, &engine_id, &added.0);
+    Ok(added)
 }
 
 /// Where an add put a torrent, and on what terms: what the caller asked is
@@ -2972,14 +2998,25 @@ pub(crate) struct Placed {
     /// other bytes.
     pub isolated_in: Option<String>,
     /// skip_checking as the engine got it: dropped when the torrent was
-    /// isolated, since its own folder starts empty.
+    /// isolated, since its own folder starts empty, and when it was born
+    /// seed-only, since a seed-only torrent is always verified.
     pub seed_mode: bool,
 }
 
-/// `add_torrent_bytes_as`, saying where the torrent went. `stop_if_isolated`
-/// keeps an isolated torrent stopped once its proof is done, whatever
-/// `paused` asked: the import's, where a torrent the source called complete
-/// must not start downloading again in a folder nobody chose.
+/// Whether a torrent added into `category` is born seed-only: asked by the add
+/// itself, or by the category. Every add asks here, the ones sent to a node
+/// too: the node files the torrent under ITS category, which may not say so.
+pub(crate) fn born_seed_only(state: &AppState, category: &str, asked: bool) -> bool {
+    asked || category_entry(state, category).is_some_and(|c| c.seed_only)
+}
+
+/// `add_torrent_bytes` without the "on add" event, for a torrent that is not
+/// new, only changing client (the import wizard), and saying where the
+/// torrent went. `stop_if_isolated` keeps an isolated torrent stopped once
+/// its proof is done, whatever `paused` asked: the import's, where a torrent the source called complete
+/// must not start downloading again in a folder nobody chose. `seed_only`:
+/// the torrent is born barred from downloading; also true when the category
+/// says so, whatever the caller passes (OR, never an override).
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_torrent_bytes(
@@ -2992,7 +3029,15 @@ pub(crate) fn place_torrent_bytes(
     seed_mode: bool,
     engine_override: &str,
     stop_if_isolated: bool,
+    seed_only: bool,
 ) -> Result<Placed, String> {
+    // Born seed-only: asked by this add or by the category it lands in. The
+    // single funnel every add goes through, so no add path can miss it.
+    let seed_only = born_seed_only(state, category, seed_only);
+    // ⚠ Seed-only wins over skip_checking: a torrent trusted complete without
+    // a check would serve blocks that do not match the hashes (cross-seed over
+    // wrong hardlinks), and peers ban for that. It is always verified.
+    let seed_mode = seed_mode && !seed_only;
     let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(bytes)
         .map_err(|e| format!("torrent file did not parse: {e}"))?;
     let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
@@ -3093,7 +3138,12 @@ pub(crate) fn place_torrent_bytes(
     // A torrent a proof is about to run on is created held, not held after:
     // between the two it would read as stopped, and a client verifying it
     // then checks a folder that is not in place.
-    let added = if claim.hold {
+    // Born seed-only: the engine sets the flag before it registers the torrent.
+    let added = if seed_only {
+        engine
+            .manager
+            .add_torrent_bytes_seed_only(bytes, &save_path, paused, seed_mode, claim.hold)
+    } else if claim.hold {
         engine
             .manager
             .add_torrent_bytes_held(bytes, &save_path, paused, seed_mode)
@@ -4816,7 +4866,7 @@ pub(crate) async fn fleet_page(
                         let a = c.get("agent").and_then(|v| v.as_str()).unwrap_or("local");
                         let engine = a.strip_prefix("local-").unwrap_or(a);
                         copies.push(serde_json::json!({
-                            "hash": h, "agent": format!("{name}-{engine}")
+                            "hash": h, "agent": format!("{}-{engine}", crate::selection::node_label(&name))
                         }));
                         hashes.push(serde_json::Value::String(h.to_string()));
                     }
@@ -4828,7 +4878,7 @@ pub(crate) async fn fleet_page(
                         for h in hs {
                             if let Some(hs) = h.as_str() {
                                 copies.push(serde_json::json!({
-                                    "hash": hs, "agent": format!("{name}-{engine_id}")
+                                    "hash": hs, "agent": format!("{}-{engine_id}", crate::selection::node_label(&name))
                                 }));
                             }
                             hashes.push(h.clone());
@@ -4883,10 +4933,11 @@ pub(crate) async fn fleet_page(
                                 let here =
                                     o.get("agent").and_then(|a| a.as_str()).unwrap_or("local");
                                 let engine = here.strip_prefix("local-").unwrap_or(here);
+                                let node = crate::selection::node_label(&name);
                                 let label = if engine == "local" || engine.is_empty() {
-                                    name.clone()
+                                    node
                                 } else {
-                                    format!("{name}-{engine}")
+                                    format!("{node}-{engine}")
                                 };
                                 o.insert("agent".into(), serde_json::Value::String(label));
                             }
@@ -5789,6 +5840,13 @@ fn checked_category(mut incoming: serde_json::Value) -> Result<serde_json::Value
         }
         Some(v) if v.as_u64().is_some() => {}
         Some(_) => return Err("reserve_bytes must be a whole number of bytes, 0 or more".into()),
+    }
+    match obj.get("seed_only") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {
+            obj.remove("seed_only");
+        }
+        Some(serde_json::Value::Bool(true)) => {}
+        Some(_) => return Err("seed_only must be true or false".into()),
     }
     Ok(incoming)
 }
@@ -7318,6 +7376,7 @@ async fn stream_events(
                 // dropping either would leave the page wrong until a reload.
                 use typhon_engine::rpc::events::{Event, TorrentStatsMini};
                 let mut held_rows: std::collections::HashMap<String, TorrentStatsMini> = Default::default();
+                let mut held_library = false;
                 let mut held_removed: std::collections::BTreeSet<String> = Default::default();
                 let stats = |rows: Vec<TorrentStatsMini>| {
                     serde_json::json!({"event": "stats_snapshot", "data": {"mode": mode, "torrents": rows}})
@@ -7341,13 +7400,16 @@ async fn stream_events(
                         "data": {"mode": mode, "agent": agent, "added": added, "removed": gone, "count": count}})
                 };
                 loop {
-                    let holding = !held_rows.is_empty()
+                    let holding = held_library || !held_rows.is_empty()
                         || !held_removed.is_empty()
                         || held_active.is_some();
                     tokio::select! {
                         permit = tx.reserve(), if holding => {
                             let Ok(permit) = permit else { return };
-                            if let Some((add, gone, count)) = held_active.take() {
+                            if held_library {
+                                held_library = false;
+                                permit.send(serde_json::json!({"event": "library_changed", "data": {"mode": mode, "agent": agent}}));
+                            } else if let Some((add, gone, count)) = held_active.take() {
                                 permit.send(active_frame(
                                     add.into_values().collect(),
                                     gone.into_iter().collect(),
@@ -7360,6 +7422,7 @@ async fn stream_events(
                             }
                         }
                         ev = bus.recv() => match ev {
+                            Ok(Event::TorrentAdded { .. }) => { held_library = true; }
                             Ok(Event::StatsSnapshot { torrents }) => {
                                 if torrents.is_empty() {
                                     continue;
@@ -7409,11 +7472,8 @@ async fn stream_events(
                                     Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => return,
                                 }
                             }
-                            // Other events carry no field the list reads.
-                            Ok(_) => {}
-                            // Lagged means the bus overran this relay; the next
-                            // snapshot carries what moved since.
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            // A lag may have lost an add: ask the page to reconcile.
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { held_library = true; }
                             Err(_) => return,
                         },
                     }
@@ -8561,6 +8621,9 @@ struct StoredCategory {
     spread: String,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     reserve_bytes: u64,
+    /// See `Category::seed_only`; listed here or the next save drops it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    seed_only: bool,
 }
 
 /// Apply a tag change to every torrent named in `hashes`.
@@ -13559,6 +13622,7 @@ pub(crate) async fn post_torrent_add(
     let seed_mode = flag("seed_mode")
         .or_else(|| flag("skip_recheck"))
         .unwrap_or(false);
+    let seed_only = flag("seed_only").unwrap_or(false);
     let subfolder =
         flag("create_subfolder").unwrap_or_else(|| state.cfg().daemon.create_torrent_folder);
 
@@ -13608,6 +13672,7 @@ pub(crate) async fn post_torrent_add(
                         engine: &remote,
                         paused,
                         seed_mode,
+                        seed_only: born_seed_only(&state, &s("category"), seed_only),
                         tags: &s("tags"),
                         save_path: &s("save_path"),
                     };
@@ -13643,7 +13708,7 @@ pub(crate) async fn post_torrent_add(
         let st = state.clone();
         let (cat, sp, tags) = (s("category"), s("save_path"), s("tags"));
         let res = tokio::task::spawn_blocking(move || {
-            crate::magnets::request_with(
+            crate::magnets::request_with_options(
                 &st,
                 &magnet_uri,
                 &cat,
@@ -13652,6 +13717,10 @@ pub(crate) async fn post_torrent_add(
                 paused,
                 seed_mode,
                 &engine,
+                &crate::magnets::AddOptions {
+                    seed_only,
+                    ..Default::default()
+                },
             )
         })
         .await
@@ -13711,6 +13780,7 @@ pub(crate) async fn post_torrent_add(
                     engine: &remote,
                     paused,
                     seed_mode,
+                    seed_only: born_seed_only(&state, &s("category"), seed_only),
                     tags: &s("tags"),
                     save_path: &s("save_path"),
                 };
@@ -13755,7 +13825,7 @@ pub(crate) async fn post_torrent_add(
         Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
     };
 
-    match add_torrent_bytes(
+    match add_torrent_bytes_flagged(
         &state,
         &bytes,
         &s("category"),
@@ -13764,6 +13834,7 @@ pub(crate) async fn post_torrent_add(
         paused,
         seed_mode,
         &engine,
+        seed_only,
     ) {
         Ok((hash, name)) => {
             let (engine_id, _) = placement(&state, &s("category"), &engine);
@@ -13917,6 +13988,7 @@ struct UploadFields {
     tags: String,
     paused: bool,
     seed_mode: bool,
+    seed_only: bool,
     /// Resolved by `add_target_engine`; empty lets the category decide.
     engine: String,
     subfolder: bool,
@@ -13951,7 +14023,7 @@ fn upload_one(state: &AppState, f: &UploadFields, bytes: &[u8]) -> UploadOutcome
             }
         }
     };
-    match add_torrent_bytes(
+    match add_torrent_bytes_flagged(
         state,
         bytes,
         &f.category,
@@ -13960,6 +14032,7 @@ fn upload_one(state: &AppState, f: &UploadFields, bytes: &[u8]) -> UploadOutcome
         f.paused,
         f.seed_mode,
         &f.engine,
+        f.seed_only,
     ) {
         Ok((info_hash, name)) => {
             let engine = placement(state, &f.category, &f.engine).0;
@@ -13994,6 +14067,7 @@ fn upload_one(state: &AppState, f: &UploadFields, bytes: &[u8]) -> UploadOutcome
 /// explicit `save_path` of the request travels. The answer says where it went:
 /// `engine` is the node's engine, `node` its name.
 async fn upload_remote(
+    state: &AppState,
     f: &UploadFields,
     node: &crate::store::Node,
     engine: &str,
@@ -14013,6 +14087,7 @@ async fn upload_remote(
         engine,
         paused: f.paused,
         seed_mode: f.seed_mode,
+        seed_only: born_seed_only(state, &f.category, f.seed_only),
         tags: &f.tags,
         save_path: &f.save_path,
     };
@@ -14118,6 +14193,7 @@ async fn post_torrent_upload(
     let (mut category, mut save_path, mut tags, mut engine) =
         (String::new(), String::new(), String::new(), String::new());
     let (mut paused, mut seed_mode, mut batch) = (false, false, false);
+    let mut seed_only = false;
     let mut mode = String::new();
     let mut subfolder = state.cfg().daemon.create_torrent_folder;
 
@@ -14152,6 +14228,7 @@ async fn post_torrent_upload(
             "skip_checking" | "seed_mode" | "skip_recheck" => {
                 seed_mode = value == "true" || value == "1"
             }
+            "seed_only" => seed_only = value == "true" || value == "1",
             "mode" => mode = value,
             "create_subfolder" => subfolder = value == "true" || value == "1",
             "batch" => batch = value == "true" || value == "1",
@@ -14174,6 +14251,7 @@ async fn post_torrent_upload(
         tags,
         paused,
         seed_mode,
+        seed_only,
         engine,
         subfolder,
     };
@@ -14222,7 +14300,7 @@ async fn post_torrent_upload(
                 }
             }
             Ok(crate::spread::Chosen::Remote { node, engine }) => {
-                upload_remote(&fields, &node, &engine, &bytes).await
+                upload_remote(&state, &fields, &node, &engine, &bytes).await
             }
         };
         outcomes.push(outcome);
@@ -15689,6 +15767,7 @@ fn import_add(state: &AppState) -> crate::importer::AddFn {
             r.plan.seed_mode,
             &engine_id,
             true,
+            false,
         )?;
         let note = placed.isolated_in.as_ref().map(|dir| {
             format!(
