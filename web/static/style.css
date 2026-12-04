@@ -3809,9 +3809,8 @@ th.col-drop { box-shadow: inset 3px 0 0 var(--accent, #4a9eff); }
     color: var(--text-dim, #8b949e);
 }
 
-/* Clears every filter family at once. Quiet by default: it is a way out, not
- * an action worth drawing the eye away from the list. */
-/* Select all / Clear selection, beside the filter count (Ctrl+A for a phone). */
+/* Select all / Clear selection, and Actions, beside the filter count: Ctrl+A
+ * and the right-click menu for a phone. */
 .btn-select-all {
     padding: 4px 10px;
     border: 1px solid var(--border-strong);
@@ -3822,6 +3821,9 @@ th.col-drop { box-shadow: inset 3px 0 0 var(--accent, #4a9eff); }
     white-space: nowrap;
     cursor: pointer;
 }
+
+/* Clears every filter family at once. Quiet by default: it is a way out, not
+ * an action worth drawing the eye away from the list. */
 .btn-reset-filters {
     padding: 4px 10px;
     font-size: 11px;

@@ -5014,6 +5014,21 @@ function _syncSelectAllButtons() {
         if (!b) continue;
         b.textContent = n > 0 ? t("Clear selection ({n})", { n: fmtInt(n) }) : t("Select all");
     }
+    for (const id of ["race-sel-actions", "hoard-sel-actions"]) {
+        const b = document.getElementById(id);
+        if (b) b.style.display = n > 0 ? "" : "none";
+    }
+}
+
+// The Actions button: the menu a right-click on a row opens, under the button.
+// iOS Safari fires no contextmenu on a long press, so without it a phone could
+// select but never act. The click must not reach the document, whose click
+// handler closes the menu it just opened.
+function openSelectionActions(e, btn) {
+    e.stopPropagation();
+    if (_selCount() === 0) return;
+    const r = btn.getBoundingClientRect();
+    _showCtxMenu(r.left, r.bottom + 4);
 }
 // end of the select-all button
 

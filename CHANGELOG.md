@@ -25,7 +25,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Added
 
-- A "Select all" button beside the filter count of the Race and Hoard lists, for a phone, which has no Ctrl+A. It selects what Ctrl+A would (on Hoard, every torrent the filters match, not only the rows on screen) and, once something is selected, reads "Clear selection (n)" and clears it.
+- A "Select all" button beside the filter count of the Race and Hoard lists, for a phone, which has no Ctrl+A. It selects what Ctrl+A would (on Hoard, every torrent the filters match, not only the rows on screen) and, once something is selected, reads "Clear selection (n)" and clears it. Beside it, while something is selected, an "Actions" button opens the menu a right-click on a row opens, which iOS offers no other way to reach (it fires no long-press context menu).
 - Torrents can be born seed-only, so they can never download, even when added started: set `seed_only` on a category (every torrent added into it from then on, by any route: upload, magnet, qBittorrent API, RSS, watched folders, workflows) or send `seed_only=true` with one add (`/api/torrents/upload`, `/api/torrents/add`, `/api/v2/torrents/add`). The flag is set and saved before the torrent is registered, so there is no moment when it runs without it. A seed-only add ignores `skip_checking`/`seed_mode`: its data is always checked, and it serves only the pieces that pass. Setting it on a category does not change torrents already in it. Limit: an incomplete seed-only torrent is not credited by many private trackers (it never reports everything held) and stays incomplete until the flag is cleared. A magnet still fetches its metadata.
 
 ### Changed

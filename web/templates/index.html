@@ -268,6 +268,9 @@
                 <!-- Ctrl+A for a phone, which has no keyboard: everything the
                      search shows, or clears the selection once there is one. -->
                 <button id="race-select-all" class="btn-select-all" onclick="toggleSelectAll('race')">Select all</button>
+                <!-- The actions menu a right-click opens, for a phone: iOS has no
+                     long-press contextmenu. Shown only while something is selected. -->
+                <button id="race-sel-actions" class="btn-select-all" style="display:none" onclick="openSelectionActions(event, this)">Actions</button>
             </div>
             <div class="table-scroll"><table id="race-table">
                 <thead>
@@ -484,6 +487,9 @@
                 <!-- Ctrl+A for a phone: everything the filters match, not the
                      rows on screen; clears the selection once there is one. -->
                 <button id="hoard-select-all" class="btn-select-all" onclick="toggleSelectAll('hoard')">Select all</button>
+                <!-- The actions menu a right-click opens, for a phone: iOS has no
+                     long-press contextmenu. Shown only while something is selected. -->
+                <button id="hoard-sel-actions" class="btn-select-all" style="display:none" onclick="openSelectionActions(event, this)">Actions</button>
                 <!-- Hidden until something is actually filtering. Sits beside
                      the count, which is the number it puts back. -->
                 <button id="hoard-reset-filters" class="btn-reset-filters"
