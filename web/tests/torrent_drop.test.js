@@ -31,9 +31,7 @@ function setup() {
     assert.strictEqual(h.el('torrent-engine').value,'');
     assert.deepStrictEqual(h.tabs,['add']);
     assert.strictEqual(h.calls.length,0,'dropping files must never upload');
-    await h.submit();
-    assert.strictEqual(h.calls.length,0,'no destination means no add');
-    assert(h.notices.includes('Choose an engine before adding.'));
+
     h.el('torrent-engine').value='VPN1';
     h.el('save-path').value='   ';
     await h.submit();
@@ -64,6 +62,18 @@ function setup() {
         h=setup();h.el('torrent-engine').value='VPN1';h.el(source).value=source==='magnet-uri'?'magnet:?xt=test':'/data/a.torrent';
         await h.submit();
         assert.strictEqual(JSON.parse(h.calls[0].opts.body).engine,'VPN1',source+' carries the explicit engine');
+    }
+    for (const kind of ['single','bulk','torrent-path','magnet-uri']) {
+        h=setup();h.el('torrent-category').value='hoard-category';
+        if(kind==='single'||kind==='bulk') h.el('torrent-upload').files=kind==='single'?[files[0]]:files;
+        else h.el(kind).value=kind==='magnet-uri'?'magnet:?xt=test':'/data/a.torrent';
+        await h.submit();
+        assert(h.calls.length>0);
+        for(const call of h.calls){
+            const body=call.opts.body.values || JSON.parse(call.opts.body);
+            assert(!('engine' in body),'category placement must omit engine: '+kind);
+            assert.strictEqual(body.category,'hoard-category');
+        }
     }
     h=setup();h.el('torrent-engine').value='removed';
     await h.context.refreshAddEngines();

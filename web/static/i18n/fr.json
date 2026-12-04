@@ -1605,6 +1605,14 @@
   "groups sharing the same files": "groupes partageant les mêmes fichiers",
   "cross-seed torrents in these groups": "torrents cross-seed dans ces groupes",
   "groups awaiting file measurements": "groupes en attente de mesure des fichiers",
+  "Use this key to connect your applications to Hydranos.": "Utilisez cette clé pour connecter vos applications à Hydranos.",
+  "Show API key": "Afficher la clé API",
+  "Hide API key": "Masquer la clé API",
+  "Copy API key": "Copier la clé API",
+  "API key copied.": "Clé API copiée.",
+  "Could not copy the API key.": "Impossible de copier la clé API.",
+  "Sign in with the API key to copy it.": "Connectez-vous avec la clé API pour pouvoir la copier.",
+  "Copied": "Copié",
   "Choose an engine": "Choisir un moteur",
   "Destination engine": "Moteur de destination",
   "Refresh engines": "Actualiser les moteurs",
@@ -1621,5 +1629,7 @@
   "Destination folder": "Dossier de destination",
   "Choosing an engine does not choose a folder. Enter a path inside the container, or select a category that provides one.": "Choisir un moteur ne définit pas le dossier. Saisissez un chemin vu par le conteneur, ou choisissez une catégorie qui en fournit un.",
   "Advanced options": "Options avancées",
-  "Choose a destination folder before adding.": "Choisissez un dossier de destination avant l’ajout."
+  "Choose a destination folder before adding.": "Choisissez un dossier de destination avant l’ajout.",
+  "From category": "Selon la catégorie",
+  "By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.": "Par défaut, la catégorie détermine le placement. Choisir un moteur le remplace pour tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter."
 }

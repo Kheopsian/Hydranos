@@ -1277,6 +1277,15 @@
                         <div class="sr-field"><input type="password" id="newpass-input" class="sr-input" placeholder="New password (min 8)"><button class="btn-small btn-accent" onclick="changePassword()" style="margin-left:6px">Change</button></div>
                     </div>
                     <div id="newpass-result" class="result-msg" style="margin-top:8px"></div>
+                    <div class="settings-row">
+                        <div class="sr-label"><label for="account-api-key" class="sr-key">API key</label><span class="sr-desc">Use this key to connect your applications to Hydranos.</span></div>
+                        <div class="sr-field">
+                            <input id="account-api-key" class="sr-input" type="password" value="********" readonly autocomplete="off" spellcheck="false">
+                            <button id="account-api-key-show" type="button" class="btn-small" onclick="toggleAccountApiKey()" aria-pressed="false">Show API key</button>
+                            <button id="account-api-key-copy" type="button" class="btn-small" onclick="copyAccountApiKey()">Copy API key</button>
+                        </div>
+                    </div>
+                    <p id="account-api-key-result" class="result-msg" role="status" aria-live="polite"></p>
                 </div>
             </div>
             <div class="card" id="cfg-ipfilter">
@@ -1628,10 +1637,10 @@
                     <p class="form-hint">Drop one or more .torrent files anywhere on this page, then choose an engine and confirm Add.</p>
                     <div class="form-group">
                         <label for="torrent-engine">Destination engine</label>
-                        <select id="torrent-engine" required disabled><option value="">Choose an engine</option></select>
+                        <select id="torrent-engine" disabled><option value="">From category</option></select>
                         <button type="button" class="btn-small" onclick="refreshAddEngines()">Refresh engines</button>
                         <div id="add-engine-error" role="status" class="form-hint"></div>
-                        <div class="form-hint">The chosen engine receives every selected torrent. Nothing is uploaded until you press Add.</div>
+                        <div class="form-hint">By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.</div>
                     </div>
                     <div class="form-group">
                         <label for="torrent-category">Category</label>
@@ -1908,7 +1917,7 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=folder-1.6.135"></script>
+    <script src="/static/app.js?v=1.6.135-review-1"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>
