@@ -1665,13 +1665,14 @@
                         <input type="text" id="magnet-uri" placeholder="magnet:?xt=urn:btih:...">
                     </div>
 
+                    <div class="form-group">
+                        <label for="save-path">Destination folder</label>
+                        <input type="text" id="save-path" required placeholder="Auto-filled from category, or set a path">
+                        <div class="form-hint">Choosing an engine does not choose a folder. Enter a path inside the container, or select a category that provides one.</div>
+                    </div>
                     <details class="add-advanced">
-                        <summary>Advanced, override save path</summary>
+                        <summary>Advanced options</summary>
 
-                        <div class="form-group">
-                            <label for="save-path">Save Path</label>
-                            <input type="text" id="save-path" placeholder="Auto-filled from category, or set a path">
-                        </div>
 
                         <div class="form-group">
                             <label class="preview-toggle">
@@ -1907,7 +1908,7 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.135"></script>
+    <script src="/static/app.js?v=folder-1.6.135"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

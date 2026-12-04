@@ -20,6 +20,7 @@ function setup() {
         setTimeout:()=>0, clearTimeout(){}, console,
     };
     vm.createContext(context);vm.runInContext(section,context);
+    el('save-path').value='/data/test';
     return {context,el,events,calls,notices,tabs,submit:()=>events['add-torrent-form:submit']({preventDefault(){}})};
 }
 (async()=>{
@@ -34,6 +35,11 @@ function setup() {
     assert.strictEqual(h.calls.length,0,'no destination means no add');
     assert(h.notices.includes('Choose an engine before adding.'));
     h.el('torrent-engine').value='VPN1';
+    h.el('save-path').value='   ';
+    await h.submit();
+    assert.strictEqual(h.calls.length,0,'missing folder must not upload');
+    assert.strictEqual(h.el('torrent-upload').files.length,2,'files remain available after validation');
+    h.el('save-path').value='/data/test';
     await h.submit();
     assert.strictEqual(h.calls.length,2,'each selected file is uploaded: '+h.el('add-result').textContent);
     for (const call of h.calls) {

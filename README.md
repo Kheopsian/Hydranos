@@ -33,6 +33,8 @@ Pin a release tag (`:v4.7.0`) instead if you want to choose when you upgrade, an
 - Bare metal: unpack the Linux tarball (amd64 or arm64) from the [releases](https://github.com/Kheopsian/Hydranos/releases) and run `sudo ./install.sh` (systemd, see [`packaging/install.sh`](packaging/install.sh)). Windows: the zip from the same page, see [`packaging/README-windows.md`](packaging/README-windows.md).
 - Full walkthrough: [Installation & First Run](https://github.com/Kheopsian/Hydranos/wiki/Installation-and-First-Run).
 
+The destination folder is visible in the add form and must be supplied before upload, either manually or by choosing a category with a save path. Choosing an engine alone does not choose a folder.
+
 ## Adding torrents from the browser
 
 Drop one or more `.torrent` files anywhere on the WebUI to open **Add Torrent** with a local preview. Choose the **Destination engine** explicitly (Race, Hoard or an additional local engine such as VPN1), check the category and save path, then press **Add Torrent**. No file is uploaded on drop. All files in the selection go to that engine; its explicit choice takes priority over category placement. The same selector also applies to files chosen with the file picker, server paths and magnets. Remote nodes are not listed in this selector.

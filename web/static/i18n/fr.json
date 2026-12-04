@@ -1617,5 +1617,9 @@
   "The chosen engine receives every selected torrent. Nothing is uploaded until you press Add.": "Le moteur choisi reçoit tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter.",
   "Sets the save path automatically. The destination engine chosen above takes priority.": "Définit automatiquement le dossier de destination. Le moteur choisi ci-dessus reste prioritaire.",
   "Advanced, override save path": "Options avancées : modifier le dossier de destination",
-  "Drop .torrent files to choose their destination": "Déposez les fichiers .torrent pour choisir leur destination"
+  "Drop .torrent files to choose their destination": "Déposez les fichiers .torrent pour choisir leur destination",
+  "Destination folder": "Dossier de destination",
+  "Choosing an engine does not choose a folder. Enter a path inside the container, or select a category that provides one.": "Choisir un moteur ne définit pas le dossier. Saisissez un chemin vu par le conteneur, ou choisissez une catégorie qui en fournit un.",
+  "Advanced options": "Options avancées",
+  "Choose a destination folder before adding.": "Choisissez un dossier de destination avant l’ajout."
 }

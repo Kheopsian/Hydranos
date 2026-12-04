@@ -6611,6 +6611,12 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
         target.focus();
         return;
     }
+    const pathInput = document.getElementById("save-path");
+    if (!pathInput.value.trim()) {
+        hydraNotify(t("Choose a destination folder before adding."));
+        pathInput.focus();
+        return;
+    }
     const fileInput = document.getElementById("torrent-upload");
 
     btn.disabled = true;
