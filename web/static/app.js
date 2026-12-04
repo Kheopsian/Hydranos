@@ -5533,7 +5533,7 @@ async function _showPasskeyPicker(ev) {
             catch (_) { return null; }
         }).filter(v => v && v.key);
         const html = _passkeyChoices.map((v, i) =>
-            `<div class="ctx-item" onclick="_copyPasskeyChoice(${i})">${esc(v.host)} (${i + 1})</div>`).join("");
+            `<div class="ctx-item" data-index="${i}" onclick="_copyPasskeyChoice(Number(this.dataset.index))">${esc(v.host)} (${i + 1})</div>`).join("");
         _openCtxSubmenu(html || `<div class="ctx-label">${esc(t("No passkey found in the announce URLs."))}</div>`, anchor);
     } catch (_) {
         _hideCtxMenu();
