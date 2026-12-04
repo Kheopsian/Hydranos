@@ -32,6 +32,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Fixed
 
+- Skip IPv6 uTP fallbacks on the IPv4 engine socket before dispatching a SYN. TCP attempts and IPv4 uTP remain available; incompatible peers no longer produce address-family errors or failed-uTP counts.
+
 - A torrent added from outside the web interface (API, qBittorrent clients, RSS, watched folders) now shows up in the Race or Hoard list without reloading the page, even when a refresh of that list is already under way.
 - Torrent detail drawers and their collapse control use theme surfaces and borders, fixing dark text on a hardcoded dark background in Daylight for both Hoard and Race.
 - A download could stall for hours a few pieces from the end while hundreds of complete peers were connected. Each missing piece was reserved by a different slow peer trickling a few KiB/s, so no other peer was given anything to fetch, and Hydranos did not even tell the complete peers it was interested. The end-of-download race now starts as soon as no piece of the torrent is free (every piece still missing is reserved by someone), whatever the number of pieces remaining (it used to need 16 or fewer): a peer then takes a piece already being fetched, preferring the one with the fewest fetchers, up to 4 at once, and never the piece it is already fetching. A peer that merely has nothing free for it, while other pieces are still free, is not sent to duplicate someone's piece. And as soon as a piece is in, the other peers still asked for it are sent a Cancel for their outstanding requests, so duplicates stop at once instead of being downloaded for nothing.
