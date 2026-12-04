@@ -1205,3 +1205,73 @@ async fn tracker_editor_changes_only_the_selected_copy() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn engine_network_edit_is_scoped_and_keeps_protections() {
+    let s = state_from("engine-network-scoped", &format!("[daemon]\napi_key=\"{KEY}\"\n[race]\nbind_interface=\"race0\"\n[hoard]\nallow_direct=true\n[[engine]]\nname=\"extra\"\nrole=\"hoard\"\n[engine.session]\nbind_interface=\"oldvpn\"\nallow_direct=false\n"));
+    let response = post_engine_network(
+        State(s.state.clone()),
+        Path("extra".into()),
+        RawQuery(None),
+        keyed(KEY),
+        r#"{"bind_interface":"newvpn"}"#.into(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cfg = Config::load(&s.state.config_path).unwrap();
+    let engines = cfg.local_engines();
+    let extra = engines.iter().find(|e| e.id == "extra").unwrap();
+    assert_eq!(extra.session.bind_interface, "newvpn");
+    assert!(!extra.session.allow_direct);
+    assert_eq!(
+        s.state.engines.get("extra").unwrap().bind_interface,
+        "oldvpn"
+    );
+    assert_eq!(cfg.race.bind_interface, "race0");
+    assert!(cfg.hoard.allow_direct);
+    let before = std::fs::read_to_string(&s.state.config_path).unwrap();
+    for (id, body, status) in [
+        (
+            "missing",
+            r#"{"bind_interface":"vpn0"}"#,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "extra",
+            r#"{"bind_interface":"vpn0","allow_direct":true}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "extra",
+            r#"{"bind_interface":"bad\nname"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let r = post_engine_network(
+            State(s.state.clone()),
+            Path(id.into()),
+            RawQuery(None),
+            keyed(KEY),
+            body.into(),
+        )
+        .await;
+        assert_eq!(r.status(), status);
+        assert_eq!(
+            std::fs::read_to_string(&s.state.config_path).unwrap(),
+            before
+        );
+    }
+    let r = post_engine_network(
+        State(s.state.clone()),
+        Path("extra".into()),
+        RawQuery(None),
+        HeaderMap::new(),
+        r#"{"bind_interface":""}"#.into(),
+    )
+    .await;
+    assert_ne!(r.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(&s.state.config_path).unwrap(),
+        before
+    );
+}

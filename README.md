@@ -14,7 +14,7 @@ Same machine, ~290,000 torrents, four clients ([method and caveats](docs/scale-2
 
 <!-- GIF: scrolling the 100k-row list -->
 
-Configuration shows a read-only network summary for each running engine: bound interface, measured exit address and connectivity, alongside the configured direct-fallback restriction. Race and Hoard are torrent-management roles, not VPN indicators.
+Configuration shows each engine’s active interface and exit IP, with an interface selector and Save button on its row. Saving affects only that engine’s interface, preserves proxy/DNS/kill-switch policy and requires a restart to change its running route. A shortcut opens the engine creation form (name and Race/Hoard role) under Nodes. Names come from the engine list, never a fixed VPN name.
 
 ## Quick start
 
