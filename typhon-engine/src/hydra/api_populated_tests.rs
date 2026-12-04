@@ -1140,3 +1140,68 @@ async fn local_engine_tab_scopes_pages_and_selection_hashes() {
         assert_eq!(empty["copies"], serde_json::json!([]));
     }
 }
+
+#[tokio::test]
+async fn tracker_editor_changes_only_the_selected_copy() {
+    let s = st("tracker-edit-selected");
+    let mut hash = String::new();
+    for engine in ["race", "hoard"] {
+        hash = add_torrent_bytes(
+            &s.state,
+            &torrent_bytes("edit-copy"),
+            "",
+            "/tmp",
+            "fr",
+            true,
+            true,
+            engine,
+        )
+        .unwrap()
+        .0;
+    }
+    let original = find_copy(&s.state, "race", &hash)
+        .unwrap()
+        .live_trackers
+        .read()
+        .clone();
+    let tiers = serde_json::json!([
+        ["https://new.example/announce"],
+        ["https://fallback.example/announce"]
+    ]);
+    let response = post_torrent_trackers(
+        State(s.state.clone()),
+        Path(hash.clone()),
+        RawQuery(Some("agent=local-hoard".into())),
+        keyed(KEY),
+        serde_json::json!({"op":"set","tiers":tiers}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["trackers"], tiers);
+    assert_eq!(
+        *find_copy(&s.state, "race", &hash)
+            .unwrap()
+            .live_trackers
+            .read(),
+        original
+    );
+    assert_eq!(
+        serde_json::to_value(
+            &*find_copy(&s.state, "hoard", &hash)
+                .unwrap()
+                .live_trackers
+                .read()
+        )
+        .unwrap(),
+        tiers
+    );
+    let response = post_torrent_trackers(
+        State(s.state.clone()),
+        Path(hash),
+        RawQuery(Some("agent=local-missing".into())),
+        keyed(KEY),
+        serde_json::json!({"op":"set","tiers":tiers}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

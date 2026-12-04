@@ -3045,6 +3045,7 @@ function formatAgo(secs) {
 
 let _trkEditHash = null;
 let _trkEditEngine = null;
+let _trkEditAgent = null;
 
 function trackersToText(tiers) {
     return (tiers || []).map(tier => (tier || []).join("\n")).join("\n\n");
@@ -3067,6 +3068,7 @@ function textToTiers(text) {
 
 async function openTrackerEditor(infoHash, agent) {
     _trkEditHash = infoHash;
+    _trkEditAgent = agent || "local";
     const box = document.getElementById("trk-edit-modal");
     const ta = document.getElementById("trk-edit-text");
     const out = document.getElementById("trk-edit-result");
@@ -3111,7 +3113,8 @@ async function saveTrackerEditor() {
     out.className = "trk-edit-msg";
     out.textContent = t("Saving...");
     try {
-        const res = await api(`/api/torrents/${_trkEditHash}/trackers`, {
+        const q = _trkEditAgent && _trkEditAgent !== "local" ? `?agent=${encodeURIComponent(_trkEditAgent)}` : "";
+        const res = await api(`/api/torrents/${_trkEditHash}/trackers${q}`, {
             method: "POST",
             body: JSON.stringify({ op: "set", tiers }),
         });
@@ -5094,6 +5097,10 @@ function _showCtxMenu(x, y) {
     // Over a filter, the rows are not in the page: offer every action and let
     // the daemon skip what does not apply to a given torrent.
     const bulk = !!_selAll;
+    for (const id of ["ctx-copy-passkey", "ctx-edit-announce"]) {
+        const item = document.getElementById(id);
+        if (item) item.style.display = !bulk && count === 1 ? "" : "none";
+    }
     document.getElementById("ctx-label").textContent =
         tp(count, "{n} torrent selected", "{n} torrents selected");
     // Changing category works on both engines now: the category carries the
@@ -5415,6 +5422,7 @@ function _clampCtxMenuToViewport() {
 }
 
 function _hideCtxMenu() {
+    _passkeyChoices = [];
     document.getElementById("ctx-menu").style.display = "none";
     _hideCtxSubmenu();
 }
@@ -5478,6 +5486,84 @@ function _openCtxSubmenu(html, anchor) {
         sub.style.top = top + "px";
         sub.style.visibility = "";
     });
+}
+
+// Only explicit credential parameters or a key adjacent to /announce qualify.
+// Never guess a passkey from an arbitrary path or show it in a menu label.
+function _announcePasskey(raw) {
+    try {
+        const url = new URL(raw);
+        for (const name of ["passkey", "authkey", "torrent_pass", "key", "auth"]) {
+            const value = url.searchParams.get(name);
+            if (value) return value;
+        }
+        const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+        const i = parts.findIndex(p => /^announce(?:\.php)?$/i.test(p));
+        if (i < 0) return null;
+        for (const value of [parts[i + 1], parts[i - 1]]) {
+            if (value && /^[a-zA-Z0-9_-]{16,}$/.test(value)) return value;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function _editAnnounceSelected() {
+    if (_selAll || _selected.size !== 1) return;
+    const entry = [..._selected.values()][0];
+    _hideCtxMenu();
+    openTrackerEditor(_selHash(entry), _selAgent(entry));
+}
+
+let _passkeyChoices = [];
+async function _showPasskeyPicker(ev) {
+    if (ev) ev.stopPropagation();
+    if (_selAll || _selected.size !== 1) return;
+    const entry = [..._selected.values()][0];
+    const anchor = ev && ev.currentTarget;
+    const hash = _selHash(entry), agent = _selAgent(entry);
+    _passkeyChoices = [];
+    try {
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${hash}/trackers${q}`);
+        // A late response must not reopen a dismissed menu or target another row.
+        if (document.getElementById("ctx-menu").style.display === "none" ||
+            _selAll || _selected.size !== 1 || [..._selected.values()][0] !== entry) return;
+        _passkeyChoices = [...new Set((res.trackers || []).flat())].map(raw => {
+            try { return { host: new URL(raw).host, key: _announcePasskey(raw) }; }
+            catch (_) { return null; }
+        }).filter(v => v && v.key);
+        const html = _passkeyChoices.map((v, i) =>
+            `<div class="ctx-item" onclick="_copyPasskeyChoice(${i})">${esc(v.host)} (${i + 1})</div>`).join("");
+        _openCtxSubmenu(html || `<div class="ctx-label">${esc(t("No passkey found in the announce URLs."))}</div>`, anchor);
+    } catch (_) {
+        _hideCtxMenu();
+        hydraNotify(t("Could not read the tracker list"));
+    }
+}
+
+async function _copyPasskeyChoice(index) {
+    const choice = _passkeyChoices[index];
+    if (!choice) return;
+    try {
+        if (window.isSecureContext && navigator.clipboard) {
+            await navigator.clipboard.writeText(choice.key);
+        } else {
+            const input = document.createElement("textarea");
+            input.value = choice.key;
+            input.style.position = "fixed";
+            input.style.opacity = "0";
+            document.body.appendChild(input);
+            try {
+                input.select();
+                if (!document.execCommand("copy")) throw new Error("copy failed");
+            } finally { input.remove(); }
+        }
+        _hideCtxMenu();
+        hydraNotify(t("Passkey copied."));
+    } catch (_) {
+        _hideCtxMenu();
+        hydraNotify(t("Could not copy the passkey."));
+    } finally { _passkeyChoices = []; }
 }
 
 async function _showCategoryPicker(ev, move) {

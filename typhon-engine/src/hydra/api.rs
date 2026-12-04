@@ -11423,7 +11423,7 @@ struct TrackerEdit {
 
 /// Edit the tracker list of one torrent.
 fn edit_trackers(state: &AppState, info_hash: &str, req: &TrackerEdit) -> Response {
-    match edit_trackers_core(state, info_hash, req) {
+    match edit_trackers_core_selected(state, info_hash, req, "") {
         Ok((next, changed)) => {
             Json(serde_json::json!({"trackers": next, "changed": changed})).into_response()
         }
@@ -11490,7 +11490,17 @@ fn edit_trackers_core(
     info_hash: &str,
     req: &TrackerEdit,
 ) -> Result<(Vec<Vec<String>>, bool), (StatusCode, String)> {
-    let Some((engine_id, torrent)) = find_torrent(state, info_hash) else {
+    edit_trackers_core_selected(state, info_hash, req, "")
+}
+
+#[allow(clippy::type_complexity)]
+fn edit_trackers_core_selected(
+    state: &AppState,
+    info_hash: &str,
+    req: &TrackerEdit,
+    query: &str,
+) -> Result<(Vec<Vec<String>>, bool), (StatusCode, String)> {
+    let Some((engine_id, torrent)) = find_selected(state, query, info_hash) else {
         return Err((StatusCode::NOT_FOUND, "torrent not found".into()));
     };
 
@@ -11571,7 +11581,12 @@ async fn post_torrent_trackers(
         )
             .into_response();
     };
-    edit_trackers(&state, &info_hash.to_lowercase(), &req)
+    match edit_trackers_core_selected(&state, &info_hash.to_lowercase(), &req, &query) {
+        Ok((trackers, changed)) => {
+            Json(serde_json::json!({"trackers": trackers, "changed": changed})).into_response()
+        }
+        Err((code, message)) => (code, Json(serde_json::json!({"error": message}))).into_response(),
+    }
 }
 
 /// Add one tracker.
