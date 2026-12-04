@@ -1654,5 +1654,9 @@
   "Choose a destination folder before adding.": "Choisissez un dossier de destination avant l’ajout.",
   "From category": "Selon la catégorie",
   "By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.": "Par défaut, la catégorie détermine le placement. Choisir un moteur le remplace pour tous les torrents sélectionnés. Aucun fichier n’est envoyé avant de cliquer sur Ajouter.",
-  "Optional with a category; otherwise enter a path": "Facultatif avec une catégorie ; sinon, saisir un chemin"
+  "Optional with a category; otherwise enter a path": "Facultatif avec une catégorie ; sinon, saisir un chemin",
+  "announce OK": "annonce OK",
+  "presence unconfirmed": "présence non confirmée",
+  "The tracker did not confirm our address in its peer list. It may omit the requesting peer; this does not prove a seeding problem.": "Le tracker n’a pas confirmé notre adresse dans sa liste de pairs. Il peut exclure le demandeur de sa réponse ; cela ne prouve pas un problème de partage.",
+  "Our address in the tracker's peer list": "Notre adresse dans la liste des pairs du tracker"
 }
