@@ -512,3 +512,13 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 ### Per-engine network interface
 
 `POST /api/engines/:id/network` accepts `{ "bind_interface": "wg0" }` (or an empty string for the default interface). It requires API authentication and updates only the named engine's saved interface. Unknown engines return 404; unsupported interface pinning, invalid names and additional fields are refused. Proxy, DNS and `allow_direct` settings are preserved: selecting the default interface does not authorize direct traffic. The response includes `restart_required`; running connections keep their current route until restart.
+
+### Moteur I2P dédié
+
+`POST /api/engines` accepte le champ optionnel `i2p_sam` en plus de `id`, `role` et `listen_port` :
+
+```json
+{"id":"i2p-hoard","role":"hoard","listen_port":16474,"i2p_sam":"127.0.0.1:7656"}
+```
+
+`i2p_sam` doit contenir une adresse IP numérique et un port non nul ; `bind_interface` ne peut pas être combiné avec ce champ lors de la création. La réponse conserve `restart_required: true`. `GET /api/engines` ajoute `network` (`standard` ou `i2p`), `i2p_sam` et `i2p_connected`. Ce dernier décrit la session SAM, sans prouver un transfert I2P réel. Le port configuré n'ouvre aucun port BitTorrent classique pour un moteur I2P. [Configuration et limites](I2P.md).

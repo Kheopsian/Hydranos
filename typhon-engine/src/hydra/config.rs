@@ -317,6 +317,9 @@ impl LiveAnnounceSort {
 /// and is served verbatim by /api/settings, which re-reads it.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Session {
+    /// I2P-only engine via an existing router's numeric SAM endpoint.
+    #[serde(default)]
+    pub i2p_sam: String,
     /// Order in which torrents not announced yet join the schedule. Applied live.
     #[serde(default)]
     pub announce_sort: AnnounceSort,
@@ -1346,6 +1349,24 @@ impl Config {
         // A tunnelled engine is pinned to its device and, for a provider that
         // hands the port out by hand, listens there. Before the port check
         // below, so a typed-in port that collides is caught like any other.
+        // I2P is a per-engine network, independent of the node's VPN mode.
+        for engine in &mut out {
+            if !engine.session.i2p_sam.trim().is_empty() {
+                let s = &mut engine.session;
+                s.wireguard_enabled = Some(false);
+                s.wireguard_config.clear();
+                s.bind_interface.clear();
+                s.socks5_outbound_host.clear();
+                s.announce_proxy.clear();
+                s.listen_port_proxy_v2 = 0;
+                s.gluetun_port_forward = false;
+                s.allow_direct = false;
+                s.enable_dht = false;
+                s.enable_pex = false;
+                s.enable_lsd = Some(false);
+                s.enable_webseed = false;
+            }
+        }
         crate::wgtunnel::apply(crate::netmode::current(self), &mut out);
         // A port nobody wrote, or one another engine already has, is given a
         // free one: 4.3 listened on port 0 (a random port no tracker was told

@@ -99,3 +99,87 @@ async fn an_unknown_engine_is_refused_by_name_on_every_route() {
         );
     }
 }
+
+#[tokio::test]
+async fn i2p_engine_creation_validates_and_persists_sam_for_both_roles() {
+    for role in ["race", "hoard"] {
+        let s = state_from(
+            &format!("i2p-create-{role}"),
+            &format!("[daemon]\napi_key = \"{KEY}\"\n"),
+        );
+        let response = post_engine_create(State(s.state.clone()),RawQuery(None),keyed(KEY),
+            serde_json::json!({"id":format!("i2p-{role}"),"role":role,"listen_port":19999,"i2p_sam":"127.0.0.1:7656"}).to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cfg = crate::config::Config::load(&s.state.config_path).unwrap();
+        let engines = cfg.local_engines();
+        let engine = engines
+            .iter()
+            .find(|e| e.id == format!("i2p-{role}"))
+            .unwrap();
+        assert_eq!(engine.role, role);
+        assert_eq!(engine.session.i2p_sam, "127.0.0.1:7656");
+        assert!(
+            !engine.session.enable_dht
+                && !engine.session.enable_pex
+                && !engine.session.enable_webseed
+        );
+    }
+    for sam in ["router:7656", "127.0.0.1:0", "127.0.0.1:7656\nINJECT"] {
+        let s = state_from("i2p-refuse", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+        let response = post_engine_create(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"id":"i2p","role":"hoard","listen_port":19999,"i2p_sam":sam})
+                .to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[test]
+fn i2p_engine_is_isolated_from_inherited_network_settings_and_other_engines() {
+    let s = state_from(
+        "i2p-profile",
+        r#"
+[network]
+mode="wireguard"
+[race]
+socks5_outbound_host="127.0.0.1"
+announce_proxy="http://127.0.0.1:9999"
+enable_dht=true
+enable_pex=true
+enable_webseed=true
+bind_interface="missing-vpn"
+[[engine]]
+name="i2p-race"
+role="race"
+[engine.session]
+i2p_sam="127.0.0.1:7656"
+"#,
+    );
+    let a = s.engines.get("i2p-race").unwrap();
+    let b = s.engines.get("race").unwrap();
+    assert!(!crate::engines::same_swarm_network(a, b));
+    assert!(crate::engines::same_swarm_network(a, a));
+    assert!(
+        a.session.bind_interface.is_empty()
+            && a.session.socks5_outbound_host.is_empty()
+            && a.session.announce_proxy.is_empty()
+    );
+    assert!(!a.session.enable_dht && !a.session.enable_pex && !a.session.enable_webseed);
+    for mode in ["direct", "wireguard", "gluetun", "socks5"] {
+        let local = crate::config::LocalEngine {
+            id: a.id.clone(),
+            role: a.role.clone(),
+            session: a.session.clone(),
+        };
+        let v = crate::killswitch::engine_verdict(mode, true, &local, None, None);
+        assert_eq!(v.state, crate::killswitch::Coverage::Covered);
+        assert!(
+            !v.exit.route.unwrap().refusal.is_empty(),
+            "not a daemon egress"
+        );
+    }
+}

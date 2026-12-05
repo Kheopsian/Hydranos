@@ -108,6 +108,16 @@ pub async fn measure(
 
     let mut rows = Vec::new();
     for engine in engines.engines() {
+        if !engine.session.i2p_sam.is_empty() {
+            let live = engine
+                .engine_config
+                .get()
+                .and_then(|c| c.i2p_session.as_ref());
+            rows.push(serde_json::json!({"agent":engine.id,"engine":engine.id,"role":engine.role,"local":true,
+                "network":"i2p", "state":if live.is_some_and(|s| !s.stopped()) {"ok"} else {"bad"},
+                "detail":"I2P SAM session; no Internet IP probe", "i2p_sam":engine.session.i2p_sam}));
+            continue;
+        }
         let iface = engine.bind_interface.clone();
         let bound = if iface.is_empty() {
             None

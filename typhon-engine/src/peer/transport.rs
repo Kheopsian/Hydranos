@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 
 pub enum PeerTransport {
     Tcp(TcpStream),
+    I2p(TcpStream),
     Utp(UtpStream),
 }
 
@@ -19,6 +20,7 @@ impl PeerTransport {
     pub fn kind(&self) -> &'static str {
         match self {
             PeerTransport::Tcp(_) => "tcp",
+            PeerTransport::I2p(_) => "i2p",
             PeerTransport::Utp(_) => "utp",
         }
     }
@@ -31,7 +33,7 @@ impl AsyncRead for PeerTransport {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            PeerTransport::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            PeerTransport::Tcp(s) | PeerTransport::I2p(s) => Pin::new(s).poll_read(cx, buf),
             PeerTransport::Utp(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
@@ -44,21 +46,21 @@ impl AsyncWrite for PeerTransport {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
-            PeerTransport::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            PeerTransport::Tcp(s) | PeerTransport::I2p(s) => Pin::new(s).poll_write(cx, buf),
             PeerTransport::Utp(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            PeerTransport::Tcp(s) => Pin::new(s).poll_flush(cx),
+            PeerTransport::Tcp(s) | PeerTransport::I2p(s) => Pin::new(s).poll_flush(cx),
             PeerTransport::Utp(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            PeerTransport::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            PeerTransport::Tcp(s) | PeerTransport::I2p(s) => Pin::new(s).poll_shutdown(cx),
             PeerTransport::Utp(s) => Pin::new(s).poll_shutdown(cx),
         }
     }

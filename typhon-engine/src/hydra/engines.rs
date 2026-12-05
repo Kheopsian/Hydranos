@@ -129,6 +129,12 @@ pub struct EngineHost {
     volume_faults: std::sync::RwLock<Vec<(String, String)>>,
 }
 
+/// Moving a torrent across I2P and the public swarm would link its identities.
+/// Both Race and Hoard must stay inside the same network family.
+pub(crate) fn same_swarm_network(a: &Engine, b: &Engine) -> bool {
+    a.session.i2p_sam.is_empty() == b.session.i2p_sam.is_empty()
+}
+
 /// The per-engine settings a RUNNING engine takes without a restart: the rate
 /// caps, the peer idle timeout and the choker. Called when the engine is built
 /// and again whenever the settings are saved; `engine_config` hands the same
@@ -138,7 +144,13 @@ pub fn apply_live_settings(manager: &TorrentManager, session: &crate::config::Se
     manager.rates().engine.up.set_rate(up);
     manager.rates().engine.down.set_rate(down);
     manager.policy().set_idle_timeout_secs(session.peer_timeout);
-    manager.policy().set_encryption(&session.peer_encryption);
+    manager
+        .policy()
+        .set_encryption(if session.i2p_sam.is_empty() {
+            &session.peer_encryption
+        } else {
+            "allow"
+        });
     manager
         .policy()
         .set_unknown_hash_limit(session.max_unknown_infohash_per_ip);
@@ -147,6 +159,20 @@ pub fn apply_live_settings(manager: &TorrentManager, session: &crate::config::Se
         .policy()
         .set_unchoke_slots(session.max_uploads_per_torrent);
     manager.policy().set_max_uploads(session.max_uploads);
+}
+
+impl Drop for EngineHost {
+    fn drop(&mut self) {
+        for engine in &self.engines {
+            if let Some(session) = engine
+                .engine_config
+                .get()
+                .and_then(|c| c.i2p_session.as_ref())
+            {
+                session.close();
+            }
+        }
+    }
 }
 
 impl EngineHost {
@@ -510,7 +536,20 @@ impl EngineHost {
             // does not carry: resolved here, written out for the engine.
             born.enable_lsd = Some(session.lsd_on(&engine.role));
             match engine_config(&born, &data_dir, &resume_dir) {
-                Some(engine_cfg) => {
+                Some(mut engine_cfg) => {
+                    if !engine_cfg.i2p_sam.is_empty() {
+                        match typhon_engine::i2p::Session::start(&engine_cfg.i2p_sam).await {
+                            Ok(i2p) => engine_cfg.i2p_session = Some(i2p),
+                            Err(error) => {
+                                tracing::error!(engine = %engine.id, %error, "I2P engine stays offline");
+                                let _ = engine.blocked.set(error);
+                                continue;
+                            }
+                        }
+                    }
+                    // Stored config, listeners, magnets and tracker policy
+                    // must all inherit the ID already drawn for this engine.
+                    let _ = engine_cfg.peer_id();
                     let _ = engine.engine_config.set(engine_cfg.clone());
                     // The startup gate: no dial and no announce until it is
                     // released from the UI or the API. 4.3 showed the banner
@@ -1423,8 +1462,8 @@ fn announce_policy(
     first.proxy = engine_cfg.http_proxy();
     // Per engine, from its own section: one engine can keep
     // to HTTP trackers while another announces everywhere.
-    first.skip_udp = !session.udp_trackers();
-    first.device = session.bind_interface.trim().to_string();
+    first.skip_udp = !session.udp_trackers() || !engine_cfg.i2p_sam.is_empty();
+    first.device = engine_cfg.bind_device.clone();
     first.no_ipv6 = !session.enable_ipv6;
     first.registration_window =
         std::time::Duration::from_secs(session.registration_retry_minutes() * 60);
@@ -1477,6 +1516,7 @@ fn engine_config(
     let pv2_port = Some(session.listen_port_proxy_v2).filter(|p| *p != 0);
     let pv2_addr = Some(session.listen_addr_proxy_v2.trim()).filter(|a| !a.is_empty());
     let mut v = serde_json::json!({
+        "i2p_sam": session.i2p_sam.trim(),
         "data_dir": data_dir.to_string_lossy(),
         "resume_dir": resume_dir.to_string_lossy(),
         "listen_port": session.listen_port,
@@ -1528,7 +1568,19 @@ fn engine_config(
     if let Some(secs) = session.resume_fast_secs {
         v["resume_fast_secs"] = serde_json::json!(secs);
     }
-    serde_json::from_value(v).ok()
+    let mut cfg: typhon_engine::config::EngineConfig = serde_json::from_value(v).ok()?;
+    if !cfg.i2p_sam.is_empty() {
+        cfg.dht_enabled = false;
+        cfg.pex_enabled = false;
+        cfg.lsd_enabled = false;
+        cfg.enable_webseed = false;
+        cfg.enable_ipv6 = true; // internal IPv6 peer handles, no IPv6 socket
+        cfg.bind_device.clear();
+        cfg.listen_port_proxy_v2 = None;
+        cfg.bindings.clear();
+        cfg.listen_interfaces.clear();
+    }
+    Some(cfg)
 }
 
 #[cfg(test)]

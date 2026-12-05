@@ -25,6 +25,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Added
 
+- Experimental I2P-only Race/Hoard engines through an existing SAM 3.1 router: engine creation in the WebUI, tracker and peer transport under one destination, no clearnet fallback, and refusal of local torrent moves/copies/graduations across the I2P boundary. See `docs/I2P.md` for setup, limits and the remaining real-network interoperability checks.
+
 - A "Select all" button beside the filter count of the Race and Hoard lists, for a phone, which has no Ctrl+A. It selects what Ctrl+A would (on Hoard, every torrent the filters match, not only the rows on screen) and, once something is selected, reads "Clear selection (n)" and clears it. Beside it, while something is selected, an "Actions" button opens the menu a right-click on a row opens, which iOS offers no other way to reach (it fires no long-press context menu).
 
 - Drop `.torrent` files anywhere on the WebUI to preview them and optionally override category placement with a local destination engine before adding. File uploads, server paths and magnets share the engine selector.

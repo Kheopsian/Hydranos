@@ -5311,6 +5311,9 @@ fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
                 "role": e.role,
                 "listen_port": e.listen_port,
                 "bind_interface": e.bind_interface,
+                "network": if e.session.i2p_sam.is_empty() { "standard" } else { "i2p" },
+                "i2p_sam": e.session.i2p_sam,
+                "i2p_connected": e.engine_config.get().and_then(|c| c.i2p_session.as_ref()).is_some_and(|s| !s.stopped()),
                 "enable_ipv6": e.enable_ipv6,
                 "start_paused": e.start_paused,
                 // What the socket did, not what the config asked for.
@@ -14964,6 +14967,16 @@ async fn post_torrent_copy(
     let Some(dst) = state.engines.get(&target) else {
         return not_found();
     };
+    if state
+        .engines
+        .get(&existing)
+        .is_some_and(|src| !crate::engines::same_swarm_network(src, dst))
+    {
+        return bad(
+            "I2P and standard engines cannot share a torrent; choose an engine on the same network"
+                .into(),
+        );
+    }
     // Seed mode is a promise that every byte is on disk; only a whole source
     // copy can make it.
     // The source's renamed files: the copy reads the same bytes at the same
@@ -15319,6 +15332,12 @@ pub(crate) async fn post_torrent_engine(
             Json(serde_json::json!({"error": format!("no engine named {target} on this node")})),
         )
             .into_response();
+    }
+
+    if let (Some(src), Some(dst)) = (state.engines.get(&current), state.engines.get(&target)) {
+        if !crate::engines::same_swarm_network(src, dst) {
+            return bad_request("I2P and standard engines cannot share a torrent; choose an engine on the same network");
+        }
     }
 
     let (save_path, paused) = {
@@ -17487,6 +17506,25 @@ async fn post_engine_create(
         .unwrap_or_default()
         .trim()
         .to_string();
+    let i2p_sam = v
+        .get("i2p_sam")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !i2p_sam.is_empty() {
+        if let Err(e) = typhon_engine::i2p::endpoint(i2p_sam) {
+            return bad_request(&e);
+        }
+        if !v
+            .get("bind_interface")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
+            return bad_request("I2P SAM and bind_interface cannot be combined");
+        }
+    }
     let port = v.get("listen_port").and_then(|x| x.as_i64()).unwrap_or(0);
     let iface = v
         .get("bind_interface")
@@ -17556,6 +17594,9 @@ async fn post_engine_create(
     }
 
     let mut session: Vec<(String, String)> = vec![("listen_port".into(), port.to_string())];
+    if !i2p_sam.is_empty() {
+        session.push(("i2p_sam".into(), crate::tomledit::quote_toml_key(i2p_sam)));
+    }
     if !iface.is_empty() {
         session.push((
             "bind_interface".into(),

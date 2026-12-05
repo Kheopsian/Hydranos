@@ -1234,7 +1234,7 @@ impl Drop for EstablishedSlot {
 /// How a plaintext BitTorrent handshake opens: the length byte, then the protocol string.
 const PLAIN_HANDSHAKE_HEAD: [u8; 20] = *b"\x13BitTorrent protocol";
 
-async fn handle_incoming(
+pub(crate) async fn handle_incoming(
     mut stream: PeerTransport,
     addr: SocketAddr,
     torrent_mgr: Arc<TorrentManager>,
@@ -1327,7 +1327,7 @@ async fn handle_incoming(
         info_hash.copy_from_slice(&rest[27..47]);
         let mut remote_pid = [0u8; 20];
         remote_pid.copy_from_slice(&rest[47..67]);
-        let fast_ext = (rest[26] & 0x04) != 0;
+        let fast_ext = (rest[26] & 0x04) != 0 && !matches!(stream, PeerTransport::I2p(_));
         let ext_proto = (rest[24] & 0x10) != 0; // reserved[5] in the full 68-byte HS = rest[24]
 
         let torrent = match torrent_mgr.get(&info_hash) {
@@ -1354,7 +1354,9 @@ async fn handle_incoming(
         reply.push(19u8);
         reply.extend_from_slice(b"BitTorrent protocol");
         let mut res = [0u8; 8];
-        res[7] |= 0x04; // BEP 6
+        if !matches!(stream, PeerTransport::I2p(_)) {
+            res[7] |= 0x04;
+        } // BEP 6
         res[5] |= 0x10; // BEP 10
         reply.extend_from_slice(&res);
         reply.extend_from_slice(&info_hash);

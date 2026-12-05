@@ -10320,7 +10320,7 @@ mod manager_tests {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let a = asked.clone();
         mgr.set_announce_hook(Arc::new(move |_ih| {
-            a.fetch_add(1, Ordering::Relaxed);
+            a.fetch_add(1, Ordering::Release);
         }));
 
         // The lift waits on this lock once the files are judged back.
@@ -10337,10 +10337,12 @@ mod manager_tests {
             t.files_absent.load(Ordering::Relaxed),
             "the lift was meant to outlive the probe"
         );
-        let before = asked.load(Ordering::Relaxed);
+        let before = asked.load(Ordering::Acquire);
         holder.join().unwrap();
         for _ in 0..300 {
-            if !t.files_absent.load(Ordering::Relaxed) {
+            // files_absent clears before the status and the queue are restored.
+            // The announce hook is the completion signal, after the whole lift.
+            if asked.load(Ordering::Acquire) > before {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
