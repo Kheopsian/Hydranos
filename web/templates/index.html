@@ -835,12 +835,21 @@
                             <select id="en-role"><option value="hoard">hoard</option><option value="race">race</option></select>
                         </div>
                         <div class="form-group">
-                            <label>Listen port</label>
+                            <label>Listen port / engine port</label>
                             <input type="number" id="en-port" placeholder="16473" style="width:120px">
                         </div>
                         <div class="form-group">
+                            <label>Engine network</label>
+                            <select id="en-network" onchange="toggleEngineI2P()"><option value="standard">Standard network</option><option value="i2p">I2P only (SAM)</option></select>
+                        </div>
+                        <div class="form-group" id="en-iface-field">
                             <label>Interface <span class="sr-desc">its tunnel, optional</span></label>
                             <input type="text" id="en-iface" placeholder="wg1" autocomplete="off">
+                        </div>
+                        <div class="form-group" id="en-sam-field" style="display:none">
+                            <label>I2P SAM endpoint</label>
+                            <input type="text" id="en-sam" placeholder="127.0.0.1:7656" autocomplete="off">
+                            <span class="sr-desc">Existing I2P router with SAM enabled. I2P trackers and peers only; no direct fallback. Restart to apply.</span>
                         </div>
                     </div>
                     <div class="cat-form-actions">
@@ -1939,7 +1948,7 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.135-trackers"></script>
+    <script src="/static/app.js?v=1.6.136-i2p-engines"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

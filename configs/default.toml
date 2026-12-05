@@ -453,6 +453,8 @@ password_hash = ""
 
 # ─────────────────────────────────────────────
 # EXTRA ENGINES on this machine (optional)
+# I2P-only Race/Hoard: set i2p_sam = "127.0.0.1:7656" in its session.
+# Requires an existing SAM router; see docs/I2P.md for configuration and limits.
 # ─────────────────────────────────────────────
 # [race] and [hoard] above are this node's two engines, and the profiles an
 # extra engine inherits by role. An extra engine (one per VPN tunnel, say) is

@@ -4208,9 +4208,9 @@ async function updateNodes() {
                     return `<tr>
                      <td><strong>${esc(e.id)}</strong></td>
                      <td>${esc(e.role)}</td>
-                     <td>${e.listen_port || "-"}</td>
-                     <td>${esc(e.bind_interface || "any")}</td>
-                     <td>${e.enable_ipv6 ? "yes" : "no"}</td>
+                     <td>${e.network === "i2p" ? "-" : (e.listen_port || "-")}</td>
+                     <td>${esc(e.network === "i2p" ? "I2P SAM · " + e.i2p_sam : (e.bind_interface || "any"))}</td>
+                     <td>${e.network === "i2p" ? "-" : (e.enable_ipv6 ? "yes" : "no")}</td>
                      <td>${e.listening
                         ? `<span class="sev sev-green"></span><span class="sev-label">listening</span>`
                         : `<span class="sev sev-red"></span><span class="sev-label">not listening</span>`}</td>
@@ -4289,14 +4289,28 @@ function hideEngineForm() {
 /// why: an engine that shared a socket with another used to be accepted in
 /// silence, and the network tab would still have shown the port that was asked
 /// for rather than the one actually bound.
+function toggleEngineI2P() {
+    const i2p = document.getElementById("en-network")?.value === "i2p";
+    document.getElementById("en-sam-field").style.display = i2p ? "" : "none";
+    document.getElementById("en-iface-field").style.display = i2p ? "none" : "";
+}
+
 async function saveEngine() {
     const r = document.getElementById("en-result");
     const body = {
         id: (document.getElementById("en-id")?.value || "").trim(),
         role: document.getElementById("en-role")?.value || "hoard",
         listen_port: parseInt(document.getElementById("en-port")?.value || "0", 10),
-        bind_interface: (document.getElementById("en-iface")?.value || "").trim(),
+        bind_interface: document.getElementById("en-network")?.value === "i2p" ? "" : (document.getElementById("en-iface")?.value || "").trim(),
     };
+    if (document.getElementById("en-network")?.value === "i2p") {
+        body.i2p_sam = (document.getElementById("en-sam")?.value || "").trim();
+        if (!body.i2p_sam) {
+            r.textContent = t("I2P SAM endpoint is required");
+            r.className = "result-msg error";
+            return;
+        }
+    }
     try {
         const res = await api("/api/engines", { method: "POST", body: JSON.stringify(body) });
         hideEngineForm();
@@ -9846,6 +9860,12 @@ function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], sup
         const probe = measured.find(p => p.engine === e.id) || {};
         const extra = (cfg.engine || []).find(x => x.name === e.id);
         const session = extra ? extra.session || {} : cfg[e.id] || {};
+        if (e.network === "i2p") {
+            return `<div class="settings-row"><div class="sr-label"><strong>${esc(e.id)} · ${esc(e.role)}</strong>
+                <div class="sr-desc">${esc(t("I2P only (SAM)"))}: ${esc(e.i2p_sam || "")}</div>
+                <div class="sr-desc">${esc(t("I2P session connected"))}: ${esc(e.i2p_connected ? t("yes") : t("no"))}</div>
+                <div class="sr-desc">${esc(t("I2P trackers and peers only; no Internet IP probe or direct fallback."))}</div></div></div>`;
+        }
         const configured = session.bind_interface || "";
         const names = [...new Set([configured, ...interfaces.map(n => n.name)].filter(Boolean))];
         const options = ["", ...names].map(n => `<option value="${esc(n)}"${n === configured ? " selected" : ""}>${esc(n || t("Default interface"))}</option>`).join("");

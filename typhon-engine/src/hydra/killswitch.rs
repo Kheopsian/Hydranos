@@ -195,7 +195,13 @@ pub fn engine_verdict(
             )
         }
     };
-    let (state, how) = if mode == "wireguard" {
+    let (state, how) = if !s.i2p_sam.trim().is_empty() {
+        (
+            Coverage::Covered,
+            "I2P only via SAM: trackers and peers share one destination; no clearnet fallback"
+                .into(),
+        )
+    } else if mode == "wireguard" {
         // The WireGuard block offers three choices per engine and nothing
         // else, so they are the only ones read here: an interface typed in
         // another mode is not a tunnel this page shows.
@@ -260,7 +266,16 @@ pub fn engine_verdict(
         gaps,
         exit: EngineExit {
             id: e.id.clone(),
-            route: own,
+            route: if !s.i2p_sam.trim().is_empty() {
+                Some(Route {
+                    refusal:
+                        "I2P engines cannot carry daemon Internet traffic; choose another egress"
+                            .into(),
+                    ..Route::default()
+                })
+            } else {
+                own
+            },
             tunnelled,
             blocked,
         },

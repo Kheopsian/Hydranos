@@ -60,6 +60,13 @@ pub fn queue_graduation_allowing(
     if !destination_allowed(state, hash, save_path) {
         return None;
     }
+    let (src, dst) = (
+        state.engines.get(from_engine)?,
+        state.engines.get(to_engine)?,
+    );
+    if !crate::engines::same_swarm_network(src, dst) {
+        return None;
+    }
     // `name` and `target` are the two keys the Jobs tab reads (jobName() and
     // the Destination column). Without them a row says "graduate" against a
     // bare hash and an empty destination -- true, and useless to look at.
@@ -236,6 +243,9 @@ fn graduate(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
     let src = state.engines.get(&from).ok_or("source engine is gone")?;
     let ih = typhon_engine::torrent::hex_decode(&hash)?;
     let dst = state.engines.get(&to).ok_or("target engine is gone")?;
+    if !crate::engines::same_swarm_network(src, dst) {
+        return Err("I2P and standard engines cannot share a torrent".into());
+    }
     // The metainfo must be reachable before anything moves: the target
     // adopts by reading it from the store.
     let metainfo = {

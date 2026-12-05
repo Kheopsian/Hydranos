@@ -900,6 +900,11 @@ async fn try_tcp(
     egress: &crate::netpin::Egress,
 ) -> Option<PeerTransport> {
     // 3s — on a reachable LAN/WAN peer, TCP connect succeeds in ≤300ms.
+    let i2p = egress
+        .socks5
+        .as_deref()
+        .and_then(crate::i2p::for_socks)
+        .is_some();
     let connect_fut = async move {
         // Every peer, v4 and v6, through the proxy when there is one. Never
         // a direct attempt after it: `socks5_connect` failing ends the dial.
@@ -908,11 +913,15 @@ async fn try_tcp(
         }
         steered_connect(addr, egress).await
     };
-    match tokio::time::timeout(Duration::from_secs(3), connect_fut).await {
+    match tokio::time::timeout(Duration::from_secs(if i2p { 210 } else { 3 }), connect_fut).await {
         Ok(Some(s)) => {
             s.set_nodelay(true).ok();
             DIAL_TCP_OK.fetch_add(1, AtomicOrdering::Relaxed);
-            Some(PeerTransport::Tcp(s))
+            Some(if i2p {
+                PeerTransport::I2p(s)
+            } else {
+                PeerTransport::Tcp(s)
+            })
         }
         _ => {
             DIAL_TCP_FAIL.fetch_add(1, AtomicOrdering::Relaxed);

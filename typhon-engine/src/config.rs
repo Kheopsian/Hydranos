@@ -49,6 +49,11 @@ pub struct Binding {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EngineConfig {
+    /// Numeric SAM bridge endpoint. Non-empty dedicates this engine to I2P.
+    #[serde(default)]
+    pub i2p_sam: String,
+    #[serde(skip)]
+    pub i2p_session: Option<std::sync::Arc<crate::i2p::Session>>,
     #[serde(default = "default_data_dir")]
     pub data_dir: String,
     #[serde(default)]
@@ -537,7 +542,8 @@ fn default_user_agent() -> String {
 impl EngineConfig {
     /// Whether this engine opens a peer listening port at all.
     pub fn listens(&self) -> bool {
-        self.listen_when_proxied || self.socks5_outbound_host.trim().is_empty()
+        self.i2p_sam.is_empty()
+            && (self.listen_when_proxied || self.socks5_outbound_host.trim().is_empty())
     }
 
     pub fn load(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
@@ -589,6 +595,13 @@ impl EngineConfig {
     /// `socks5h`, not `socks5`: the tracker's name is resolved by the proxy,
     /// so not even the DNS query leaves from here.
     pub fn http_proxy(&self) -> String {
+        if !self.i2p_sam.is_empty() {
+            return self
+                .i2p_session
+                .as_ref()
+                .map(|s| s.proxy_url())
+                .unwrap_or_else(|| "i2p://unavailable".into());
+        }
         let explicit = self.announce_proxy.trim();
         if !explicit.is_empty() {
             return explicit.to_string();
@@ -623,6 +636,15 @@ impl EngineConfig {
 
     /// The outbound SOCKS5 this engine dials every peer through, if configured.
     fn socks5_outbound(&self) -> Option<std::sync::Arc<crate::peer::Socks5Config>> {
+        if !self.i2p_sam.is_empty() {
+            // No runtime is a refused loopback port, never direct networking.
+            return Some(
+                self.i2p_session
+                    .as_ref()
+                    .map(|s| s.socks())
+                    .unwrap_or_else(|| std::sync::Arc::new(("127.0.0.1".into(), 0, None))),
+            );
+        }
         if self.socks5_outbound_host.trim().is_empty() {
             return None;
         }
