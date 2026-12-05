@@ -20,7 +20,7 @@ The Trackers page distinguishes a successful announce from presence in the retur
 
 ## Experimental I2P engines
 
-Race and Hoard engines can be dedicated to I2P through an existing SAM 3.1 router. Select "I2P only (SAM)" when adding an engine, then restart. Tracker announces and peers share one destination; classic discovery and clearnet fallback are disabled. Local moves, copies and graduations stay within the same network family. Tested with a simulated SAM bridge; real-network Java I2P/i2pd interoperability remains to be verified. [Configuration and limitations](docs/I2P.md).
+Race and Hoard engines can be dedicated to I2P through an existing SAM 3.1 router. Select "I2P only (SAM, experimental)" when adding an engine, then restart. Tracker announces and peers share one destination; classic discovery and clearnet fallback are disabled. Local moves, copies and graduations stay within the same network family. Tested with a simulated SAM bridge; real-network Java I2P/i2pd interoperability remains to be verified. [Configuration and limitations](docs/I2P.md).
 
 ## Quick start
 

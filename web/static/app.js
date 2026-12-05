@@ -9862,7 +9862,7 @@ function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], sup
         const session = extra ? extra.session || {} : cfg[e.id] || {};
         if (e.network === "i2p") {
             return `<div class="settings-row"><div class="sr-label"><strong>${esc(e.id)} · ${esc(e.role)}</strong>
-                <div class="sr-desc">${esc(t("I2P only (SAM)"))}: ${esc(e.i2p_sam || "")}</div>
+                <div class="sr-desc">${esc(t("I2P only (SAM, experimental)"))}: ${esc(e.i2p_sam || "")}</div>
                 <div class="sr-desc">${esc(t("I2P session connected"))}: ${esc(e.i2p_connected ? t("yes") : t("no"))}</div>
                 <div class="sr-desc">${esc(t("I2P trackers and peers only; no Internet IP probe or direct fallback."))}</div></div></div>`;
         }

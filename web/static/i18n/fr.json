@@ -1656,7 +1656,7 @@
   "Listen port / engine port": "Port d'écoute / port du moteur",
   "Engine network": "Réseau du moteur",
   "Standard network": "Réseau classique",
-  "I2P only (SAM)": "I2P uniquement (SAM)",
+  "I2P only (SAM, experimental)": "I2P uniquement (SAM, expérimental)",
   "I2P SAM endpoint": "Adresse du pont SAM I2P",
   "I2P SAM endpoint is required": "L'adresse du pont SAM I2P est obligatoire",
   "Existing I2P router with SAM enabled. I2P trackers and peers only; no direct fallback. Restart to apply.": "Routeur I2P existant avec SAM activé. Trackers et pairs I2P uniquement, sans repli direct. Redémarrage nécessaire.",
