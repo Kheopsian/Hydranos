@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hydranos - Torrent Daemon</title>
     <link rel="icon" type="image/png" href="/static/hydra-logo.png">
-    <link rel="stylesheet" href="/static/style.css?v=1.6.4">
+    <link rel="stylesheet" href="/static/style.css?v=1.6.4-tracker-alert-summary">
     <!-- Before the stylesheet paints anything. app.js loads at the end of the
          body, so choosing the theme there means a dark flash on a light theme
          and a navy one on every other. Inline and tiny on purpose. -->
@@ -1209,6 +1209,7 @@
                     </div>
                 </div>
             </div>
+            <p id="tracker-alert-summary" class="sr-desc" role="status" aria-live="polite"></p>
             <!-- Listing trackers from the catalogue turned 15 rows into 91 on a
                  300k library: every public tracker baked into a stray .torrent
                  gets one. Hiding is a view choice, kept apart from Mute. -->
@@ -1939,7 +1940,7 @@
     </div>
 
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.135-trackers"></script>
+    <script src="/static/app.js?v=1.6.135-tracker-alert-i18n"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>
