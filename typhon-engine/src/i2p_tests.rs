@@ -331,3 +331,46 @@ async fn i2p_engine_start_never_opens_classic_listeners_or_discovery() {
     .unwrap();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn session_config_clone_keeps_the_listener_and_announce_peer_id_identical() {
+    let root =
+        std::env::temp_dir().join(format!("hydranos-peer-id-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir_all(&root).unwrap();
+    let disk = Arc::new(crate::disk::DiskManager::new(8));
+    let manager = Arc::new(crate::torrent::TorrentManager::new(
+        root.to_string_lossy().into(),
+        root.join("resume").to_string_lossy().into(),
+        disk.clone(),
+    ));
+    let bytes =
+        b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:AAAAAAAAAAAAAAAAAAAAee";
+    let (ih, _) = manager
+        .add_torrent_bytes(bytes, root.to_str().unwrap(), false, true)
+        .unwrap();
+    let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = held.local_addr().unwrap().port();
+    drop(held);
+    let cfg:crate::config::EngineConfig=serde_json::from_value(serde_json::json!({"listen_port":port,"listen_interfaces":format!("127.0.0.1:{port}"),"dht_enabled":false,"lsd_enabled":false,"pex_enabled":false,"enable_webseed":false})).unwrap();
+    let listening = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::session::start(manager, disk, &cfg, listening.clone()).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !listening.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut peer = crate::peer::transport::PeerTransport::Tcp(
+        TcpStream::connect(("127.0.0.1", port)).await.unwrap(),
+    );
+    let response = crate::peer::handshake::outgoing(&mut peer, &ih, b"-HY0001-abcdefghijkl")
+        .await
+        .unwrap();
+    assert_eq!(
+        response.peer_id,
+        cfg.peer_id(),
+        "the tracker must announce the ID returned by the listener"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

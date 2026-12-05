@@ -547,6 +547,9 @@ impl EngineHost {
                             }
                         }
                     }
+                    // Stored config, listeners, magnets and tracker policy
+                    // must all inherit the ID already drawn for this engine.
+                    let _ = engine_cfg.peer_id();
                     let _ = engine.engine_config.set(engine_cfg.clone());
                     // The startup gate: no dial and no announce until it is
                     // released from the UI or the API. 4.3 showed the banner

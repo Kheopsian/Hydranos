@@ -26,6 +26,9 @@ pub async fn start(
 ) {
     // Defense in depth for library callers too: an I2P engine cannot start
     // without SAM, or re-enable a direct discovery/listening path by config.
+    // Initialize before cloning: OnceLock::clone on an empty cell would draw
+    // a second peer ID, separating the listener from the tracker's identity.
+    let _ = config.peer_id();
     let mut effective = config.clone();
     if !effective.i2p_sam.is_empty() {
         if effective.i2p_session.is_none() {
@@ -211,7 +214,9 @@ pub async fn start(
             listening.clone(),
         );
     }
-    if no_listen {
+    if no_listen && !config.i2p_sam.is_empty() {
+        info!("[engine] I2P-only: SAM accepts the peers; no TCP, uTP or PROXY v2 peer port is opened on the host");
+    } else if no_listen {
         info!("[engine] listen_when_proxied = false: behind the SOCKS5 proxy no port is opened for incoming peers (TCP, uTP, PROXY v2)");
     }
     let utp = if std::env::var("TYPHON_DISABLE_UTP")
