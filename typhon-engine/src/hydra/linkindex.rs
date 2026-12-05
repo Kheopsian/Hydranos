@@ -327,6 +327,32 @@ pub fn unpack(blob: &[u8]) -> Option<Vec<Option<FileId>>> {
     )
 }
 
+/// Whether cached measurements prove identical payloads use the same files.
+/// Different inodes can still share blocks through reflinks: `Some(false)`
+/// means distinct files, never a measurement of wasted disk space.
+pub fn shared_payload_files(blobs: &[Option<&[u8]>]) -> Option<bool> {
+    let mut baseline = None;
+    let mut shared = true;
+    for blob in blobs {
+        let files = unpack((*blob)?)?;
+        let ids = files
+            .into_iter()
+            .map(|f| f.map(|f| (f.volume, f.index, f.size)))
+            .collect::<Option<Vec<_>>>()?;
+        if ids.is_empty() {
+            return None;
+        }
+        if let Some(first) = &baseline {
+            if first != &ids {
+                shared = false;
+            }
+        } else {
+            baseline = Some(ids);
+        }
+    }
+    baseline.map(|_| shared)
+}
+
 /// Files of a measurement that could not be read.
 pub fn missing_files(stats: &[Option<FileId>]) -> usize {
     stats.iter().filter(|s| s.is_none()).count()
@@ -709,5 +735,42 @@ mod tests {
         let r = guard(&[root.join("gone.bin")], &root, &cached);
         let _ = std::fs::remove_dir_all(&root);
         assert!(r.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod payload_sharing_tests {
+    use super::*;
+    fn measured(volume: u64, index: u64) -> Vec<u8> {
+        pack(&[Some(FileId {
+            volume,
+            index,
+            links: 2,
+            size: 10,
+        })])
+    }
+    #[test]
+    fn payload_sharing_uses_file_identity_not_link_count() {
+        let a = measured(1, 7);
+        let same = measured(1, 7);
+        let copy = measured(1, 8);
+        let other_device = measured(2, 7);
+        assert_eq!(shared_payload_files(&[Some(&a), Some(&same)]), Some(true));
+        assert_eq!(shared_payload_files(&[Some(&a), Some(&copy)]), Some(false));
+        assert_eq!(
+            shared_payload_files(&[Some(&a), Some(&other_device)]),
+            Some(false)
+        );
+    }
+    #[test]
+    fn payload_sharing_never_guesses_without_complete_measurements() {
+        let a = measured(1, 7);
+        let missing = pack(&[None]);
+        assert_eq!(shared_payload_files(&[Some(&a), None]), None);
+        let copy = measured(1, 8);
+        assert_eq!(shared_payload_files(&[Some(&a), Some(&copy), None]), None);
+        assert_eq!(shared_payload_files(&[Some(&a), Some(&missing)]), None);
+        assert_eq!(shared_payload_files(&[Some(&a), Some(&[1, 2])]), None);
+        assert_eq!(shared_payload_files(&[Some(&[]), Some(&[])]), None);
     }
 }

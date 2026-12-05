@@ -42,6 +42,7 @@ use crate::api::AppState;
 /// The list page's filter parameters, and nothing else: paging, sorting and
 /// `fields` belong to a page, not to a set.
 pub const FILTER_KEYS: &[&str] = &[
+    "local_engine",
     "search",
     "category",
     "category_not",
@@ -273,6 +274,10 @@ pub async fn resolve(state: &AppState, sel: &Selection) -> Result<Vec<Target>, R
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    ReplaceAnnounce {
+        from: String,
+        to: String,
+    },
     Pause(bool),
     Pin(bool),
     Tags {
@@ -345,6 +350,13 @@ fn params<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, Refusal> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnounceParams {
+    from: String,
+    to: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -484,6 +496,14 @@ impl Action {
                     location: l.location,
                     allow_breaking_hardlinks: l.allow_breaking_hardlinks,
                 }
+            }
+            "replace-announce" => {
+                let a: AnnounceParams = params(p)?;
+                let from = crate::trackeredit::normalise_url(&a.from)
+                    .map_err(|_| Refusal::bad("invalid source announce URL"))?;
+                let to = crate::trackeredit::normalise_url(&a.to)
+                    .map_err(|_| Refusal::bad("invalid destination announce URL"))?;
+                Action::ReplaceAnnounce { from, to }
             }
             "reannounce" => {
                 params::<NoParams>(p)?;
@@ -820,6 +840,11 @@ async fn remote_action(state: &AppState, t: &Target, action: &Action) -> Outcome
     let mode = if t.mode == "race" { "race" } else { "hoard" };
     let e = enc(&engine);
     let (method, path, body) = match action {
+        Action::ReplaceAnnounce { from, to } => (
+            reqwest::Method::POST,
+            format!("/api/torrents/{h}/trackers?engine={e}"),
+            Some(json!({"op": "replace", "from": from, "to": to})),
+        ),
         Action::Category {
             category,
             move_files,
@@ -894,6 +919,9 @@ async fn remote_action(state: &AppState, t: &Target, action: &Action) -> Outcome
             Outcome::ok("ok")
         }
         Ok((status, bytes, _)) => {
+            if matches!(action, Action::ReplaceAnnounce { .. }) {
+                return Outcome::failed(h, "remote announce URL replacement refused".into());
+            }
             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let msg = v
                 .get("error")
@@ -932,6 +960,33 @@ fn category_of(state: &AppState, hash: &str) -> String {
 async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outcome {
     let h = t.hash.as_str();
     match action {
+        Action::ReplaceAnnounce { from, to } => {
+            if !t.is_local() {
+                return remote_action(state, t, action).await;
+            }
+            let agent = enc(&t.agent);
+            let (s, v) = c
+                .call(
+                    Method::POST,
+                    &format!("/api/torrents/{h}/trackers?agent={agent}"),
+                    Some(json!({"op": "replace", "from": from, "to": to})),
+                )
+                .await;
+            if s.is_success() {
+                Outcome::ok(if v.get("changed") == Some(&Value::Bool(false)) {
+                    "unchanged"
+                } else {
+                    "ok"
+                })
+            } else {
+                // Tracker URLs can contain credentials: never copy them to job errors.
+                Outcome::failed(
+                    h,
+                    "announce URL replacement failed (source missing or tracker edit refused)"
+                        .into(),
+                )
+            }
+        }
         Action::Pause(_) => unreachable!("set-based"),
         Action::Pin(_) | Action::Tags { .. } | Action::ShareLimits { .. } => {
             unreachable!("set-based")
@@ -3644,6 +3699,104 @@ mod tests {
             },
             calls,
         )
+    }
+
+    #[tokio::test]
+    async fn replacement_job_preserves_other_urls_and_reports_missing_source() {
+        let (s, hashes) = library("sel-replace-real");
+        let caller = Caller {
+            router: crate::api::router(s.state.clone()),
+            key: KEY.into(),
+        };
+        let from = "https://old.example/announce";
+        let to = "https://new.example/announce";
+        let fallback = "https://fallback.example/announce";
+        for h in &hashes[..2] {
+            let (status, _) = caller
+                .call(
+                    Method::POST,
+                    &format!("/api/torrents/{h}/trackers?agent=local-hoard"),
+                    Some(json!({"op":"set","tiers":[[from], [fallback]]})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let targets = hashes
+            .iter()
+            .map(|h| target(h, "local-hoard", "hoard"))
+            .collect();
+        let job = run_to_end(
+            &s,
+            Action::ReplaceAnnounce {
+                from: from.into(),
+                to: to.into(),
+            },
+            targets,
+        )
+        .await;
+        assert_eq!((job.done, job.failed), (3, 1));
+        for h in &hashes[..2] {
+            let (_, body) = caller
+                .call(
+                    Method::GET,
+                    &format!("/api/torrents/{h}/trackers?agent=local-hoard"),
+                    None,
+                )
+                .await;
+            assert_eq!(body["trackers"], json!([[to], [fallback]]));
+        }
+        assert!(!format!("{:?}", job.errors).contains(from));
+    }
+
+    #[test]
+    fn replacement_validates_urls_without_echoing_credentials() {
+        assert!(Action::parse(
+            "replace-announce",
+            &json!({"from":"https://old.test/key/announce","to":"https://new.test/key/announce"})
+        )
+        .is_ok());
+        let err = Action::parse(
+            "replace-announce",
+            &json!({"from":"secret-value","to":"https://new.test/announce"}),
+        )
+        .unwrap_err();
+        assert!(!err.body.to_string().contains("secret-value"));
+    }
+
+    #[tokio::test]
+    async fn replacement_routes_to_selected_engine_and_redacts_errors() {
+        let (s, _) = library("sel-replace-routes");
+        let (caller, calls) = stub_caller();
+        let action = Action::ReplaceAnnounce {
+            from: "https://old.test/key/announce".into(),
+            to: "https://new.test/key/announce".into(),
+        };
+        let h = "aa".repeat(20);
+        let o = one(
+            &s.state,
+            &caller,
+            &action,
+            &target(&h, "local-vpn", "hoard"),
+        )
+        .await;
+        assert_eq!(o.key, "ok");
+        let sent = calls.lock().unwrap().clone();
+        assert_eq!(
+            sent[0].1,
+            format!("/api/torrents/{h}/trackers?agent=local-vpn")
+        );
+        let body: Value = serde_json::from_str(&sent[0].2).unwrap();
+        assert_eq!(body["op"], "replace");
+        assert_eq!(body["from"], "https://old.test/key/announce");
+        let o = one(
+            &s.state,
+            &caller,
+            &action,
+            &target(&"dd".repeat(20), "local-vpn", "hoard"),
+        )
+        .await;
+        assert_eq!(o.key, "failed");
+        assert!(!o.error.unwrap().contains("https://"));
     }
 
     fn category_move() -> Action {

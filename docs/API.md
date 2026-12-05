@@ -310,6 +310,20 @@ The legacy 3.x routes `/api/agents*` were removed in 4.4. Any path under `/api/a
 
 Import wizard: [Migrating from qBittorrent](https://github.com/Kheopsian/Hydranos/wiki/Migrating-from-qBittorrent). Magnets, watched folders, dedup: [Adding Torrents and Existing Data](https://github.com/Kheopsian/Hydranos/wiki/Adding-Torrents-and-Existing-Data).
 
+## Duplicate-data statistics
+
+`GET /api/dedup/stats` identifies identical payload groups. `groups_separate_location`
+counts different save folders, **including hardlinks**, and does not measure disk waste.
+`groups_shared_files` counts groups whose cached per-file identities all agree
+(volume and file id); `groups_distinct_files` counts measured distinct files, which
+may still share storage through reflinks. `groups_unmeasured` has no complete,
+current measurement. Measurements come from the background link scanner, must
+match the current save path and fit the scanner refresh plus walk slack
+(`REFRESH_SECS + WALK_SLACK_SECS`, currently 26 hours); this request does not scan
+the filesystem. `cross_seed_torrents` counts group members tagged `cross-seed` or
+categorised `cross-seed-link`; the metadata alone never proves physical sharing.
+The Off/Hardlink/Reflink setting applies to future adds, not existing XSeed links.
+
 ## RSS
 
 | Route | Method | Purpose | Status |
@@ -494,3 +508,7 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 | `POST /api/arr-cleanup/execute` | `{"errors":null,"removed":0}`. | 404 | — |
 | `/api/agents`, `/api/agents/*` (every method) | See *Nodes* above. | 410, body names `/api/engines` and `/api/nodes` | `/api/engines`, `/api/nodes`. |
 | `POST /api/jobs/move-remote` | Always 400. | 410, body names `/api/selection/handoff` | `POST /api/selection/handoff`. |
+
+### Per-engine network interface
+
+`POST /api/engines/:id/network` accepts `{ "bind_interface": "wg0" }` (or an empty string for the default interface). It requires API authentication and updates only the named engine's saved interface. Unknown engines return 404; unsupported interface pinning, invalid names and additional fields are refused. Proxy, DNS and `allow_direct` settings are preserved: selecting the default interface does not authorize direct traffic. The response includes `restart_required`; running connections keep their current route until restart.

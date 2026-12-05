@@ -1047,3 +1047,237 @@ async fn race_and_hoard_publish_the_same_strip() {
     }
     assert!(hoard.get("avg_share").is_some(), "{hoard}");
 }
+
+#[tokio::test]
+async fn tracker_identity_respects_the_selected_local_copy() {
+    let s = st("tracker-selected-copy");
+    let mut hash = String::new();
+    for engine in ["race", "hoard"] {
+        hash = add_torrent_bytes(
+            &s.state,
+            &torrent_bytes("same-copy"),
+            "",
+            "/tmp",
+            "fr",
+            true,
+            true,
+            engine,
+        )
+        .unwrap()
+        .0;
+    }
+    for engine in ["race", "hoard"] {
+        let response = get_torrent_trackers(
+            State(s.state.clone()),
+            Path(hash.clone()),
+            RawQuery(Some(format!("agent=local-{engine}"))),
+            keyed(KEY),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["engine"], engine);
+    }
+    let response = get_torrent_trackers(
+        State(s.state.clone()),
+        Path(hash),
+        RawQuery(Some("agent=local-missing".into())),
+        keyed(KEY),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn local_engine_tab_scopes_pages_and_selection_hashes() {
+    let s = state_from(
+        "engine-tabs",
+        &format!("[daemon]\napi_key=\"{KEY}\"\n[[engine]]\nname=\"VPN1\"\nrole=\"hoard\"\n"),
+    );
+    let mut hashes = Vec::new();
+    for (engine, name) in [("hoard", "direct-only"), ("VPN1", "vpn-only")] {
+        hashes.push(
+            add_torrent_bytes(
+                &s.state,
+                &torrent_bytes(name),
+                "",
+                "/tmp",
+                "fr",
+                true,
+                true,
+                engine,
+            )
+            .unwrap()
+            .0,
+        );
+    }
+    let all = fleet_page(&s.state, "hoard", "").await;
+    assert_eq!(all["filtered"], 2);
+    let vpn = fleet_page(&s.state, "hoard", "local_engine=VPN1").await;
+    assert_eq!(vpn["filtered"], 1);
+    assert_eq!(vpn["rows"][0]["agent"], "local-VPN1");
+    let selected = fleet_page(&s.state, "hoard", "fields=hash&local_engine=VPN1").await;
+    assert_eq!(selected["engine"], "VPN1");
+    assert_eq!(selected["hashes"], serde_json::json!([hashes[1]]));
+    assert!(crate::selection::check_filter("local_engine=VPN1").is_ok());
+    let selection: crate::selection::Selection = serde_json::from_value(serde_json::json!({
+        "view":"hoard", "filter":"local_engine=VPN1", "expect":1
+    }))
+    .unwrap();
+    let targets = crate::selection::resolve(&s.state, &selection)
+        .await
+        .unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].agent, "local-VPN1");
+    assert_eq!(targets[0].hash, hashes[1]);
+    for invalid in ["missing", "race"] {
+        let empty = fleet_page(
+            &s.state,
+            "hoard",
+            &format!("fields=hash&local_engine={invalid}"),
+        )
+        .await;
+        assert_eq!(empty["filtered"], 0);
+        assert_eq!(empty["copies"], serde_json::json!([]));
+    }
+}
+
+#[tokio::test]
+async fn tracker_editor_changes_only_the_selected_copy() {
+    let s = st("tracker-edit-selected");
+    let mut hash = String::new();
+    for engine in ["race", "hoard"] {
+        hash = add_torrent_bytes(
+            &s.state,
+            &torrent_bytes("edit-copy"),
+            "",
+            "/tmp",
+            "fr",
+            true,
+            true,
+            engine,
+        )
+        .unwrap()
+        .0;
+    }
+    let original = find_copy(&s.state, "race", &hash)
+        .unwrap()
+        .live_trackers
+        .read()
+        .clone();
+    let tiers = serde_json::json!([
+        ["https://new.example/announce"],
+        ["https://fallback.example/announce"]
+    ]);
+    let response = post_torrent_trackers(
+        State(s.state.clone()),
+        Path(hash.clone()),
+        RawQuery(Some("agent=local-hoard".into())),
+        keyed(KEY),
+        serde_json::json!({"op":"set","tiers":tiers}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["trackers"], tiers);
+    assert_eq!(
+        *find_copy(&s.state, "race", &hash)
+            .unwrap()
+            .live_trackers
+            .read(),
+        original
+    );
+    assert_eq!(
+        serde_json::to_value(
+            &*find_copy(&s.state, "hoard", &hash)
+                .unwrap()
+                .live_trackers
+                .read()
+        )
+        .unwrap(),
+        tiers
+    );
+    let response = post_torrent_trackers(
+        State(s.state.clone()),
+        Path(hash),
+        RawQuery(Some("agent=local-missing".into())),
+        keyed(KEY),
+        serde_json::json!({"op":"set","tiers":tiers}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn engine_network_edit_is_scoped_and_keeps_protections() {
+    let s = state_from("engine-network-scoped", &format!("[daemon]\napi_key=\"{KEY}\"\n[race]\nbind_interface=\"race0\"\n[hoard]\nallow_direct=true\n[[engine]]\nname=\"extra\"\nrole=\"hoard\"\n[engine.session]\nbind_interface=\"oldvpn\"\nallow_direct=false\n"));
+    let response = post_engine_network(
+        State(s.state.clone()),
+        Path("extra".into()),
+        RawQuery(None),
+        keyed(KEY),
+        r#"{"bind_interface":""}"#.into(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cfg = Config::load(&s.state.config_path).unwrap();
+    let engines = cfg.local_engines();
+    let extra = engines.iter().find(|e| e.id == "extra").unwrap();
+    assert_eq!(extra.session.bind_interface, "");
+    assert!(!extra.session.allow_direct);
+    assert_eq!(
+        s.state.engines.get("extra").unwrap().bind_interface,
+        "oldvpn"
+    );
+    assert_eq!(cfg.race.bind_interface, "race0");
+    assert!(cfg.hoard.allow_direct);
+    let before = std::fs::read_to_string(&s.state.config_path).unwrap();
+    for (id, body, status) in [
+        (
+            "extra",
+            r#"{"bind_interface":"missingdev987"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "missing",
+            r#"{"bind_interface":"vpn0"}"#,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "extra",
+            r#"{"bind_interface":"vpn0","allow_direct":true}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "extra",
+            r#"{"bind_interface":"bad\nname"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let r = post_engine_network(
+            State(s.state.clone()),
+            Path(id.into()),
+            RawQuery(None),
+            keyed(KEY),
+            body.into(),
+        )
+        .await;
+        assert_eq!(r.status(), status);
+        assert_eq!(
+            std::fs::read_to_string(&s.state.config_path).unwrap(),
+            before
+        );
+    }
+    let r = post_engine_network(
+        State(s.state.clone()),
+        Path("extra".into()),
+        RawQuery(None),
+        HeaderMap::new(),
+        r#"{"bind_interface":""}"#.into(),
+    )
+    .await;
+    assert_ne!(r.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(&s.state.config_path).unwrap(),
+        before
+    );
+}

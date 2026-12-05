@@ -272,9 +272,25 @@ function hiddenTabs() {
     }
 }
 
+// Only visible navigation destinations can be used as a landing page.
+function landingPage(hash = "") {
+    const hidden = hiddenTabs();
+    const available = Array.from(document.querySelectorAll("nav .tab"))
+        .map(tab => tab.dataset.tab).filter(id => !hidden.includes(id));
+    const requested = hash.replace(/^#/, "");
+    if (available.includes(requested)) return requested;
+    const saved = localStorage.getItem("hydra_landing_page");
+    return available.includes(saved) ? saved : "overview";
+}
+
+function chooseLandingPage(id) {
+    localStorage.setItem("hydra_landing_page", landingPage("#" + id));
+}
+
 function setHiddenTabs(list) {
     localStorage.setItem("hydra_hidden_tabs", JSON.stringify(list.filter(x => !UNHIDEABLE_TABS.includes(x))));
     applyHiddenTabs();
+    renderPersonalisation();
 }
 
 function applyHiddenTabs() {
@@ -306,6 +322,19 @@ function renderPersonalisation() {
                 </span>
                 <span class="theme-name">${esc(th.name)}</span>
             </button>`).join("");
+    }
+
+    const landing = document.getElementById("perso-landing");
+    if (landing) {
+        const hidden = hiddenTabs();
+        landing.innerHTML = Array.from(document.querySelectorAll("nav .tab"))
+            .filter(tab => !hidden.includes(tab.dataset.tab))
+            .map(tab => {
+                const label = Array.from(tab.childNodes).filter(n => n.nodeType === Node.TEXT_NODE)
+                    .map(n => n.nodeValue).join("").trim() || tab.dataset.tab;
+                return `<option value="${esc(tab.dataset.tab)}">${esc(label)}</option>`;
+            }).join("");
+        landing.value = landingPage();
     }
 
     const tabBox = document.getElementById("perso-tabs");
@@ -351,6 +380,7 @@ function toggleTabVisible(input) {
 function resetPersonalisation() {
     localStorage.removeItem("hydra_theme");
     localStorage.removeItem("hydra_hidden_tabs");
+    localStorage.removeItem("hydra_landing_page");
     applyTheme(DEFAULT_THEME);
     applyHiddenTabs();
     renderPersonalisation();
@@ -1284,6 +1314,7 @@ function activateTab(name) {
 }
 
 function _activateTabNow(name) {
+    hideAccountApiKey();
     const tab = document.querySelector(`.tab[data-tab="${name}"]`);
     const content = document.getElementById("tab-" + name);
     if (!tab || !content) return;
@@ -1301,7 +1332,7 @@ function _activateTabNow(name) {
     // restores the tab from the URL without a click, and the watched folders
     // came up empty -- one Save away from erasing them all.
     if (name === "config") { updateSettings(); renderPersonalisation(); loadIpFilter(); loadWatch(); }
-    else if (name === "add") { refreshCategoryOptions(); updateMagnets(); }
+    else if (name === "add") { refreshCategoryOptions(); refreshAddEngines(); updateMagnets(); }
     else if (name === "changelog") loadChangelog();
     else if (name === "nodes") { updateNodes(); }
     else if (name === "workflows") { updateWorkflows(); }
@@ -1325,8 +1356,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // Before the hash is honoured: a bookmark pointing at a hidden tab has to
     // land somewhere visible, and applyHiddenTabs is what decides that.
     applyHiddenTabs();
-    const _hashTab = window.location.hash.replace("#", "");
-    if (!_hashTab || !document.getElementById("tab-" + _hashTab)) return;
+    const _hashTab = landingPage(window.location.hash);
     activateTab(_hashTab);
     // Start the list request HERE, in parallel with the startup overlay, rather
     // than after it fades. The overlay, its 750 ms fade-out and the first poll
@@ -1498,16 +1528,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", () => { localStorage.setItem("hydra_netfs_ack", kind); bar.remove(); });
     bar.appendChild(btn);
     document.body.prepend(bar);
-});
-
-// ─── Mode selector ──────────────────────────────────────
-
-document.querySelectorAll(".mode-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-        document.querySelectorAll(".mode-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        // Both engines take magnets now; the group stays visible.
-    });
 });
 
 // ─── Health check ───────────────────────────────────────
@@ -1759,6 +1779,7 @@ async function _updateExtraEngines() {
 }
 
 function _renderExtraEngines(list) {
+    _renderEngineTabs(list);
     const box = document.getElementById("ov-extra-engines");
     if (!box) return;
     const extra =(list || []).filter(e => e.id !== "race" && e.id !== "hoard" && e.stats);
@@ -1996,7 +2017,7 @@ async function showDetail(infoHash, agent) {
     // Not on the 3 s refresh: this only moves when the torrent announces, and
     // re-fetching every tick would be a request per panel per 3 seconds for a
     // value that changes every half hour.
-    loadPeerIdState(infoHash, "detail-peerid-state");
+    loadPeerIdState(infoHash, "detail-peerid-state", selectedTorrentAgent);
     selectedTorrentAgent = agent || "local";
     const panel = document.getElementById("torrent-detail");
     panel.style.display = "block";
@@ -2244,7 +2265,7 @@ async function loadTorrentContent(infoHash, bodyId, summaryId, agent, mode, quie
     const remote = !!(agent && !_isLocalAgent(agent));
     try {
         const params = new URLSearchParams();
-        if (agent && !_isLocalAgent(agent)) params.set("agent", agent);
+        if (agent && agent !== "local") params.set("agent", agent);
         if (mode && agent && !_isLocalAgent(agent)) params.set("mode", mode);
         const q = params.toString() ? `?${params.toString()}` : "";
         const d = await api(`/api/torrents/${infoHash}/files${q}`);
@@ -2811,7 +2832,7 @@ function _detailPart(name, draw) {
 async function refreshDetail() {
     if (!selectedTorrent) return;
     try {
-        const q = selectedTorrentAgent && !_isLocalAgent(selectedTorrentAgent)
+        const q = selectedTorrentAgent && selectedTorrentAgent !== "local"
             ? `?agent=${encodeURIComponent(selectedTorrentAgent)}` : "";
         const d = await api(`/api/race/torrents/${selectedTorrent}${q}`);
 
@@ -3044,6 +3065,7 @@ function formatAgo(secs) {
 
 let _trkEditHash = null;
 let _trkEditEngine = null;
+let _trkEditAgent = null;
 
 function trackersToText(tiers) {
     return (tiers || []).map(tier => (tier || []).join("\n")).join("\n\n");
@@ -3064,8 +3086,9 @@ function textToTiers(text) {
     return tiers;
 }
 
-async function openTrackerEditor(infoHash) {
+async function openTrackerEditor(infoHash, agent) {
     _trkEditHash = infoHash;
+    _trkEditAgent = agent || "local";
     const box = document.getElementById("trk-edit-modal");
     const ta = document.getElementById("trk-edit-text");
     const out = document.getElementById("trk-edit-result");
@@ -3075,7 +3098,8 @@ async function openTrackerEditor(infoHash) {
     ta.disabled = true;
     box.style.display = "flex";
     try {
-        const res = await api(`/api/torrents/${infoHash}/trackers`);
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${infoHash}/trackers${q}`);
         _trkEditEngine = res.engine || "";
         ta.value = trackersToText(res.trackers);
         ta.disabled = false;
@@ -3109,7 +3133,8 @@ async function saveTrackerEditor() {
     out.className = "trk-edit-msg";
     out.textContent = t("Saving...");
     try {
-        const res = await api(`/api/torrents/${_trkEditHash}/trackers`, {
+        const q = _trkEditAgent && _trkEditAgent !== "local" ? `?agent=${encodeURIComponent(_trkEditAgent)}` : "";
+        const res = await api(`/api/torrents/${_trkEditHash}/trackers${q}`, {
             method: "POST",
             body: JSON.stringify({ op: "set", tiers }),
         });
@@ -3411,7 +3436,7 @@ const HOARD_REFRESH_LIVE_MS = 5000;
 const _HOARD_LIVE_SORTS = new Set(["upload_rate", "download_rate", "num_peers", "ratio",
     "total_upload", "total_download", "progress", "eta", "state", "uploaded", "downloaded"]);
 function _hoardRefreshMs() {
-    return (_hoardStateFilter || _HOARD_LIVE_SORTS.has(_hoardSortCol))
+    return (_hoardEngine || _hoardStateFilter || _HOARD_LIVE_SORTS.has(_hoardSortCol))
         ? HOARD_REFRESH_LIVE_MS : HOARD_REFRESH_MS;
 }
 let _hoardInFlightQuery = "";
@@ -3430,7 +3455,41 @@ function _hoardPageQuery() {
 // The list's filter parameters, and only those: the page adds its paging and
 // sorting, a Ctrl+A selection keeps exactly this. One definition for both, so
 // the set acted on is the set shown.
+// Keep routing identifiers intact; show the names chosen by the operator.
+function _locationLabel(agent) {
+    return agent && agent.startsWith("local-") ? agent.slice(6) : (agent || "local");
+}
+let _hoardEngine = "";
+let _hoardEngineList = [];
+function _renderEngineTabs(engines) {
+    _hoardEngineList = (engines || []).filter(e => e.role === "hoard");
+    const box = document.getElementById("hoard-engine-tabs");
+    if (!box) return;
+    if (_hoardEngine && !_hoardEngineList.some(e => e.id === _hoardEngine)) _selectHoardEngine("");
+    const choices = [{id:"", label:t("All")}, ..._hoardEngineList.map(e => ({id:e.id, label:e.id}))];
+    const html = choices.map(e => `<button class="btn-small${e.id === _hoardEngine ? " btn-accent" : ""}" role="tab" aria-selected="${e.id === _hoardEngine}" data-engine="${esc(e.id)}" onclick="_selectHoardEngine(this.dataset.engine)">${esc(e.label)}</button>`).join(" ");
+    if (box.innerHTML !== html) box.innerHTML = html;
+    const strip = document.querySelector("#tab-hoard .engine-stats");
+    if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
+    const summary = document.getElementById("hoard-engine-summary");
+    const shown = _hoardEngineList.filter(e => !_hoardEngine || e.id === _hoardEngine);
+    if (summary) summary.textContent = `${shown.reduce((n,e) => n + (e.torrents ?? e.stats?.torrents ?? 0), 0)} ${t("Torrents")} · ${t("Upload")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.upload_rate || 0), 0))} · ${t("Download")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.download_rate || 0), 0))}`;
+}
+function _selectHoardEngine(id) {
+    if (id && !_hoardEngineList.some(e => e.id === id)) return;
+    _hoardEngine = id;
+    _clearSelection();
+    closeHoardDetail();
+    _hoardPageSeq++;
+    _hoardPageApplied = _hoardPageSeq;
+    _hoardAllTorrents = [];
+    _renderEngineTabs(_hoardEngineList);
+    renderHoardTable();
+    fetchHoardPage(true);
+}
+
 function _hoardFilterParams(q) {
+    if (_hoardEngine) q.set("local_engine", _hoardEngine);
     const search = document.getElementById("hoard-search")?.value || "";
     if (search) q.set("search", search);
     if (_hoardCatInc.length) q.set("category", _hoardCatInc.join(","));
@@ -3915,6 +3974,7 @@ function _paintEngineStrip(pfx, d) {
 //      every HOARD_FETCH_INTERVAL, backstop for name / category / scrape.
 async function updateHoardStats() {
     try {
+        if (!_hoardEngineList.length) _renderEngineTabs(await api("/api/engines"));
         // The hoard torrent list is now hydrated + kept live entirely over SSE
         // (torrent_batch on connect, then torrent_added/removed + stats_snapshot).
         // Here we only ensure the stats HEADER is painted on a cold tab open
@@ -4006,7 +4066,7 @@ async function showHoardDetail(infoHash, agent) {
     if (hoardDetailTimer) clearInterval(hoardDetailTimer);
     _syncHoardDetailChrome();
     if (_hoardDetailCollapsed) return;
-    loadPeerIdState(infoHash, "h-detail-peerid-state");
+    loadPeerIdState(infoHash, "h-detail-peerid-state", selectedHoardTorrentAgent);
     switchHoardDetailTab("info");
     document.getElementById("hoard-detail-panel").style.display = "block";
     await refreshHoardDetail();
@@ -4424,6 +4484,8 @@ async function openNode(name) {
 }
 
 function _hoardMatches(t, search, skip) {
+    const agent = !t.agent || t.agent === "local" ? "local-hoard" : t.agent;
+    if (_hoardEngine && agent !== "local-" + _hoardEngine) return false;
     if (skip !== "search" && search && !_searchMatches(t, search)) return false;
     if (skip !== "cat") {
         const cv = t.category || "__none__";
@@ -4930,7 +4992,7 @@ async function _selectAllFiltered() {
         hydraNotify(t("Could not count the torrents this filter matches."));
         return;
     }
-    if (!count) return;
+    if (!count || filter !== _hoardFilterQuery()) return;
     _clearSelection();
     _selAll = { filter: filter, view: "hoard", count: count, exclude: new Map() };
     _anchorHash = null;
@@ -5102,6 +5164,10 @@ function _showCtxMenu(x, y) {
     // Over a filter, the rows are not in the page: offer every action and let
     // the daemon skip what does not apply to a given torrent.
     const bulk = !!_selAll;
+    for (const id of ["ctx-copy-passkey", "ctx-edit-announce"]) {
+        const item = document.getElementById(id);
+        if (item) item.style.display = (id === "ctx-edit-announce" ? count > 0 : !bulk && count === 1) ? "" : "none";
+    }
     document.getElementById("ctx-label").textContent =
         tp(count, "{n} torrent selected", "{n} torrents selected");
     // Changing category works on both engines now: the category carries the
@@ -5386,7 +5452,7 @@ async function _sendToEngineSelected(nodeName, engine, then) {
     _hideCtxMenu();
     // The daemon reads each torrent's category from its store: the far side
     // routes by category, and one it does not know would land it in the wrong tier.
-    const j = await _runSelection("handoff", { node: nodeName, engine: engine, then: then }, t("Send to engine"));
+    const j = await _runSelection("handoff", { node: nodeName, engine: engine || undefined, then: then }, t("Send to engine"));
     if (!j) return;
     const sent = (j.tally && j.tally.ok) || 0;
     const target = nodeName + "-" + engine;
@@ -5423,6 +5489,7 @@ function _clampCtxMenuToViewport() {
 }
 
 function _hideCtxMenu() {
+    _passkeyChoices = [];
     document.getElementById("ctx-menu").style.display = "none";
     _hideCtxSubmenu();
 }
@@ -5486,6 +5553,116 @@ function _openCtxSubmenu(html, anchor) {
         sub.style.top = top + "px";
         sub.style.visibility = "";
     });
+}
+
+// Only explicit credential parameters or a key adjacent to /announce qualify.
+// Never guess a passkey from an arbitrary path or show it in a menu label.
+function _announcePasskey(raw) {
+    try {
+        const url = new URL(raw);
+        for (const name of ["passkey", "authkey", "torrent_pass", "key", "auth"]) {
+            const value = url.searchParams.get(name);
+            if (value) return value;
+        }
+        const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+        const i = parts.findIndex(p => /^announce(?:\.php)?$/i.test(p));
+        if (i < 0) return null;
+        for (const value of [parts[i + 1], parts[i - 1]]) {
+            if (value && /^[a-zA-Z0-9_-]{16,}$/.test(value)) return value;
+        }
+    } catch (_) {}
+    return null;
+}
+
+let _announceSelection = null;
+function _editAnnounceSelected() {
+    if (!_selAll && _selected.size === 1) {
+        const entry = [..._selected.values()][0];
+        _hideCtxMenu();
+        openTrackerEditor(_selHash(entry), _selAgent(entry));
+        return;
+    }
+    if (_selCount() === 0) return;
+    _announceSelection = _selectionPayload();
+    _hideCtxMenu();
+    document.getElementById("announce-bulk-count").textContent = tp(_selCount(), "{n} torrent selected", "{n} torrents selected");
+    document.getElementById("announce-bulk-from").value = "";
+    document.getElementById("announce-bulk-to").value = "";
+    document.getElementById("announce-bulk-error").textContent = "";
+    document.getElementById("announce-bulk-modal").style.display = "flex";
+}
+function closeBulkAnnounce() {
+    document.getElementById("announce-bulk-modal").style.display = "none";
+    _announceSelection = null;
+}
+async function saveBulkAnnounce() {
+    if (!_announceSelection) return;
+    const from = document.getElementById("announce-bulk-from").value.trim();
+    const to = document.getElementById("announce-bulk-to").value.trim();
+    try {
+        for (const raw of [from, to]) {
+            const url = new URL(raw);
+            if (!["http:", "https:", "udp:"].includes(url.protocol) || !url.hostname) throw new Error();
+        }
+    } catch (_) {
+        document.getElementById("announce-bulk-error").textContent = t("Enter two valid announce URLs.");
+        return;
+    }
+    const selection = _announceSelection;
+    closeBulkAnnounce();
+    await _runSelection("replace-announce", { from, to }, t("Replace announce URL"), selection);
+}
+
+let _passkeyChoices = [];
+async function _showPasskeyPicker(ev) {
+    if (ev) ev.stopPropagation();
+    if (_selAll || _selected.size !== 1) return;
+    const entry = [..._selected.values()][0];
+    const anchor = ev && ev.currentTarget;
+    const hash = _selHash(entry), agent = _selAgent(entry);
+    _passkeyChoices = [];
+    try {
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${hash}/trackers${q}`);
+        // A late response must not reopen a dismissed menu or target another row.
+        if (document.getElementById("ctx-menu").style.display === "none" ||
+            _selAll || _selected.size !== 1 || [..._selected.values()][0] !== entry) return;
+        _passkeyChoices = [...new Set((res.trackers || []).flat())].map(raw => {
+            try { return { host: new URL(raw).host, key: _announcePasskey(raw) }; }
+            catch (_) { return null; }
+        }).filter(v => v && v.key);
+        const html = _passkeyChoices.map((v, i) =>
+            `<div class="ctx-item" data-index="${i}" onclick="_copyPasskeyChoice(Number(this.dataset.index))">${esc(v.host)} (${i + 1})</div>`).join("");
+        _openCtxSubmenu(html || `<div class="ctx-label">${esc(t("No passkey found in the announce URLs."))}</div>`, anchor);
+    } catch (_) {
+        _hideCtxMenu();
+        hydraNotify(t("Could not read the tracker list"));
+    }
+}
+
+async function _copyPasskeyChoice(index) {
+    const choice = _passkeyChoices[index];
+    if (!choice) return;
+    try {
+        if (window.isSecureContext && navigator.clipboard) {
+            await navigator.clipboard.writeText(choice.key);
+        } else {
+            const input = document.createElement("textarea");
+            input.value = choice.key;
+            input.style.position = "fixed";
+            input.style.opacity = "0";
+            document.body.appendChild(input);
+            try {
+                input.select();
+                if (!document.execCommand("copy")) throw new Error("copy failed");
+            } finally { input.remove(); }
+        }
+        _hideCtxMenu();
+        hydraNotify(t("Passkey copied."));
+    } catch (_) {
+        _hideCtxMenu();
+        hydraNotify(t("Could not copy the passkey."));
+    } finally { _passkeyChoices = []; }
 }
 
 async function _showCategoryPicker(ev, move) {
@@ -6130,7 +6307,7 @@ async function _removeSelected(deleteFiles) {
 async function refreshHoardDetail() {
     if (!selectedHoardTorrent) return;
     try {
-        const q = selectedHoardTorrentAgent && !_isLocalAgent(selectedHoardTorrentAgent)
+        const q = selectedHoardTorrentAgent && selectedHoardTorrentAgent !== "local"
             ? `?agent=${encodeURIComponent(selectedHoardTorrentAgent)}` : "";
         const d = await api(`/api/hoard/torrents/${selectedHoardTorrent}${q}`);
 
@@ -6389,13 +6566,107 @@ function _addOverrides() {
     };
 }
 
+// A file drop only prepares the Add form. The explicit submit owns all uploads.
+let _addEnginesRequest = 0;
+async function refreshAddEngines() {
+    const select = document.getElementById("torrent-engine");
+    const request = ++_addEnginesRequest;
+    select.disabled = true;
+    try {
+        const engines = await api("/api/engines");
+        if (request !== _addEnginesRequest) return;
+        const selected = select.value;
+        select.innerHTML = `<option value="">${esc(t("From category"))}</option>` +
+            engines.map(e => `<option value="${esc(e.id)}">${esc(e.id)} (${esc(e.role)})</option>`).join("");
+        select.value = engines.some(e => e.id === selected) ? selected : "";
+        document.getElementById("add-engine-error").textContent = engines.length ? "" : t("No engine available.");
+        select.disabled = false;
+    } catch (_) {
+        if (request !== _addEnginesRequest) return;
+        select.value = "";
+        document.getElementById("add-engine-error").textContent = t("Could not load engines. Retry before adding.");
+    }
+}
+
+function _torrentDropFiles(transfer) {
+    const files = Array.from(transfer.files || []);
+    return files.length && files.every(f => /\.torrent$/i.test(f.name)) ? files : null;
+}
+
+let _torrentDropBusy = false;
+async function prepareTorrentDrop(transfer) {
+    if (_torrentDropBusy || document.getElementById("add-btn").disabled) return;
+    const files = _torrentDropFiles(transfer);
+    if (!files) {
+        hydraNotify(t("Drop only .torrent files."));
+        return;
+    }
+    _torrentDropBusy = true;
+    try {
+        const input = document.getElementById("torrent-upload");
+        if ((input.files.length || document.getElementById("torrent-path").value || document.getElementById("magnet-uri").value) &&
+            !await hydraConfirm(t("Replace the pending torrent selection?"))) return;
+        const selected = new DataTransfer();
+        for (const file of files) selected.items.add(file);
+        input.files = selected.files;
+        document.getElementById("torrent-path").value = "";
+        document.getElementById("magnet-uri").value = "";
+        document.getElementById("torrent-engine").value = "";
+        document.getElementById("add-result").style.display = "none";
+        renderTorrentPreview();
+        activateTab("add");
+        document.getElementById("torrent-engine").focus();
+    } finally { _torrentDropBusy = false; }
+}
+
+(function initTorrentDrop() {
+    let depth = 0;
+    const isFiles = e => Array.from(e.dataTransfer?.types || []).includes("Files");
+    const clear = () => { depth = 0; document.body.classList.remove("torrent-dragging"); };
+    document.addEventListener("dragenter", e => {
+        if (!isFiles(e)) return;
+        e.preventDefault();
+        depth++;
+        document.body.classList.add("torrent-dragging");
+    }, true);
+    document.addEventListener("dragover", e => {
+        if (!isFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+    }, true);
+    document.addEventListener("dragleave", e => {
+        if (depth && --depth === 0) clear();
+    }, true);
+    document.addEventListener("drop", e => {
+        clear();
+        if (!isFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void prepareTorrentDrop(e.dataTransfer);
+    }, true);
+    window.addEventListener("blur", clear);
+    document.addEventListener("dragend", clear, true);
+})();
+
 let _addMsgTimer = null;
 document.getElementById("add-torrent-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const resultEl = document.getElementById("add-result");
     const btn = document.getElementById("add-btn");
-    const _modeBtn = document.querySelector(".mode-btn.active");
-    const mode = _modeBtn ? _modeBtn.dataset.mode : "race";
+    const target = document.getElementById("torrent-engine");
+    const engine = target.value;
+    if (target.disabled) {
+        hydraNotify(t("Choose an engine before adding."));
+        target.focus();
+        return;
+    }
+    const pathInput = document.getElementById("save-path");
+    if (!pathInput.value.trim() && !document.getElementById("torrent-category").value) {
+        hydraNotify(t("Choose a destination folder before adding."));
+        pathInput.focus();
+        return;
+    }
     const fileInput = document.getElementById("torrent-upload");
 
     btn.disabled = true;
@@ -6417,7 +6688,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
                 // Upload simple
                 const formData = new FormData();
                 formData.append("file", files[0]);
-                formData.append("mode", mode);
+                if (engine) formData.append("engine", engine);
                 formData.append("save_path", savePath);
                 if (category) formData.append("category", category);
                 const ov = _addOverrides();
@@ -6441,7 +6712,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
                     try {
                         const formData = new FormData();
                         formData.append("file", files[i]);
-                        formData.append("mode", mode);
+                        if (engine) formData.append("engine", engine);
                         formData.append("save_path", savePath);
                         if (category) formData.append("category", category);
                         const ov = _addOverrides();
@@ -6480,7 +6751,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
             // Path or magnet mode
             const ov = _addOverrides();
             const body = {
-                mode: mode,
+                engine: engine || undefined,
                 save_path: document.getElementById("save-path").value,
                 category: category || undefined,
                 create_subfolder: ov.create_subfolder,
@@ -6523,7 +6794,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
             ? fileInput.files[0].name.replace(/\.torrent$/i, "")
             : ((document.getElementById("torrent-path").value.split("/").pop() || "").replace(/\.torrent$/i, "") || (result.info_hash || "").slice(0, 16));
         const _cat = document.getElementById("torrent-category").value;
-        resultEl.innerHTML = `Added <b>${esc(_fname)}</b> \u2192 <b>${esc(result.mode)}</b>${_cat ? " \u00b7 " + esc(_cat) : ""}`;
+        resultEl.innerHTML = `Added <b>${esc(_fname)}</b> \u2192 <b>${esc(result.engine || engine)}</b>${_cat ? " \u00b7 " + esc(_cat) : ""}`;
         resultEl.className = "result-msg success";
         resultEl.style.display = "";
         clearTimeout(_addMsgTimer);
@@ -7178,23 +7449,9 @@ async function deleteCategory(name) {
     }
 }
 
-// Auto-fill mode/save_path when a category is selected in add-torrent form
-document.getElementById("torrent-category").addEventListener("change", async (e) => {
-    const name = e.target.value;
-    if (!name) return;
-    try {
-        const cats = await api("/api/categories");
-        // /api/categories returns an ARRAY of {name, save_path, mode, ...}.
-        const cat = Array.isArray(cats) ? cats.find(c => c.name === name) : (cats || {})[name];
-        if (cat) {
-            // Always replaced: keeping the previous category's path when the
-            // new one has none sent the torrent to the wrong folder.
-            document.getElementById("save-path").value = cat.save_path || "";
-            document.querySelectorAll(".mode-btn").forEach(b => {
-                b.classList.toggle("active", b.dataset.mode === cat.mode);
-            });
-        }
-    } catch {}
+// Keep category placement server-side, including each remote node's own folder.
+document.getElementById("torrent-category").addEventListener("change", (e) => {
+    document.getElementById("save-path").required = !e.target.value;
 });
 
 // ─── Benchmark ──────────────────────────────────────────
@@ -8774,6 +9031,13 @@ function _openHoardSSE() {
             if (data.mode === "hoard") _scheduleHoardMembership(300);
             return;
         }
+        // Legacy row events describe the default hoard engine. Extra local
+        // engines are refreshed through their scoped page, never overwritten
+        // with another engine's state merely because a hash is shared.
+        if (_hoardEngine && _hoardEngine !== "hoard" && data.mode === "hoard") {
+            _scheduleHoardMembership(HOARD_REFRESH_LIVE_MS);
+            return;
+        }
         if (type === "active_changed") {
             if (data.mode === "hoard") _applyActiveChanged(data);
             return;
@@ -8865,7 +9129,7 @@ function _openHoardSSE() {
                 const row = _hoardAllTorrents[i];
                 // Local-engine stats: an agent's copy of the same hash keeps its
                 // own figures, which arrive with the next hydration.
-                if (!_isLocalAgent(row.agent)) continue;
+                if (row.agent !== "local-hoard" && row.agent !== "local") continue;
                 byHash.set(row.info_hash, row);
             }
             let touched = 0;
@@ -9029,6 +9293,9 @@ function _applyActiveChanged(d) {
 const _HOARD_STATE_FACETS = ["all", "active", "tracker_error", "torrent_error", "pinned", "check_waiting", "state"];
 function _applyFacets(f) {
     if (f) _libFacets = f;
+    // The stream counts the whole fleet, so it remains valid on All.
+    // A named engine gets its own facets from its scoped page.
+    if (_hoardEngine) return;
     if (!f || !_hoardFacets || !_hoardOnlyStateFilter()) return;
     if (_hoardStateFilter === "") _hoardFacets = f;
     else for (const k of _HOARD_STATE_FACETS) if (k in f) _hoardFacets[k] = f[k];
@@ -9434,27 +9701,78 @@ function genApiKey(id) {
     crypto.getRandomValues(b);
     el.value = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
 }
+// Copy the actual credential, including on HTTP LANs where Clipboard API is absent.
+// A temporary field avoids selecting the masked settings input.
+async function copyCredentialText(text) {
+    if (!text || text === "********") throw new Error("missing credential");
+    if (window.isSecureContext && navigator.clipboard) {
+        let timer;
+        try {
+            await Promise.race([
+                navigator.clipboard.writeText(text),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("clipboard timeout")), 1500); }),
+            ]);
+            return;
+        } catch (_) {} finally { clearTimeout(timer); }
+    }
+    const input = document.createElement("textarea");
+    input.value = text;
+    input.style.position = "fixed";
+    input.style.opacity = "0";
+    document.body.appendChild(input);
+    try {
+        input.select();
+        if (!document.execCommand("copy")) throw new Error("clipboard unavailable");
+    } finally { input.remove(); }
+}
+
 async function copyField(id, btn) {
     const el = document.getElementById(id);
     if (!el) return;
-    // The settings read answers the mask for the daemon key: copy the one this
-    // browser holds instead of eight stars.
-    let text = el.value;
-    if (text === "********" && id === "set__daemon__api_key") {
-        try { text = localStorage.getItem("hydra_api_key") || text; } catch (_) {}
-    }
+    const text = el.value === "********" && id === "set__daemon__api_key" ? API_KEY : el.value;
     try {
-        await navigator.clipboard.writeText(text);
-    } catch (e) {
-        el.select();
-        try { document.execCommand("copy"); } catch (e2) {}
-    }
-    if (btn) {
-        const t = btn.textContent;
-        btn.textContent = "";
-        setTimeout(() => { btn.textContent = t; }, 1200);
-    }
+        await copyCredentialText(text);
+        if (btn) {
+            const label = btn.textContent;
+            btn.textContent = t("Copied");
+            setTimeout(() => { btn.textContent = label; }, 1200);
+        }
+    } catch (_) { hydraNotify(t("Could not copy the API key.")); }
 }
+
+function hideAccountApiKey() {
+    const input = document.getElementById("account-api-key");
+    const show = document.getElementById("account-api-key-show");
+    if (!input || !show) return;
+    input.type = "password";
+    input.value = "********";
+    show.textContent = t("Show API key");
+    show.setAttribute("aria-pressed", "false");
+    show.disabled = !API_KEY;
+    document.getElementById("account-api-key-copy").disabled = !API_KEY;
+    document.getElementById("account-api-key-result").textContent = API_KEY ? "" : t("Sign in with the API key to copy it.");
+}
+function toggleAccountApiKey() {
+    const input = document.getElementById("account-api-key");
+    if (!input || !API_KEY) return;
+    if (input.type === "text") { hideAccountApiKey(); return; }
+    input.value = API_KEY;
+    input.type = "text";
+    const show = document.getElementById("account-api-key-show");
+    show.textContent = t("Hide API key");
+    show.setAttribute("aria-pressed", "true");
+}
+async function copyAccountApiKey() {
+    const out = document.getElementById("account-api-key-result");
+    out.textContent = t("Copying API key...");
+    try {
+        await copyCredentialText(API_KEY);
+        out.textContent = t("API key copied.");
+    } catch (_) { out.textContent = t("Could not copy the API key."); }
+}
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) hideAccountApiKey();
+});
 
 let _detectedIfaces = [];
 
@@ -9523,13 +9841,76 @@ async function changePassword() {
     }
 }
 
+function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], supported = true, killSwitchArmed = false) {
+    return engines.map((e, i) => {
+        const probe = measured.find(p => p.engine === e.id) || {};
+        const extra = (cfg.engine || []).find(x => x.name === e.id);
+        const session = extra ? extra.session || {} : cfg[e.id] || {};
+        const configured = session.bind_interface || "";
+        const names = [...new Set([configured, ...interfaces.map(n => n.name)].filter(Boolean))];
+        const options = ["", ...names].map(n => `<option value="${esc(n)}"${n === configured ? " selected" : ""}>${esc(n || t("Default interface"))}</option>`).join("");
+        const policy = killSwitchArmed && session.allow_direct !== true ? t("Direct fallback forbidden (configuration)") : "";
+        const pending = configured !== (e.bind_interface || "");
+        const status = probe.state === "ok" && probe.exit_ip ? "" : `<span class="sr-desc">${esc(_netStateWord(probe.state || "unknown"))}</span>`;
+        return `<div class="settings-row" style="flex-wrap:wrap;gap:12px">
+            <div class="sr-label"><strong>${esc(e.id)} · ${esc(e.role)}</strong>
+                <div class="sr-desc">${esc(t("Active interface"))}: ${esc(e.bind_interface || t("Default interface"))}</div>
+                <div class="sr-desc">${esc(policy)}</div></div>
+            <div class="sr-field" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+                <select id="config-net-${i}" style="width:auto;min-width:180px;max-width:100%;flex:0 1 240px" aria-label="${esc(t("Network interface"))} ${esc(e.id)}"${supported ? "" : " disabled"}>${options}</select>
+                <button class="btn-small" data-engine="${esc(e.id)}" data-index="${i}" onclick="saveConfigEngineNetwork(this.dataset.engine, this.dataset.index)"${supported ? "" : " disabled"}>${t("Save")}</button>
+                <span>${esc(t("Exit IP"))}: ${esc(probe.exit_ip ? incoExitIP(probe.exit_ip) : "—")}</span>${status}
+            </div>
+            <div id="config-net-result-${i}" role="status" class="sr-desc" style="flex-basis:100%">${pending ? esc(t("Saved interface differs from the active one. Restart to apply.")) : ""}</div>
+        </div>`;
+    }).join("");
+}
+async function saveConfigEngineNetwork(engine, index) {
+    const result = document.getElementById(`config-net-result-${index}`);
+    const iface = document.getElementById(`config-net-${index}`).value;
+    try {
+        const r = await api(`/api/engines/${encodeURIComponent(engine)}/network`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bind_interface: iface })
+        });
+        result.textContent = t(r.restart_required ? "Saved. Restart required; the active route is unchanged until then." : "Saved.");
+        if (r.restart_required) _setRestartBanner(t("Saved. The engines need a restart to apply the new network settings.") +
+            ` <button class="btn-small" onclick="restartDaemon()">${t("Apply &amp; restart")}</button>`);
+    } catch (e) { result.textContent = t("Error: {msg}", { msg: e.message }); }
+}
+async function loadConfigEngineNetwork(refresh = false) {
+    const box = document.getElementById("config-engine-network");
+    if (!box) return;
+    box.textContent = t("Loading…");
+    try {
+        const [engines, measured, cfg, interfaces, mode] = await Promise.all([
+            api("/api/engines"), api("/api/network/engines" + (refresh ? "?refresh=1" : "")), api("/api/settings"),
+            api("/api/network/interfaces"), api("/api/network/mode")
+        ]);
+        box.innerHTML = _configEngineNetworkMarkup(engines, measured.engines || [], cfg, interfaces.interfaces || [], !(mode.bind_interface && mode.bind_interface.supported === false), !!(mode.kill_switch && mode.kill_switch.armed));
+    } catch (_) { box.textContent = t("Network status unavailable. Retry."); }
+}
+function openEngineCreation() {
+    const open = async () => {
+        _activateTabNow("nodes");
+        await showEngineForm();
+        document.getElementById("engine-form").scrollIntoView({ block: "center", behavior: "smooth" });
+        document.getElementById("en-id").focus();
+    };
+    const dirty = _settingsDirtyCount();
+    if (dirty > 0) _confirmLeaveSettings(dirty, open);
+    else open();
+}
+
 async function updateSettings() {
+    hideAccountApiKey();
     const editor = document.getElementById("settings-editor");
     if (!editor) return;
     // The duplicate-data card lives in this tab, so it refreshes with it
     // rather than on a timer: the counts only move when torrents are added.
     loadDedup();
     loadPreallocate();
+    loadConfigEngineNetwork();
     try {
         const cfg = _withLiveEngineKeys(await api("/api/settings"));
         _settingsOrig = {};
@@ -9762,13 +10143,16 @@ async function loadDedup() {
             box.innerHTML = '<span class="sr-desc">' + t("No duplicated payload found.") + "</span>";
             return;
         }
-        // Separate locations are the ones actually costing disk: a group whose
-        // members share a save path already shares its bytes.
+        // Locations alone say nothing about physical copies: cross-seed uses hardlinks.
         box.innerHTML =
             '<div class="dedup-grid">' +
             '<div><span class="dd-n">' + d.groups + '</span><span class="dd-l">' + t("groups of identical payload") + "</span></div>" +
             '<div><span class="dd-n">' + d.torrents + '</span><span class="dd-l">' + t("torrents in them") + "</span></div>" +
-            '<div><span class="dd-n">' + d.groups_separate_location + '</span><span class="dd-l">' + t("stored in more than one place") + "</span></div>" +
+            '<div><span class="dd-n">' + d.groups_separate_location + '</span><span class="dd-l">' + t("different folders (including links)") + "</span></div>" +
+            (d.groups_shared_files === undefined ? "" :
+                '<div><span class="dd-n">' + d.groups_shared_files + '</span><span class="dd-l">' + t("groups sharing the same files") + '</span></div>' +
+                '<div><span class="dd-n">' + d.cross_seed_torrents + '</span><span class="dd-l">' + t("cross-seed torrents in these groups") + '</span></div>' +
+                '<div><span class="dd-n">' + d.groups_unmeasured + '</span><span class="dd-l">' + t("groups awaiting file measurements") + '</span></div>') +
             "</div>";
     } catch (e) {
         box.innerHTML = '<span class="sr-desc">' + t("Could not read the content index.") + "</span>";
@@ -10248,7 +10632,7 @@ async function updateTrackers() {
             // red said a failure had happened when none had.
             const st = r.status || (r.ok ? "ok" : "error");
             let status = st === "ok"
-                ? '<span class="mode-tag mode-hoard">ok</span>'
+                ? `<span class="mode-tag mode-hoard">${esc(t("announce OK"))}</span>`
                 : (st === "never"
                     ? `<span class="mode-tag" title="${esc(t("no announce yet"))}">${esc(t("not announced"))}</span>`
                     : '<span class="mode-tag mode-race">error</span>');
@@ -10257,13 +10641,7 @@ async function updateTrackers() {
             // peer from its own reply, so an absence alone proves nothing. What
             // does prove something is v4_missing / v6_missing, an asymmetry.
             const vv = agg[r.host] && agg[r.host].verify;
-            if (vv) {
-                const cls = vv.verdict === "ok" ? "mode-hoard"
-                    : (vv.verdict === "unknown" ? "" : "mode-race");
-                status += ' <span class="mode-tag ' + cls + '" title="'
-                    + esc("announce self-check, " + vv.age_secs + "s ago, swarm " + vv.swarm)
-                    + '">' + esc(vv.verdict) + '</span>';
-            }
+            if (vv) status += " " + _trackerVerifyTag(vv);
             // "set, not applied": the override exists but a torrent's URL has
             // no place for it, so those torrents keep announcing with their own key.
             const passkey = r.passkey_set
@@ -10447,6 +10825,17 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape" && _trkErrHost) closeTrackerErrors();
 });
 
+// A tracker may omit the requesting peer: absence is not an announce failure.
+function _trackerVerifyTag(vv) {
+    const unconfirmed = vv.verdict === "absent" || vv.verdict === "unknown";
+    const cls = vv.verdict === "ok" ? "mode-hoard" : (unconfirmed ? "" : "mode-race");
+    const label = unconfirmed ? t("presence unconfirmed") : vv.verdict;
+    const hint = unconfirmed
+        ? t("The tracker did not confirm our address in its peer list. It may omit the requesting peer; this does not prove a seeding problem.")
+        : t("Our address in the tracker's peer list");
+    return `<span class="mode-tag ${cls}" title="${esc(hint)}">${esc(label)}</span>`;
+}
+
 // --- Per-tracker bench stats (Trackers tab) ---
 let _trkStatsChart = null;
 let _trackersSig = "";
@@ -10468,16 +10857,15 @@ function _renderTrackerStatsTable(rows) {
         tbody.innerHTML = '<tr><td colspan="10" class="empty">' + t("No tracker stats yet") + '</td></tr>';
         return;
     }
-    const byTracker = {};
+    const byTracker = Object.create(null);
     rows.forEach(r => { (byTracker[r.tracker] = byTracker[r.tracker] || []).push(r); });
     const trackers = Object.keys(byTracker).sort();
     let html = "";
     trackers.forEach(trk => {
         const engs = byTracker[trk].sort((a, b) => a.engine.localeCompare(b.engine));
         engs.forEach((r, i) => {
-            const tag = r.engine === "hoard"
-                ? '<span class="mode-tag mode-hoard">hoard</span>'
-                : '<span class="mode-tag mode-race">race</span>';
+            // The API returns engine IDs, not Race/Hoard roles. Keep custom names.
+            const tag = `<span class="mode-tag">${esc(r.engine)}</span>`;
             const ratio = r.cum_downloaded > 0 ? (r.cum_uploaded / r.cum_downloaded).toFixed(2) : "∞";
             html += `<tr>` +
                 // The name on every row, shown on the first only: on a phone
@@ -10529,18 +10917,31 @@ async function loadTrackerStatsChart(tracker) {
 function _renderTrackerStatsChart(rows) {
     if (typeof Chart === "undefined") return;
     const tsSet = [...new Set(rows.map(r => r.ts))].sort((a, b) => a - b);
-    const hoardMap = {}, raceMap = {};
-    rows.forEach(r => { (r.engine === "hoard" ? hoardMap : raceMap)[r.ts] = r.upload_rate; });
+    const byEngine = new Map();
+    rows.forEach(r => {
+        if (!byEngine.has(r.engine)) byEngine.set(r.engine, new Map());
+        byEngine.get(r.engine).set(r.ts, r.upload_rate);
+    });
     const labels = tsSet.map(t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-    const hoardSeries = tsSet.map(t => hoardMap[t] ?? null);
-    const raceSeries = tsSet.map(t => raceMap[t] ?? null);
     if (!_trkStatsChart) {
-        _trkStatsChart = _mkDualChart("trkstats-chart", t("hoard ↑"), "#2ea043", t("race ↑"), "#d29922", formatSpeed);
+        _trkStatsChart = _mkDualChart("trkstats-chart", "", "#2ea043", "", "#d29922", formatSpeed);
         _trkStatsChart.options.plugins.legend.display = true;
     }
     _trkStatsChart.data.labels = labels;
-    _trkStatsChart.data.datasets[0].data = hoardSeries;
-    _trkStatsChart.data.datasets[1].data = raceSeries;
+    // One series per actual engine: custom engines must neither overwrite each
+    // other's samples nor be silently folded into a fictitious Race series.
+    _trkStatsChart.data.datasets = [...byEngine.keys()].sort().map(engine => {
+        let hash = 0;
+        for (const c of engine) hash = ((hash * 31) + c.charCodeAt(0)) >>> 0;
+        const color = engine === "hoard" ? "#2ea043" : engine === "race" ? "#d29922" : `hsl(${hash % 360}, 65%, 60%)`;
+        return {
+            label: engine + " ↑",
+            data: tsSet.map(ts => byEngine.get(engine).get(ts) ?? null),
+            borderColor: color, backgroundColor: color,
+            borderWidth: 1.5, pointRadius: 0, pointHitRadius: 10,
+            pointHoverRadius: 4, tension: 0.3, fill: false,
+        };
+    });
     _trkStatsChart.update();
 }
 
@@ -10652,12 +11053,13 @@ function _trkResult(msg, ok) {
 // tells "not applied yet" from "not applied at all".
 // Pulled when a detail panel opens: the identity a torrent announced with is
 // per torrent, so it cannot come from the list payload shared by all of them.
-async function loadPeerIdState(infoHash, boxId) {
+async function loadPeerIdState(infoHash, boxId, agent) {
     const box = document.getElementById(boxId);
     if (!box) return;
     box.innerHTML = "";
     try {
-        const res = await api(`/api/torrents/${infoHash}/trackers`);
+        const q = agent && agent !== "local" ? `?agent=${encodeURIComponent(agent)}` : "";
+        const res = await api(`/api/torrents/${infoHash}/trackers${q}`);
         renderPeerIdState(res, boxId);
     } catch (e) {
         // A torrent the engine no longer holds: leave the row empty rather
@@ -11198,7 +11600,7 @@ const TABLE_COLS = {
         // and the NODE name for one held elsewhere, so it answers "where does this
         // torrent live" across both levels of the model. Unifying the two spellings
         // is a separate decision -- a node does not know its own name today.
-        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(t.agent || "local")}</td>` },
+        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(_locationLabel(t.agent))}</td>` },
     ],
     // The detail panels' peer lists. `p` is the peer: `t` is the translation
     // function and must not be shadowed.
@@ -11221,7 +11623,7 @@ const TABLE_COLS = {
         // and the NODE name for one held elsewhere, so it answers "where does this
         // torrent live" across both levels of the model. Unifying the two spellings
         // is a separate decision -- a node does not know its own name today.
-        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(t.agent || "local")}</td>` },
+        { id: "agent", label: "Location", sort: "agent", render: t => `<td>${esc(_locationLabel(t.agent))}</td>` },
     ],
 };
 // A header sorts through the function its table names, found from the header

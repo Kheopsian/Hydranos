@@ -26,9 +26,16 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 ### Added
 
 - A "Select all" button beside the filter count of the Race and Hoard lists, for a phone, which has no Ctrl+A. It selects what Ctrl+A would (on Hoard, every torrent the filters match, not only the rows on screen) and, once something is selected, reads "Clear selection (n)" and clears it. Beside it, while something is selected, an "Actions" button opens the menu a right-click on a row opens, which iOS offers no other way to reach (it fires no long-press context menu).
+
+- Drop `.torrent` files anywhere on the WebUI to preview them and optionally override category placement with a local destination engine before adding. File uploads, server paths and magnets share the engine selector.
+
+- Personalisation can select the page opened without an explicit visible URL tab, including Hoard. The browser-local preference respects hidden tabs and resets with personalisation.
+
 - Torrents can be born seed-only, so they can never download, even when added started: set `seed_only` on a category (every torrent added into it from then on, by any route: upload, magnet, qBittorrent API, RSS, watched folders, workflows) or send `seed_only=true` with one add (`/api/torrents/upload`, `/api/torrents/add`, `/api/v2/torrents/add`). The flag is set and saved before the torrent is registered, so there is no moment when it runs without it. A seed-only add ignores `skip_checking`/`seed_mode`: its data is always checked, and it serves only the pieces that pass. Setting it on a category does not change torrents already in it. Limit: an incomplete seed-only torrent is not credited by many private trackers (it never reports everything held) and stays incomplete until the flag is cleared. A magnet still fetches its metadata.
 
 ### Changed
+
+- Duplicate-data statistics recognise existing hardlinks using the background file-identity index, and display cross-seed-tagged/category members separately. Different save folders are no longer presented as proof of duplicated disk usage. Missing, moved or stale measurements remain unknown; reflinks are not mistaken for proven disk waste. Existing links are recognised even with automatic deduplication Off.
 - The notes of a GitHub release are now that version's section of this changelog, grouped as Added / Changed / Fixed, instead of the list of commits since the previous tag. A tag whose version has no section here, or an empty one, stops the release instead of publishing empty notes.
 - **Download roots.** Paths named through the API are now judged against one list of download folders. Set it in the config file, `[daemon] download_roots = ["/path/one", "/path/two"]`, and restart: it is read at startup, and no API route can write it (a settings reset keeps it). While it is empty (the default), a path is allowed when one of its ancestors is a folder a torrent is already saved in: a few lookups in the table the engines already keep, no list copied at start. A torrent only enters that table after its save path (or the folder it was moved to) passed the same check, so a request cannot widen it. A category or the default save path alone allows nothing, and a folder one level below `/` never counts. A non-empty list replaces this rule. On a fresh install (no torrent yet) the import wizard, like any add with a save path or a category, is refused until `download_roots` is set.
 
@@ -42,6 +49,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - Creating or editing a category (native or qBittorrent API) or setting the default save path through `setPreferences` with a folder outside the download roots is refused, so a request can no longer make another folder listable or addable. Categories and a default save path already stored are kept.
 
 ### Fixed
+
+- Skip IPv6 uTP fallbacks on the IPv4 engine socket before dispatching a SYN. TCP attempts and IPv4 uTP remain available; incompatible peers no longer produce address-family errors or failed-uTP counts.
 
 - A torrent added from outside the web interface (API, qBittorrent clients, RSS, watched folders) now shows up in the Race or Hoard list without reloading the page, even when a refresh of that list is already under way.
 - Torrent detail drawers and their collapse control use theme surfaces and borders, fixing dark text on a hardcoded dark background in Daylight for both Hoard and Race.
