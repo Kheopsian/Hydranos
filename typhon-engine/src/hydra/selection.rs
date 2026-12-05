@@ -834,17 +834,17 @@ fn split_remote(state: &AppState, agent: &str) -> Option<(crate::store::Node, St
 /// the same hash -- or found none.
 async fn remote_action(state: &AppState, t: &Target, action: &Action) -> Outcome {
     let h = t.hash.as_str();
+    // Announce URLs carry passkeys and the control plane to a node is plain
+    // HTTP: a replacement stays on the node that holds the torrent, done there.
+    if matches!(action, Action::ReplaceAnnounce { .. }) {
+        return Outcome::failed(h, "announce URLs are not sent to another node".into());
+    }
     let Some((node, engine)) = split_remote(state, &t.agent) else {
         return Outcome::failed(h, format!("no declared node holds {}", t.agent));
     };
     let mode = if t.mode == "race" { "race" } else { "hoard" };
     let e = enc(&engine);
     let (method, path, body) = match action {
-        Action::ReplaceAnnounce { from, to } => (
-            reqwest::Method::POST,
-            format!("/api/torrents/{h}/trackers?engine={e}"),
-            Some(json!({"op": "replace", "from": from, "to": to})),
-        ),
         Action::Category {
             category,
             move_files,
@@ -919,9 +919,6 @@ async fn remote_action(state: &AppState, t: &Target, action: &Action) -> Outcome
             Outcome::ok("ok")
         }
         Ok((status, bytes, _)) => {
-            if matches!(action, Action::ReplaceAnnounce { .. }) {
-                return Outcome::failed(h, "remote announce URL replacement refused".into());
-            }
             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let msg = v
                 .get("error")
@@ -3145,6 +3142,28 @@ mod tests {
 
     fn remote(hash_pair: &str, engine: &str, mode: &str) -> Target {
         target(&hash_pair.repeat(20), &format!("nas-{engine}"), mode)
+    }
+
+    /// Announce URLs carry passkeys and the control plane to a node is plain
+    /// HTTP: replacing one on a node's copy is refused here, before any request
+    /// leaves, and the refusal names no URL.
+    #[tokio::test]
+    async fn an_announce_replacement_is_never_sent_to_a_node() {
+        let (s, _h) = library("sel-replace-remote");
+        let n = nas().await;
+        declare_nas(&s, &n.url);
+        let action = Action::ReplaceAnnounce {
+            from: "https://t.example.invalid/key-one/announce".into(),
+            to: "https://t.example.invalid/key-two/announce".into(),
+        };
+        let o = remote_action(&s.state, &remote("aa", "hoard", "hoard"), &action).await;
+        assert!(
+            calls_of(&n).is_empty(),
+            "sent to the node: {:?}",
+            calls_of(&n)
+        );
+        assert!(o.error.is_some(), "not refused: {}", o.key);
+        assert!(!format!("{:?}", o.error).contains("key-"), "{:?}", o.error);
     }
 
     /// A filter over a fleet resolves to the node's copies too, labelled
