@@ -21,9 +21,13 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- security hardening and race drain fixes
+## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
 ### Added
+
+- A bulk action, "Replace announce URL", replaces one announce URL with another on every selected torrent of this node. Only that URL is changed; the rest of each tracker list is kept. A job error never repeats a tracker URL, since one can carry a passkey, and torrents held by another node are refused.
+
+- With one torrent selected, "Copy passkey" copies the passkey of one of its trackers to the clipboard, picked by tracker host.
 
 - A "Select all" button beside the filter count of the Race and Hoard lists, for a phone, which has no Ctrl+A. It selects what Ctrl+A would (on Hoard, every torrent the filters match, not only the rows on screen) and, once something is selected, reads "Clear selection (n)" and clears it. Beside it, while something is selected, an "Actions" button opens the menu a right-click on a row opens, which iOS offers no other way to reach (it fires no long-press context menu).
 
@@ -37,6 +41,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - Duplicate-data statistics recognise existing hardlinks using the background file-identity index, and display cross-seed-tagged/category members separately. Different save folders are no longer presented as proof of duplicated disk usage. Missing, moved or stale measurements remain unknown; reflinks are not mistaken for proven disk waste. Existing links are recognised even with automatic deduplication Off.
 - The notes of a GitHub release are now that version's section of this changelog, grouped as Added / Changed / Fixed, instead of the list of commits since the previous tag. A tag whose version has no section here, or an empty one, stops the release instead of publishing empty notes.
+- **Before updating, set `[daemon] download_roots`** to the folders your torrents and categories use, then restart. Without it, an add into a category whose folder holds no torrent yet is refused (403), a graduation into such a folder is not queued (the drain counts it as stuck and logs it once per pass), and on a fresh install every add with a save path or a category, the import wizard included, is refused and the folder picker opens on a refusal.
 - **Download roots.** Paths named through the API are now judged against one list of download folders. Set it in the config file, `[daemon] download_roots = ["/path/one", "/path/two"]`, and restart: it is read at startup, and no API route can write it (a settings reset keeps it). While it is empty (the default), a path is allowed when one of its ancestors is a folder a torrent is already saved in: a few lookups in the table the engines already keep, no list copied at start. A torrent only enters that table after its save path (or the folder it was moved to) passed the same check, so a request cannot widen it. A category or the default save path alone allows nothing, and a folder one level below `/` never counts. A non-empty list replaces this rule. On a fresh install (no torrent yet) the import wizard, like any add with a save path or a category, is refused until `download_roots` is set.
 
 ### Security
