@@ -150,10 +150,10 @@ impl BootRoots {
 }
 
 /// What the refusal of a path outside the roots says: one text for every
-/// reason (missing, not a folder, outside), so the answer tells nothing about
-/// the disk, and the operator is told what to do.
-pub(crate) const OUTSIDE_ROOTS: &str = "the path is not under a download root; \
-add its folder to [daemon] download_roots in the config file and restart";
+/// reason (missing, not a folder, outside, holding the daemon's own files), so
+/// the answer tells nothing about the disk.
+pub(crate) const OUTSIDE_ROOTS: &str = "this folder is not allowed: it holds the daemon's own \
+files, or lies outside [daemon] download_roots";
 
 /// The folders the daemon opens itself, which no caller's path may lie in
 /// while there is no `download_roots`: the data folder, the folder of the
@@ -223,6 +223,32 @@ pub(crate) fn within_roots(state: &crate::api::AppState, path: &str) -> Result<P
     under_roots(state, &canon)
 }
 
+/// Whether the canonical destination `dest` IS or CONTAINS a folder of
+/// [`excluded_dirs`], by name once resolved and, on Unix, by identity (device
+/// and inode: any ancestor of an excluded folder that is `dest` itself under
+/// another name, a second mount included). A destination that does not exist
+/// holds nothing.
+fn holds_excluded(state: &crate::api::AppState, dest: &Path) -> bool {
+    let dirs: Vec<PathBuf> = excluded_dirs(state)
+        .iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .collect();
+    if dirs.iter().any(|d| d.starts_with(dest)) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        if let Some(want) = id(dest) {
+            return dirs
+                .iter()
+                .any(|d| d.ancestors().any(|a| id(a) == Some(want)));
+        }
+    }
+    false
+}
+
 fn under_roots(state: &crate::api::AppState, canon: &Path) -> Result<PathBuf, String> {
     let data = state.boot_roots.data_dir.clone();
     if lies_under(canon, std::slice::from_ref(&data)) {
@@ -270,7 +296,15 @@ pub(crate) fn confine_save_path(state: &crate::api::AppState, path: &str) -> Res
     for part in rest.iter().rev() {
         full.push(part);
     }
-    under_roots(state, &full).map(|_| ())
+    under_roots(state, &full)?;
+    // With no list, a destination must not HOLD a folder of the daemon either:
+    // a torrent's own root folder is named by its metainfo (never with `..`),
+    // so one saved in `/` or in the parent of the config folder can write into
+    // that folder. (With a list the roots are the operator's choice.)
+    if state.boot_roots.explicit().is_empty() && holds_excluded(state, &full) {
+        return Err(OUTSIDE_ROOTS.to_string());
+    }
+    Ok(())
 }
 
 /// The bytes of a `.torrent` at `path`, only from under a download root, only
@@ -645,6 +679,22 @@ mod tests {
         assert!(
             confined(&s, &conf.join("..").join("conf").join("x")).is_err(),
             ".. that comes back into it"
+        );
+        // A DESTINATION that holds a folder of the daemon is refused too: a
+        // torrent named `conf` would write there. A listing may show it.
+        let parent = conf.parent().unwrap();
+        assert!(
+            confined(&s, parent).is_err(),
+            "the parent of the config folder"
+        );
+        assert!(
+            confined(&s, &parent.join("new")).is_ok(),
+            "a sibling folder"
+        );
+        assert!(confined(&s, Path::new("/")).is_err(), "/ holds them all");
+        assert!(
+            listed(&s, &file_in(parent, "p.torrent")),
+            "a listing of that parent stays allowed"
         );
         assert!(confined(&s, Path::new("relative/path")).is_err());
         assert!(

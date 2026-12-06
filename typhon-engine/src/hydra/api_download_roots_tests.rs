@@ -349,6 +349,84 @@ async fn without_a_list_an_add_lands_anywhere_but_in_the_daemons_own_folders() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// With no `download_roots`, a DESTINATION that holds one of the daemon's own
+/// folders (the parent of the config folder, `/`) is refused for an add and for
+/// a move: a torrent whose root is named like that folder would write inside it.
+/// A sibling folder is allowed, and a listing of the parent still is.
+#[tokio::test]
+async fn without_a_list_a_destination_that_holds_the_daemons_folders_is_refused() {
+    let base = scratch("holds");
+    let (conf, media) = (base.join("conf"), base.join("media"));
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::create_dir_all(&media).unwrap();
+    let mut s = state_from(
+        "dlroots-holds",
+        &format!("[daemon]\napi_key = \"{KEY}\"\napi_port = 8199\n"),
+    );
+    s.state.config_path = conf.join("default.toml");
+    let mut roots = (*s.state.boot_roots).clone();
+    roots.lenient_saves = false;
+    s.state.boot_roots = std::sync::Arc::new(roots);
+    let json = "application/json";
+    let file = base.join("a.torrent");
+    let a = torrent_bytes("a.bin");
+    std::fs::write(&file, &a).unwrap();
+    let body = |sp: &std::path::Path| {
+        format!(
+            r#"{{"torrent_path":"{}","save_path":"{}","stopped":true,"seed_mode":true,"category":""}}"#,
+            file.display(),
+            sp.display()
+        )
+    };
+    let mut holders = vec![base.clone(), std::path::PathBuf::from("/")];
+    #[cfg(unix)]
+    {
+        let link = base
+            .parent()
+            .unwrap()
+            .join(format!("holds-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&base, &link).unwrap();
+        holders.push(link);
+    }
+    for d in &holders {
+        let code = call(&s, "POST", "/api/torrents", json, &body(d)).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "add into {}", d.display());
+        assert!(!is_held(&s, &a), "nothing added into {}", d.display());
+    }
+    let code = call(
+        &s,
+        "POST",
+        "/api/torrents",
+        json,
+        &body(&media.join("films")),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "a sibling folder is allowed");
+    let hash = typhon_engine::torrent::hex_encode(
+        &typhon_engine::torrent::metainfo::parse_torrent_bytes(&a)
+            .unwrap()
+            .info_hash,
+    );
+    let (engine, _) = find_torrent(&s.state, &hash).expect("held");
+    let native = format!("/api/{engine}/torrents/{hash}/location");
+    let to = |d: &std::path::Path| format!(r#"{{"location":"{}"}}"#, d.display());
+    assert_eq!(
+        call(&s, "POST", &native, json, &to(&base)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(move_jobs(&s), 0);
+    let uri = format!("/api/fs/list?path={}", base.display());
+    assert_eq!(
+        call(&s, "GET", &uri, FORM, "").await,
+        StatusCode::OK,
+        "the listing of the parent is allowed"
+    );
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(holders.last().unwrap());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The `.torrent` an add names by path is read only from under a download root,
 /// and every other case (outside, missing, not a file) gets the same answer, so
 /// the route is no way to ask whether a path exists.
