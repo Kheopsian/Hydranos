@@ -4749,3 +4749,10 @@ tbody > tr:only-child:hover > td[colspan] { background: transparent; }
 /* File drops are previews, never an immediate upload. */
 #torrent-drop-overlay { display: none; position: fixed; inset: 12px; z-index: 10000; pointer-events: none; border: 3px dashed var(--accent); border-radius: 12px; background: var(--bg-primary); opacity: .95; align-items: center; justify-content: center; color: var(--text-primary); font-size: 1.4rem; text-align: center; padding: 24px; }
 body.torrent-dragging #torrent-drop-overlay { display: flex; }
+
+/* Launch notices: a modal listing what changed. */
+.notices-box { max-width: 520px; }
+.notices-box .notice { border-left: 3px solid var(--border); padding: 4px 0 4px 12px; margin-bottom: 14px; }
+.notices-box .notice h4 { font-size: 14px; margin-bottom: 4px; }
+.notices-box .notice p { margin-bottom: 0; }
+.notices-box .notice-warning { border-left-color: var(--accent-orange, #c87f0a); }

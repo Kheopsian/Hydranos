@@ -18561,6 +18561,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         )
         .route("/api/fs/browse", get(get_fs_browse))
         .route("/api/fs/list", get(crate::fslist::get_fs_list))
+        .route("/api/notices", get(crate::notices::get_notices))
         .route("/api/benchmark/records", get(get_bench_records))
         .route("/api/benchmark/range", get(get_bench_range))
         .route("/api/benchmark/engines", get(get_bench_engines_range))

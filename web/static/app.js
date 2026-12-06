@@ -12887,6 +12887,49 @@ async function cancelJob(id) {
     loadJobs();
 }
 
+// ── Launch notices ──────────────────────────────────────────────────────────
+//
+// What changed, take care: the daemon lists them from its own state at
+// /api/notices ([{id, level, title, body}]), in English, and the page
+// translates them by their text. A notice the person acknowledged is kept by
+// id in localStorage (hydranos.notice.<id>) and does not come back; one whose
+// condition has ended is no longer listed. Everything the server sent goes
+// through esc().
+const NOTICE_ACK_PREFIX = "hydranos.notice.";
+
+function _noticeAcked(id) {
+    try { return localStorage.getItem(NOTICE_ACK_PREFIX + id) !== null; } catch (_) { return false; }
+}
+
+function _noticeAck(id) {
+    try { localStorage.setItem(NOTICE_ACK_PREFIX + id, "1"); } catch (_) { /* private mode: it shows again */ }
+}
+
+async function showLaunchNotices() {
+    let list;
+    try { list = await api("/api/notices"); } catch (_) { return; }
+    if (!Array.isArray(list)) return;
+    const pending = list.filter(n => n && typeof n.id === "string" && n.id && !_noticeAcked(n.id));
+    if (!pending.length) return;
+    const overlay = document.getElementById("notices-modal");
+    const box = document.getElementById("notices-list");
+    if (!overlay || !box) return;
+    box.innerHTML = pending.map(n => {
+        const level = /^[a-z]+$/.test(n.level || "") ? n.level : "info";
+        return '<div class="notice notice-' + level + '"><h4>' + esc(t(String(n.title || ""))) +
+            "</h4><p>" + esc(t(String(n.body || ""))) + "</p></div>";
+    }).join("");
+    const ok = document.getElementById("notices-ok");
+    ok.textContent = t("Got it");
+    ok.onclick = () => {
+        pending.forEach(n => _noticeAck(n.id));
+        overlay.style.display = "none";
+    };
+    overlay.style.display = "";
+}
+window.addEventListener("DOMContentLoaded", () => { showLaunchNotices(); });
+// end of the launch notices
+
 // ── Dialogs ─────────────────────────────────────────────────────────────────
 //
 // Hydranos's own modal, never native hydraNotify()/await hydraConfirm(): those cannot be styled,
