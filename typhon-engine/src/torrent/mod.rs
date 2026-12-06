@@ -1166,10 +1166,13 @@ impl TorrentManager {
         self.counts().keys().take(n).cloned().collect()
     }
 
-    /// Whether at least one torrent is saved exactly in `path`: one lookup in
-    /// the table the counts keep, no walk and no copy.
-    pub fn holds_save_path(&self, path: &std::path::Path) -> bool {
-        self.counts().contains_key(path)
+    /// The engine's own state folder: where its `state.db` and its resume
+    /// folder are.
+    pub fn state_dir(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.resume_dir)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf()
     }
 
     pub fn all(&self) -> Vec<Arc<TorrentState>> {

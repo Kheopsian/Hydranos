@@ -3246,7 +3246,7 @@ mod decision_tests {
     }
 
     /// A graduation target outside the download roots (a category stored before
-    /// the roots, or a folder no torrent is saved in yet) is decided at the PLAN:
+    /// the roots, or a folder the list does not name) is decided at the PLAN:
     /// the torrent is counted stuck, nothing is queued, the drain says it once
     /// per category (not a line per torrent every minute), and the pass says it
     /// could not free what it needed.

@@ -1099,7 +1099,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         chips: Default::default(),
     };
     // Download roots: `[daemon] download_roots`, or, while it is empty, the
-    // ancestor rule of `pathroots` (nothing is read or copied here).
+    // exclusion rule of `pathroots` (nothing is read or copied here).
     tracing::info!(
         explicit = state.boot_roots.download_roots.len(),
         "download roots"

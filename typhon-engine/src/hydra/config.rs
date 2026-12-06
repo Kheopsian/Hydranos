@@ -25,9 +25,12 @@ pub struct Daemon {
     pub data_dir: String,
     /// The folders a path named through the API (a save path, a category's
     /// folder, a `.torrent` to read, a listing) must lie under. Empty (the
-    /// default): a path is allowed when one of its ancestors is a folder a
-    /// torrent is already saved in (a category or the default save path alone
-    /// allows nothing). A path in this list replaces that rule.
+    /// default): any absolute path is allowed except what lies in a folder
+    /// the daemon opens itself (the folder of the config file, `data_dir`, the
+    /// state folder of each engine, also reached by another name). Setting the
+    /// list is recommended: it limits where torrents can be added, moved and
+    /// listed (it protects a media library). A path in this list replaces that
+    /// rule.
     ///
     /// Written in this file by hand only: no route of the API changes it, so a
     /// caller of the API cannot widen what it may name. Read at startup.

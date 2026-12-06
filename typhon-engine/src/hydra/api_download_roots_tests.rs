@@ -273,6 +273,82 @@ async fn an_add_cannot_name_a_save_path_outside_the_download_roots() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// With no `download_roots`, an add or a move lands in any folder (one no
+/// torrent is saved in yet included) except the config folder, the data folder
+/// and an engine's state folder, which answer 403 and add nothing, even through
+/// a `..` or a link.
+#[tokio::test]
+async fn without_a_list_an_add_lands_anywhere_but_in_the_daemons_own_folders() {
+    let base = scratch("nolist");
+    let (conf, data, media) = (base.join("conf"), base.join("data"), base.join("media"));
+    for d in [&conf, &data, &media] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut s = state_from(
+        "dlroots-nolist",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\napi_port = 8199\ndata_dir = '{}'\n",
+            data.display()
+        ),
+    );
+    s.state.config_path = conf.join("default.toml");
+    let mut roots = (*s.state.boot_roots).clone();
+    roots.lenient_saves = false;
+    s.state.boot_roots = std::sync::Arc::new(roots);
+    let state_dir = s.state.engines.engines()[0].manager.state_dir();
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let json = "application/json";
+    let file = base.join("a.torrent");
+    let a = torrent_bytes("a.bin");
+    std::fs::write(&file, &a).unwrap();
+    let body = |sp: &str| {
+        format!(
+            r#"{{"torrent_path":"{}","save_path":"{sp}","stopped":true,"seed_mode":true,"category":""}}"#,
+            file.display()
+        )
+    };
+    let mut refused = vec![conf.clone(), data.clone(), state_dir.clone()];
+    refused.push(conf.join("new"));
+    refused.push(media.join("..").join("conf"));
+    #[cfg(unix)]
+    {
+        let link = base.join("to-conf");
+        std::os::unix::fs::symlink(&conf, &link).unwrap();
+        refused.push(link);
+    }
+    for d in &refused {
+        let b = body(&d.display().to_string());
+        let code = call(&s, "POST", "/api/torrents", json, &b).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "add into {}", d.display());
+        assert!(!is_held(&s, &a), "nothing added into {}", d.display());
+    }
+    // A folder nothing is saved in, not made yet: the first add of a new install.
+    let fresh = media.join("films").join("new");
+    let b = body(&fresh.display().to_string());
+    let code = call(&s, "POST", "/api/torrents", json, &b).await;
+    assert_eq!(code, StatusCode::OK, "add into a free folder");
+    assert!(is_held(&s, &a));
+    // A move: to the config folder, then to a free folder.
+    let hash = typhon_engine::torrent::hex_encode(
+        &typhon_engine::torrent::metainfo::parse_torrent_bytes(&a)
+            .unwrap()
+            .info_hash,
+    );
+    let (engine, _) = find_torrent(&s.state, &hash).expect("held");
+    let native = format!("/api/{engine}/torrents/{hash}/location");
+    let to = |d: &std::path::Path| format!(r#"{{"location":"{}"}}"#, d.display());
+    assert_eq!(
+        call(&s, "POST", &native, json, &to(&conf)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(move_jobs(&s), 0);
+    assert_eq!(
+        call(&s, "POST", &native, json, &to(&media.join("series"))).await,
+        StatusCode::ACCEPTED
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The `.torrent` an add names by path is read only from under a download root,
 /// and every other case (outside, missing, not a file) gets the same answer, so
 /// the route is no way to ask whether a path exists.
@@ -487,8 +563,7 @@ async fn a_location_move_cannot_leave_the_download_roots() {
 /// A category stored before the roots existed (so kept) can name a folder
 /// outside them. Neither an add into it nor a move to it (what a graduation
 /// does too: it moves to the target category's folder) may land a torrent
-/// there, or that folder would become allowed for everything under the
-/// ancestor rule.
+/// there.
 #[tokio::test]
 async fn a_stored_category_outside_the_roots_receives_no_torrent() {
     let base = scratch("legacycat");
@@ -543,27 +618,24 @@ async fn a_stored_category_outside_the_roots_receives_no_torrent() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// With no `download_roots`, the rule reads the engines' save path table, so
-/// every way a client's folder can get into that table has to refuse a folder
-/// the table does not already cover: otherwise one request would widen the
-/// rule for the next. Each path below is tried with an arbitrary folder and
-/// then the folder is shown to be as unallowed as before.
+/// Every way a client's folder can get into the engines' save path table has
+/// to refuse a folder outside the listed roots, so a torrent can never be put
+/// somewhere a request chose. With a list there is nothing for a request to
+/// widen: the folder asked stays refused after each attempt. Each path below
+/// is tried with an arbitrary folder and the folder is shown to be as
+/// unallowed as before.
 #[tokio::test]
-async fn no_client_path_widens_the_rule_without_download_roots() {
+async fn no_client_path_widens_the_listed_download_roots() {
     let base = scratch("immut");
     let (root, outside) = (base.join("library"), base.join("arbitrary"));
     let from = root.join("films");
     std::fs::create_dir_all(&from).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    let mut s = state_from(
-        "dlroots-immut",
-        &format!("[daemon]\napi_key = \"{KEY}\"\napi_port = 8199\n"),
-    );
+    let s = with_root("dlroots-immut", &root);
     let json = "application/json";
     let out = outside.display().to_string();
 
-    // The seed of trust: a torrent the daemon already holds. From here on the
-    // harness confines saves as a daemon with no list does.
+    // A torrent the daemon already holds, under the root.
     let held = torrent_bytes("held.bin");
     std::fs::write(from.join("held.bin"), vec![0u8; 16384]).unwrap();
     let hash = add_torrent_bytes(
@@ -578,9 +650,6 @@ async fn no_client_path_widens_the_rule_without_download_roots() {
     )
     .expect("seed torrent")
     .0;
-    let mut roots = (*s.state.boot_roots).clone();
-    roots.lenient_saves = false;
-    s.state.boot_roots = std::sync::Arc::new(roots);
     // A category stored before the check existed.
     put_category(&s.state, "legacy", "hoard", &out);
 
@@ -629,7 +698,7 @@ async fn no_client_path_widens_the_rule_without_download_roots() {
     assert_eq!(move_jobs(&s), 0);
     assert!(unallowed(&s), "a request widened the rule");
 
-    // The rule still serves what it covers: a new folder below the held one.
+    // The roots still serve what they cover: a new folder below them.
     let inside = from.join("series").display().to_string();
     let loc = format!(r#"{{"location":"{inside}"}}"#);
     assert_eq!(
@@ -651,11 +720,8 @@ async fn a_torrent_pulled_from_a_node_lands_only_where_this_node_allows() {
     let from = root.join("films");
     std::fs::create_dir_all(&from).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    let mut s = state_from(
-        "dlroots-nodepull",
-        &format!("[daemon]\napi_key = \"{KEY}\"\napi_port = 8199\n"),
-    );
-    // The seed of trust, then a daemon that confines saves with no list.
+    let s = with_root("dlroots-nodepull", &root);
+    // A torrent held under the root.
     add_torrent_bytes(
         &s.state,
         &torrent_bytes("held.bin"),
@@ -667,9 +733,6 @@ async fn a_torrent_pulled_from_a_node_lands_only_where_this_node_allows() {
         "hoard",
     )
     .expect("seed torrent");
-    let mut roots = (*s.state.boot_roots).clone();
-    roots.lenient_saves = false;
-    s.state.boot_roots = std::sync::Arc::new(roots);
     put_category(&s.state, "legacy", "hoard", &outside.display().to_string());
     put_category(&s.state, "films", "hoard", &from.display().to_string());
 

@@ -4,11 +4,12 @@
 //! Two routes, one listing: `GET /api/fs/list` (native) and
 //! `/api/v2/app/getDirectoryContent` (the qBittorrent shim, GET or POST).
 //!
-//! What may be listed is what `pathroots::within_download_dirs` allows: the
-//! download folders the daemon knows and what lies below them, compared after
-//! both sides are canonicalised, so `..` and symbolic links cannot lead out,
-//! and never the data folder (config, database). A path outside them is
-//! refused with 403 whether or not it exists.
+//! What may be listed is what `pathroots::within_download_dirs` allows: what
+//! lies below `[daemon] download_roots` or, with no list, anything but the
+//! folders the daemon opens itself (config, data, engine state), compared
+//! after both sides are canonicalised, so `..` and symbolic links cannot lead
+//! out, and never the data folder. A path refused is 403 whether or not it
+//! exists.
 //!
 //! Limits: at most `MAX_ENTRIES` entries per listing. The native answer then
 //! carries `"truncated": true`; the shim, an array that cannot say so, refuses
@@ -218,31 +219,8 @@ mod tests {
         state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
     }
 
-    /// A torrent saved in `dir`: the engines' table now holds it, so `dir` and
-    /// what lies under it are download folders (no `download_roots` in these
-    /// configs).
-    fn hold(s: &TestState, dir: &std::path::Path) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use typhon_engine::torrent::meta::TorrentState;
-        static N: AtomicU64 = AtomicU64::new(1);
-        let mut info = Vec::new();
-        info.extend_from_slice(b"d6:lengthi16384e4:name1:x12:piece lengthi16384e6:pieces20:");
-        info.extend_from_slice(&[0xCD; 20]);
-        info.push(b'e');
-        let mut bytes = b"d4:info".to_vec();
-        bytes.extend_from_slice(&info);
-        bytes.push(b'e');
-        let mut meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
-        meta.info_hash[..8].copy_from_slice(&N.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-        let manager = s.state.engines.engines()[0].manager.clone();
-        manager.insert_prebuilt(std::sync::Arc::new(TorrentState::new(
-            meta,
-            dir.to_path_buf(),
-            true,
-        )));
-    }
-
-    /// `<dir>/dl` is a download folder (a category's); `<dir>/elsewhere` is not.
+    /// `<dir>/dl` is the one download root of the config (`download_roots`);
+    /// `<dir>/elsewhere` is not.
     fn tree(s: &mut TestState) -> (std::path::PathBuf, std::path::PathBuf) {
         let root = s.dir.join("dl");
         let other = s.dir.join("elsewhere");
@@ -252,7 +230,9 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("secret.txt"), b"x").unwrap();
         put_category(&s.state, "films", "hoard", root.to_str().unwrap());
-        hold(s, &root);
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![root.clone()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
         (root, other)
     }
 
@@ -355,24 +335,45 @@ mod tests {
         );
     }
 
+    /// With no `download_roots`, any folder is listed but the ones the daemon
+    /// opens: the config folder (here the test's own), the data folder, an
+    /// engine's state folder; also through a `..`, and a missing path below them.
     #[tokio::test]
-    async fn native_lists_a_folder_a_torrent_is_saved_in() {
-        let s = st("fsl-default");
-        let d = s.dir.join("incoming");
-        std::fs::create_dir_all(d.join("x")).unwrap();
-        s.state
-            .store
-            .lock()
-            .unwrap()
-            .put_setting("qbit_default_save_path", d.to_str().unwrap())
-            .unwrap();
-        hold(&s, &d);
-        let (code, v) = native(&s, d.to_str().unwrap()).await;
-        assert_eq!(code, StatusCode::OK);
+    async fn without_a_list_native_lists_any_folder_but_the_daemons_own() {
+        let s = st("fsl-nolist");
+        let base = std::env::temp_dir().join(format!("fsl-nolist-{}", std::process::id()));
+        let free = base.join("incoming");
+        std::fs::create_dir_all(free.join("x")).unwrap();
+        let (code, v) = native(&s, free.to_str().unwrap()).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
         assert_eq!(
             v["entries"],
             serde_json::json!([{"name": "x", "dir": true}])
         );
+        // The test's config folder holds `default.toml` and the engines' state.
+        let conf = s.dir.to_str().unwrap();
+        assert_eq!(native(&s, conf).await.0, StatusCode::FORBIDDEN);
+        let state_dir = s.state.engines.engines()[0].manager.state_dir();
+        assert_eq!(
+            native(&s, state_dir.to_str().unwrap()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let missing = s.dir.join("nope");
+        assert_eq!(
+            native(&s, missing.to_str().unwrap()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let back = format!(
+            "{}/../../{}",
+            free.display(),
+            s.dir.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(native(&s, &back).await.0, StatusCode::FORBIDDEN);
+        let (code, _, _) = shim(&s, "GET", conf, None).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+        let (code, _, _) = shim(&s, "GET", free.to_str().unwrap(), None).await;
+        assert_eq!(code, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
@@ -522,7 +523,6 @@ mod tests {
             "hoard",
             base.join("dl").to_str().unwrap(),
         );
-        hold(&s, &base.join("dl"));
         let (code, v) = native(&s, base.join("dl").to_str().unwrap()).await;
         assert_eq!(code, StatusCode::OK, "{v}");
         let (code, _) = native(&s, data.to_str().unwrap()).await;

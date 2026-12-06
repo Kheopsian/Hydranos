@@ -13,21 +13,20 @@
 //!   never reachable through it. For a listing a browser shows.
 //!
 //! The download roots are `[daemon] download_roots` (config file only: no
-//! route writes it) or, while that list is empty, a membership rule: a path
-//! is allowed when one of its ancestors is a save path some torrent is already
-//! saved in (the engines' own table, [`held_ancestor`]). Nothing is copied at
-//! start, and a route cannot widen it: a torrent enters that table only after
-//! its save path, or the folder it is moved to, passed this same check. A path
-//! a caller names for a save folder, a `.torrent` to read or a listing is
-//! judged against them ([`confine_save_path`], [`read_torrent_under_roots`],
-//! [`within_roots`]).
+//! route writes it) or, while that list is empty, a rule of exclusion: any
+//! absolute path is allowed EXCEPT what lies in a folder the daemon itself
+//! opens ([`excluded_dirs`]: the data folder, the folder of the config file,
+//! the state folder of every engine; also where they lead by another name, a
+//! second mount of the same folder included). There is no list of system
+//! folders: it would differ from one install (Docker, systemd, Windows) to the
+//! next. A path a caller names for a save folder, a `.torrent` to read or a
+//! listing is judged against them ([`confine_save_path`],
+//! [`read_torrent_under_roots`], [`within_roots`]).
 //!
 //! The MCP `.torrent` path is narrower than both: [`within_torrent_roots`],
 //! the folders of `[mcp] torrent_roots` and nothing else.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// The answer for every refusal, whatever the reason (relative, missing, not a
 /// folder the daemon knows): the caller learns nothing about the disk.
@@ -136,7 +135,7 @@ impl BootRoots {
     }
 
     /// The operator's `[daemon] download_roots`, or none: with none, the
-    /// rule is the one of [`held_ancestor`].
+    /// rule is the exclusion of [`excluded_dirs`].
     pub(crate) fn explicit(&self) -> &[PathBuf] {
         if self
             .download_roots
@@ -156,25 +155,60 @@ impl BootRoots {
 pub(crate) const OUTSIDE_ROOTS: &str = "the path is not under a download root; \
 add its folder to [daemon] download_roots in the config file and restart";
 
-/// Whether the path asked lies under a folder a torrent is saved in.
-///
-/// The table keys are the folders as the torrents were added; `canon` is the
-/// path asked, resolved. A key found among the ancestors of `raw` (as asked) or
-/// of `canon` is resolved too ([`canonical`], remembered), and only counts when
-/// `canon` lies under THAT: both sides in the same form, so a folder reached
-/// through a link works (`/home` -> `/var/home`, or `\\?\C:\` on Windows) and
-/// a link that leads out of the held folder does not. A handful of lookups; the
-/// table is never walked. A folder with fewer than two components (`/`, `/mnt`)
-/// never counts: it would make a whole disk allowed.
-fn held_ancestor(state: &crate::api::AppState, raw: &Path, canon: &Path) -> bool {
-    let engines = state.engines.engines();
-    let deep = |a: &&Path| a.components().count() >= 3;
-    raw.ancestors()
-        .take_while(deep)
-        .chain(canon.ancestors().take_while(deep))
-        .filter(|k| engines.iter().any(|e| e.manager.holds_save_path(k)))
-        .filter_map(canonical)
-        .any(|resolved| resolved.components().count() >= 3 && canon.starts_with(&resolved))
+/// The folders the daemon opens itself, which no caller's path may lie in
+/// while there is no `download_roots`: the data folder, the folder of the
+/// config file that was loaded, and the state folder of every engine (where its
+/// `state.db` is). They are read as the daemon has them, not resolved: the
+/// comparison does that ([`in_excluded`]).
+fn excluded_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
+    let mut dirs = vec![state.boot_roots.data_dir.clone()];
+    dirs.push(match state.config_path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    });
+    dirs.extend(
+        state
+            .engines
+            .engines()
+            .iter()
+            .map(|e| e.manager.state_dir()),
+    );
+    dirs.retain(|d| !d.as_os_str().is_empty());
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// Whether the canonical `canon` lies in one of the folders of
+/// [`excluded_dirs`], by name once resolved and, on Unix, by identity
+/// (device and inode): a container can mount ONE host folder at two paths
+/// (`/config` and `/configs`), which `canonicalize` does not bring together,
+/// and a path below any ancestor that IS an excluded folder is refused. A
+/// folder that resolves to `/` excludes nothing.
+fn in_excluded(state: &crate::api::AppState, canon: &Path) -> bool {
+    let dirs = excluded_dirs(state);
+    if lies_under(canon, &dirs) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        let ids: Vec<(u64, u64)> = dirs
+            .iter()
+            .filter(|d| std::fs::canonicalize(d).is_ok_and(|c| c.parent().is_some()))
+            .filter_map(|d| id(d))
+            .collect();
+        if canon
+            .ancestors()
+            .filter(|a| a.parent().is_some())
+            .filter_map(id)
+            .any(|i| ids.contains(&i))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// `path`, canonicalised, if it exists and lies under an effective download
@@ -186,16 +220,16 @@ pub(crate) fn within_roots(state: &crate::api::AppState, path: &str) -> Result<P
         return Err(OUTSIDE_ROOTS.to_string());
     }
     let canon = std::fs::canonicalize(p).map_err(|_| OUTSIDE_ROOTS.to_string())?;
-    under_roots(state, p, &canon)
+    under_roots(state, &canon)
 }
 
-fn under_roots(state: &crate::api::AppState, raw: &Path, canon: &Path) -> Result<PathBuf, String> {
+fn under_roots(state: &crate::api::AppState, canon: &Path) -> Result<PathBuf, String> {
     let data = state.boot_roots.data_dir.clone();
     if lies_under(canon, std::slice::from_ref(&data)) {
         return Err(OUTSIDE_ROOTS.to_string());
     }
     let allowed = match state.boot_roots.explicit() {
-        [] => held_ancestor(state, raw, canon),
+        [] => !in_excluded(state, canon),
         roots => lies_under(canon, roots),
     };
     if allowed {
@@ -236,7 +270,7 @@ pub(crate) fn confine_save_path(state: &crate::api::AppState, path: &str) -> Res
     for part in rest.iter().rev() {
         full.push(part);
     }
-    under_roots(state, p, &full).map(|_| ())
+    under_roots(state, &full).map(|_| ())
 }
 
 /// The bytes of a `.torrent` at `path`, only from under a download root, only
@@ -313,7 +347,7 @@ fn lies_under(path: &Path, roots: &[PathBuf]) -> bool {
 /// (`TorrentManager::save_paths`): a few dozen keys at a million torrents, read
 /// under a lock with no walk of the catalogue, so a refusal costs the same
 /// whatever the library holds and however fast torrents are being added. Each
-/// key is canonicalised through [`canonical`].
+/// key is canonicalised.
 #[cfg(test)]
 fn torrent_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = state
@@ -321,7 +355,7 @@ fn torrent_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
         .engines()
         .iter()
         .flat_map(|e| e.manager.save_paths())
-        .filter_map(|p| canonical(&p))
+        .filter_map(|p| std::fs::canonicalize(p).ok())
         // Two components below `/` at least: `/` is the root itself, one
         // component is a whole mount.
         .filter(|p| p.components().count() >= 3)
@@ -329,28 +363,6 @@ fn torrent_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
     dirs.sort();
     dirs.dedup();
     dirs
-}
-
-/// `std::fs::canonicalize` with a small memory of the answers, so the few
-/// dozen save paths are not resolved again on every call. Only successes are
-/// kept (a folder created later is found), and the memory is emptied when it
-/// reaches [`CANONICAL_CAP`]. A link retargeted after it was remembered keeps
-/// its old answer until then: the comparison stays against where the folder
-/// WAS resolved, never against somewhere wider.
-fn canonical(path: &Path) -> Option<PathBuf> {
-    const CANONICAL_CAP: usize = 4096;
-    static MEMORY: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
-    let mut slot = MEMORY.lock().unwrap_or_else(|p| p.into_inner());
-    let memory = slot.get_or_insert_with(HashMap::new);
-    if let Some(c) = memory.get(path) {
-        return Some(c.clone());
-    }
-    let c = std::fs::canonicalize(path).ok()?;
-    if memory.len() >= CANONICAL_CAP {
-        memory.clear();
-    }
-    memory.insert(path.to_path_buf(), c.clone());
-    Some(c)
 }
 
 #[cfg(test)]
@@ -567,110 +579,152 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// With no `download_roots`, a path is allowed when one of its ancestors is
-    /// a folder a torrent is saved in (the engines' own table): nothing is
-    /// copied, the rule follows the torrents as they come and go, a category or
-    /// the default save path alone makes nothing allowed, and a list in the
-    /// config replaces the rule.
-    #[test]
-    fn without_a_list_a_path_is_allowed_below_a_folder_a_torrent_is_saved_in() {
-        let base = scratch("auto");
-        let (cat_dir, held, later, other) = (
-            base.join("cat"),
-            base.join("held").join("lib"),
-            base.join("later"),
-            base.join("other"),
-        );
-        let files: Vec<PathBuf> = [&cat_dir, &held, &later, &other]
-            .iter()
-            .map(|d| file_in(d, "a.torrent"))
-            .collect();
-        let deep = file_in(&held.join("sub").join("deeper"), "b.torrent");
-        let parent = file_in(held.parent().unwrap(), "p.torrent");
-        let mut s = st("pr-auto", "");
-        s.state
-            .store
-            .lock()
-            .unwrap()
-            .put_meta(
-                "categories",
-                &serde_json::json!({"films": {"save_path": cat_dir, "mode": "hoard"}}).to_string(),
-            )
-            .unwrap();
-        let listed = |s: &TestState, f: &PathBuf| {
-            within_download_dirs(&s.state, &f.to_string_lossy()).is_ok()
-        };
-        assert!(!listed(&s, &files[1]), "nothing is allowed with no torrent");
-
-        add_at(&s, "held", &held.to_string_lossy());
-        assert!(listed(&s, &files[1]), "the folder a torrent is saved in");
-        assert!(listed(&s, &deep), "an ancestor of the path is that folder");
-        assert!(!listed(&s, &parent), "its parent is not");
-        assert!(!listed(&s, &files[0]), "a category's folder alone is not");
-        assert!(!listed(&s, &files[3]), "anything else");
-
-        // The table grows only with a torrent saved there.
-        assert!(!listed(&s, &files[2]));
-        let h2 = add_at(&s, "later", &later.to_string_lossy());
-        assert!(listed(&s, &files[2]));
-        let (m, ih) = manager_and_hash(&s, &h2);
-        m.remove_torrent(&ih, true).unwrap();
-        assert!(!listed(&s, &files[2]), "gone with its last torrent");
-        assert!(listed(&s, &files[1]));
-
-        // A list in the config replaces the rule.
+    /// A daemon whose config file, data folder and engines' state folders are
+    /// three different folders, none of them under the other, all beside `base`.
+    /// Returns the state with no `download_roots`, and the three folders.
+    fn apart(tag: &str) -> (TestState, PathBuf, PathBuf, PathBuf) {
+        let base = scratch(tag);
+        let (conf, data) = (base.join("conf"), base.join("data"));
+        std::fs::create_dir_all(&conf).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let mut s = st(tag, &format!("data_dir = '{}'\n", data.display()));
         let mut roots = (*s.state.boot_roots).clone();
-        roots.download_roots = vec![other.clone()];
+        roots.lenient_saves = false;
         s.state.boot_roots = std::sync::Arc::new(roots);
-        assert!(listed(&s, &files[3]) && !listed(&s, &files[1]));
-        let _ = std::fs::remove_dir_all(&base);
+        s.state.config_path = conf.join("default.toml");
+        std::fs::write(&s.state.config_path, b"x").unwrap();
+        let state_dir = s.state.engines.engines()[0].manager.state_dir();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        (s, conf, data, state_dir)
     }
 
-    /// A folder reached through a link (`/home` -> `/var/home`) is allowed when
-    /// a torrent is saved in it under the name it was added with: the keys of
-    /// the save path table are as the torrents were added, the path asked is
-    /// resolved, and both are compared in the same form. A link that leads out
-    /// of the held folder is not.
-    #[cfg(unix)]
+    /// With no `download_roots`, any folder is allowed but the ones the daemon
+    /// opens itself: the data folder, the folder of the config file and the
+    /// state folder of an engine, whatever else is or is not saved anywhere. A
+    /// list in the config replaces the rule.
     #[test]
-    fn a_save_folder_reached_through_a_link_is_allowed_without_a_list() {
-        let base = scratch("linked");
-        let (real, elsewhere) = (base.join("real"), base.join("elsewhere"));
-        std::fs::create_dir_all(real.join("films")).unwrap();
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let link = base.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, real.join("films").join("out")).unwrap();
-        let s = st("pr-linked", "");
-        add_at(&s, "linked", &link.join("films").to_string_lossy());
-        let f = file_in(&real.join("films").join("sub"), "a.torrent");
-        let via_link = link.join("films").join("sub").join("a.torrent");
+    fn without_a_list_a_path_is_allowed_except_the_folders_the_daemon_opens() {
+        let (mut s, conf, data, state_dir) = apart("pr-auto");
+        let base = scratch("auto");
+        let media = base.join("media").join("films");
+        let fresh = file_in(&media, "a.torrent");
+        let listed =
+            |s: &TestState, f: &Path| within_download_dirs(&s.state, &f.to_string_lossy()).is_ok();
+        let confined = |s: &TestState, p: &Path| confine_save_path(&s.state, &p.to_string_lossy());
+        assert!(listed(&s, &fresh), "a folder no torrent is saved in");
+        assert!(confined(&s, &media).is_ok());
         assert!(
-            within_download_dirs(&s.state, &via_link.to_string_lossy()).is_ok(),
-            "a file below the held folder, reached through the link"
+            confined(&s, &media.join("not").join("yet")).is_ok(),
+            "a folder not made yet"
         );
-        assert!(confine_save_path(&s.state, &link.join("films/new").to_string_lossy()).is_ok());
-        let _ = f;
-        // A link inside the held folder that leads out of it is no way out.
-        let leaked = file_in(&elsewhere, "b.torrent");
-        assert!(within_download_dirs(&s.state, &leaked.to_string_lossy()).is_err());
-        let via_out = link.join("films").join("out").join("b.torrent");
-        assert!(within_download_dirs(&s.state, &via_out.to_string_lossy()).is_err());
+        // Nothing to do with the torrents the daemon holds.
+        add_at(&s, "held", &base.join("other").to_string_lossy());
+        assert!(listed(&s, &fresh));
+
+        for (what, dir) in [
+            ("data", &data),
+            ("config", &conf),
+            ("engine state", &state_dir),
+        ] {
+            let inside = file_in(&dir.join("sub"), "x.torrent");
+            assert!(!listed(&s, &inside), "{what} folder: a file below it");
+            assert_eq!(confined(&s, dir).unwrap_err(), OUTSIDE_ROOTS, "{what}");
+            assert!(
+                confined(&s, &dir.join("new")).is_err(),
+                "{what}: not made yet"
+            );
+            assert!(
+                confined(&s, &dir.join("a").join("..").join("b")).is_err(),
+                "{what}: ..",
+            );
+        }
+        assert!(
+            confined(&s, &conf.join("..").join("elsewhere")).is_ok(),
+            ".. that leaves the config folder"
+        );
+        assert!(
+            confined(&s, &conf.join("..").join("conf").join("x")).is_err(),
+            ".. that comes back into it"
+        );
+        assert!(confined(&s, Path::new("relative/path")).is_err());
+        assert!(
+            confined(&s, &media.join("..")).is_ok(),
+            "an ordinary parent of a folder"
+        );
+
+        // A list in the config replaces the rule, and its data-folder carve-out stays.
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![conf.parent().unwrap().to_path_buf()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
+        assert!(!listed(&s, &fresh), "outside the listed root");
+        assert!(
+            !listed(&s, &file_in(&data, "y.torrent")),
+            "data under a root"
+        );
+        assert!(
+            listed(&s, &file_in(&conf, "y.torrent")),
+            "with a list, only the data folder is carved out"
+        );
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![media.clone()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
+        assert!(listed(&s, &fresh));
+        assert!(!listed(&s, &file_in(&conf, "y.torrent")));
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A torrent saved at `/` or one folder below it (a whole mount) does not
-    /// make a disk allowed under the rule.
+    /// The same folder reached by another name is the same folder: a link to
+    /// the config folder, to the data folder or to an engine's state folder is
+    /// refused, a link inside a free folder that leads there too, and a link
+    /// to a free folder is allowed. (A second MOUNT of one folder, as in a
+    /// container, is judged by the same device and inode; a link is what a
+    /// test can make without a privileged bind mount.)
     #[cfg(unix)]
     #[test]
-    fn a_shallow_save_path_allows_nothing_without_a_list() {
-        let s = st("pr-shallow", "");
-        add_at(&s, "rooted", "/");
-        add_at(&s, "shallow", "/tmp");
-        let out = scratch("shallow");
-        let f = file_in(&out, "a.torrent");
-        assert!(within_download_dirs(&s.state, &f.to_string_lossy()).is_err());
-        let _ = std::fs::remove_dir_all(&out);
+    fn a_second_name_for_a_folder_the_daemon_opens_is_refused() {
+        let (s, conf, data, state_dir) = apart("pr-names");
+        let base = scratch("names");
+        let free = base.join("free");
+        std::fs::create_dir_all(&free).unwrap();
+        let listed = |p: &Path| within_download_dirs(&s.state, &p.to_string_lossy()).is_ok();
+        let confined = |p: &Path| confine_save_path(&s.state, &p.to_string_lossy()).is_ok();
+        for (name, target) in [
+            ("to-config", &conf),
+            ("to-data", &data),
+            ("to-state", &state_dir),
+        ] {
+            let link = base.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let f = file_in(target, &format!("{name}.torrent"));
+            assert!(!listed(&link), "{name}");
+            assert!(
+                !listed(&link.join(f.file_name().unwrap())),
+                "{name}: a file"
+            );
+            assert!(!confined(&link), "{name}: as a save folder");
+            assert!(!confined(&link.join("new")), "{name}: below, not made yet");
+            // The same through a link that lies in a free folder.
+            let inner = free.join(name);
+            std::os::unix::fs::symlink(target, &inner).unwrap();
+            assert!(!confined(&inner.join("x")), "{name}: through a free folder");
+        }
+        let other = base.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let ok = base.join("to-other");
+        std::os::unix::fs::symlink(&other, &ok).unwrap();
+        assert!(confined(&ok.join("new")), "a link to a free folder");
+        assert!(listed(&ok));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A relative config path (`hydranos.toml`) names the folder the daemon runs in.
+    #[test]
+    fn a_config_file_named_without_a_folder_excludes_the_working_folder() {
+        let mut s = st("pr-rel", "");
+        s.state.config_path = PathBuf::from("hydranos.toml");
+        let cwd = std::env::current_dir().unwrap();
+        assert!(!excluded_dirs(&s.state).is_empty());
+        assert!(in_excluded(&s.state, &cwd.join("anything")));
     }
 
     /// A save folder is judged by its nearest folder that exists, so a folder
