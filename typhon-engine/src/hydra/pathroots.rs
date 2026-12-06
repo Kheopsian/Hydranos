@@ -772,7 +772,10 @@ mod tests {
     fn a_config_file_named_without_a_folder_excludes_the_working_folder() {
         let mut s = st("pr-rel", "");
         s.state.config_path = PathBuf::from("hydranos.toml");
-        let cwd = std::env::current_dir().unwrap();
+        // `in_excluded` takes a canonical path, as its callers pass it: on
+        // Windows a canonical path carries the `\\?\` prefix the bare working
+        // folder lacks.
+        let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
         assert!(!excluded_dirs(&s.state).is_empty());
         assert!(in_excluded(&s.state, &cwd.join("anything")));
     }
