@@ -3256,7 +3256,10 @@ function _errClassOf(msg) {
         const s = part.toLowerCase();
         for (const [cls, needles] of _ERR_CLASS_RULES) {
             if (needles.some(n => s.includes(n))) {
-                if (ERR_CLASS_ORDER.indexOf(cls) < ERR_CLASS_ORDER.indexOf(best)) best = cls;
+                // `dead` only from what the tracker itself said in this half.
+                const said = part.replace(/^v[46]: /, "").startsWith("tracker: ");
+                const got = cls === "dead" && !said ? "unreachable" : cls;
+                if (ERR_CLASS_ORDER.indexOf(got) < ERR_CLASS_ORDER.indexOf(best)) best = got;
                 break;
             }
         }

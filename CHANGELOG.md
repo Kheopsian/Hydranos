@@ -21,6 +21,12 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- a torrent is dead only when its tracker says so
+
+### Fixed
+
+- With one address family refusing for another reason and the other answering 404, a torrent was classed `dead`, which a delete rule acts on. `dead` now needs the tracker's own `failure reason` saying so; a bare 404 is `unreachable`, in the rules and in the torrent list alike.
+
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
 ### Added
