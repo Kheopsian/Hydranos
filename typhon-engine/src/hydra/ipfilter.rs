@@ -702,8 +702,7 @@ mod tests {
         let _one = SERIAL.lock().await;
         let s = st("ipf-confine");
         let f = s.dir.join("list.txt");
-        std::fs::write(&f, "198.51.100.9
-").unwrap();
+        std::fs::write(&f, "198.51.100.9\n").unwrap();
         let r = put(&s, serde_json::json!({"enabled": true, "sources": [f]})).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert!(!typhon_engine::ipfilter::blocked(ip("198.51.100.9")));
