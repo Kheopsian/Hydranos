@@ -1169,10 +1169,7 @@ impl TorrentManager {
     /// The engine's own state folder: where its `state.db` and its resume
     /// folder are.
     pub fn state_dir(&self) -> std::path::PathBuf {
-        std::path::Path::new(&self.resume_dir)
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .to_path_buf()
+        state_dir_of(&self.resume_dir)
     }
 
     pub fn all(&self) -> Vec<Arc<TorrentState>> {
@@ -5190,6 +5187,37 @@ impl TorrentManager {
 /// file actually parses to.
 fn record_matches_file(record_hash: &str, file_hash: &InfoHash) -> bool {
     record_hash.is_empty() || record_hash.eq_ignore_ascii_case(&hex_encode(file_hash))
+}
+
+/// The folder an engine keeps its state in, from its resume folder: the
+/// resume folder's parent.
+pub fn state_dir_of(resume_dir: &str) -> std::path::PathBuf {
+    std::path::Path::new(resume_dir)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf()
+}
+
+#[cfg(test)]
+mod state_dir_tests {
+    use super::state_dir_of;
+    use std::path::PathBuf;
+
+    /// A resume folder named alone (a data folder left empty) still names a
+    /// folder: the current one, which `canonicalize` resolves. An empty path
+    /// would resolve to nothing, and the state folder would fall out of the
+    /// folders the API may not name.
+    #[test]
+    fn a_resume_folder_with_no_parent_keeps_the_current_folder_as_state() {
+        assert_eq!(state_dir_of("resume"), PathBuf::from("."));
+        assert_eq!(state_dir_of("data/resume"), PathBuf::from("data"));
+        assert_eq!(
+            state_dir_of("/srv/hydra/resume"),
+            PathBuf::from("/srv/hydra")
+        );
+        assert!(std::fs::canonicalize(state_dir_of("resume")).is_ok());
+    }
 }
 
 #[cfg(test)]
