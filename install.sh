@@ -331,6 +331,15 @@ system)
     new_bin=$(fetch_binary)
     place_binary "$new_bin"
     if command -v systemctl >/dev/null 2>&1; then
+        # The daemon runs as its own account, not root: a local user who got the
+        # API key (the first-run window, a leaked log) must not own the host.
+        # The binary stays root's, so this account cannot replace it.
+        if ! id hydranos >/dev/null 2>&1; then
+            useradd --system --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin hydranos
+        fi
+        # A re-run moves an older, root-run install over to the account too.
+        chown -R hydranos:hydranos "$CFG_DIR"
+        chmod 700 "$CFG_DIR"
         cat > /etc/systemd/system/hydranos.service <<UNIT
 [Unit]
 Description=Hydranos torrent daemon
@@ -338,6 +347,11 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+User=hydranos
+Group=hydranos
+# Managed WireGuard needs NET_ADMIN, and a port below 1024 needs
+# NET_BIND_SERVICE; nothing else of root's is kept.
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 ExecStart=$BIN --config $CONFIG
 Restart=always
 RestartSec=5
