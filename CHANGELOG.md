@@ -21,6 +21,12 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
+## Unreleased -- a shortened hash must name one torrent
+
+### Fixed
+
+- A `hashes` value such as `%`, `_` or a single digit selected an arbitrary torrent, which a qBittorrent delete would then remove with its files. A hash is now resolved only from at least 6 hex digits that match one torrent; anything else matches nothing.
+
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
 ### Added
