@@ -30,6 +30,12 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.
 - A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
 
+## Unreleased -- security hardening
+
+### Security
+
+- A local IP-filter source is read only from a folder the daemon allows: the download roots, or the `ipfilter/` folder under the data folder, which is meant for list files. A path anywhere else, one that does not exist and one that cannot be read all get the same status, "cannot read this file", with no count; the cause goes to the log. A list kept outside those folders is no longer loaded: move it to `<data_dir>/ipfilter/`.
+
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
 ### Added
