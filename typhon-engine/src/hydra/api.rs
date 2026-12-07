@@ -19020,6 +19020,10 @@ mod api_qbit_add_tests;
 mod api_fslist_bounds_tests;
 
 #[cfg(test)]
+#[path = "api_category_partial_tests.rs"]
+mod api_category_partial_tests;
+
+#[cfg(test)]
 #[path = "api_access_tests.rs"]
 mod api_access_tests;
 
