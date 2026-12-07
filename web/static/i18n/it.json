@@ -1515,5 +1515,5 @@
   "Clear selection ({n})": "Deseleziona ({n})",
   "Before you go on": "Prima di continuare",
   "Download folders are not limited": "Le cartelle di download non sono limitate",
-  "The API may name any folder except the configuration folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "L’API può indicare qualsiasi cartella tranne quella di configurazione. Imposta [daemon] download_roots nel file di configurazione per limitare le cartelle in cui i torrent possono essere aggiunti, spostati ed elencati (protegge la tua libreria multimediale)."
+  "The API may name any folder except the configuration folder, the data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "L’API può indicare qualsiasi cartella tranne quella di configurazione, quella dei dati e la cartella di stato di un motore. Imposta [daemon] download_roots nel file di configurazione per limitare le cartelle in cui i torrent possono essere aggiunti, spostati ed elencati (protegge la tua libreria multimediale)."
 }

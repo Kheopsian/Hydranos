@@ -1515,5 +1515,5 @@
   "Clear selection ({n})": "Selectie wissen ({n})",
   "Before you go on": "Voordat u verdergaat",
   "Download folders are not limited": "Downloadmappen zijn niet beperkt",
-  "The API may name any folder except the configuration folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "De API mag elke map noemen behalve de configuratiemap. Stel [daemon] download_roots in het configuratiebestand in om de mappen te beperken waarin torrents kunnen worden toegevoegd, verplaatst en weergegeven (dit beschermt uw mediabibliotheek)."
+  "The API may name any folder except the configuration folder, the data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "De API mag elke map noemen behalve de configuratiemap, de gegevensmap en de statusmap van een engine. Stel [daemon] download_roots in het configuratiebestand in om de mappen te beperken waarin torrents kunnen worden toegevoegd, verplaatst en weergegeven (dit beschermt uw mediabibliotheek)."
 }

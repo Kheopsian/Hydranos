@@ -24,8 +24,8 @@ pub(crate) fn current(state: &AppState) -> Vec<serde_json::Value> {
             "id": DOWNLOAD_ROOTS_UNSET,
             "level": "warning",
             "title": "Download folders are not limited",
-            "body": "The API may name any folder except the configuration folder. \
-                     Set [daemon] download_roots in the configuration file to limit \
+            "body": "The API may name any folder except the configuration folder, the \
+                     data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit \
                      the folders torrents can be added to, moved to and listed from \
                      (this protects your media library).",
         }));
@@ -88,6 +88,14 @@ mod tests {
         assert!(list[0]["body"]
             .as_str()
             .is_some_and(|t| t.contains("download_roots")));
+        // The words say what the rule excludes: config, data and engine state.
+        let body = list[0]["body"].as_str().unwrap();
+        assert!(
+            body.contains("configuration folder")
+                && body.contains("data folder")
+                && body.contains("state folder"),
+            "{body}"
+        );
         assert_eq!(get(&s, false).await.0, StatusCode::UNAUTHORIZED);
 
         let dir = std::env::temp_dir().join(format!("notice-roots-{}", std::process::id()));

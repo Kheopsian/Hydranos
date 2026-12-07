@@ -17,7 +17,7 @@ const section = src.slice(start, end);
 const NOTICE = {
     id: "download-roots-unset", level: "warning",
     title: "Download folders are not limited",
-    body: "The API may name any folder except the configuration folder.",
+    body: "The API may name any folder except the configuration folder, the data folder and an engine's state folder.",
 };
 
 function setup(answer, stored = {}) {
