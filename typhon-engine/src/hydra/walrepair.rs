@@ -165,12 +165,20 @@ fn remove_older_backups(db: &Path, keep: &Path) {
     let others: Vec<(u64, std::path::PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
-            let stamp = e.file_name().to_string_lossy().strip_prefix(&prefix)?.parse().ok()?;
+            let stamp = e
+                .file_name()
+                .to_string_lossy()
+                .strip_prefix(&prefix)?
+                .parse()
+                .ok()?;
             Some((stamp, e.path()))
         })
         .filter(|(_, p)| p != keep)
         .collect();
-    let oldest = others.iter().min_by_key(|(s, _)| *s).map(|(_, p)| p.clone());
+    let oldest = others
+        .iter()
+        .min_by_key(|(s, _)| *s)
+        .map(|(_, p)| p.clone());
     for (_, p) in others {
         if Some(&p) != oldest.as_ref() {
             let _ = std::fs::remove_file(p);
