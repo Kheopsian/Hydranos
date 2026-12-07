@@ -42,7 +42,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - Adding a magnet from Sonarr or Radarr through the qBittorrent API was refused with a bare 400 and nothing in the log. Their client sends a link with no file as a urlencoded form (`application/x-www-form-urlencoded`), and `/api/v2/torrents/add` only read multipart. It now reads both. Every 400 of that route is also logged as a `warn` with its reason and the names of the fields received, never their values.
 
-- `/api/fs/browse` (the save-path picker) read a folder whole, however many entries it held, and the listings (`/api/fs/list`, `getDirectoryContent`) were bounded only by an entry count. Both now also stop after 3 seconds and answer what they have, marked `"truncated": true` (the picker returns at most 10 000 folders), and at most four listings are read at once, so a folder of hundreds of thousands of entries on a slow disk can no longer hold up the rest of the API. The qBittorrent shim keeps refusing a listing that is not whole.
+- `/api/fs/browse` (the save-path picker) read a folder whole, however many entries it held, and the listings (`/api/fs/list`, `getDirectoryContent`) were bounded only by an entry count. Both now also stop after 3 seconds and answer what they have, marked `"truncated": true` (the picker returns at most 10 000 folders), and at most four listings are read at once (a fifth that waits more than 5 seconds for its turn gets 503), so a folder of hundreds of thousands of entries on a slow disk can no longer hold up the rest of the API. The qBittorrent shim keeps refusing a listing that is not whole.
 
 ### Changed
 

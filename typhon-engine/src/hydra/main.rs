@@ -1077,6 +1077,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
 
     let state = api::AppState {
         imports: Default::default(),
+        listing_slots: fslist::slots(),
         boot_roots: Arc::new(pathroots::BootRoots::from_config(&config)),
         config: Arc::new(std::sync::RwLock::new(Arc::new(config))),
         engines: engine_host,

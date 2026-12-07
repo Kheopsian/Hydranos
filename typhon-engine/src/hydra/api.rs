@@ -246,6 +246,9 @@ pub struct AppState {
     /// FILE said at startup. Never the live configuration: a settings edit
     /// that changes `data_dir` must not move what a caller may read.
     pub boot_roots: Arc<crate::pathroots::BootRoots>,
+    /// Places for folder listings (`fslist`): at most a few read at once, and
+    /// a caller that cannot get one in time is told so.
+    pub listing_slots: Arc<tokio::sync::Semaphore>,
     /// The live configuration.
     ///
     /// Swappable because the settings endpoints edit default.toml and the
@@ -6612,7 +6615,13 @@ async fn get_fs_browse(
 
     let asked = query_param(&query, "path");
     let st = state.clone();
-    let slot = crate::fslist::slot().await;
+    let Some(slot) = crate::fslist::slot(&state).await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": crate::fslist::BUSY})),
+        )
+            .into_response();
+    };
     let listed = tokio::task::spawn_blocking(move || {
         let path = asked.unwrap_or_else(|| {
             st.boot_roots
@@ -18909,6 +18918,7 @@ pub(crate) mod testing {
             // Tests name save folders anywhere (`/data/films`): a harness
             // daemon with no roots does not confine a SAVE path, unless the
             // test lists `download_roots` or runs the start-up capture.
+            listing_slots: crate::fslist::slots(),
             boot_roots: Arc::new({
                 let mut roots = crate::pathroots::BootRoots::from_config(&config);
                 roots.lenient_saves = true;
