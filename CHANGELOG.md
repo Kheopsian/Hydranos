@@ -32,9 +32,21 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ## Unreleased -- security hardening
 
+## Unreleased -- security hardening and 4.12.0 follow-ups
+
 ### Security
 
 - A local IP-filter source is read only from a folder the daemon allows: the download roots, or the `ipfilter/` folder under the data folder, which is meant for list files. A path anywhere else, one that does not exist and one that cannot be read all get the same status, "cannot read this file", with no count; the cause goes to the log. A list kept outside those folders is no longer loaded: move it to `<data_dir>/ipfilter/`.
+
+### Fixed
+
+- Adding a magnet from Sonarr or Radarr through the qBittorrent API was refused with a bare 400 and nothing in the log. Their client sends a link with no file as a urlencoded form (`application/x-www-form-urlencoded`), and `/api/v2/torrents/add` only read multipart. It now reads both. Every 400 of that route is also logged as a `warn` with its reason and the names of the fields received, never their values.
+
+- `/api/fs/browse` (the save-path picker) read a folder whole, however many entries it held, and the listings (`/api/fs/list`, `getDirectoryContent`) were bounded only by an entry count. Both now also stop after 3 seconds and answer what they have, marked `"truncated": true` (the picker returns at most 10 000 folders), and at most four listings are read at once, so a folder of hundreds of thousands of entries on a slow disk can no longer hold up the rest of the API. The qBittorrent shim keeps refusing a listing that is not whole.
+
+### Changed
+
+- The launch notice about an empty `download_roots` now says what the rule leaves out: the configuration folder, the data folder and an engine's state folder, not only the configuration folder. The translated texts follow, so their lookup keys are the new English sentence.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
