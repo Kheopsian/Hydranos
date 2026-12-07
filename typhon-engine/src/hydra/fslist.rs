@@ -191,11 +191,23 @@ async fn list(state: &AppState, raw: String) -> Result<Listing, Refusal> {
     let Some(slot) = slot(state).await else {
         return Err(Refusal::Busy);
     };
-    let out = tokio::task::spawn_blocking(move || list_blocking(&st, &raw, MAX_ENTRIES))
+    holding(slot, move || list_blocking(&st, &raw, MAX_ENTRIES))
         .await
-        .unwrap_or(Err(Refusal::BadRequest("listing failed")));
-    drop(slot);
-    out
+        .unwrap_or(Err(Refusal::BadRequest("listing failed")))
+}
+
+/// Run a blocking read that holds `slot` until the read itself is over: a
+/// caller that goes away while the disk does not answer gives the place back
+/// only when the thread is free again, so no more than [`SLOTS`] reads ever
+/// run at once.
+pub(crate) fn holding<T: Send + 'static>(
+    slot: tokio::sync::OwnedSemaphorePermit,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        read()
+    })
 }
 
 /// One place in the listing pool, for the folder picker too, which reads a
@@ -301,6 +313,36 @@ mod tests {
     use tower::ServiceExt;
 
     const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A caller that goes away during a read does not give its place back
+    /// before the read is over.
+    #[tokio::test]
+    async fn a_place_is_held_until_the_read_itself_ends() {
+        let slots = slots();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (started, has_started) = std::sync::mpsc::channel::<()>();
+        let slot = slots.clone().try_acquire_owned().unwrap();
+        let read = holding(slot, move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        });
+        has_started.recv().unwrap();
+        drop(read); // the caller is gone; the read is still blocked
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            slots.available_permits(),
+            SLOTS - 1,
+            "the place came back early"
+        );
+        go.send(()).unwrap();
+        let back = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while slots.available_permits() < SLOTS {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(back.is_ok(), "the place never came back");
+    }
 
     /// With every place held (listings stuck on a disk that does not answer),
     /// the next listing gets its refusal within the wait, never a wait with no

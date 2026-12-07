@@ -6622,7 +6622,7 @@ async fn get_fs_browse(
         )
             .into_response();
     };
-    let listed = tokio::task::spawn_blocking(move || {
+    let listed = crate::fslist::holding(slot, move || {
         let path = asked.unwrap_or_else(|| {
             st.boot_roots
                 .explicit()
@@ -6656,7 +6656,6 @@ async fn get_fs_browse(
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
-    drop(slot);
     match listed {
         Ok((dirs, path, truncated)) => {
             let mut out = serde_json::json!({"dirs": dirs, "path": path});
