@@ -4641,11 +4641,12 @@ mod decision_tests {
             "exactly at its high watermark the volume is drained",
             || {
                 std::thread::sleep(Duration::from_millis(10));
-                mgr.all().is_empty()
+                // The manager lets go first; the file and the store row go
+                // after it, on the blocking worker.
+                mgr.all().is_empty() && !in_store(&s, &h) && !f.exists()
             },
         )
         .await;
-        assert!(!in_store(&s, &h) && !f.exists());
     }
 
     /// A graduation is charged to the budget when it is queued: one that
