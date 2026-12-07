@@ -6612,6 +6612,7 @@ async fn get_fs_browse(
 
     let asked = query_param(&query, "path");
     let st = state.clone();
+    let slot = crate::fslist::slot().await;
     let listed = tokio::task::spawn_blocking(move || {
         let path = asked.unwrap_or_else(|| {
             st.boot_roots
@@ -6632,22 +6633,29 @@ async fn get_fs_browse(
                 .unwrap_or_else(|| "/".to_string())
         });
         let real = crate::pathroots::within_roots(&st, &path)?;
-        let mut dirs: Vec<String> = std::fs::read_dir(&real)
-            .map(|entries| {
-                entries
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .map_err(|_| crate::pathroots::OUTSIDE_ROOTS.to_string())?;
-        dirs.sort();
-        Ok::<_, String>((dirs, path))
+        // Folders only, and no more of them than a picker can show: a folder
+        // of a million entries is cut (`truncated`), not read whole.
+        let r = crate::fslist::read_capped(
+            &real,
+            crate::fslist::BROWSE_MAX_DIRS,
+            true,
+            crate::fslist::LIST_BUDGET,
+        )
+        .map_err(|_| crate::pathroots::OUTSIDE_ROOTS.to_string())?;
+        let dirs: Vec<String> = r.entries.into_iter().map(|(n, _)| n).collect();
+        Ok::<_, String>((dirs, path, r.truncated))
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
+    drop(slot);
     match listed {
-        Ok((dirs, path)) => Json(serde_json::json!({"dirs": dirs, "path": path})).into_response(),
+        Ok((dirs, path, truncated)) => {
+            let mut out = serde_json::json!({"dirs": dirs, "path": path});
+            if truncated {
+                out["truncated"] = true.into();
+            }
+            Json(out).into_response()
+        }
         Err(why) => outside_roots_response(why),
     }
 }
@@ -19006,6 +19014,10 @@ mod api_shim_tests;
 #[cfg(test)]
 #[path = "api_qbit_add_tests.rs"]
 mod api_qbit_add_tests;
+
+#[cfg(test)]
+#[path = "api_fslist_bounds_tests.rs"]
+mod api_fslist_bounds_tests;
 
 #[cfg(test)]
 #[path = "api_access_tests.rs"]

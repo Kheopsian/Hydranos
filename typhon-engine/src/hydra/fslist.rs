@@ -31,6 +31,9 @@ use std::path::{Component, Path, PathBuf};
 /// Most entries one listing returns.
 pub(crate) const MAX_ENTRIES: usize = 100_000;
 
+/// Most folders the picker (`/api/fs/browse`) returns.
+pub(crate) const BROWSE_MAX_DIRS: usize = 10_000;
+
 enum Refusal {
     BadRequest(&'static str),
     Forbidden,
@@ -101,31 +104,86 @@ struct Listing {
     truncated: bool,
 }
 
+/// Longest a listing reads before it answers with what it has, as `truncated`.
+/// A folder of hundreds of thousands of entries on a slow or network disk used
+/// to be read whole, however long that took.
+pub(crate) const LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Listings (this route and the folder picker) read at once. The others wait
+/// their turn on the async side, so a handful of big folders cannot take every
+/// thread of the blocking pool away from the rest of the daemon.
+static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// What a read of one folder kept: `(name, is a real folder)` and whether it
+/// stopped before the end (too many entries, or out of time).
+pub(crate) struct Read {
+    pub(crate) entries: Vec<(String, bool)>,
+    pub(crate) truncated: bool,
+}
+
+/// Read `dir`, keeping at most `keep` entries (only folders with `dirs_only`)
+/// and looking at no more than `MAX_ENTRIES`, within `budget`. Blocking: one
+/// call to the disk that does not come back is not cut, the next entry is.
+pub(crate) fn read_capped(
+    dir: &Path,
+    keep: usize,
+    dirs_only: bool,
+    budget: std::time::Duration,
+) -> std::io::Result<Read> {
+    let started = std::time::Instant::now();
+    let mut entries = Vec::new();
+    let (mut seen, mut truncated) = (0usize, false);
+    for e in std::fs::read_dir(dir)?.filter_map(|e| e.ok()) {
+        if entries.len() >= keep || seen >= MAX_ENTRIES || started.elapsed() >= budget {
+            truncated = true;
+            break;
+        }
+        seen += 1;
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if dirs_only && !is_dir {
+            continue;
+        }
+        entries.push((e.file_name().to_string_lossy().into_owned(), is_dir));
+    }
+    entries.sort();
+    Ok(Read { entries, truncated })
+}
+
 fn list_blocking(state: &AppState, raw: &str, cap: usize) -> Result<Listing, Refusal> {
+    list_within(state, raw, cap, LIST_BUDGET)
+}
+
+fn list_within(
+    state: &AppState,
+    raw: &str,
+    cap: usize,
+    budget: std::time::Duration,
+) -> Result<Listing, Refusal> {
     let dir = permitted(state, raw)?;
     if !dir.is_dir() {
         return Err(Refusal::BadRequest("path is not a folder"));
     }
-    let rd = std::fs::read_dir(&dir).map_err(|_| Refusal::Forbidden)?;
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    for e in rd.filter_map(|e| e.ok()) {
-        if entries.len() >= cap {
-            truncated = true;
-            break;
-        }
-        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        entries.push((e.file_name().to_string_lossy().into_owned(), is_dir));
-    }
-    entries.sort();
-    Ok(Listing { entries, truncated })
+    let r = read_capped(&dir, cap, false, budget).map_err(|_| Refusal::Forbidden)?;
+    Ok(Listing {
+        entries: r.entries,
+        truncated: r.truncated,
+    })
 }
 
 async fn list(state: &AppState, raw: String) -> Result<Listing, Refusal> {
     let st = state.clone();
-    tokio::task::spawn_blocking(move || list_blocking(&st, &raw, MAX_ENTRIES))
+    let slot = slot().await;
+    let out = tokio::task::spawn_blocking(move || list_blocking(&st, &raw, MAX_ENTRIES))
         .await
-        .unwrap_or(Err(Refusal::BadRequest("listing failed")))
+        .unwrap_or(Err(Refusal::BadRequest("listing failed")));
+    drop(slot);
+    out
+}
+
+/// One place in the listing pool, for the folder picker, which reads a folder
+/// the same way.
+pub(crate) async fn slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    SLOTS.acquire().await.ok()
 }
 
 /// `GET /api/fs/list?path=`: the entries of a download folder.
@@ -640,5 +698,36 @@ mod tests {
             assert!(ctype.starts_with("text/plain"), "{ctype}");
             assert!(!body.is_empty());
         }
+    }
+
+    fn fill(dir: &std::path::Path, n: usize, folders: bool) {
+        std::fs::create_dir_all(dir).unwrap();
+        for i in 0..n {
+            let p = dir.join(format!("e{i:06}"));
+            if folders {
+                std::fs::create_dir(&p).unwrap();
+            } else {
+                std::fs::File::create(&p).unwrap();
+            }
+        }
+    }
+
+    /// A read out of time answers with what it has, marked cut, instead of
+    /// going on to the end of the folder.
+    #[tokio::test]
+    async fn a_listing_out_of_time_is_cut_and_says_so() {
+        let mut s = st("fsl-budget");
+        let (root, _) = tree(&mut s);
+        let dir = root.join("slow");
+        fill(&dir, 200, false);
+        let p = dir.to_str().unwrap();
+        let l = list_within(&s.state, p, MAX_ENTRIES, std::time::Duration::ZERO)
+            .ok()
+            .unwrap();
+        assert!(l.truncated && l.entries.is_empty());
+        let l = list_within(&s.state, p, MAX_ENTRIES, std::time::Duration::from_secs(60))
+            .ok()
+            .unwrap();
+        assert!(!l.truncated && l.entries.len() == 200);
     }
 }
