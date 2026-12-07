@@ -19004,6 +19004,10 @@ mod api_cfgwrite_tests;
 mod api_shim_tests;
 
 #[cfg(test)]
+#[path = "api_qbit_add_tests.rs"]
+mod api_qbit_add_tests;
+
+#[cfg(test)]
 #[path = "api_access_tests.rs"]
 mod api_access_tests;
 

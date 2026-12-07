@@ -1921,7 +1921,14 @@ pub(super) async fn qbit_set_share_limits(
     }
 }
 
-/// qBittorrent's add: multipart, one or more `torrents` file parts.
+/// One field of an add request: a torrent file's bytes, or a text value.
+enum AddField {
+    File(axum::body::Bytes),
+    Text(String),
+}
+
+/// qBittorrent's add: multipart (one or more `torrents` file parts) or, for a
+/// link with no file, a urlencoded form.
 ///
 /// This is the route autobrr, cross-seed and the *arrs use, so it is the one
 /// that decides whether anything can reach this node at all. It answers plain
@@ -1930,7 +1937,7 @@ pub(super) async fn qbit_torrent_add(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-    mut multipart: axum::extract::Multipart,
+    request: axum::extract::Request,
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
@@ -1973,28 +1980,79 @@ pub(super) async fn qbit_torrent_add(
     // Read whole before anything is added. A batch past the body limit used to
     // end the loop quietly: the torrents read so far were added, the rest
     // dropped, and the client told "Ok." for all of them.
-    let cut_short = |e: axum::extract::multipart::MultipartError| {
+    //
+    // Every 400 of this route says why in the log, with the NAMES of the
+    // fields it received and never their values: a link can carry a passkey.
+    let mut seen: Vec<String> = Vec::new();
+    let refuse = |why: &str, seen: &[String]| {
+        tracing::warn!(reason = why, fields = ?seen, "qbit add refused");
+    };
+    let cut_short = |e: axum::extract::multipart::MultipartError, seen: &[String]| {
         let (status, why) = unreadable_upload(&e);
-        tracing::warn!(error = %why, "qbit add refused");
+        refuse(&why, seen);
         (status, "Fails.").into_response()
     };
-    loop {
-        let field = match multipart.next_field().await {
-            Ok(Some(f)) => f,
-            Ok(None) => break,
-            Err(e) => return cut_short(e),
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    // The fields, read whole from either body. Sonarr and Radarr send a magnet
+    // as a urlencoded form (their HTTP client sends multipart only when a file
+    // goes along); autobrr and cross-seed send multipart.
+    let mut fields: Vec<(String, AddField)> = Vec::new();
+    if content_type.starts_with("multipart/") {
+        use axum::extract::FromRequest;
+        let mut multipart = match axum::extract::Multipart::from_request(request, &()).await {
+            Ok(m) => m,
+            Err(e) => {
+                refuse(&format!("the multipart form is unreadable: {e}"), &seen);
+                return (StatusCode::BAD_REQUEST, "Fails.").into_response();
+            }
         };
-        let name = field.name().unwrap_or_default().to_string();
-        match name.as_str() {
-            "torrents" | "file" | "fileselect" => match field.bytes().await {
-                Ok(data) => files.push(data),
-                Err(e) => return cut_short(e),
-            },
-            _ => {
-                let value = match field.text().await {
-                    Ok(v) => v,
-                    Err(e) => return cut_short(e),
-                };
+        loop {
+            let field = match multipart.next_field().await {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(e) => return cut_short(e, &seen),
+            };
+            let name = field.name().unwrap_or_default().to_string();
+            seen.push(name.clone());
+            match name.as_str() {
+                "torrents" | "file" | "fileselect" => match field.bytes().await {
+                    Ok(data) => fields.push((name, AddField::File(data))),
+                    Err(e) => return cut_short(e, &seen),
+                },
+                _ => match field.text().await {
+                    Ok(v) => fields.push((name, AddField::Text(v))),
+                    Err(e) => return cut_short(e, &seen),
+                },
+            }
+        }
+    } else if content_type.starts_with("application/x-www-form-urlencoded") {
+        let body = match axum::body::to_bytes(request.into_body(), ADD_BODY_LIMIT).await {
+            Ok(b) => b,
+            Err(e) => {
+                refuse(&format!("the form could not be read: {e}"), &seen);
+                return (StatusCode::BAD_REQUEST, "Fails.").into_response();
+            }
+        };
+        for (k, v) in url::form_urlencoded::parse(&body) {
+            seen.push(k.to_string());
+            fields.push((k.into_owned(), AddField::Text(v.into_owned())));
+        }
+    } else {
+        refuse(
+            &format!("a body of type {content_type:?} is neither multipart nor a urlencoded form"),
+            &seen,
+        );
+        return (StatusCode::BAD_REQUEST, "Bad request").into_response();
+    }
+    for (name, field) in fields {
+        match field {
+            AddField::File(data) => files.push(data),
+            AddField::Text(value) => {
                 match name.as_str() {
                     "category" => category = value,
                     "savepath" => save_path = value,
@@ -2059,6 +2117,7 @@ pub(super) async fn qbit_torrent_add(
     }
 
     if files.is_empty() && urls.is_empty() {
+        refuse("no link or file: neither `urls` nor a torrent file", &seen);
         return (StatusCode::BAD_REQUEST, "Bad request").into_response();
     }
     if !ignored.is_empty() {
