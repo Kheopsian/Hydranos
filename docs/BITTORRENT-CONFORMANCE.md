@@ -81,7 +81,7 @@ and `interop`).
 | 15 | UDP tracker protocol | Implemented. Switchable per engine (`enable_udp_trackers`, on by default); never sent while announces are proxied |
 | 41 | UDP tracker URL extension | Implemented: the tracker URL's path and query, passkey included, travel as URLData |
 | 47 | Padding files | Implemented: a pad file is alignment in the stream, never a file on disk |
-| 19 | WebSeed (`url-list`) | Implemented |
+| 19 | WebSeed (`url-list`) | Implemented. Used by private torrents too unless `webseed_private = false`, see [Private torrents](#private-torrents) |
 | 20 | Peer id conventions | Implemented |
 | 23 | Compact peer lists | Implemented |
 | 27 | Private torrents | Implemented, on what we send *and* on what we receive |
@@ -255,6 +255,16 @@ nowhere else.** For such a torrent:
 
 The flag is read as BEP 27 defines it: `private = 1` and nothing else. An
 absent key is public, and so is `private = 0`.
+
+**Web seeds are the one exception, and it is on by default.** A private
+torrent whose .torrent names `url-list` mirrors (BEP 19) fetches from them.
+They are not peers, and they come from the .torrent the tracker serves, not
+from any discovery. A mirror is an HTTP server outside the swarm, though: it
+sees this client's address and which file it asks for. `webseed_private =
+false` in an engine's config turns it off, and a private torrent then never
+contacts a mirror; public torrents are unaffected. Whatever the setting, a
+mirror on an internal address is refused unless `webseed_allow_internal` is
+on.
 
 ## Identity: peer id, key and User-Agent
 

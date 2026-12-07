@@ -1921,6 +1921,17 @@ pub(super) async fn qbit_set_share_limits(
     }
 }
 
+/// A share-limit time as the add form sends it. `nan` casts to 0, a limit
+/// every seed has already passed, so only a finite number is a limit.
+fn minutes_at_add(value: &str) -> Option<i64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v as i64)
+}
+
 /// qBittorrent's add: multipart, one or more `torrents` file parts.
 ///
 /// This is the route autobrr, cross-seed and the *arrs use, so it is the one
@@ -2012,12 +2023,8 @@ pub(super) async fn qbit_torrent_add(
                     "ratioLimit" => {
                         ratio_limit = value.trim().parse::<f64>().ok().filter(|v| v.is_finite())
                     }
-                    "seedingTimeLimit" => {
-                        seeding_limit = value.trim().parse::<f64>().ok().map(|v| v as i64)
-                    }
-                    "inactiveSeedingTimeLimit" => {
-                        inactive_limit = value.trim().parse::<f64>().ok().map(|v| v as i64)
-                    }
+                    "seedingTimeLimit" => seeding_limit = minutes_at_add(&value),
+                    "inactiveSeedingTimeLimit" => inactive_limit = minutes_at_add(&value),
                     // One link per line: magnets, or URLs of .torrent files.
                     // It is how autobrr, Sonarr and Radarr send a magnet.
                     "urls" => urls.extend(
