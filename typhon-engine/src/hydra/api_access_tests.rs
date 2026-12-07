@@ -826,6 +826,51 @@ async fn the_repair_answer_carries_what_the_screen_reads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The status and setup answers of rescue mode are open to anyone who reaches
+/// the port: they name the store, never say where it lives. The repair, which
+/// wants the key, is the only answer that does.
+#[tokio::test]
+async fn the_rescue_status_never_says_where_the_store_lives() {
+    let (app, dir) = rescue_repairable("no-path");
+    let here = dir.display().to_string();
+    for uri in ["/api/store/repair", "/api/setup"] {
+        let (code, body) = rescue_json(&app, "GET", uri, None).await;
+        assert_eq!(code, StatusCode::OK, "{uri}");
+        assert_eq!(body["targets"][0]["name"], "store", "{uri}: {body}");
+        assert!(
+            !body.to_string().contains(&here),
+            "{uri} gave the store's folder to a caller with no key: {body}"
+        );
+        assert!(body["targets"][0].get("path").is_none(), "{uri}: {body}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Repairing again does not pile up copies of the database: one is kept.
+#[tokio::test]
+async fn repeated_repairs_keep_one_copy_of_the_database() {
+    let (app, dir) = rescue_repairable("one-copy");
+    let copies = |dir: &std::path::Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".bak-preconvert")
+            })
+            .count()
+    };
+    // Left by earlier repairs, under the names they used to take.
+    std::fs::write(dir.join("hydra.db.bak-preconvert-1"), b"old").unwrap();
+    std::fs::write(dir.join("hydra.db.bak-preconvert-2"), b"old").unwrap();
+    let (code, done) = rescue_json(&app, "POST", "/api/store/repair", Some(KEY)).await;
+    assert_eq!(code, StatusCode::OK, "{done}");
+    assert_eq!(copies(&dir), 1, "one copy of the database is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn password_change_over(tag: &str) -> TestState {
     let hash = bcrypt::hash("old-password", 4).unwrap();
     state_from(

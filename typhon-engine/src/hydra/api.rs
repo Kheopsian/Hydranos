@@ -17834,7 +17834,9 @@ fn rescue_status_json(state: &RescueState) -> serde_json::Value {
     let d = &state.diagnosis;
     serde_json::json!({
         "needed": d.needs_repair(),
-        "targets": [{"name": "store", "path": d.path}],
+        // The name only: this answer is open to anyone who reaches the port,
+        // and where the store lives is for the person with the key.
+        "targets": [{"name": "store"}],
         "on_network": d.on_network,
         "in_wal": d.in_wal,
         // A hot -wal is the one case the two-byte rewrite must refuse: the
