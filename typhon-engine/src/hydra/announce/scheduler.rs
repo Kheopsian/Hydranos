@@ -328,13 +328,39 @@ pub struct Outcome {
     /// The request timed out: the tracker is not answering in time, which is
     /// load to take off it. A tracker ANSWERING with a failure (unregistered
     /// torrent, bad passkey) is not this -- it answered, and fast.
+    /// The pass as a whole; the control reads `hosts`, which say which
+    /// tracker it was. Kept for the runner's own use and the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub timed_out: bool,
     /// A race whose tracker has not registered the torrent yet, asking to be
-    /// retried in seconds. The one case allowed under `MIN_INTERVAL`: it is
-    /// what autobrr's reannounce does (every 7 s, 50 times at most), for a
-    /// torrent the tracker is still refusing -- so no `min interval` exists
-    /// to cross, and the attempts are bounded by the runner.
+    /// retried in seconds. The one case allowed under `MIN_INTERVAL`: the
+    /// traffic autobrr's reannounce already sends for a racing qBittorrent
+    /// (every 7 s, 50 times), here every 5 s for 6 minutes at most
+    /// (`book::REGISTRATION_RETRY`, `REGISTRATION_WINDOW`), for a torrent the
+    /// tracker is still refusing -- so no `min interval` exists to cross, and
+    /// the attempts are bounded by the runner.
     pub registration_retry: bool,
+    /// What each request of the pass met, by the host it went to. One pass can
+    /// visit several trackers (a race, a public torrent, a backup after a
+    /// failure); the flags above are the pass as a whole, which says nothing
+    /// of WHICH tracker answered 429 or slowly. The concurrency control reads
+    /// these instead, so a backup's trouble is charged to the backup and not
+    /// to the tracker that happens to be first in the list. Empty when no
+    /// tracker was contacted: nothing is learnt about any of them.
+    pub hosts: Vec<HostResult>,
+}
+
+/// One request of a pass, as its tracker's concurrency control needs it.
+/// `host` is as `cache::host_of` gives it, the key the scheduler groups by.
+#[derive(Clone, Debug)]
+pub struct HostResult {
+    pub host: String,
+    /// Time from sending to the answer or the failure.
+    pub took: Duration,
+    /// That tracker answered 429.
+    pub throttled: bool,
+    /// That request timed out.
+    pub timed_out: bool,
 }
 
 /// What the scheduler needs from the engine it serves.
@@ -725,17 +751,28 @@ impl Tracker {
         }
     }
 
-    fn done(&mut self, outcome: &Outcome, took: Duration) {
+    /// A slot comes back, whatever the torrent met.
+    fn release(&mut self) {
         self.in_flight = self.in_flight.saturating_sub(1);
-        // A torrent found gone never reached a tracker.
-        if outcome.gone {
-            return;
-        }
-        let t = took.as_secs_f64();
+    }
+
+    /// One request this tracker answered, or failed to.
+    fn record(&mut self, took: Duration, throttled: bool, timed_out: bool) {
         self.n += 1;
-        self.sum_s += t;
-        self.throttled += outcome.throttled as u64;
-        self.timed_out += outcome.timed_out as u64;
+        self.sum_s += took.as_secs_f64();
+        self.throttled += throttled as u64;
+        self.timed_out += timed_out as u64;
+    }
+
+    /// A whole outcome taken as one request to this tracker: what the pass
+    /// reports when it met a single one.
+    #[cfg(test)]
+    fn done(&mut self, outcome: &Outcome, took: Duration) {
+        self.release();
+        // A torrent found gone never reached a tracker.
+        if !outcome.gone {
+            self.record(took, outcome.throttled, outcome.timed_out);
+        }
     }
 
     /// One control step, at the end of a cycle.
@@ -907,9 +944,19 @@ impl Pool {
     /// `key` is the outcome's hash, read once by the caller.
     fn done(&mut self, key: Option<&InfoHash>, outcome: &Outcome, took: Duration) {
         self.in_flight = self.in_flight.saturating_sub(1);
+        // The slot goes back to the tracker that gave it: the one the torrent
+        // waited on, which is not always one it spoke to.
         if let Some(host) = key.and_then(|k| self.holding.remove(k)) {
             if let Some(t) = self.trackers.get_mut(&host) {
-                t.done(outcome, took);
+                t.release();
+            }
+        }
+        // What the requests met goes to the tracker each went to. A tracker
+        // this pool holds no state for (no torrent waits on it) is not
+        // regulated, and what it said is not charged to another.
+        for r in &outcome.hosts {
+            if let Some(t) = self.trackers.get_mut(r.host.as_str()) {
+                t.record(r.took, r.throttled, r.timed_out);
             }
         }
         if !outcome.gone {
@@ -1942,6 +1989,7 @@ mod tests {
             throttled,
             timed_out: false,
             registration_retry: false,
+            hosts: Vec::new(),
         }
     }
 
@@ -2211,6 +2259,78 @@ mod tests {
             MAX_CONCURRENCY,
             "one completed job admits one replacement"
         );
+    }
+
+    /// ⭐ A torrent waits on its first tracker's slot, but one pass can speak
+    /// to a backup as well. What the backup answered (429, a timeout, its
+    /// latency) is the backup's: charged to the first tracker, a rate limit
+    /// that is not the first's shrank the first's limit and left the backup's
+    /// alone, and a pass that never reached the first still fed it a latency.
+    #[test]
+    fn what_a_backup_tracker_answers_is_charged_to_the_backup() {
+        let (tx, mut rx) = mpsc::channel::<Job>(10_000);
+        let mut states = HashMap::new();
+        let mut heap = BinaryHeap::new();
+        let now = Instant::now() + Duration::from_secs(10);
+        let first: Arc<str> = Arc::from("first.example");
+        let backup: Arc<str> = Arc::from("backup.example");
+        // Eight torrents wait on `first`; one waits on `backup`, so the pool
+        // holds state for both.
+        let mut waiting_on_first = Vec::new();
+        for i in 0..9 {
+            let h = k(&format!("t{i}"));
+            let host = if i < 8 { &first } else { &backup };
+            if i < 8 {
+                waiting_on_first.push(h);
+            }
+            states.insert(
+                h,
+                State {
+                    host: host.clone(),
+                    ..fresh()
+                },
+            );
+            heap.push(Reverse(Deadline {
+                at: now,
+                info_hash: h,
+                epoch: 0,
+            }));
+        }
+        let mut pool = Pool::default();
+        pool.dispatch(now, &mut heap, &mut states, &tx);
+        while rx.try_recv().is_ok() {}
+        let result = |host: &str, throttled: bool, timed_out: bool| HostResult {
+            host: host.to_string(),
+            took: Duration::from_millis(300),
+            throttled,
+            timed_out,
+        };
+        for (i, h) in waiting_on_first.iter().enumerate() {
+            let hosts = if i < 4 {
+                // first answered fine, the backup said 429.
+                vec![
+                    result("first.example", false, false),
+                    result("backup.example", true, false),
+                ]
+            } else {
+                // first was not reached; the backup timed out.
+                vec![result("backup.example", false, true)]
+            };
+            pool.done(
+                Some(h),
+                &Outcome {
+                    throttled: i < 4,
+                    timed_out: i >= 4,
+                    hosts,
+                    ..answered(false)
+                },
+                Duration::from_millis(900),
+            );
+        }
+        let (f, b) = (&pool.trackers[&first], &pool.trackers[&backup]);
+        assert_eq!((f.n, f.throttled, f.timed_out), (4, 0, 0), "first");
+        assert_eq!((b.n, b.throttled, b.timed_out), (8, 4, 4), "backup");
+        assert_eq!(f.in_flight, 0, "every slot of first came back");
     }
 
     /// ⭐ Isolation: a saturated tracker fills its own queue and leaves the
