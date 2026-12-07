@@ -41,6 +41,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - Removing a torrent with its data no longer follows a link while it tidies the empty folders left behind: a link in the tree is left alone and nothing behind it is touched.
 
+- A data file that is reached through a symbolic link (the file itself or a folder above it) is checked when its descriptor is opened: the link is resolved and its target has to lie under `[daemon] download_roots` (with no list, outside the config, data and engine state folders), the same rule as for any folder the API names. Data reached through a link to somewhere allowed, such as cross-seeding in `symlink` mode, keeps opening, reading and writing as before; a link to anywhere else is refused with a reason in the log and the torrent errors. A link that leads nowhere is refused too, and a file the engine creates is created with `create_new`, which a link put in its place cannot redirect. On Unix, once the file is open, its path is resolved again and the descriptor is compared (device and inode) to what the path names, so a link put in place meanwhile is caught; a file this call created and that is refused is removed again while it is still empty. The check runs once per opened file, never per block. On Windows links are followed as before.
+
 ### Fixed
 
 - `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.

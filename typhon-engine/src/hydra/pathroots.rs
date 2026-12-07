@@ -363,6 +363,24 @@ fn check(state: &crate::api::AppState, path: &str, with_data_dir: bool) -> Resul
     Err(NOT_KNOWN.to_string())
 }
 
+/// The rule a link in a torrent's data path is judged by (see
+/// `typhon_engine::disk::set_link_policy`): the canonical target of a data file
+/// reached through a link must pass the same test as any folder an API caller
+/// names, [`under_roots`] -- under `[daemon] download_roots` when there is a
+/// list, else outside the folders the daemon opens itself. A cross-seed link to
+/// data under a root passes; one to a config, a database or any other file
+/// outside the roots is refused, with a reason the log can say.
+pub(crate) fn link_policy(state: &crate::api::AppState) -> typhon_engine::disk::LinkPolicy {
+    let state = state.clone();
+    std::sync::Arc::new(move |target: &Path| {
+        under_roots(&state, target).map(|_| ()).map_err(|_| {
+            "its target lies outside [daemon] download_roots, or in a folder the daemon \
+             opens itself (config, data, engine state)"
+                .to_string()
+        })
+    })
+}
+
 /// Whether the canonical `path` lies under any of `roots` (each resolved the
 /// same way; an empty, missing or `/` root is no root).
 fn lies_under(path: &Path, roots: &[PathBuf]) -> bool {
@@ -720,6 +738,44 @@ mod tests {
         s.state.boot_roots = std::sync::Arc::new(roots);
         assert!(listed(&s, &fresh));
         assert!(!listed(&s, &file_in(&conf, "y.torrent")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A data file reached through a link is judged like a folder the API
+    /// names: cross-seed data under the roots passes, the daemon's own files
+    /// and anything outside a configured list are refused, with a reason.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_data_path_is_judged_like_a_folder_the_api_names() {
+        let (mut s, conf, data, state_dir) = apart("pr-linkpol");
+        let base = scratch("linkpol");
+        let lib = base.join("library");
+        let other = base.join("other");
+        for d in [&lib, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("f.mkv"), b"x").unwrap();
+        }
+        std::fs::write(data.join("hydra.db"), b"x").unwrap();
+        std::fs::write(state_dir.join("state.db"), b"x").unwrap();
+        let canon = |p: PathBuf| std::fs::canonicalize(p).unwrap();
+        let verdict = |s: &TestState, p: &Path| link_policy(&s.state)(&canon(p.to_path_buf()));
+        // No list: everything but the folders the daemon opens.
+        assert!(verdict(&s, &lib.join("f.mkv")).is_ok());
+        assert!(verdict(&s, &other.join("f.mkv")).is_ok());
+        for (what, f) in [
+            ("config", conf.join("default.toml")),
+            ("data", data.join("hydra.db")),
+            ("engine state", state_dir.join("state.db")),
+        ] {
+            let why = verdict(&s, &f).unwrap_err();
+            assert!(why.contains("download_roots"), "{what}: {why}");
+        }
+        // A list: only under it.
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![lib.clone()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
+        assert!(verdict(&s, &lib.join("f.mkv")).is_ok());
+        assert!(verdict(&s, &other.join("f.mkv")).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 

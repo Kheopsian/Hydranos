@@ -18,6 +18,145 @@ fn fd_cache() -> &'static Mutex<LruCache<PathBuf, Arc<File>>> {
     CACHE.get_or_init(|| Mutex::new(LruCache::new(NonZeroUsize::new(10_000).unwrap())))
 }
 
+/// Decides whether a data file that is reached through a link may be opened:
+/// it is given the canonical target and answers `Err(reason)` to refuse.
+pub type LinkPolicy = Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
+
+fn link_policy_slot() -> &'static parking_lot::RwLock<Option<LinkPolicy>> {
+    static P: OnceLock<parking_lot::RwLock<Option<LinkPolicy>>> = OnceLock::new();
+    P.get_or_init(|| parking_lot::RwLock::new(None))
+}
+
+/// Install (or, with `None`, remove) the rule a link in a data path is judged
+/// by. The daemon installs the one of its download roots; with none, a link to
+/// an existing file is followed as before (a dangling one is always refused).
+pub fn set_link_policy(policy: Option<LinkPolicy>) {
+    *link_policy_slot().write() = policy;
+}
+
+/// (device, inode) of a file.
+type FileId = (u64, u64);
+
+/// Ask the installed policy about the canonical `target` of `path`.
+fn judge_target(path: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    let policy = link_policy_slot().read().clone();
+    if let Some(policy) = policy {
+        if let Err(why) = policy(target) {
+            return Err(std::io::Error::other(format!(
+                "{path:?} leads to {target:?}, refused: {why}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The check made on a descriptor just opened, once its path has been looked
+/// at again (pure, so it is tested without racing anything): the path must
+/// name a regular file, and the very one the descriptor is. `named` is what
+/// the path names now: the target when it goes through a link, else the path
+/// itself, not followed.
+fn check_open_identity(
+    path: &std::path::Path,
+    fd: FileId,
+    named: FileId,
+    named_is_regular: bool,
+) -> std::io::Result<()> {
+    if !named_is_regular {
+        return Err(std::io::Error::other(format!(
+            "{path:?} is not a regular file where it was opened (a link put there since), refused"
+        )));
+    }
+    if fd != named {
+        return Err(std::io::Error::other(format!(
+            "{path:?} changed while it was opened: it is no longer the file it names, refused"
+        )));
+    }
+    Ok(())
+}
+
+/// After a data file is opened, ALWAYS, as its descriptor enters the cache
+/// (never per block): resolve the path; if it goes through a link, the target
+/// has to pass the installed policy; and in every case the descriptor has to
+/// be the file the path (or its target) names now, which closes a link put
+/// there between any earlier look and the open. Unix only: Windows opens
+/// follow links as before and no reparse point is looked at.
+#[cfg(unix)]
+fn vet_opened(path: &std::path::Path, f: &File) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let fm = f.metadata()?;
+    let canon = std::fs::canonicalize(path).map_err(|e| {
+        std::io::Error::other(format!(
+            "{path:?} cannot be resolved after it was opened ({e}), refused"
+        ))
+    })?;
+    let named = if canon != path {
+        judge_target(path, &canon)?;
+        std::fs::metadata(&canon)?
+    } else {
+        std::fs::symlink_metadata(path)?
+    };
+    check_open_identity(
+        path,
+        (fm.dev(), fm.ino()),
+        (named.dev(), named.ino()),
+        named.file_type().is_file(),
+    )
+}
+
+#[cfg(not(unix))]
+fn vet_opened(_path: &std::path::Path, _f: &File) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Before a file is CREATED: the folder it goes into, if it is reached through
+/// a link, has to pass the policy, so nothing is made (even briefly) where the
+/// policy forbids it.
+fn vet_creation(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(real) = std::fs::canonicalize(parent) {
+            if real != parent {
+                judge_target(path, &real.join(name))?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Open `path` for read and write, or, when it is not there, create it with
+/// `create_new`, which refuses a link put in its place even meanwhile. The
+/// flag says whether this call made it.
+fn open_or_create(path: &std::path::Path) -> std::io::Result<(File, bool)> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true);
+    match o.open(path) {
+        Ok(f) => Ok((f, false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            vet_creation(path)?;
+            match o.create_new(true).open(path) {
+                Ok(f) => Ok((f, true)),
+                // Something is there that the open did not find: a link to
+                // nothing, or a file made by someone else since.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+                        Ok(f) => Ok((f, false)),
+                        Err(_) if std::fs::symlink_metadata(path).is_ok() => {
+                            Err(std::io::Error::other(format!(
+                                "{path:?} is a link to nothing, refused: it would create a file where it points"
+                            )))
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Get or open a File for this path, cached as Arc<File>.
 fn get_or_open(path: &PathBuf) -> std::io::Result<Arc<File>> {
     {
@@ -49,10 +188,15 @@ fn get_or_open(path: &PathBuf) -> std::io::Result<Arc<File>> {
                 std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
             ) =>
         {
-            return std::fs::File::open(path).map(Arc::new).map_err(|_| e);
+            let f = std::fs::File::open(path).map_err(|_| e)?;
+            vet_opened(path, &f)?;
+            return Ok(Arc::new(f));
         }
         Err(e) => return Err(e),
     };
+    // Judged once, as the descriptor enters the cache (a file that is not
+    // there never gets here, so polling for one costs nothing more).
+    vet_opened(path, &f)?;
     let mut cache = fd_cache().lock();
     cache.put(path.clone(), f.clone());
     Ok(f)
@@ -71,32 +215,51 @@ fn get_or_open_rw(path: &PathBuf) -> std::io::Result<Arc<File>> {
         }
     }
     FD_CACHE_MISS.fetch_add(1, Ordering::Relaxed);
-    let f = Arc::new(
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            // Never truncate: the file may already hold pieces.
-            .truncate(false)
-            .open(path)?,
-    );
+    let f = Arc::new(open_vetted(path)?);
     let mut cache = fd_cache().lock();
     cache.put(path.clone(), f.clone());
     Ok(f)
 }
 
+/// Open (never truncating: the file may already hold pieces) or create the
+/// data file at `path`, then judge what was opened (`vet_opened`). A file this
+/// call made and that is refused, still empty and still the file the path
+/// names, is removed again; anything else is left where it is.
+fn open_vetted(path: &std::path::Path) -> std::io::Result<File> {
+    let (f, created) = open_or_create(path)?;
+    if let Err(e) = vet_opened(path, &f) {
+        if created {
+            remove_if_ours(path, &f);
+        }
+        return Err(e);
+    }
+    Ok(f)
+}
+
+/// Remove `path` if it is, still, the empty regular file `f` that this
+/// process just created (an unlink never follows a link).
+fn remove_if_ours(path: &std::path::Path, f: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(fm), Ok(lm)) = (f.metadata(), std::fs::symlink_metadata(path)) {
+            if fm.len() == 0
+                && lm.file_type().is_file()
+                && (fm.dev(), fm.ino()) == (lm.dev(), lm.ino())
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, f);
+}
+
 /// `get_or_open_rw`, but always a handle on the file the path names now, which
 /// then replaces whatever the cache held for it.
-fn open_rw_fresh(path: &PathBuf) -> std::io::Result<Arc<File>> {
-    let f = Arc::new(
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?,
-    );
-    fd_cache().lock().put(path.clone(), f.clone());
+fn open_rw_fresh(path: &std::path::Path) -> std::io::Result<Arc<File>> {
+    let f = Arc::new(open_vetted(path)?);
+    fd_cache().lock().put(path.to_path_buf(), f.clone());
     Ok(f)
 }
 
@@ -3992,6 +4155,184 @@ mod claim_probe_tests {
             old,
             "written although identical"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// A link in a data path: a file that is there and reached through a link keeps
+/// opening when its target is allowed; one that leads out of the allowed
+/// places, or nowhere, is refused when its descriptor is opened.
+#[cfg(all(test, unix))]
+mod link_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, FileExt};
+
+    /// The daemon's own folders, for these tests: a folder named `d12_daemon`.
+    fn install_policy() {
+        set_link_policy(Some(Arc::new(|target: &std::path::Path| {
+            if target.components().any(|c| c.as_os_str() == "d12_daemon") {
+                Err("it is in a folder of the daemon".to_string())
+            } else {
+                Ok(())
+            }
+        })));
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("typhon_d12_{}_{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // The test temp folder may itself be a link: work in its real name.
+        std::fs::canonicalize(&d).unwrap()
+    }
+
+    /// A link to an existing file of the daemon is not followed, to write or to read.
+    #[test]
+    fn a_link_to_a_file_of_the_daemon_is_refused() {
+        install_policy();
+        let root = scratch("daemon");
+        let daemon = root.join("d12_daemon");
+        let dl = root.join("downloads");
+        std::fs::create_dir_all(&daemon).unwrap();
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(daemon.join("config.toml"), b"secret").unwrap();
+        symlink(daemon.join("config.toml"), dl.join("piece.dat")).unwrap();
+        symlink(daemon.join("config.toml"), dl.join("block.dat")).unwrap();
+        // And through a folder that is a link.
+        symlink(&daemon, dl.join("dir")).unwrap();
+
+        let w = get_or_open_rw(&dl.join("piece.dat"))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(w.to_string().contains("refused"), "{w}");
+        let r = get_or_open(&dl.join("block.dat")).map(|_| ()).unwrap_err();
+        assert!(r.to_string().contains("refused"), "{r}");
+        get_or_open_rw(&dl.join("dir").join("config.toml"))
+            .map(|_| ())
+            .unwrap_err();
+        open_rw_fresh(&dl.join("piece.dat"))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read(daemon.join("config.toml")).unwrap(),
+            b"secret"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cross-seeding in `symlink` mode: the data is elsewhere, under a place that
+    /// is allowed, and reads and writes go through as they always did.
+    #[test]
+    fn a_link_to_data_in_an_allowed_place_still_opens() {
+        install_policy();
+        let root = scratch("seed");
+        let (dl, lib) = (root.join("downloads"), root.join("library"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(lib.join("show")).unwrap();
+        std::fs::write(lib.join("movie.mkv"), b"0123456789").unwrap();
+        std::fs::write(lib.join("show").join("e1.mkv"), b"abcdefghij").unwrap();
+        symlink(lib.join("movie.mkv"), dl.join("movie.mkv")).unwrap();
+        symlink(lib.join("show"), dl.join("show")).unwrap();
+
+        let r = get_or_open(&dl.join("movie.mkv")).unwrap();
+        let mut b = [0u8; 4];
+        r.read_exact_at(&mut b, 3).unwrap();
+        assert_eq!(&b, b"3456");
+        let w = get_or_open_rw(&dl.join("show").join("e1.mkv")).unwrap();
+        w.write_at(b"XY", 1).unwrap();
+        assert_eq!(
+            std::fs::read(lib.join("show").join("e1.mkv")).unwrap(),
+            b"aXYdefghij"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A link to a file that is not there yet would have a write create it
+    /// wherever the link points.
+    #[test]
+    fn a_link_to_nothing_is_refused_and_creates_nothing() {
+        install_policy();
+        let root = scratch("dangling");
+        let (dl, out) = (root.join("downloads"), root.join("outside"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        symlink(out.join("made.dat"), dl.join("new.dat")).unwrap();
+        get_or_open_rw(&dl.join("new.dat")).map(|_| ()).unwrap_err();
+        open_rw_fresh(&dl.join("new.dat")).map(|_| ()).unwrap_err();
+        assert!(!out.join("made.dat").exists(), "created through the link");
+        // A file that is simply not there yet is still made.
+        let f = get_or_open_rw(&dl.join("plain.dat")).unwrap();
+        f.write_at(b"ok", 0).unwrap();
+        assert_eq!(std::fs::read(dl.join("plain.dat")).unwrap(), b"ok");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The identity check, pure: the descriptor must be the regular file the
+    /// path names.
+    #[test]
+    fn a_descriptor_that_is_not_the_file_the_path_names_is_refused() {
+        let p = std::path::Path::new("/x/piece.dat");
+        check_open_identity(p, (1, 7), (1, 7), true).unwrap();
+        let e = check_open_identity(p, (1, 7), (1, 8), true).unwrap_err();
+        assert!(e.to_string().contains("changed while it was opened"), "{e}");
+        let e = check_open_identity(p, (1, 7), (2, 7), true).unwrap_err();
+        assert!(e.to_string().contains("changed while it was opened"), "{e}");
+        let e = check_open_identity(p, (1, 7), (1, 7), false).unwrap_err();
+        assert!(e.to_string().contains("not a regular file"), "{e}");
+    }
+
+    /// A path with no link when it was first looked at, which becomes one before
+    /// the open is judged: the descriptor on the old file is refused, whether the
+    /// link leads to a forbidden place or to some other file.
+    #[test]
+    fn a_link_put_in_place_after_the_open_is_refused() {
+        install_policy();
+        let root = scratch("race");
+        let (dl, daemon) = (root.join("downloads"), root.join("d12_daemon"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(&daemon).unwrap();
+        std::fs::write(daemon.join("config.toml"), b"secret").unwrap();
+        std::fs::write(root.join("other.dat"), b"other").unwrap();
+        for (tag, target) in [
+            ("daemon", daemon.join("config.toml")),
+            ("other", root.join("other.dat")),
+        ] {
+            let path = dl.join(format!("{tag}.dat"));
+            std::fs::write(&path, b"mine").unwrap();
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            vet_opened(&path, &f).expect("a plain file passes");
+            // The swap.
+            std::fs::remove_file(&path).unwrap();
+            symlink(&target, &path).unwrap();
+            let e = vet_opened(&path, &f).unwrap_err();
+            assert!(e.to_string().contains("refused"), "{tag}: {e}");
+        }
+        assert_eq!(
+            std::fs::read(daemon.join("config.toml")).unwrap(),
+            b"secret"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file made through a folder that is a link to a forbidden place is not
+    /// made there, even for a moment.
+    #[test]
+    fn a_new_file_is_not_created_through_a_link_to_a_forbidden_folder() {
+        install_policy();
+        let root = scratch("create");
+        let (dl, daemon) = (root.join("downloads"), root.join("d12_daemon"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(&daemon).unwrap();
+        symlink(&daemon, dl.join("dir")).unwrap();
+        let e = get_or_open_rw(&dl.join("dir").join("new.dat"))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(e.to_string().contains("refused"), "{e}");
+        assert!(!daemon.join("new.dat").exists(), "created there");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
