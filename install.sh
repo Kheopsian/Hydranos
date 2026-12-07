@@ -265,6 +265,7 @@ if ! $AS test -f "$CONFIG"; then
     # node's whole authority, and it must never sit readable by other accounts,
     # even for an instant.
     # The umask is set in the shell that writes: runuser's PAM may reset it.
+    # shellcheck disable=SC2016  # $1 belongs to the inner shell
     $AS sh -c 'umask 077; cat > "$1"' sh "$CONFIG" <<TOML
 [daemon]
 api_host = "$LISTEN"
