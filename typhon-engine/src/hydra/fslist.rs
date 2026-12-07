@@ -312,12 +312,10 @@ mod tests {
             .map(|_| slots.clone().try_acquire_owned().unwrap())
             .collect();
         let wait = std::time::Duration::from_millis(200);
-        let got = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            take(slots.clone(), wait),
-        )
-        .await
-        .expect("the fifth listing waited past its limit");
+        let got =
+            tokio::time::timeout(std::time::Duration::from_secs(5), take(slots.clone(), wait))
+                .await
+                .expect("the fifth listing waited past its limit");
         assert!(got.is_none(), "a fifth place was handed out");
         drop(held);
         assert!(take(slots, wait).await.is_some());
