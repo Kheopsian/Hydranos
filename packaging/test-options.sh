@@ -119,6 +119,8 @@ if [ "$(id -u)" = 0 ] && [ -e /.dockerenv ] && ! command -v docker >/dev/null 2>
     unit=/etc/systemd/system/hydranos.service
     mkdir -p /etc/systemd/system
     : > "$T/curl.log"
+    # The daemon's account has to reach the folders: mktemp makes $T private.
+    chmod 755 "$T"
     env PATH="$T/bin:$PATH" sh "$root/install.sh" --register-to http://controller.example --token t0k3n \
         --port 18199 --dir "$T/sys0" > "$T/enrol.log" 2>&1 || { cat "$T/enrol.log"; fail=1; }
     hasnt "system, default: unit not sandboxed" "$unit" "NoNewPrivileges"
