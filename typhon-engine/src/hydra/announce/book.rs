@@ -216,8 +216,29 @@ pub fn is_permanent_refusal(err: &str) -> bool {
         return false;
     }
     let any = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    // The passkey refused, not merely named: a "torrent not found" that
+    // quotes the passkey is a torrent the tracker has not taken yet.
     if e.contains("passkey") {
-        return true;
+        let about_torrent = e.contains("torrent")
+            && any(&["not found", "does not exist", "doesn't exist", "no such"]);
+        if !about_torrent
+            && any(&[
+                "invalid",
+                "incorrect",
+                "unknown",
+                "wrong",
+                "not valid",
+                "not found",
+                "disabled",
+                "banned",
+                "revoked",
+                "expired",
+                "missing",
+                "required",
+            ])
+        {
+            return true;
+        }
     }
     if any(&["client", "user agent", "user-agent", "peer id", "peer_id"])
         && any(&[
@@ -579,6 +600,21 @@ mod tests {
         );
         assert_eq!(pending_after("Torrent not found"), (true, 1));
         assert_eq!(pending_after("Torrent does not exist"), (true, 1));
+        // A refusal about the torrent that happens to name the passkey is
+        // still a torrent the tracker has not taken yet.
+        assert_eq!(
+            pending_after("Torrent not found for this passkey"),
+            (true, 1)
+        );
+        assert_eq!(
+            pending_after("torrent not found (passkey 0123abcd)"),
+            (true, 1)
+        );
+        assert_eq!(pending_after("Passkey: torrent does not exist"), (true, 1));
+        // The passkey itself refused stays permanent, whatever the wording.
+        assert_eq!(pending_after("Incorrect passkey"), (false, 0));
+        assert_eq!(pending_after("Your passkey has been disabled"), (false, 0));
+        assert_eq!(pending_after("Unknown passkey"), (false, 0));
     }
 
     /// A race already open is closed by a refusal that will not change.
