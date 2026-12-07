@@ -946,9 +946,11 @@ pub(super) async fn announce_one(
     let mut next_in = next_announce_in(interval.unwrap_or(DEFAULT_INTERVAL));
     // A race the tracker has not registered yet: the .torrent reached us
     // before the tracker finished taking the upload, and it answers
-    // "unregistered torrent". Retried every 7 seconds, 50 times at most --
-    // exactly what autobrr's reannounce does for every racing qBittorrent,
-    // so it is traffic trackers already expect. No `min interval` is crossed:
+    // "unregistered torrent". Retried every 5 seconds for 6 minutes at most
+    // (`book::REGISTRATION_RETRY`, `REGISTRATION_WINDOW`) -- the traffic
+    // autobrr's reannounce already sends for every racing qBittorrent (every
+    // 7 s, 50 times), so trackers expect it. A refusal that waiting cannot
+    // change (passkey, client, account) opens no retry at all. No `min interval` is crossed:
     // a tracker that refuses a torrent has not set one for it. Not on a
     // 429 or a timeout -- those are a tracker asking for less, not more.
     let registration_retry =
@@ -2292,7 +2294,8 @@ mod announce_one_tests {
     }
 
     /// ⭐⭐ A race whose tracker has not registered the torrent yet comes back
-    /// in 7 seconds, as autobrr's reannounce does -- and a hoard, or a race
+    /// in seconds (`book::REGISTRATION_RETRY`), as autobrr's reannounce does
+    /// -- and a hoard, or a race
     /// that is already seeding, does not.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unregistered_race_is_retried_in_seconds() {

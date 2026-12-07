@@ -333,10 +333,12 @@ pub struct Outcome {
     #[cfg_attr(not(test), allow(dead_code))]
     pub timed_out: bool,
     /// A race whose tracker has not registered the torrent yet, asking to be
-    /// retried in seconds. The one case allowed under `MIN_INTERVAL`: it is
-    /// what autobrr's reannounce does (every 7 s, 50 times at most), for a
-    /// torrent the tracker is still refusing -- so no `min interval` exists
-    /// to cross, and the attempts are bounded by the runner.
+    /// retried in seconds. The one case allowed under `MIN_INTERVAL`: the
+    /// traffic autobrr's reannounce already sends for a racing qBittorrent
+    /// (every 7 s, 50 times), here every 5 s for 6 minutes at most
+    /// (`book::REGISTRATION_RETRY`, `REGISTRATION_WINDOW`), for a torrent the
+    /// tracker is still refusing -- so no `min interval` exists to cross, and
+    /// the attempts are bounded by the runner.
     pub registration_retry: bool,
     /// What each request of the pass met, by the host it went to. One pass can
     /// visit several trackers (a race, a public torrent, a backup after a
