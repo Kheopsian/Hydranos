@@ -139,14 +139,22 @@ fn is_url(src: &str) -> bool {
 /// A local source must lie under a download root, like any other path a caller
 /// names: otherwise any file the daemon can read is an IP-filter source.
 /// The answer is the same for every refusal.
-async fn confine_source(state: &AppState, src: &str) -> Result<(), String> {
+///
+/// Returns what to read: a URL as it is, a path in the canonical form that was
+/// judged. Opening the path as written would follow a link changed since.
+async fn confine_source(state: &AppState, src: &str) -> Result<String, String> {
     if is_url(src) {
-        return Ok(());
+        return Ok(src.to_string());
     }
     let (st, p) = (state.clone(), src.to_string());
-    tokio::task::spawn_blocking(move || crate::pathroots::within_roots(&st, &p).map(|_| ()))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()))
+    tokio::task::spawn_blocking(move || {
+        crate::pathroots::within_roots(&st, &p)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| crate::pathroots::OUTSIDE_ROOTS.to_string())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
 }
 
 pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
@@ -234,7 +242,7 @@ pub async fn reload(state: &AppState) {
                 continue;
             }
             let fetched = match confine_source(state, &src).await {
-                Ok(()) => fetch(&src).await,
+                Ok(target) => fetch(&target).await,
                 Err(e) => Err(e),
             };
             let parsed = match fetched {
