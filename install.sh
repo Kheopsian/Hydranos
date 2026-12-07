@@ -33,6 +33,11 @@
 #                   daemon may read or write, or which capabilities it has
 #   --listen ADDR   the address the node's API binds to (default 0.0.0.0, every
 #                   interface); the controller must be able to reach it
+#
+# A new system install runs the daemon as a `hydranos` account. One that already
+# runs as root stays root unless:
+#   --drop-root     move it to that account (system mode). Download folders
+#                   outside --dir then have to be made writable by it
 set -eu
 
 REGISTER_TO=""
@@ -46,6 +51,7 @@ CONTAINER="hydranos"
 IMAGE=""
 MODE=""
 HARDEN=0
+DROP_ROOT=0
 LISTEN="0.0.0.0"
 
 while [ $# -gt 0 ]; do
@@ -60,6 +66,7 @@ while [ $# -gt 0 ]; do
         --image)       IMAGE="$2";       shift 2 ;;
         --user)        MODE="user";      shift ;;
         --harden)      HARDEN=1;         shift ;;
+        --drop-root)   DROP_ROOT=1;      shift ;;
         --listen)      LISTEN="$2";      shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -147,6 +154,52 @@ if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# System mode with systemd: which account the daemon runs as. Decided, and
+# everything it needs checked, before anything is written or downloaded.
+#
+# A new install gets its own `hydranos` account. An install whose unit already
+# names an account keeps it, and one that runs as root stays root unless
+# --drop-root asks: its download folders are owned by root, and the account
+# could not write them.
+UNIT_FILE=/etc/systemd/system/hydranos.service
+RUN_AS=root
+TAKE_OWNERSHIP=0
+if [ "$MODE" = "system" ] && command -v systemctl >/dev/null 2>&1; then
+    if [ ! -f "$UNIT_FILE" ] || [ "$DROP_ROOT" = 1 ]; then
+        RUN_AS=hydranos
+    else
+        RUN_AS=$(sed -n 's/^User=//p' "$UNIT_FILE" | head -1)
+        RUN_AS=${RUN_AS:-root}
+    fi
+fi
+if [ "$RUN_AS" != root ]; then
+    command -v runuser >/dev/null 2>&1 || { echo "runuser is needed to run the daemon as $RUN_AS" >&2; exit 1; }
+    if ! id "$RUN_AS" >/dev/null 2>&1 && ! command -v useradd >/dev/null 2>&1; then
+        echo "useradd is needed to create the $RUN_AS account: create it yourself, then rerun" >&2
+        exit 1
+    fi
+    if [ "$(stat -c %U "$CFG_DIR" 2>/dev/null)" != "$RUN_AS" ]; then
+        TAKE_OWNERSHIP=1
+        # The whole folder changes hands, so it has to be Hydranos's own: not a
+        # system folder, not somebody's home, not a folder holding other things.
+        real=$(readlink -m "$CFG_DIR")
+        shared=0
+        case "$real" in
+            /|/bin|/boot|/dev|/etc|/home|/lib|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var) shared=1 ;;
+        esac
+        if getent passwd | awk -F: -v d="$real" -v me="$RUN_AS" '$1 != me && $6 == d {f=1} END {exit !f}'; then
+            shared=1
+        fi
+        if [ -d "$real" ] && [ -n "$(ls -A "$real")" ] && [ ! -f "$real/default.toml" ]; then
+            shared=1
+        fi
+        if [ "$shared" = 1 ]; then
+            echo "$CFG_DIR is not a folder of Hydranos's own, so it is not given to $RUN_AS: pass --dir with a new or empty folder" >&2
+            exit 1
+        fi
+    fi
+fi
+
 # The address the CONTROLLER will use to reach this node. Taken from the route
 # to the controller itself rather than from `hostname -I`: a machine with a
 # tunnel and a LAN link has several addresses, and only one of them is the one
@@ -187,14 +240,33 @@ echo "==> mode   : $MODE"
 echo "==> config : $CONFIG"
 echo "==> data   : $DATA_DIR"
 
-mkdir -p "$CFG_DIR" "$DATA_DIR"
-if [ ! -f "$CONFIG" ]; then
+# On a re-run the folder may belong to the daemon's account. Root then touches
+# nothing in it by name: a link planted there would be followed with root's
+# rights. $AS runs the command as the owner instead.
+AS=""
+if [ "$MODE" = "system" ] && [ "$(id -u)" -eq 0 ] && [ -d "$CFG_DIR" ]; then
+    owner=$(stat -c %U "$CFG_DIR")
+    if [ "$owner" != root ] && id "$owner" >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+        AS="runuser -u $owner --"
+    fi
+fi
+# The folder's owner is not always the config's: an older install left it
+# root's, in a folder of another account. Working as that account would then
+# read nothing and replace the file with an empty one.
+if [ -n "$AS" ] && { [ -e "$CONFIG" ] || [ -L "$CONFIG" ]; }; then
+    if ! { $AS test -r "$CONFIG" && $AS test -w "$CONFIG"; }; then
+        echo "$owner owns $CFG_DIR but cannot read and write $CONFIG: give it the file (chown $owner: $CONFIG), then rerun" >&2
+        exit 1
+    fi
+fi
+$AS mkdir -p "$CFG_DIR" "$DATA_DIR"
+if ! $AS test -f "$CONFIG"; then
     # Created owner-only rather than chmod-ed afterwards: the key in here is the
     # node's whole authority, and it must never sit readable by other accounts,
     # even for an instant.
-    old_umask=$(umask)
-    umask 077
-    cat > "$CONFIG" <<TOML
+    # The umask is set in the shell that writes: runuser's PAM may reset it.
+    # shellcheck disable=SC2016  # $1 belongs to the inner shell
+    $AS sh -c 'umask 077; cat > "$1"' sh "$CONFIG" <<TOML
 [daemon]
 api_host = "$LISTEN"
 api_port = $PORT
@@ -210,33 +282,35 @@ enable_ipv6 = true
 listen_port = 16372
 enable_ipv6 = true
 TOML
-    umask "$old_umask"
 else
     # An existing install keeps its key: re-running enrolment must not lock the
     # operator out of a node they already had.
-    API_KEY=$(grep -m1 '^api_key' "$CONFIG" | cut -d'"' -f2)
+    # Not piped straight into cut: the pipeline would hide a failed read.
+    key_line=$($AS grep -m1 '^api_key' "$CONFIG") || key_line=""
+    API_KEY=$(printf '%s
+' "$key_line" | cut -s -d'"' -f2)
+    [ -n "$API_KEY" ] || { echo "no api_key could be read from $CONFIG: nothing changed" >&2; exit 1; }
     echo "==> keeping the existing config and key"
     # An enrolled node is driven by its controller: mark it so its first-run
     # setup is closed. Added once, in [daemon]; no password is set.
-    if ! grep -q '^enrolled[[:space:]]*=' "$CONFIG"; then
-        old_umask=$(umask)
-        umask 077
-        if grep -q '^\[daemon\]' "$CONFIG"; then
-            awk '{print} /^\[daemon\]/ && !d {print "enrolled = true"; d=1}' "$CONFIG" > "$CONFIG.new"
+    if ! $AS grep -q '^enrolled[[:space:]]*=' "$CONFIG"; then
+        # shellcheck disable=SC2016  # $1 belongs to the inner shell
+        $AS sh -c 'set -e; umask 077
+        if grep -q "^\[daemon\]" "$1"; then
+            awk "{print} /^\[daemon\]/ && !d {print \"enrolled = true\"; d=1}" "$1" > "$1.new"
         else
-            { cat "$CONFIG"; printf '\n[daemon]\nenrolled = true\n'; } > "$CONFIG.new"
-        fi
+            { cat "$1"; printf "\n[daemon]\nenrolled = true\n"; } > "$1.new"
+        fi' sh "$CONFIG"
         # The file replaces the original: give it the original's owner (the
         # daemon may run as another user than this script) and mode.
-        chown --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
-        chmod --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
-        mv "$CONFIG.new" "$CONFIG"
-        umask "$old_umask"
+        $AS chown --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
+        $AS chmod --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
+        $AS mv "$CONFIG.new" "$CONFIG"
     fi
 fi
 # Every mode, an older config included: the system and docker installs used to
 # leave it at the umask's 0644.
-chmod 600 "$CONFIG"
+$AS chmod 600 "$CONFIG"
 
 # Download the release binary into a temporary directory and print its path.
 fetch_binary() {
@@ -326,6 +400,35 @@ docker)
 
 system)
     echo "==> docker not found, installing the static binary"
+    # The account comes first: if it cannot be used, nothing is replaced.
+    if command -v systemctl >/dev/null 2>&1; then
+        # The daemon runs as its own account, not root: whoever gets hold of its
+        # API key must not own the host. The binary stays root's.
+        ACCOUNT_LINES=""
+        if [ "$RUN_AS" != root ]; then
+            if ! id "$RUN_AS" >/dev/null 2>&1; then
+                useradd --system --user-group --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin "$RUN_AS"
+            fi
+            if [ "$TAKE_OWNERSHIP" = 1 ]; then
+                chown -R "$RUN_AS:" "$CFG_DIR"
+            fi
+            if ! runuser -u "$RUN_AS" -- test -w "$CFG_DIR"; then
+                echo "$RUN_AS cannot reach $CFG_DIR (a parent folder is closed to it): pass another --dir" >&2
+                exit 1
+            fi
+            # Managed WireGuard needs NET_ADMIN, and a port below 1024 needs
+            # NET_BIND_SERVICE; nothing else of root's is kept.
+            ACCOUNT_LINES="
+User=$RUN_AS
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE"
+            if [ "$DROP_ROOT" = 1 ]; then
+                echo "!! the daemon now runs as $RUN_AS: every download folder outside $CFG_DIR" >&2
+                echo "!! must be made writable by that account, e.g. chown -R $RUN_AS: <folder>" >&2
+            fi
+        else
+            echo "==> this install runs as root and stays so; rerun with --drop-root to move it to a hydranos account"
+        fi
+    fi
     # Assigned first: a failed download then stops the script under set -e,
     # where inside an argument its exit status would be lost.
     new_bin=$(fetch_binary)
@@ -337,7 +440,7 @@ Description=Hydranos torrent daemon
 After=network-online.target
 Wants=network-online.target
 
-[Service]
+[Service]${ACCOUNT_LINES}
 ExecStart=$BIN --config $CONFIG
 Restart=always
 RestartSec=5
