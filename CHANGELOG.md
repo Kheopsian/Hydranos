@@ -25,6 +25,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Fixed
 
+- A tracker that refuses for a reason waiting cannot change -- an invalid passkey, a client it does not allow, a disabled account -- no longer gets the race registration retries. Those retries (every 5 s for up to 6 minutes, about 72 announces per torrent) are for a tracker that has not registered a new upload yet; a refusal that will not change was getting them too. "Unregistered", "not registered", "not found" and any refusal not recognised as permanent keep the retries.
+- What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.
 - A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
