@@ -21,7 +21,11 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- a crafted peer id no longer panics its session
+## Unreleased -- IP filter sources are confined, and a crafted peer id no longer panics its session
+
+### Changed
+
+- A local IP filter source has to lie under a download root, like any other path the API names. **After upgrading, a list kept in the data folder or the config folder no longer loads** (nor does one outside `[daemon] download_roots` when that list is set): move it to an allowed folder and save the source again.
 
 ### Fixed
 
