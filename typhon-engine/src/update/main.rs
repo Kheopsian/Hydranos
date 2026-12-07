@@ -1597,14 +1597,12 @@ mod tests {
 
     #[test]
     fn a_server_that_is_not_there_is_an_error_naming_the_url() {
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let url = format!("http://127.0.0.1:{port}/x");
-        let e = get_bytes(&url).unwrap_err();
+        // Port 0 can never be listened on. A port freed just before could be
+        // handed to the `serve` of a test running at the same time.
+        let url = "http://127.0.0.1:0/x";
+        let e = get_bytes(url).unwrap_err();
         assert!(e.starts_with(&format!("GET {url}")), "{e}");
-        assert!(get_text(&url).is_err());
+        assert!(get_text(url).is_err());
     }
 
     // ---- what is installed ----

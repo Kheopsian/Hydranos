@@ -224,6 +224,12 @@ fn served_dicts() -> &'static parking_lot::Mutex<ServedDicts> {
     })
 }
 
+/// Whether the dict for this torrent is already resident, so a block can be
+/// answered without touching the store.
+fn info_dict_cached(torrent: &TorrentState) -> bool {
+    served_dicts().lock().lru.contains(&torrent.info_hash)
+}
+
 fn served_info_dict(torrent: &TorrentState, total: usize) -> Option<Arc<Vec<u8>>> {
     if let Some(d) = served_dicts().lock().lru.get(&torrent.info_hash) {
         return Some(d.clone());
@@ -236,13 +242,16 @@ fn served_info_dict(torrent: &TorrentState, total: usize) -> Option<Arc<Vec<u8>>
         return None;
     }
     let dict = Arc::new(dict);
-    if total <= SERVED_DICTS_BUDGET / 4 {
+    // Any dict that fits the budget is kept, however large: one that is not
+    // cached costs a blob read and a parse for every block a peer asks for.
+    if total <= SERVED_DICTS_BUDGET {
         let mut cache = served_dicts().lock();
         if let Some(old) = cache.lru.put(torrent.info_hash, dict.clone()) {
             cache.bytes -= old.len();
         }
         cache.bytes += total;
-        while cache.bytes > SERVED_DICTS_BUDGET {
+        // Older entries go first; the one just stored stays.
+        while cache.bytes > SERVED_DICTS_BUDGET && cache.lru.len() > 1 {
             match cache.lru.pop_lru() {
                 Some((_, d)) => cache.bytes -= d.len(),
                 None => break,
@@ -1105,7 +1114,22 @@ pub async fn run(
                                                 torrent.meta.info_dict_len as usize,
                                             ) {
                                                 metadata_answers = metadata_answers.saturating_add(1);
-                                                serve_metadata_block(&torrent, m.piece)
+                                                if info_dict_cached(&torrent) {
+                                                    serve_metadata_block(&torrent, m.piece)
+                                                } else {
+                                                    // The blob read and the parse
+                                                    // are blocking work: keep them
+                                                    // off the session task.
+                                                    let t = torrent.clone();
+                                                    let piece = m.piece;
+                                                    tokio::task::spawn_blocking(move || {
+                                                        serve_metadata_block(&t, piece)
+                                                    })
+                                                    .await
+                                                    .unwrap_or_else(|_| {
+                                                        extension::build_metadata_reject(piece)
+                                                    })
+                                                }
                                             } else {
                                                 extension::build_metadata_reject(m.piece)
                                             };
@@ -1396,7 +1420,14 @@ mod metadata_serve_tests {
 
     /// A torrent of four metadata blocks whose store reads are counted.
     fn served(name: &str, private: bool) -> (Arc<TorrentState>, Arc<AtomicUsize>) {
-        let pieces = 3000; // 60 kB of hashes: a dict of four blocks
+        served_with_pieces(name, private, 3000) // 60 kB of hashes: four blocks
+    }
+
+    fn served_with_pieces(
+        name: &str,
+        private: bool,
+        pieces: usize,
+    ) -> (Arc<TorrentState>, Arc<AtomicUsize>) {
         let mut info = Vec::new();
         info.extend_from_slice(format!("6:lengthi{}e", pieces * 16384).as_bytes());
         info.extend_from_slice(format!("4:name{}:{name}", name.len()).as_bytes());
@@ -1422,6 +1453,21 @@ mod metadata_serve_tests {
             Some(bytes.clone())
         }));
         (t, reads)
+    }
+
+    /// ⭐ A dict past 8 MiB used to bypass the cache: every block request then
+    /// re-read and re-parsed the whole metainfo.
+    #[test]
+    fn a_dict_over_8_mib_is_read_from_the_store_once() {
+        let (t, reads) = served_with_pieces("big-dict", false, 450_000); // ~9 MB
+        assert!(t.meta.info_dict_len as usize > SERVED_DICTS_BUDGET / 4);
+        for round in 0..6 {
+            assert_eq!(
+                kind(&serve_metadata_block(&t, round)),
+                extension::METADATA_DATA
+            );
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     fn kind(reply: &[u8]) -> i64 {
