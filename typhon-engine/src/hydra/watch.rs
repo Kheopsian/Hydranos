@@ -236,6 +236,13 @@ fn scan_folder(
     seen_next: &mut Seen,
     st: &mut FolderStatus,
 ) {
+    // A folder saved before the roots applied, or one that now resolves
+    // outside them (a link swapped in), is neither read nor written to.
+    if crate::pathroots::within_roots(state, &f.path).is_err() {
+        st.error = crate::pathroots::OUTSIDE_ROOTS.to_string();
+        st.files_seen = 0;
+        return;
+    }
     let entries = match std::fs::read_dir(&f.path) {
         Ok(e) => {
             st.error.clear();
@@ -425,6 +432,16 @@ async fn put_route(
         if !Path::new(&f.path).is_absolute() {
             return bad(format!("{:?}: the folder must be an absolute path", f.path));
         }
+        // The same rule as a save folder or a listing: under the download
+        // roots, with the same refusal for a folder that is not there, that is
+        // not allowed, or that holds the daemon's own files.
+        if crate::pathroots::within_roots(&state, &f.path).is_err() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error": crate::pathroots::OUTSIDE_ROOTS})),
+            )
+                .into_response();
+        }
         if !Path::new(&f.path).is_dir() {
             return bad(format!("{:?} is not a folder this node can see", f.path));
         }
@@ -465,8 +482,14 @@ mod tests {
 
     const KEY: &str = "0123456789abcdef0123456789abcdef";
 
+    /// A daemon whose download roots are the test's own folder: the config
+    /// file sits there too, which with no list would make it off limits.
     fn st(tag: &str) -> TestState {
-        state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
+        let mut s = state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![std::fs::canonicalize(&s.dir).unwrap()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
+        s
     }
 
     fn torrent(name: &str) -> Vec<u8> {
@@ -666,7 +689,11 @@ mod tests {
         let r = put(serde_json::json!([{"path": "relative", "category": "books"}])).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         let r = put(serde_json::json!([{"path": "/no/such/folder", "category": "books"}])).await;
-        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            r.status(),
+            StatusCode::FORBIDDEN,
+            "a folder that is not there is refused like one that is not allowed"
+        );
         let r = put(serde_json::json!([{"path": dir, "category": "nope"}])).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         let r = put(serde_json::json!([{"path": dir, "category": "books"}])).await;
@@ -676,5 +703,65 @@ mod tests {
             v["folders"][0]["folder"]["enabled"], true,
             "enabled unless said otherwise"
         );
+    }
+
+    /// A watched folder follows the download roots, as a save folder does:
+    /// outside them it is refused when saved (whether or not it exists) and,
+    /// if one was saved before, it is not read and nothing in it is moved.
+    #[tokio::test]
+    async fn a_folder_outside_the_roots_is_refused_and_never_scanned() {
+        let mut s = st("watch-roots");
+        with_category(&s, "books");
+        let outside = std::env::temp_dir().join(format!("watch-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside = std::fs::canonicalize(&outside).unwrap();
+        let root = s.dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![std::fs::canonicalize(&root).unwrap()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
+        let put = |path: &Path| {
+            put_route(
+                State(s.state.clone()),
+                RawQuery(None),
+                keyed(KEY),
+                serde_json::json!([{"path": path, "category": "books"}]).to_string(),
+            )
+        };
+        let r = put(&outside).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let refused = body_json(r).await;
+        assert_eq!(refused["error"], crate::pathroots::OUTSIDE_ROOTS);
+        let r = put(&outside.join("not-there")).await;
+        assert_eq!(
+            (r.status(), body_json(r).await),
+            (StatusCode::FORBIDDEN, refused),
+            "a folder that does not exist is refused the same way"
+        );
+        let inside = root.join("in");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(put(&inside).await.status().is_success());
+
+        // Saved by an earlier version, outside the roots: left alone.
+        let list = vec![Folder {
+            path: outside.to_string_lossy().into(),
+            category: "books".into(),
+            engine: String::new(),
+            paused: true,
+            enabled: true,
+        }];
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .put_setting(SETTINGS_KEY, &serde_json::to_string(&list).unwrap())
+            .unwrap();
+        std::fs::write(outside.join("one.torrent"), torrent("one")).unwrap();
+        scan(&s.state);
+        scan(&s.state);
+        assert!(outside.join("one.torrent").exists(), "not read, not moved");
+        assert!(!outside.join("added").exists());
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

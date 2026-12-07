@@ -370,6 +370,122 @@ async fn categories_are_listed_alphabetically_whatever_their_case() {
     assert_eq!(names, vec!["ABNormal", "animes", "Comics", "kids", "Music"]);
 }
 
+/// A folder the Transmission import is asked to read follows the download
+/// roots, like every other path the API names: outside them the answer is the
+/// same refusal whatever the folder holds, or whether it exists at all.
+#[tokio::test]
+async fn a_transmission_folder_outside_the_roots_is_refused_whatever_it_holds() {
+    let base = std::env::temp_dir().join(format!("imp-tr-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, outside, empty) = (base.join("root"), base.join("out"), base.join("empty"));
+    for d in [&root, &outside, &empty] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (root, outside, empty) = (base.join("root"), base.join("out"), base.join("empty"));
+    let missing = base.join("missing");
+    for d in [&root, &outside] {
+        std::fs::create_dir_all(d.join("torrents")).unwrap();
+        std::fs::create_dir_all(d.join("resume")).unwrap();
+        std::fs::write(d.join("torrents/A.torrent"), torrent_bytes("alpha")).unwrap();
+        std::fs::write(
+            d.join("resume/A.resume"),
+            b"d11:destination10:/tmp/films8:uploadedi77ee",
+        )
+        .unwrap();
+    }
+    let s = state_from(
+        "imp-tr-roots",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\ndownload_roots = [\'{}\']\n",
+            root.display()
+        ),
+    );
+    let ask = |dir: std::path::PathBuf| {
+        let body = serde_json::json!({"dir": dir, "start_stopped": true}).to_string();
+        let s = s.state.clone();
+        async move {
+            let r = super::post_transmission_preview(
+                State(s.clone()),
+                RawQuery(None),
+                keyed(KEY),
+                body.clone(),
+            )
+            .await;
+            let start =
+                super::post_transmission_import_start(State(s), RawQuery(None), keyed(KEY), body)
+                    .await;
+            let (a, b) = (r.status(), start.status());
+            assert_eq!(a, b, "the preview and the start answer alike");
+            (a, body_json(r).await, body_json(start).await)
+        }
+    };
+
+    let (code, preview, _) = ask(root.clone()).await;
+    assert!(
+        code.is_success(),
+        "a folder under a root still reads: {preview}"
+    );
+    assert_eq!(preview["total"], 1, "{preview}");
+
+    let (code, refusal, start) = ask(outside.clone()).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{refusal}");
+    assert_eq!(refusal["error"], crate::pathroots::OUTSIDE_ROOTS);
+    assert_eq!(refusal, start);
+    for other in [empty, missing] {
+        let (code, again, _) = ask(other.clone()).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{}", other.display());
+        assert_eq!(
+            again, refusal,
+            "a folder with no torrents, or none at all, answers as one that has some"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The folder an uploaded Transmission archive was unpacked into lives in the
+/// data folder, which the roots refuse: the import still reads it.
+#[tokio::test]
+async fn an_unpacked_transmission_upload_is_still_read() {
+    let base = std::env::temp_dir().join(format!("imp-tr-upload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (data, root) = (base.join("data"), base.join("root"));
+    std::fs::create_dir_all(&root).unwrap();
+    let unpacked = data.join("import").join("transmission-1");
+    std::fs::create_dir_all(unpacked.join("torrents")).unwrap();
+    std::fs::create_dir_all(unpacked.join("resume")).unwrap();
+    std::fs::write(unpacked.join("torrents/A.torrent"), torrent_bytes("alpha")).unwrap();
+    std::fs::write(
+        unpacked.join("resume/A.resume"),
+        b"d11:destination10:/tmp/films8:uploadedi77ee",
+    )
+    .unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    for roots in [
+        String::new(),
+        format!("download_roots = ['{}']\n", base.join("root").display()),
+    ] {
+        let s = state_from(
+            "imp-tr-upload",
+            &format!(
+                "[daemon]\napi_key = \"{KEY}\"\ndata_dir = \'{}\'\n{roots}",
+                base.join("data").display()
+            ),
+        );
+        let body = serde_json::json!({"dir": base.join("data/import/transmission-1")}).to_string();
+        let resp = super::post_transmission_preview(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            body,
+        )
+        .await;
+        assert!(resp.status().is_success(), "{:?}", resp.status());
+        assert_eq!(body_json(resp).await["total"], 1);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The Transmission import end to end, through its routes: the folder is
 /// read, the category is created as hoard, the torrent lands in the hoard
 /// stopped with its carried upload, and a second run skips it.

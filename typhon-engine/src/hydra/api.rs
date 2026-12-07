@@ -16261,19 +16261,52 @@ fn default_true() -> bool {
 /// `.torrent` and one `.resume` read per torrent.
 // The error is an axum Response returned as it is; boxing it would touch every caller.
 #[allow(clippy::result_large_err)]
-async fn transmission_library(body: &str) -> Result<crate::importer::TransmissionScan, Response> {
+async fn transmission_library(
+    state: &AppState,
+    body: &str,
+) -> Result<crate::importer::TransmissionScan, Response> {
     let req: TransmissionReq =
         serde_json::from_str(body).map_err(|_| bad_request("invalid body: dir"))?;
     if req.dir.trim().is_empty() {
         return Err(bad_request("no folder given"));
     }
     let dir = std::path::PathBuf::from(req.dir.trim());
-    tokio::task::spawn_blocking(move || {
-        crate::importer::scan_transmission(&dir, req.categories_from_dirs, req.import_labels)
+    let st = state.clone();
+    let scanned = tokio::task::spawn_blocking(move || {
+        // Under the download roots, like every folder the API is told to read,
+        // or the folder an uploaded archive was unpacked into, which the data
+        // folder holds. `None` for every other case (not there, outside, with
+        // or without torrents in it): one refusal, so nothing about the disk
+        // is learned from it.
+        let dir = unpacked_import_dir(&st, &dir)
+            .or_else(|| crate::pathroots::within_roots(&st, &dir.to_string_lossy()).ok())?;
+        Some(crate::importer::scan_transmission(
+            &dir,
+            req.categories_from_dirs,
+            req.import_labels,
+        ))
     })
     .await
-    .map_err(|e| bad_request(&e.to_string()))?
-    .map_err(|e| bad_request(&e))
+    .map_err(|e| bad_request(&e.to_string()))?;
+    match scanned {
+        None => Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": crate::pathroots::OUTSIDE_ROOTS})),
+        )
+            .into_response()),
+        Some(scan) => scan.map_err(|e| bad_request(&e)),
+    }
+}
+
+/// `dir` canonicalised, if it lies under `<data folder>/import`: where
+/// [`post_transmission_upload`] unpacks an uploaded archive. The roots refuse
+/// the data folder, and this one place in it is the import's own.
+fn unpacked_import_dir(state: &AppState, dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let canon = std::fs::canonicalize(dir).ok()?;
+    let import =
+        std::fs::canonicalize(std::path::Path::new(&state.cfg().daemon.data_dir).join("import"))
+            .ok()?;
+    (canon != import && canon.starts_with(&import)).then_some(canon)
 }
 
 /// Unpack an uploaded zip of a Transmission config folder, for a Transmission
@@ -16363,7 +16396,7 @@ async fn post_transmission_preview(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    let scan = match transmission_library(&body).await {
+    let scan = match transmission_library(&state, &body).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -16387,7 +16420,7 @@ async fn post_transmission_import_start(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    let scan = match transmission_library(&body).await {
+    let scan = match transmission_library(&state, &body).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
