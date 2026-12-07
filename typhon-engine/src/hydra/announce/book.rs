@@ -216,29 +216,39 @@ pub fn is_permanent_refusal(err: &str) -> bool {
         return false;
     }
     let any = |words: &[&str]| words.iter().any(|w| e.contains(w));
-    // The passkey refused, not merely named: a "torrent not found" that
-    // quotes the passkey is a torrent the tracker has not taken yet.
-    if e.contains("passkey") {
-        let about_torrent = e.contains("torrent")
-            && any(&["not found", "does not exist", "doesn't exist", "no such"]);
-        if !about_torrent
-            && any(&[
-                "invalid",
-                "incorrect",
-                "unknown",
-                "wrong",
-                "not valid",
-                "not found",
-                "disabled",
-                "banned",
-                "revoked",
-                "expired",
-                "missing",
-                "required",
-            ])
-        {
-            return true;
-        }
+    // A refusal about the torrent is a torrent the tracker has not taken yet,
+    // whatever else it names: "torrent not found for this passkey", "unknown
+    // torrent (user ...)". Ruled out before the three families below, which
+    // would otherwise read the passkey, the user or the client it quotes.
+    if any(&["torrent", "infohash", "info hash", "info_hash"])
+        && any(&[
+            "not found",
+            "does not exist",
+            "doesn't exist",
+            "no such",
+            "unknown",
+        ])
+    {
+        return false;
+    }
+    // The passkey refused, not merely named.
+    if e.contains("passkey")
+        && any(&[
+            "invalid",
+            "incorrect",
+            "unknown",
+            "wrong",
+            "not valid",
+            "not found",
+            "disabled",
+            "banned",
+            "revoked",
+            "expired",
+            "missing",
+            "required",
+        ])
+    {
+        return true;
     }
     if any(&["client", "user agent", "user-agent", "peer id", "peer_id"])
         && any(&[
@@ -611,6 +621,14 @@ mod tests {
             (true, 1)
         );
         assert_eq!(pending_after("Passkey: torrent does not exist"), (true, 1));
+        // The same for the account and client families: a refusal about the
+        // torrent that names the user or the client is still about the torrent.
+        assert_eq!(pending_after("Torrent not found for this user"), (true, 1));
+        assert_eq!(
+            pending_after("Unknown torrent (passkey 0123abcd)"),
+            (true, 1)
+        );
+        assert_eq!(pending_after("Unknown infohash for this client"), (true, 1));
         // The passkey itself refused stays permanent, whatever the wording.
         assert_eq!(pending_after("Incorrect passkey"), (false, 0));
         assert_eq!(pending_after("Your passkey has been disabled"), (false, 0));
