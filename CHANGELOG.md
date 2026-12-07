@@ -57,8 +57,6 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Fixed
 
-- A local IP filter source has to lie under a download root, like any other path the API names. **After upgrading, a list kept in the data folder or the config folder no longer loads** (nor does one outside `[daemon] download_roots` when that list is set): move it to an allowed folder and save the source again.
-
 - Skip IPv6 uTP fallbacks on the IPv4 engine socket before dispatching a SYN. TCP attempts and IPv4 uTP remain available; incompatible peers no longer produce address-family errors or failed-uTP counts.
 
 - A torrent added from outside the web interface (API, qBittorrent clients, RSS, watched folders) now shows up in the Race or Hoard list without reloading the page, even when a refresh of that list is already under way.
