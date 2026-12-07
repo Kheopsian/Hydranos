@@ -21,10 +21,11 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- `not` no longer matches a value nobody has measured
+## Unreleased -- a crafted peer id no longer panics its session
 
 ### Fixed
 
+- A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
 - A rule such as `not(external_links > 0)` matched every torrent whose links had not been measured, so it could delete them. A condition on a value the torrent does not have (never happened, not measured, a tag not worn) now matches neither as written nor under `not`. A rule that counted on `not` to catch those torrents no longer does.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes

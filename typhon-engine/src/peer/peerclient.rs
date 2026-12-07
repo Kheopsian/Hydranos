@@ -154,9 +154,13 @@ fn version(code: &str, raw: &str) -> String {
         Scheme::Base36 => (0..4)
             .map(|i| digit(b[i], 36).map(|v| v.to_string()))
             .collect::<Option<Vec<_>>>(),
+        // `get`, not an index: these are the peer's bytes, and a multi-byte
+        // character can straddle either end of the range.
         Scheme::Transmission => digit(b[0], 10).and_then(|maj| {
-            let min: String = raw[1..3].to_string();
-            min.parse::<u32>().ok().map(|_| vec![maj.to_string(), min])
+            let min = raw.get(1..3)?;
+            min.parse::<u32>()
+                .ok()
+                .map(|_| vec![maj.to_string(), min.to_string()])
         }),
         Scheme::Digits => (0..4)
             .map(|i| digit(b[i], 10).map(|v| v.to_string()))
@@ -269,6 +273,17 @@ mod tests {
         assert_eq!(identify(&pid("M4-<b>-2-abcdefghijkl")), "");
         // Unknown but plain stays what it was.
         assert_eq!(identify(&pid("-ZZ1234-abcdefghijkl")), "ZZ 1.2.3.4");
+    }
+
+    /// A version holding a multi-byte character is refused, not sliced
+    /// through: the id is the peer's to choose, and `identify` runs on every
+    /// session.
+    #[test]
+    fn a_multi_byte_character_in_a_version_does_not_panic() {
+        for version in ["1\u{20ac}", "12\u{e9}", "1\u{e9}2", "\u{e9}12"] {
+            let id = pid(&format!("-TR{version}-abcdefghijkl"));
+            assert_eq!(identify(&id), "", "{version:?}");
+        }
     }
 
     /// Every client the tables name still comes out named: the filter on what
