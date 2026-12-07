@@ -1421,6 +1421,7 @@ impl TorrentManager {
         // Seed-only never trusts the caller's word for the data: it is checked.
         let seed_mode = seed_mode && !seed_only;
         let meta = metainfo::parse_torrent_bytes(bytes)?;
+        metainfo::check_new_torrent(&meta)?;
         meta.restore_renamed_files(renames);
         let ih = meta.info_hash;
         let name = meta.name.clone();

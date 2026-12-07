@@ -17,15 +17,62 @@ fn decode_path_str(bytes: &[u8]) -> String {
     }
 }
 
+/// Why `name` cannot be written as a file or folder name on Windows, if it
+/// cannot: a device name (`CON`, `NUL`, `COM1`, ..., with or without an
+/// extension), a character Win32 forbids (which also covers an alternate
+/// data stream, `name:stream`), or a trailing dot or space, which Win32
+/// strips so the write lands on another name. Pure, so it is tested on every
+/// platform; `check_contained` applies it only where it matters.
+pub(crate) fn windows_name_problem(name: &str) -> Option<&'static str> {
+    if name.chars().any(|c| c < ' ' || "<>:\"|?*\\".contains(c)) {
+        return Some("holds a character Windows does not allow in a name (or a stream suffix)");
+    }
+    if name.ends_with(['.', ' ']) {
+        return Some("ends with a dot or a space, which Windows strips");
+    }
+    // The device name is what comes before the first dot, spaces trimmed.
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let up = stem.to_ascii_uppercase();
+    let numbered = |p: &str| {
+        up.strip_prefix(p).is_some_and(|d| {
+            let mut it = d.chars();
+            matches!(
+                (it.next(), it.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
+        })
+    };
+    if matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT")
+    {
+        return Some("is a reserved device name on Windows");
+    }
+    None
+}
+
 /// A file path from the metainfo, relative to the save path: only plain names.
-fn check_contained(rel: &std::path::Path) -> Result<(), String> {
+/// With `windows`, names Windows cannot write faithfully are refused too:
+/// they are valid on Linux, so a Linux build takes them.
+fn check_contained(rel: &std::path::Path, windows: bool) -> Result<(), String> {
     use std::path::Component;
     if rel.as_os_str().is_empty() {
         return Err("unsafe path in torrent: a file has no name".into());
     }
     for c in rel.components() {
         match c {
-            Component::Normal(_) => {}
+            Component::Normal(n) => {
+                if windows {
+                    if let Some(why) = windows_name_problem(&n.to_string_lossy()) {
+                        return Err(format!(
+                            "unsafe path in torrent: {:?} {why}",
+                            n.to_string_lossy()
+                        ));
+                    }
+                }
+            }
             _ => {
                 return Err(format!(
                     "unsafe path in torrent: {:?} would be written outside the download folder",
@@ -42,16 +89,44 @@ fn check_contained(rel: &std::path::Path) -> Result<(), String> {
 /// In a multi-file torrent the file's own path must name something: an empty
 /// one, or one of only `""` and `.`, joined onto the folder is the folder
 /// itself, and every write to it fails.
-fn check_file(name: &str, path: &std::path::Path, multi_file: bool) -> Result<(), String> {
+fn check_file(
+    name: &str,
+    path: &std::path::Path,
+    multi_file: bool,
+    windows: bool,
+) -> Result<(), String> {
     use std::path::Component;
     if multi_file {
         if !path.components().any(|c| matches!(c, Component::Normal(_))) {
             return Err("unsafe path in torrent: a file has no name".into());
         }
-        check_contained(&std::path::Path::new(name).join(path))
+        check_contained(&std::path::Path::new(name).join(path), windows)
     } else {
-        check_contained(path)
+        check_contained(path, windows)
     }
+}
+
+/// The extra checks of a torrent being ADDED, never of one read back from the
+/// store (`parse_torrent_bytes` stays as lenient as it was, so a torrent
+/// already held keeps loading, checking and seeding): with `windows`, names
+/// Windows cannot write faithfully are refused (`windows_name_problem`).
+pub fn check_new_torrent_with(meta: &TorrentMeta, windows: bool) -> Result<(), String> {
+    for f in &meta.files {
+        check_file(&meta.name, &f.path, meta.multi_file, windows)?;
+    }
+    Ok(())
+}
+
+/// `check_new_torrent_with`, with the Windows rules where this runs on Windows.
+pub fn check_new_torrent(meta: &TorrentMeta) -> Result<(), String> {
+    check_new_torrent_with(meta, cfg!(windows))
+}
+
+/// `parse_torrent_bytes` plus the checks of a torrent being added.
+pub fn parse_new_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
+    let meta = parse_torrent_bytes(data)?;
+    check_new_torrent(&meta)?;
+    Ok(meta)
 }
 
 pub fn parse_torrent_file(path: &str) -> Result<TorrentMeta, String> {
@@ -185,7 +260,7 @@ pub fn parse_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
     // rewritten -- a legitimate torrent never contains either, and a silently
     // renamed file is one the other seeders' layout no longer matches.
     for f in &files {
-        check_file(&name, &f.path, multi_file)?;
+        check_file(&name, &f.path, multi_file, false)?;
     }
 
     // Trackers
@@ -434,7 +509,7 @@ fn parse_v2(
         }
     }
     for f in &files {
-        check_file(&name, &f.path, multi_file)?;
+        check_file(&name, &f.path, multi_file, false)?;
     }
     // The piece count comes from the declared sizes alone, and the picker is
     // sized from it: a few hundred bytes naming one huge file would otherwise
@@ -1744,5 +1819,74 @@ mod tests {
         // A dot inside a name is still a name.
         parse_torrent_bytes(&with_paths(".x", &[])).expect("a dot-prefixed name is plain");
         parse_torrent_bytes(&with_paths("x.", &[&["a.bin"]])).expect("a trailing dot is plain");
+    }
+
+    /// Names Windows cannot write faithfully are refused when a torrent is
+    /// added on Windows and taken, untouched, by any other build: they are
+    /// valid names there. A torrent already held always reads.
+    #[test]
+    fn a_name_windows_cannot_write_is_refused_at_the_add_on_windows_only() {
+        for bad in [
+            "CON",
+            "nul",
+            "COM1",
+            "lpt9",
+            "AUX",
+            "PRN",
+            "con.txt",
+            "Nul.tar.gz",
+            "CONIN$",
+            "file.txt:$DATA",
+            "a:b",
+            "name.",
+            "name ",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a\u{1}b",
+        ] {
+            // The rule, whatever the platform the test runs on.
+            let why = windows_name_problem(bad).unwrap_or_else(|| panic!("{bad:?} taken"));
+            for (name, files) in [
+                ("show", vec![vec![bad]]),
+                ("show", vec![vec![bad, "a.bin"]]),
+                (bad, vec![vec!["a.bin"]]),
+                (bad, vec![]),
+            ] {
+                let files: Vec<&[&str]> = files.iter().map(|f| f.as_slice()).collect();
+                let bytes = with_paths(name, &files);
+                let held = parse_torrent_bytes(&bytes)
+                    .unwrap_or_else(|e| panic!("{bad:?}: a held torrent stopped reading: {e}"));
+                let e = check_new_torrent_with(&held, true).unwrap_err();
+                assert!(e.contains("unsafe path"), "{why}: {e}");
+                check_new_torrent_with(&held, false)
+                    .unwrap_or_else(|e| panic!("{bad:?} refused without the Windows rules: {e}"));
+                // What an add does on this platform.
+                assert_eq!(
+                    parse_new_torrent_bytes(&bytes).is_err(),
+                    cfg!(windows),
+                    "{bad:?}"
+                );
+            }
+        }
+        for ok in [
+            "CONSOLE",
+            "console.txt",
+            "COM",
+            "COM10",
+            "LPT",
+            "a b",
+            " lead",
+            ".hidden",
+            "a.b.c",
+            "x-y_z (1)",
+        ] {
+            let m = parse_torrent_bytes(&with_paths("show", &[&[ok]]))
+                .unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+            check_new_torrent_with(&m, true).unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+        }
     }
 }

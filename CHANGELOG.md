@@ -35,6 +35,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - The web interface page is served with a Content-Security-Policy that no longer allows inline script: `script-src 'self'` replaces `'self' 'unsafe-inline'`, and `connect-src 'self'` limits requests to the daemon's own origin. The theme choice and the buttons' handlers moved out of the page into `theme-init.js` and `inline-handlers.js`; buttons now carry `data-on-click` (and `-change`, `-input`, `-keydown`, `-contextmenu`) calls that the latter runs, only against functions the interface itself defines. Styles are unchanged (`style-src` is not set). The API key is still kept in the browser's `localStorage`; clients of the API are unaffected.
 
+- A name from a `.torrent` that Windows cannot write faithfully (a device name such as `CON`, `NUL`, `COM1` or `LPT1`, with or without an extension; `:` or another character Windows forbids, which includes a stream suffix like `name:stream`; a trailing dot or space) is refused when a torrent is added on Windows, with a message naming the problem; a torrent already added stays readable. On Linux and macOS those are valid names and are taken as they are: nothing is renamed, silently or otherwise.
+
 ### Fixed
 
 - `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
