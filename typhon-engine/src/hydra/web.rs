@@ -41,14 +41,16 @@ pub fn page(front_only: bool) -> Response {
             (header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
             // Defense in depth. Only directives that cannot break a same-origin
             // single-page app are set: no plugins, no <base> hijack, no framing,
-            // and scripts only from this origin. The page loads nothing from
-            // anywhere else, so a script tag pointing off-site is refused.
-            // 'unsafe-inline' stays: the page is built on inline handlers and
-            // one inline script, and dropping it is a rewrite of the interface.
+            // scripts only from this origin and no inline script or handler
+            // (the page binds its `data-on-*` attributes from
+            // inline-handlers.js), and requests only to this origin. The page
+            // loads nothing from anywhere else, so a script tag pointing
+            // off-site is refused. style-src is not set: the page still
+            // writes style="" attributes, which cannot run script.
             (
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(
-                    "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; script-src 'self' 'unsafe-inline'",
+                    "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; script-src 'self'; connect-src 'self'",
                 ),
             ),
         ],
@@ -114,6 +116,11 @@ macro_rules! asset {
 const ASSETS: &[(&str, &[u8], &str)] = &[
     asset!("app.js", "application/javascript; charset=utf-8"),
     asset!("i18n.js", "application/javascript; charset=utf-8"),
+    asset!(
+        "inline-handlers.js",
+        "application/javascript; charset=utf-8"
+    ),
+    asset!("theme-init.js", "application/javascript; charset=utf-8"),
     asset!("style.css", "text/css; charset=utf-8"),
     asset!("chart.umd.min.js", "application/javascript; charset=utf-8"),
     asset!("hydra-logo.png", "image/png"),
@@ -243,7 +250,8 @@ mod tests {
     fn no_event_attribute_interpolates_a_value() {
         let (js, _) = lookup("app.js").expect("app.js");
         let js = String::from_utf8_lossy(&js);
-        let start = regex::Regex::new(r#"\bon[a-z]+="|\bon[a-z]+=\\?'"#).unwrap();
+        let start =
+            regex::Regex::new(r#"\b(?:data-)?on-?[a-z]+="|\b(?:data-)?on-?[a-z]+=\\?'"#).unwrap();
         let mut bad = Vec::new();
         for m in start.find_iter(&js) {
             let rest = &js[m.end()..];
@@ -263,9 +271,70 @@ mod tests {
         );
     }
 
+    /// The policy forbids inline script, so the page must not depend on any:
+    /// no `<script>` with a body, no `on<event>=` attribute. A handler is a
+    /// `data-on-<event>` attribute, bound by inline-handlers.js, and the files
+    /// the page names are all served.
+    #[test]
+    fn the_page_carries_no_inline_script_or_event_attribute() {
+        let page = render(INDEX_HTML, false);
+        let script = regex::Regex::new(r"(?is)<script\b([^>]*)>(.*?)</script>").unwrap();
+        let src = regex::Regex::new(r#"\bsrc="([^"]+)""#).unwrap();
+        let mut sources = Vec::new();
+        for m in script.captures_iter(&page) {
+            let attrs = &m[1];
+            let Some(s) = src.captures(attrs) else {
+                panic!(
+                    "inline <script> in the page: {}",
+                    m[0].chars().take(80).collect::<String>()
+                );
+            };
+            assert!(
+                m[2].trim().is_empty(),
+                "a <script src> with a body: {}",
+                &s[1]
+            );
+            sources.push(s[1].to_string());
+        }
+        for needed in ["theme-init.js", "inline-handlers.js", "app.js"] {
+            assert!(
+                sources.iter().any(|s| s.contains(needed)),
+                "the page does not load {needed}"
+            );
+        }
+        for s in &sources {
+            let name = s
+                .trim_start_matches("/static/")
+                .split('?')
+                .next()
+                .unwrap()
+                .to_string();
+            assert!(
+                lookup(&name).is_some(),
+                "the page names {s}, which is not served"
+            );
+        }
+        let attr = regex::Regex::new(r#"(?is)<[a-z][^>]*\s(on[a-z]+)\s*="#).unwrap();
+        let found: Vec<&str> = attr
+            .captures_iter(&page)
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        assert!(found.is_empty(), "event attributes in the page: {found:?}");
+        assert!(
+            !page.contains("javascript:"),
+            "a javascript: address in the page"
+        );
+    }
+
     #[test]
     fn every_asset_the_page_needs_is_present() {
-        for name in ["app.js", "i18n.js", "style.css"] {
+        for name in [
+            "app.js",
+            "i18n.js",
+            "inline-handlers.js",
+            "theme-init.js",
+            "style.css",
+        ] {
             let (bytes, _) = lookup(name).unwrap_or_else(|| panic!("{name} is missing"));
             assert!(!bytes.is_empty(), "{name} is empty");
         }
@@ -342,8 +411,9 @@ mod security_header_tests {
                 "{what}: policy lacks `{directive}`: {csp}"
             );
         }
-        // Scripts from this origin only, with the inline handlers the page is
-        // built on still allowed: a policy that cut those would blank the UI.
+        // Scripts from this origin only, and none inline: the page binds its
+        // handlers from a file, so a policy that allows inline script would
+        // only be there for markup that did not come from us.
         let script_src = csp
             .split(';')
             .map(str::trim)
@@ -353,9 +423,17 @@ mod security_header_tests {
             script_src.contains("'self'"),
             "{what}: script-src lacks 'self': {script_src}"
         );
+        for loose in ["'unsafe-inline'", "'unsafe-eval'"] {
+            assert!(
+                !script_src.contains(loose),
+                "{what}: script-src allows {loose}: {script_src}"
+            );
+        }
         assert!(
-            script_src.contains("'unsafe-inline'"),
-            "{what}: script-src would block the page's inline handlers: {script_src}"
+            csp.split(';')
+                .map(str::trim)
+                .any(|d| d == "connect-src 'self'"),
+            "{what}: requests are not limited to this origin: {csp}"
         );
         for foreign in ["*", "http:", "https:", "data:"] {
             assert!(

@@ -8,13 +8,9 @@
     <link rel="stylesheet" href="/static/style.css?v=1.6.4">
     <!-- Before the stylesheet paints anything. app.js loads at the end of the
          body, so choosing the theme there means a dark flash on a light theme
-         and a navy one on every other. Inline and tiny on purpose. -->
-    <script>
-        try {
-            var _th = localStorage.getItem("hydra_theme");
-            if (_th && /^[a-z]+$/.test(_th)) document.documentElement.setAttribute("data-theme", _th);
-        } catch (e) {}
-    </script>
+         and a navy one on every other. A file of its own, since the page
+         allows no inline script. -->
+    <script src="/static/theme-init.js?v=1.0.0"></script>
     <script src="/static/chart.umd.min.js"></script>
 </head>
 <body>
@@ -77,22 +73,22 @@
                 <span class="stat-value" id="header-ratio" style="color:var(--accent-purple)">--</span>
             </div>
             {{if not .FrontOnly}}
-            <div class="stat hide-mobile exit-ip-stat" onclick="fetchPublicIp(true)" title="Refresh the IP now">
+            <div class="stat hide-mobile exit-ip-stat" data-on-click="fetchPublicIp(true)" title="Refresh the IP now">
                 <span class="stat-label">Exit IP <span class="ip-refresh-btn">&#x21bb;</span></span>
                 <span class="stat-value" id="header-exit-ip" style="font-size:13px">--</span>
             </div>
             {{end}}
-            <button id="incognito-toggle" class="icon-btn" type="button" onclick="toggleIncognito()" aria-label="Incognito" title="Anonymize names, categories & IPs for screenshots">
+            <button id="incognito-toggle" class="icon-btn" type="button" data-on-click="toggleIncognito()" aria-label="Incognito" title="Anonymize names, categories & IPs for screenshots">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/><line x1="3" y1="21" x2="21" y2="3"/></svg>
             </button>
             <!-- One vertex per engine, one polygon. Two labelled dots were
                  right while a node was race + hoard; they cannot grow, and an
                  engine added from the Agents page had no dot at all. -->
-            <button id="net-poly" class="net-poly" type="button" onclick="openNetPanel(this)"
+            <button id="net-poly" class="net-poly" type="button" data-on-click="openNetPanel(this)"
                     aria-label="Network of the engines" title="Network"></button>
             <!-- Sign out: forgets the key this browser holds and asks for
                  the password again. -->
-            <button id="logout-btn" class="icon-btn" type="button" onclick="logout()" aria-label="Sign out" title="Sign out">
+            <button id="logout-btn" class="icon-btn" type="button" data-on-click="logout()" aria-label="Sign out" title="Sign out">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             </button>
         </div>
@@ -100,7 +96,7 @@
 
     <!-- Every engine's network, opened from the polygon in the header. It grows
          out of the polygon it came from, so the two read as one object. -->
-    <div id="net-panel-scrim" class="net-panel-scrim" onclick="closeNetPanel()"></div>
+    <div id="net-panel-scrim" class="net-panel-scrim" data-on-click="closeNetPanel()"></div>
     <div id="net-panel" class="net-panel" role="dialog" aria-modal="true" aria-labelledby="net-panel-title">
         <h3 id="net-panel-title">Network</h3>
         <div id="net-panel-rows"></div>
@@ -116,7 +112,7 @@
                 <strong id="startup-pause-title">Startup pause</strong>
                 <div id="startup-pause-text" class="startup-pause-text"></div>
             </div>
-            <button class="btn-small btn-accent" id="startup-pause-release" onclick="releaseStartupPause()">Start now</button>
+            <button class="btn-small btn-accent" id="startup-pause-release" data-on-click="releaseStartupPause()">Start now</button>
         </div>
     </div>
 
@@ -140,7 +136,7 @@
     <main>
         <!-- Shared by the Race and Hoard detail panels: a drag handle and a collapse arrow on its left edge -->
         <div id="hoard-detail-resizer" class="detail-resizer" style="display:none" title="Drag to resize"></div>
-        <button id="hoard-detail-toggle" class="detail-toggle" style="display:none" onclick="toggleHoardDetailCollapsed()" title="Hide / show the torrent panel">&rsaquo;</button>
+        <button id="hoard-detail-toggle" class="detail-toggle" style="display:none" data-on-click="toggleHoardDetailCollapsed()" title="Hide / show the torrent panel">&rsaquo;</button>
         <!-- Overview -->
         <section id="tab-overview" class="tab-content active">
             <div class="cards">
@@ -264,30 +260,30 @@
                  trip would buy nothing at this tier's size. It shares
                  _searchMatches with hoard so both boxes answer the same way. -->
             <div class="race-filter-bar">
-                <input type="text" id="race-search" placeholder="Search…" oninput="renderRaceTable()">
+                <input type="text" id="race-search" placeholder="Search…" data-on-input="renderRaceTable()">
                 <span id="race-filter-count"></span>
                 <!-- Ctrl+A for a phone, which has no keyboard: everything the
                      search shows, or clears the selection once there is one. -->
-                <button id="race-select-all" class="btn-select-all" onclick="toggleSelectAll('race')">Select all</button>
+                <button id="race-select-all" class="btn-select-all" data-on-click="toggleSelectAll('race')">Select all</button>
                 <!-- The actions menu a right-click opens, for a phone: iOS has no
                      long-press contextmenu. Shown only while something is selected. -->
-                <button id="race-sel-actions" class="btn-select-all" style="display:none" onclick="openSelectionActions(event, this)">Actions</button>
+                <button id="race-sel-actions" class="btn-select-all" style="display:none" data-on-click="openSelectionActions(event, this)">Actions</button>
             </div>
             <div class="table-scroll"><table id="race-table">
                 <thead>
                     <tr>
-                        <th data-col="name" onclick="sortRace(this)">Name</th>
-                        <th data-col="total_size" onclick="sortRace(this)">Size</th>
-                        <th data-col="progress" onclick="sortRace(this)">Progress</th>
-                        <th data-col="swarm_seeds" onclick="sortRace(this)">Seeds</th>
-                        <th data-col="swarm_leechers" onclick="sortRace(this)">Leechers</th>
-                        <th data-col="download_rate" onclick="sortRace(this)">Down</th>
-                        <th data-col="upload_rate" onclick="sortRace(this)">Up</th>
-                        <th data-col="ratio" onclick="sortRace(this)">Ratio</th>
-                        <th data-col="tracker_host" onclick="sortRace(this)">Tracker</th>
-                        <th data-col="added_time" onclick="sortRace(this)">Added</th>
-                        <th data-col="completed_time" onclick="sortRace(this)">Completed</th>
-                        <th data-col="agent" onclick="sortRace(this)">Location</th>
+                        <th data-col="name" data-on-click="sortRace(this)">Name</th>
+                        <th data-col="total_size" data-on-click="sortRace(this)">Size</th>
+                        <th data-col="progress" data-on-click="sortRace(this)">Progress</th>
+                        <th data-col="swarm_seeds" data-on-click="sortRace(this)">Seeds</th>
+                        <th data-col="swarm_leechers" data-on-click="sortRace(this)">Leechers</th>
+                        <th data-col="download_rate" data-on-click="sortRace(this)">Down</th>
+                        <th data-col="upload_rate" data-on-click="sortRace(this)">Up</th>
+                        <th data-col="ratio" data-on-click="sortRace(this)">Ratio</th>
+                        <th data-col="tracker_host" data-on-click="sortRace(this)">Tracker</th>
+                        <th data-col="added_time" data-on-click="sortRace(this)">Added</th>
+                        <th data-col="completed_time" data-on-click="sortRace(this)">Completed</th>
+                        <th data-col="agent" data-on-click="sortRace(this)">Location</th>
                     </tr>
                 </thead>
                 <tbody id="race-tbody">
@@ -299,14 +295,14 @@
             <div id="torrent-detail" class="detail-panel" style="display:none">
                 <div class="detail-header">
                     <h3 id="detail-name"></h3>
-                    <button class="btn-close" onclick="closeDetail()">&times;</button>
+                    <button class="btn-close" data-on-click="closeDetail()">&times;</button>
                 </div>
 
                 <div class="detail-tabs">
-                    <button class="detail-tab active" data-tab="info" onclick="switchDetailTab('info')">Info</button>
-                    <button class="detail-tab" data-tab="timeline" onclick="switchDetailTab('timeline')">Timeline</button>
-                    <button class="detail-tab" data-tab="content" onclick="switchDetailTab('content')">Content</button>
-                    <button class="detail-tab" data-tab="workflows" onclick="switchDetailTab('workflows')">Workflows</button>
+                    <button class="detail-tab active" data-tab="info" data-on-click="switchDetailTab('info')">Info</button>
+                    <button class="detail-tab" data-tab="timeline" data-on-click="switchDetailTab('timeline')">Timeline</button>
+                    <button class="detail-tab" data-tab="content" data-on-click="switchDetailTab('content')">Content</button>
+                    <button class="detail-tab" data-tab="workflows" data-on-click="switchDetailTab('workflows')">Workflows</button>
                 </div>
 
                 <div id="detail-tab-info">
@@ -377,7 +373,7 @@
                 <div class="card" style="margin-top:16px">
                     <div class="card-head-row">
                         <h3>Trackers</h3>
-                        <button class="btn-small" onclick="openTrackerEditor(selectedTorrent, selectedTorrentAgent)">Edit trackers</button>
+                        <button class="btn-small" data-on-click="_editTrackersOfOpenTorrent('race')">Edit trackers</button>
                     </div>
                     <div id="detail-peerid-state" class="pid-state"></div>
                     <table id="detail-trackers-table">
@@ -486,29 +482,29 @@
                  "945 with peers" are sub-pixel slivers: the bar read as full and
                  said nothing the summary line above does not say in numbers. -->
             <div class="hoard-filter-bar">
-                <input type="text" id="hoard-search" placeholder="Search…" oninput="scheduleHoardPage(250)">
+                <input type="text" id="hoard-search" placeholder="Search…" data-on-input="scheduleHoardPage(250)">
                 <span id="hoard-filter-count"></span>
                 <!-- Ctrl+A for a phone: everything the filters match, not the
                      rows on screen; clears the selection once there is one. -->
-                <button id="hoard-select-all" class="btn-select-all" onclick="toggleSelectAll('hoard')">Select all</button>
+                <button id="hoard-select-all" class="btn-select-all" data-on-click="toggleSelectAll('hoard')">Select all</button>
                 <!-- The actions menu a right-click opens, for a phone: iOS has no
                      long-press contextmenu. Shown only while something is selected. -->
-                <button id="hoard-sel-actions" class="btn-select-all" style="display:none" onclick="openSelectionActions(event, this)">Actions</button>
+                <button id="hoard-sel-actions" class="btn-select-all" style="display:none" data-on-click="openSelectionActions(event, this)">Actions</button>
                 <!-- Hidden until something is actually filtering. Sits beside
                      the count, which is the number it puts back. -->
                 <button id="hoard-reset-filters" class="btn-reset-filters"
-                        style="display:none" onclick="resetHoardFilters()">Reset filters</button>
+                        style="display:none" data-on-click="resetHoardFilters()">Reset filters</button>
                 <div class="hoard-chips-row hoard-chips-state">
-                <button class="chip chip-state active" data-state="" onclick="setHoardStateFilter(this, '')">All</button>
-                <button class="chip chip-state" data-state="seeding" onclick="setHoardStateFilter(this, 'seeding')">Seeding</button>
-                <button class="chip chip-state chip-active-seed" data-state="__active__" onclick="setHoardStateFilter(this, '__active__')">Actively Seeding</button>
-                <button class="chip chip-state" data-state="downloading" onclick="setHoardStateFilter(this, 'downloading')">Downloading</button>
-                <button class="chip chip-state" data-state="__pinned__" onclick="setHoardStateFilter(this, '__pinned__')">Forced</button>
-                <button class="chip chip-state" data-state="stopped" onclick="setHoardStateFilter(this, 'stopped')">Stopped</button>
-                <button class="chip chip-state" data-state="queued" onclick="setHoardStateFilter(this, 'queued')">Queued</button>
-                <button class="chip chip-state" data-state="checking_files" onclick="setHoardStateFilter(this, 'checking_files')">Checking</button>
-                <button class="chip chip-state chip-tracker-err" data-state="__tracker_err__" onclick="setHoardStateFilter(this, '__tracker_err__')">Tracker Error</button>
-                <button class="chip chip-state chip-torrent-err" data-state="__error__" onclick="setHoardStateFilter(this, '__error__')">Error</button>
+                <button class="chip chip-state active" data-state="" data-on-click="setHoardStateFilter(this, '')">All</button>
+                <button class="chip chip-state" data-state="seeding" data-on-click="setHoardStateFilter(this, 'seeding')">Seeding</button>
+                <button class="chip chip-state chip-active-seed" data-state="__active__" data-on-click="setHoardStateFilter(this, '__active__')">Actively Seeding</button>
+                <button class="chip chip-state" data-state="downloading" data-on-click="setHoardStateFilter(this, 'downloading')">Downloading</button>
+                <button class="chip chip-state" data-state="__pinned__" data-on-click="setHoardStateFilter(this, '__pinned__')">Forced</button>
+                <button class="chip chip-state" data-state="stopped" data-on-click="setHoardStateFilter(this, 'stopped')">Stopped</button>
+                <button class="chip chip-state" data-state="queued" data-on-click="setHoardStateFilter(this, 'queued')">Queued</button>
+                <button class="chip chip-state" data-state="checking_files" data-on-click="setHoardStateFilter(this, 'checking_files')">Checking</button>
+                <button class="chip chip-state chip-tracker-err" data-state="__tracker_err__" data-on-click="setHoardStateFilter(this, '__tracker_err__')">Tracker Error</button>
+                <button class="chip chip-state chip-torrent-err" data-state="__error__" data-on-click="setHoardStateFilter(this, '__error__')">Error</button>
                 </div>
             </div>
             <!-- The halves of Checking, on a row of their own under the state
@@ -518,9 +514,9 @@
             <div class="facet-group" id="hoard-check-pills" hidden>
                 <span class="facet-label">Checking</span>
                 <div class="hoard-chips-row">
-                    <button class="chip chip-check active" data-check="" onclick="setHoardCheckSub(this, '')">All</button>
-                    <button class="chip chip-check" data-check="__check_reading__" title="Checks reading the disk now" onclick="setHoardCheckSub(this, '__check_reading__')">Reading</button>
-                    <button class="chip chip-check" data-check="__check_waiting__" title="Checks waiting for their turn on the disk" onclick="setHoardCheckSub(this, '__check_waiting__')">Waiting</button>
+                    <button class="chip chip-check active" data-check="" data-on-click="setHoardCheckSub(this, '')">All</button>
+                    <button class="chip chip-check" data-check="__check_reading__" title="Checks reading the disk now" data-on-click="setHoardCheckSub(this, '__check_reading__')">Reading</button>
+                    <button class="chip chip-check" data-check="__check_waiting__" title="Checks waiting for their turn on the disk" data-on-click="setHoardCheckSub(this, '__check_waiting__')">Waiting</button>
                 </div>
             </div>
             <!-- The three facet families used the same chip with nothing between
@@ -531,7 +527,7 @@
                  which is hidden on a desktop (CSS) because there the room
                  exists. The count is on the button, so a folded panel can
                  never hide the fact that something is filtering. -->
-            <button id="hoard-facets-toggle" class="facets-toggle" onclick="toggleHoardFacets()"></button>
+            <button id="hoard-facets-toggle" class="facets-toggle" data-on-click="toggleHoardFacets()"></button>
             <div id="hoard-facets">
             <!-- Tracker errors, grouped by what they ask you to DO. Hidden
                  until something is actually in error. -->
@@ -555,21 +551,21 @@
             <div class="table-scroll"><table id="hoard-table">
                 <thead>
                     <tr>
-                        <th data-col="name" onclick="sortHoard(this)">Name</th>
-                        <th data-col="total_size" onclick="sortHoard(this)">Size</th>
-                        <th data-col="state" onclick="sortHoard(this)">State</th>
-                        <th data-col="progress" onclick="sortHoard(this)">Progress</th>
-                        <th data-col="swarm_seeds" onclick="sortHoard(this)">Seeds</th>
-                        <th data-col="swarm_leechers" onclick="sortHoard(this)">Leechers</th>
-                        <th data-col="download_rate" onclick="sortHoard(this)">Down</th>
-                        <th data-col="upload_rate" onclick="sortHoard(this)">Up</th>
-                        <th data-col="ratio" onclick="sortHoard(this)">Ratio</th>
-                        <th data-col="tracker_host" onclick="sortHoard(this)">Tracker</th>
-                        <th data-col="category" onclick="sortHoard(this)">Category</th>
+                        <th data-col="name" data-on-click="sortHoard(this)">Name</th>
+                        <th data-col="total_size" data-on-click="sortHoard(this)">Size</th>
+                        <th data-col="state" data-on-click="sortHoard(this)">State</th>
+                        <th data-col="progress" data-on-click="sortHoard(this)">Progress</th>
+                        <th data-col="swarm_seeds" data-on-click="sortHoard(this)">Seeds</th>
+                        <th data-col="swarm_leechers" data-on-click="sortHoard(this)">Leechers</th>
+                        <th data-col="download_rate" data-on-click="sortHoard(this)">Down</th>
+                        <th data-col="upload_rate" data-on-click="sortHoard(this)">Up</th>
+                        <th data-col="ratio" data-on-click="sortHoard(this)">Ratio</th>
+                        <th data-col="tracker_host" data-on-click="sortHoard(this)">Tracker</th>
+                        <th data-col="category" data-on-click="sortHoard(this)">Category</th>
                         <th>Tags</th>
-                        <th data-col="added_time" onclick="sortHoard(this)">Added</th>
-                        <th data-col="completed_time" onclick="sortHoard(this)">Completed</th>
-                        <th data-col="agent" onclick="sortHoard(this)">Location</th>
+                        <th data-col="added_time" data-on-click="sortHoard(this)">Added</th>
+                        <th data-col="completed_time" data-on-click="sortHoard(this)">Completed</th>
+                        <th data-col="agent" data-on-click="sortHoard(this)">Location</th>
                     </tr>
                 </thead>
                 <tbody id="hoard-tbody">
@@ -580,13 +576,13 @@
             <div id="hoard-detail-panel" class="detail-panel" style="display:none">
                 <div class="detail-header">
                     <h3 id="h-detail-name"></h3>
-                    <button class="btn-close" onclick="closeHoardDetail()">&times;</button>
+                    <button class="btn-close" data-on-click="closeHoardDetail()">&times;</button>
                 </div>
 
                 <div class="detail-tabs">
-                    <button class="h-detail-tab active" data-tab="info" onclick="switchHoardDetailTab('info')">Info</button>
-                    <button class="h-detail-tab" data-tab="content" onclick="switchHoardDetailTab('content')">Content</button>
-                    <button class="h-detail-tab" data-tab="workflows" onclick="switchHoardDetailTab('workflows')">Workflows</button>
+                    <button class="h-detail-tab active" data-tab="info" data-on-click="switchHoardDetailTab('info')">Info</button>
+                    <button class="h-detail-tab" data-tab="content" data-on-click="switchHoardDetailTab('content')">Content</button>
+                    <button class="h-detail-tab" data-tab="workflows" data-on-click="switchHoardDetailTab('workflows')">Workflows</button>
                 </div>
 
                 <div id="h-detail-tab-info">
@@ -645,7 +641,7 @@
                 <div class="card" style="margin-top:16px">
                     <div class="card-head-row">
                         <h3>Trackers</h3>
-                        <button class="btn-small" onclick="openTrackerEditor(selectedHoardTorrent, selectedHoardTorrentAgent)">Edit trackers</button>
+                        <button class="btn-small" data-on-click="_editTrackersOfOpenTorrent('hoard')">Edit trackers</button>
                     </div>
                     <div id="h-detail-peerid-state" class="pid-state"></div>
                     <table id="h-detail-trackers-table">
@@ -677,7 +673,7 @@
             <div class="section-header">
                 <h2>Categories</h2>
                 <div class="section-actions">
-                    <button class="btn-small btn-accent" onclick="showCategoryForm()">+ New</button>
+                    <button class="btn-small btn-accent" data-on-click="showCategoryForm()">+ New</button>
                 </div>
             </div>
 
@@ -690,7 +686,7 @@
                         </div>
                         <div class="form-group">
                             <label>Mode</label>
-                            <select id="cat-mode" onchange="_catModeChanged()">
+                            <select id="cat-mode" data-on-change="_catModeChanged()">
                                 <option value="race">Race</option>
                                 <option value="hoard">Hoard</option>
                             </select>
@@ -720,7 +716,7 @@
                         </div>
                         <div class="form-group">
                             <label for="cat-spread">Spread across engines</label>
-                            <select id="cat-spread" onchange="_catRenderTargets()">
+                            <select id="cat-spread" data-on-change="_catRenderTargets()">
                                 <option value="">No spread (the mode's engine)</option>
                                 <option value="bytes">Fewest bytes</option>
                                 <option value="count">Fewest torrents</option>
@@ -731,7 +727,7 @@
                         </div>
                         <div class="form-group">
                             <label for="cat-reserve">Reserve (GiB)</label>
-                            <input type="text" id="cat-reserve" inputmode="decimal" placeholder="0" oninput="_catRenderTargets()">
+                            <input type="text" id="cat-reserve" inputmode="decimal" placeholder="0" data-on-input="_catRenderTargets()">
                             <div class="sr-desc">An engine with less free space than this is skipped. Empty means no reserve. If every engine is below it, adding is refused.</div>
                         </div>
                         <div class="form-group" id="cat-fill-warn" style="grid-column:1/-1;display:none">
@@ -739,8 +735,8 @@
                         </div>
                     </div>
                     <div class="cat-form-actions">
-                        <button class="btn-primary" onclick="saveCategory()">Save</button>
-                        <button class="btn-cancel" onclick="hideCategoryForm()">Cancel</button>
+                        <button class="btn-primary" data-on-click="saveCategory()">Save</button>
+                        <button class="btn-cancel" data-on-click="hideCategoryForm()">Cancel</button>
                     </div>
                     <div id="cat-result" class="result-msg"></div>
                 </div>
@@ -768,8 +764,8 @@
             <div class="section-header">
                 <h2>Nodes</h2>
                 <div class="section-actions">
-                    <button class="btn-small" onclick="showNodeForm()">+ Declare an existing one</button>
-                    <button class="btn-small btn-accent" onclick="enrolNode()">+ Enrol a machine</button>
+                    <button class="btn-small" data-on-click="showNodeForm()">+ Declare an existing one</button>
+                    <button class="btn-small btn-accent" data-on-click="enrolNode()">+ Enrol a machine</button>
                 </div>
             </div>
             <p class="page-desc">
@@ -787,8 +783,8 @@
                     </p>
                     <pre id="enrol-cmd" style="white-space:pre-wrap;word-break:break-all"></pre>
                     <div class="cat-form-actions">
-                        <button class="btn-small" onclick="copyEnrol()">Copy</button>
-                        <button class="btn-cancel" onclick="document.getElementById('enrol-card').style.display='none'">Close</button>
+                        <button class="btn-small" data-on-click="copyEnrol()">Copy</button>
+                        <button class="btn-cancel" data-on-click="hideEnrolCard()">Close</button>
                     </div>
                     <div id="enrol-result" class="result-msg"></div>
                 </div>
@@ -811,9 +807,9 @@
                         </div>
                     </div>
                     <div class="cat-form-actions">
-                        <button class="btn-small" onclick="testNode()">Test</button>
-                        <button class="btn-primary" id="nd-save" onclick="saveNode()">Add</button>
-                        <button class="btn-cancel" onclick="hideNodeForm()">Cancel</button>
+                        <button class="btn-small" data-on-click="testNode()">Test</button>
+                        <button class="btn-primary" id="nd-save" data-on-click="saveNode()">Add</button>
+                        <button class="btn-cancel" data-on-click="hideNodeForm()">Cancel</button>
                     </div>
                     <div id="nd-result" class="result-msg"></div>
                 </div>
@@ -821,7 +817,7 @@
 
             <div class="subhead">
                 <h3>This node</h3>
-                <button class="btn-small btn-accent" onclick="showEngineForm()">+ Add an engine</button>
+                <button class="btn-small btn-accent" data-on-click="showEngineForm()">+ Add an engine</button>
             </div>
             <div id="engine-form" class="card" style="display:none; margin-bottom:12px">
                 <div class="card-body">
@@ -844,8 +840,8 @@
                         </div>
                     </div>
                     <div class="cat-form-actions">
-                        <button class="btn-primary" onclick="saveEngine()">Add</button>
-                        <button class="btn-cancel" onclick="hideEngineForm()">Cancel</button>
+                        <button class="btn-primary" data-on-click="saveEngine()">Add</button>
+                        <button class="btn-cancel" data-on-click="hideEngineForm()">Cancel</button>
                     </div>
                     <div id="en-result" class="result-msg"></div>
                 </div>
@@ -860,7 +856,7 @@
             </table></div>
             <div id="engine-restart-banner" class="notice notice-warn" style="display:none">
                 <span>The config changed. Engines are built at boot, so this takes a restart.</span>
-                <button class="btn-small btn-accent" onclick="restartHydra()">Restart now</button>
+                <button class="btn-small btn-accent" data-on-click="restartHydra()">Restart now</button>
             </div>
 
             <div class="subhead"><h3>Other nodes</h3></div>
@@ -878,7 +874,7 @@
             <div class="section-header">
                 <h2>Workflows</h2>
                 <div class="section-actions">
-                    <button class="btn-small btn-accent" onclick="newWorkflow()">+ New workflow</button>
+                    <button class="btn-small btn-accent" data-on-click="newWorkflow()">+ New workflow</button>
                 </div>
             </div>
             <p class="page-desc">
@@ -897,7 +893,7 @@
                         </div>
                         <div class="form-group">
                             <label>Runs</label>
-                            <select id="wf-trigger" onchange="_wfSyncTrigger()">
+                            <select id="wf-trigger" data-on-change="_wfSyncTrigger()">
                                 <option value="schedule">on a timer</option>
                                 <option value="completed">when a download completes</option>
                                 <option value="added">when a torrent is added</option>
@@ -929,12 +925,12 @@
 
                     <h3 class="form-subhead">Then</h3>
                     <div id="wf-actions"></div>
-                    <button class="btn-small" onclick="addActionRow()">+ Action</button>
+                    <button class="btn-small" data-on-click="addActionRow()">+ Action</button>
 
                     <div class="cat-form-actions">
-                        <button class="btn-primary" onclick="saveWorkflow()">Save</button>
-                        <button class="btn-small" onclick="previewWorkflow()">Preview</button>
-                        <button class="btn-cancel" onclick="hideWorkflowForm()">Cancel</button>
+                        <button class="btn-primary" data-on-click="saveWorkflow()">Save</button>
+                        <button class="btn-small" data-on-click="previewWorkflow()">Preview</button>
+                        <button class="btn-cancel" data-on-click="hideWorkflowForm()">Cancel</button>
                     </div>
                     <div id="wf-result" class="result-msg"></div>
                 </div>
@@ -976,9 +972,9 @@
             <div class="section-header">
                 <h2>RSS feeds</h2>
                 <div class="section-actions">
-                    <button class="btn-small" onclick="rssShowFeedForm(true)">URL help</button>
-                    <button class="btn-small" onclick="rssRefreshAll()">Refresh all</button>
-                    <button class="btn-small btn-accent" onclick="rssShowFeedForm()">+ Feed</button>
+                    <button class="btn-small" data-on-click="rssShowFeedForm(true)">URL help</button>
+                    <button class="btn-small" data-on-click="rssRefreshAll()">Refresh all</button>
+                    <button class="btn-small btn-accent" data-on-click="rssShowFeedForm()">+ Feed</button>
                 </div>
             </div>
             <p class="page-desc">Each feed is fetched on its own interval, by the way out of the engine its torrents go to (its tunnel, interface or proxy): a tracker's feed carries your passkey, and the tracker sees the address it is fetched from. An engine the kill switch keeps off the network fetches nothing, and the feed says so.</p>
@@ -1026,8 +1022,8 @@
                         </div>
                     </details>
                     <div class="cat-form-actions">
-                        <button class="btn-primary" onclick="rssSaveFeed()">Save</button>
-                        <button class="btn-cancel" onclick="rssHideFeedForm()">Cancel</button>
+                        <button class="btn-primary" data-on-click="rssSaveFeed()">Save</button>
+                        <button class="btn-cancel" data-on-click="rssHideFeedForm()">Cancel</button>
                     </div>
                     <div id="rss-feed-result" class="result-msg"></div>
                 </div>
@@ -1054,8 +1050,8 @@
                         <label class="sr-desc">Download to category
                             <select id="rss-dl-category"></select>
                         </label>
-                        <button class="btn-small" onclick="rssMarkAllRead()">Mark all read</button>
-                        <button class="btn-cancel" onclick="rssCloseArticles()">Close</button>
+                        <button class="btn-small" data-on-click="rssMarkAllRead()">Mark all read</button>
+                        <button class="btn-cancel" data-on-click="rssCloseArticles()">Close</button>
                     </div>
                 </div>
                 <div class="card">
@@ -1073,7 +1069,7 @@
 
             <div class="subhead">
                 <h2>Automatic download rules</h2>
-                <button class="btn-small btn-accent" onclick="rssNewRule()">+ New rule</button>
+                <button class="btn-small btn-accent" data-on-click="rssNewRule()">+ New rule</button>
             </div>
             <p class="page-desc">qBittorrent's rules, read the same way: in Must contain, a space means AND and | means OR, * and ? are wildcards, case is ignored. The first rule that matches an unread article adds it, through the same path as any add: the category picks the engine and the folder. An article taken once is never taken again. What the rules added or refused, and why, is in the Workflows tab's activity, under "RSS: rule name".</p>
 
@@ -1121,9 +1117,9 @@
                     <h3 class="form-subhead">Feeds</h3>
                     <div id="rss-rule-feeds"></div>
                     <div class="cat-form-actions">
-                        <button class="btn-primary" onclick="rssSaveRule()">Save</button>
-                        <button class="btn-small" onclick="rssPreviewRule()">Preview</button>
-                        <button class="btn-cancel" onclick="rssHideRuleForm()">Cancel</button>
+                        <button class="btn-primary" data-on-click="rssSaveRule()">Save</button>
+                        <button class="btn-small" data-on-click="rssPreviewRule()">Preview</button>
+                        <button class="btn-cancel" data-on-click="rssHideRuleForm()">Cancel</button>
                     </div>
                     <div id="rss-rule-result" class="result-msg"></div>
                     <div id="rss-rule-preview"></div>
@@ -1149,7 +1145,7 @@
             <div class="section-header">
                 <h2>Trackers</h2>
                 <div class="section-actions">
-                    <button class="btn-small btn-accent" onclick="showTrackerForm()">+ Manual host</button>
+                    <button class="btn-small btn-accent" data-on-click="showTrackerForm()">+ Manual host</button>
                 </div>
             </div>
             <p class="page-desc">Trackers we are actively announcing to (hot torrents only). Override the announce passkey, the announce IP family, or the seed obligation. Applies on the next announce, no restart.</p>
@@ -1178,7 +1174,7 @@
                         </div>
                     </div>
                     <div id="trk-fmt-wrap" style="display:none;margin:8px 0">
-                        <a href="#" id="trk-fmt-toggle" onclick="toggleTrackerFormat();return false">Advanced: change the announce format</a>
+                        <a href="#" id="trk-fmt-toggle" data-on-click="toggleTrackerFormat();return false">Advanced: change the announce format</a>
                         <div id="trk-fmt-box" style="display:none;margin-top:8px">
                             <p class="sr-desc" style="margin:0 0 8px">For a tracker that changed the shape of its announce URL, not only its host. Write each URL with {passkey} where the passkey goes (another name, such as {uid}, works too). An announce URL has to fit the old format exactly to be rewritten; the others are left as they are and counted.</p>
                             <div class="cat-form-grid">
@@ -1192,20 +1188,20 @@
                                 </div>
                             </div>
                             <div class="cat-form-actions">
-                                <button class="btn-small" onclick="previewTrackerFormat()">Preview</button>
+                                <button class="btn-small" data-on-click="previewTrackerFormat()">Preview</button>
                             </div>
                             <div id="trk-fmt-preview" class="result-msg" style="display:none;white-space:pre-wrap;word-break:break-all"></div>
                         </div>
                     </div>
                     <div class="cat-form-actions">
-                        <button class="btn-primary" onclick="saveTracker()">Save</button>
-                        <button class="btn-small btn-danger" onclick="clearTrackerPasskey()">Clear passkey</button>
-                        <button class="btn-cancel" onclick="hideTrackerForm()">Cancel</button>
+                        <button class="btn-primary" data-on-click="saveTracker()">Save</button>
+                        <button class="btn-small btn-danger" data-on-click="clearTrackerPasskey()">Clear passkey</button>
+                        <button class="btn-cancel" data-on-click="hideTrackerForm()">Cancel</button>
                     </div>
                     <div id="trk-result" class="result-msg"></div>
                     <div id="trk-move-status" class="result-msg"></div>
                     <div class="cat-form-actions" id="trk-move-actions" style="display:none">
-                        <button class="btn-small btn-danger" id="trk-move-cancel" onclick="cancelTrackerMove()">Cancel move</button>
+                        <button class="btn-small btn-danger" id="trk-move-cancel" data-on-click="cancelTrackerMove()">Cancel move</button>
                     </div>
                 </div>
             </div>
@@ -1216,7 +1212,7 @@
                 <span>Hide unconfigured trackers holding fewer than</span>
                 <input type="number" id="trk-hide-below" value="10" min="1" step="1" aria-label="torrent count">
                 <span>torrents</span>
-                <button class="btn-small" onclick="hideSmallTrackers()">Hide them</button>
+                <button class="btn-small" data-on-click="hideSmallTrackers()">Hide them</button>
                 <span id="trk-hide-note" class="toolbar-note"></span>
             </div>
             <div class="card table-card"><table id="trackers-table">
@@ -1232,8 +1228,8 @@
                  problem hiding was meant to solve, not one to hand back. -->
             <div id="trk-hidden-section" style="display:none;margin-top:18px">
                 <div class="toolbar">
-                    <button class="btn-small" id="trk-hidden-toggle" onclick="toggleHiddenTrackers()">Hidden trackers</button>
-                    <button class="btn-small" onclick="unhideAllTrackers()">Unhide all</button>
+                    <button class="btn-small" id="trk-hidden-toggle" data-on-click="toggleHiddenTrackers()">Hidden trackers</button>
+                    <button class="btn-small" data-on-click="unhideAllTrackers()">Unhide all</button>
                     <span class="toolbar-note">Still announced to, and out of the table and the tab badge above.</span>
                 </div>
                 <table id="trk-hidden-table" style="display:none">
@@ -1258,7 +1254,7 @@
                 <div class="card-head-row">
                     <h3>Tracker chart</h3>
                     <div class="toolbar" style="margin:0">
-                        <select id="trkstats-select" onchange="loadTrackerStatsChart(this.value)" aria-label="Tracker chart"></select>
+                        <select id="trkstats-select" data-on-change="loadTrackerStatsChart(this.value)" aria-label="Tracker chart"></select>
                     </div>
                 </div>
                 <div class="card-body">
@@ -1274,28 +1270,28 @@
             <!-- Six cards on one long page: the bar stays put so each is one
                  click away. Buttons, not #anchors: the hash is the tab. -->
             <div class="config-nav" role="navigation" aria-label="Configuration">
-                <button type="button" onclick="document.getElementById('cfg-engine-network').scrollIntoView({behavior:'smooth'})">Network per engine</button>
-                <button type="button" onclick="document.getElementById('cfg-account').scrollIntoView({behavior:'smooth'})">Account</button>
-                <button type="button" onclick="document.getElementById('cfg-ipfilter').scrollIntoView({behavior:'smooth'})">IP filter</button>
-                <button type="button" onclick="document.getElementById('cfg-watch').scrollIntoView({behavior:'smooth'})">Watched folders</button>
-                <button type="button" onclick="document.getElementById('cfg-perso').scrollIntoView({behavior:'smooth'})">Personalisation</button>
-                <button type="button" onclick="document.getElementById('cfg-dedup').scrollIntoView({behavior:'smooth'})">Duplicate data</button>
-                <button type="button" onclick="document.getElementById('cfg-advanced').scrollIntoView({behavior:'smooth'})">Advanced settings (default.toml)</button>
+                <button type="button" data-on-click="scrollToSection('cfg-engine-network')">Network per engine</button>
+                <button type="button" data-on-click="scrollToSection('cfg-account')">Account</button>
+                <button type="button" data-on-click="scrollToSection('cfg-ipfilter')">IP filter</button>
+                <button type="button" data-on-click="scrollToSection('cfg-watch')">Watched folders</button>
+                <button type="button" data-on-click="scrollToSection('cfg-perso')">Personalisation</button>
+                <button type="button" data-on-click="scrollToSection('cfg-dedup')">Duplicate data</button>
+                <button type="button" data-on-click="scrollToSection('cfg-advanced')">Advanced settings (default.toml)</button>
             </div>
             <div class="card" id="cfg-account">
                 <h3>Account</h3>
                 <div class="card-body">
                     <div class="settings-row">
                         <div class="sr-label"><span class="sr-key">Change password</span><span class="sr-desc">Sets [auth] password_hash (bcrypt). You stay logged in.</span></div>
-                        <div class="sr-field"><input type="password" id="newpass-input" class="sr-input" placeholder="New password (min 8)"><button class="btn-small btn-accent" onclick="changePassword()" style="margin-left:6px">Change</button></div>
+                        <div class="sr-field"><input type="password" id="newpass-input" class="sr-input" placeholder="New password (min 8)"><button class="btn-small btn-accent" data-on-click="changePassword()" style="margin-left:6px">Change</button></div>
                     </div>
                     <div id="newpass-result" class="result-msg" style="margin-top:8px"></div>
                     <div class="settings-row">
                         <div class="sr-label"><label for="account-api-key" class="sr-key">API key</label><span class="sr-desc">Use this key to connect your applications to Hydranos.</span></div>
                         <div class="sr-field">
                             <input id="account-api-key" class="sr-input" type="password" value="********" readonly autocomplete="off" spellcheck="false">
-                            <button id="account-api-key-show" type="button" class="btn-small" onclick="toggleAccountApiKey()" aria-pressed="false">Show API key</button>
-                            <button id="account-api-key-copy" type="button" class="btn-small" onclick="copyAccountApiKey()">Copy API key</button>
+                            <button id="account-api-key-show" type="button" class="btn-small" data-on-click="toggleAccountApiKey()" aria-pressed="false">Show API key</button>
+                            <button id="account-api-key-copy" type="button" class="btn-small" data-on-click="copyAccountApiKey()">Copy API key</button>
                         </div>
                     </div>
                     <p id="account-api-key-result" class="result-msg" role="status" aria-live="polite"></p>
@@ -1315,14 +1311,14 @@
                     </div>
                     <div class="settings-row">
                         <div class="sr-label"><span class="sr-key">Reload every</span><span class="sr-desc">hours</span></div>
-                        <div class="sr-field"><input type="number" id="ipf-refresh" class="sr-input" min="1" value="24"><button class="btn-small btn-accent" onclick="saveIpFilter()" style="margin-left:6px">Save and load</button></div>
+                        <div class="sr-field"><input type="number" id="ipf-refresh" class="sr-input" min="1" value="24"><button class="btn-small btn-accent" data-on-click="saveIpFilter()" style="margin-left:6px">Save and load</button></div>
                     </div>
                     <div id="ipf-status" class="sr-desc" style="margin:8px 0"></div>
                     <h4 class="form-subhead">Bans</h4>
                     <div class="toolbar">
                         <input type="text" id="ipf-ban-ip" class="sr-input" placeholder="203.0.113.7, 203.0.113.0/24 or a-b">
                         <input type="text" id="ipf-ban-reason" class="sr-input" placeholder="reason (optional)">
-                        <button class="btn-small" onclick="addBan()">Ban</button>
+                        <button class="btn-small" data-on-click="addBan()">Ban</button>
                     </div>
                     <table class="data-table"><tbody id="ipf-bans"></tbody></table>
                     <div id="ipf-result" class="result-msg" style="margin-top:8px"></div>
@@ -1337,8 +1333,8 @@
                         <tbody id="watch-rows"></tbody>
                     </table>
                     <div style="margin-top:8px">
-                        <button class="btn-small" onclick="addWatchRow()">+ Folder</button>
-                        <button class="btn-small btn-accent" onclick="saveWatch()">Save</button>
+                        <button class="btn-small" data-on-click="addWatchRow()">+ Folder</button>
+                        <button class="btn-small btn-accent" data-on-click="saveWatch()">Save</button>
                     </div>
                     <div id="watch-result" class="result-msg" style="margin-top:8px"></div>
                 </div>
@@ -1349,7 +1345,7 @@
             <div class="card" id="cfg-perso">
                 <div class="card-header-row">
                     <h3>Personalisation</h3>
-                    <button class="btn-small" onclick="resetPersonalisation()">Reset to defaults</button>
+                    <button class="btn-small" data-on-click="resetPersonalisation()">Reset to defaults</button>
                 </div>
                 <div class="card-body perso-body">
                     <!-- Not .settings-row: that row is built for a label facing
@@ -1367,7 +1363,7 @@
                         <label class="sr-key" for="perso-landing">Landing page</label>
                         <span class="sr-desc">Page opened when no visible tab is specified in the URL. Saved in this browser only.</span>
                     </div>
-                    <select id="perso-landing" onchange="chooseLandingPage(this.value)"></select>
+                    <select id="perso-landing" data-on-change="chooseLandingPage(this.value)"></select>
 
                     <div class="perso-head">
                         <span class="sr-key">Tabs</span>
@@ -1393,11 +1389,11 @@
                         </div>
                         <div class="sr-field dd-field">
                             <div class="dd-seg" id="dedup-method" role="radiogroup" aria-label="Duplicate data">
-                                <button type="button" role="radio" data-m="off" onclick="pickDedupMethod('off')">Off</button>
-                                <button type="button" role="radio" data-m="hardlink" onclick="pickDedupMethod('hardlink')">Hardlink</button>
-                                <button type="button" role="radio" data-m="reflink" onclick="pickDedupMethod('reflink')">Reflink</button>
+                                <button type="button" role="radio" data-m="off" data-on-click="pickDedupMethod('off')">Off</button>
+                                <button type="button" role="radio" data-m="hardlink" data-on-click="pickDedupMethod('hardlink')">Hardlink</button>
+                                <button type="button" role="radio" data-m="reflink" data-on-click="pickDedupMethod('reflink')">Reflink</button>
                             </div>
-                            <button class="btn-small btn-accent" onclick="saveDedupMode()">Save and restart</button>
+                            <button class="btn-small btn-accent" data-on-click="saveDedupMode()">Save and restart</button>
                         </div>
                     </div>
                     <div id="dedup-result" class="result-msg" style="display:none;margin-top:8px"></div>
@@ -1409,7 +1405,7 @@
                         </div>
                         <div class="sr-field dd-field">
                             <label class="settings-adv-toggle"><span class="toggle"><input type="checkbox" id="prealloc-toggle"><span class="toggle-track"></span></span></label>
-                            <button class="btn-small btn-accent" onclick="savePreallocate()">Save</button>
+                            <button class="btn-small btn-accent" data-on-click="savePreallocate()">Save</button>
                             <span id="prealloc-note" class="sr-desc" style="display:none"></span>
                         </div>
                     </div>
@@ -1421,8 +1417,8 @@
                 <div class="card-body"><p class="sr-desc">Race and Hoard describe torrent management, not whether a VPN is used. The interface below is the running engine's binding.</p>
                     <div id="config-engine-network" role="status"></div>
                     <p class="sr-desc">Select the interface used by each engine. External VPNs must already be configured on the host. Saving preserves proxy, DNS and kill-switch settings; choosing the default interface does not authorize direct traffic.</p>
-                    <button class="btn-small" onclick="loadConfigEngineNetwork(true)">Refresh network status</button>
-                    <button class="btn-small" onclick="openEngineCreation()">+ Add an engine</button>
+                    <button class="btn-small" data-on-click="loadConfigEngineNetwork(true)">Refresh network status</button>
+                    <button class="btn-small" data-on-click="openEngineCreation()">+ Add an engine</button>
                 </div>
             </div>
             <div class="card" id="cfg-advanced">
@@ -1575,7 +1571,7 @@
             <div class="bm-vpn-section">
                 <div class="bm-vpn-header">
                     <h3 class="bm-compare-title">Speedtest</h3>
-                    <button class="btn-small btn-accent" id="vpn-run-btn" onclick="runVpnSpeedtest()">▶ Run now</button>
+                    <button class="btn-small btn-accent" id="vpn-run-btn" data-on-click="runVpnSpeedtest()">▶ Run now</button>
                 </div>
                 <div class="bm-vpn-cards">
                     <div class="bm-metric-card">
@@ -1624,7 +1620,7 @@
                         <label>End of period 2</label>
                         <input type="datetime-local" id="cmp-end">
                     </div>
-                    <button class="btn-primary bm-compare-btn" onclick="runCompare()">Compare</button>
+                    <button class="btn-primary bm-compare-btn" data-on-click="runCompare()">Compare</button>
                 </div>
                 <div id="cmp-result" style="display:none">
                     <div class="bm-compare-counts" id="cmp-counts"></div>
@@ -1660,7 +1656,7 @@
                     <div class="form-group">
                         <label for="torrent-engine">Destination engine</label>
                         <select id="torrent-engine" disabled><option value="">From category</option></select>
-                        <button type="button" class="btn-small" onclick="refreshAddEngines()">Refresh engines</button>
+                        <button type="button" class="btn-small" data-on-click="refreshAddEngines()">Refresh engines</button>
                         <div id="add-engine-error" role="status" class="form-hint"></div>
                         <div class="form-hint">By default, the category controls placement. Choosing an engine overrides it for every selected torrent. Nothing is uploaded until you press Add.</div>
                     </div>
@@ -1668,7 +1664,7 @@
                         <label for="torrent-category">Category</label>
                         <div style="display:flex;gap:8px;align-items:center">
                             <select id="torrent-category" style="flex:1"></select>
-                            <button type="button" class="btn-small" onclick="activateTab('categories');showCategoryForm()" title="Create a category">+ New</button>
+                            <button type="button" class="btn-small" data-on-click="activateTab('categories');showCategoryForm()" title="Create a category">+ New</button>
                         </div>
                         <div class="form-hint">Sets the save path automatically. The destination engine chosen above takes priority.</div>
                     </div>
@@ -1763,7 +1759,7 @@
                 <h2>Jobs</h2>
                 <div class="section-actions">
                     <label class="settings-adv-toggle"><input type="checkbox" id="jobs-active-only"> Active only</label>
-                    <button class="btn-small" onclick="loadJobs()">Refresh</button>
+                    <button class="btn-small" data-on-click="loadJobs()">Refresh</button>
                 </div>
             </div>
             <p class="page-desc">Long-running work: moving a torrent's data between filesystems keeps
@@ -1812,9 +1808,9 @@
                     </select>
                     <input id="logs-q" type="text" placeholder="search text…">
                     <label class="logs-live"><input id="logs-tail" type="checkbox"> Live</label>
-                    <button class="btn-small" onclick="loadLogs()">Refresh</button>
-                    <button class="btn-small" onclick="copyLogs()">Copy</button>
-                    <button class="btn-small" onclick="exportLogs()">Export</button>
+                    <button class="btn-small" data-on-click="loadLogs()">Refresh</button>
+                    <button class="btn-small" data-on-click="copyLogs()">Copy</button>
+                    <button class="btn-small" data-on-click="exportLogs()">Export</button>
                     <a id="logs-issue" class="btn-small" href="#" target="_blank" rel="noopener">Report issue</a>
                 </div>
                 <pre id="logs-body" class="logs-view">Loading…</pre>
@@ -1828,7 +1824,7 @@
             <h3 id="trk-err-title"></h3>
             <div id="trk-err-body" class="trk-err-body"></div>
             <div class="modal-actions">
-                <button class="btn-modal btn-cancel" onclick="closeTrackerErrors()">Close</button>
+                <button class="btn-modal btn-cancel" data-on-click="closeTrackerErrors()">Close</button>
             </div>
         </div>
     </div>
@@ -1844,8 +1840,8 @@
             <input id="announce-bulk-to" type="text" autocomplete="off" spellcheck="false" style="width:100%">
             <p id="announce-bulk-error" class="trk-edit-msg error"></p>
             <div class="modal-actions">
-                <button class="btn-modal btn-keep" onclick="saveBulkAnnounce()">Replace announce URL</button>
-                <button class="btn-modal btn-cancel" onclick="closeBulkAnnounce()">Cancel</button>
+                <button class="btn-modal btn-keep" data-on-click="saveBulkAnnounce()">Replace announce URL</button>
+                <button class="btn-modal btn-cancel" data-on-click="closeBulkAnnounce()">Cancel</button>
             </div>
         </div>
     </div>
@@ -1860,8 +1856,8 @@
             <p id="trk-edit-engine" class="trk-edit-engine"></p>
             <p id="trk-edit-result" class="trk-edit-msg"></p>
             <div class="modal-actions">
-                <button class="btn-modal btn-keep" onclick="saveTrackerEditor()">Save trackers</button>
-                <button class="btn-modal btn-cancel" onclick="closeTrackerEditor()">Cancel</button>
+                <button class="btn-modal btn-keep" data-on-click="saveTrackerEditor()">Save trackers</button>
+                <button class="btn-modal btn-cancel" data-on-click="closeTrackerEditor()">Cancel</button>
             </div>
         </div>
     </div>
@@ -1879,46 +1875,46 @@
         <div class="ctx-separator"></div>
         <div class="ctx-group" id="ctx-grp-state">
             <div class="ctx-group-title">State</div>
-            <div class="ctx-item" id="ctx-pause" onclick="_pauseSelected(true)">Stop</div>
-            <div class="ctx-item" id="ctx-resume" onclick="_pauseSelected(false)">Start</div>
-            <div class="ctx-item" id="ctx-pin" onclick="_pinSelected(true)">Force download</div>
-            <div class="ctx-item" id="ctx-unpin" onclick="_pinSelected(false)">Stop forcing</div>
+            <div class="ctx-item" id="ctx-pause" data-on-click="_pauseSelected(true)">Stop</div>
+            <div class="ctx-item" id="ctx-resume" data-on-click="_pauseSelected(false)">Start</div>
+            <div class="ctx-item" id="ctx-pin" data-on-click="_pinSelected(true)">Force download</div>
+            <div class="ctx-item" id="ctx-unpin" data-on-click="_pinSelected(false)">Stop forcing</div>
         </div>
         <div class="ctx-separator"></div>
         <div class="ctx-group" id="ctx-grp-torrent">
             <div class="ctx-group-title">Torrent</div>
-            <div class="ctx-item" onclick="_reannounceSelected()">Reannounce</div>
-            <div class="ctx-item" id="ctx-copy-passkey" onclick="_showPasskeyPicker(event)">Copy passkey &rsaquo;</div>
-            <div class="ctx-item" id="ctx-edit-announce" onclick="_editAnnounceSelected()">Edit announce URL</div>
-            <div class="ctx-item" id="ctx-recheck" onclick="_recheckSelected()">Recheck</div>
-            <div class="ctx-item" id="ctx-change-category" onclick="_showCategoryPicker(event,false)">Change category &rsaquo;</div>
-            <div class="ctx-item" id="ctx-change-category-move" onclick="_showCategoryPicker(event,true)">Change category + move files &rsaquo;</div>
-            <div class="ctx-item" id="ctx-set-location" onclick="_setLocationSelected()">Set location&hellip;</div>
-            <div class="ctx-item" id="ctx-limit-rate" onclick="_limitRateSelected()">Limit rate&hellip;</div>
-            <div class="ctx-item" id="ctx-share-limits" onclick="_shareLimitsSelected()">Share limits&hellip;</div>
-            <div class="ctx-item" id="ctx-seq-dl" onclick="_toggleOrderSelected('sequential')"><span class="ctx-check" id="ctx-seq-dl-mark"></span>Sequential download</div>
-            <div class="ctx-item" id="ctx-first-last" onclick="_toggleOrderSelected('first_last_piece')"><span class="ctx-check" id="ctx-first-last-mark"></span>First/last piece first</div>
-            <div class="ctx-item" id="ctx-seed-only" onclick="_toggleSeedOnlySelected()" title="Keeps serving every piece it holds and never asks for another one nor writes its files"><span class="ctx-check" id="ctx-seed-only-mark"></span>Seed only (never download)</div>
-            <div class="ctx-item" id="ctx-edit-tags" onclick="_showTagPicker(event)">Edit tags &rsaquo;</div>
+            <div class="ctx-item" data-on-click="_reannounceSelected()">Reannounce</div>
+            <div class="ctx-item" id="ctx-copy-passkey" data-on-click="_showPasskeyPicker(event)">Copy passkey &rsaquo;</div>
+            <div class="ctx-item" id="ctx-edit-announce" data-on-click="_editAnnounceSelected()">Edit announce URL</div>
+            <div class="ctx-item" id="ctx-recheck" data-on-click="_recheckSelected()">Recheck</div>
+            <div class="ctx-item" id="ctx-change-category" data-on-click="_showCategoryPicker(event,false)">Change category &rsaquo;</div>
+            <div class="ctx-item" id="ctx-change-category-move" data-on-click="_showCategoryPicker(event,true)">Change category + move files &rsaquo;</div>
+            <div class="ctx-item" id="ctx-set-location" data-on-click="_setLocationSelected()">Set location&hellip;</div>
+            <div class="ctx-item" id="ctx-limit-rate" data-on-click="_limitRateSelected()">Limit rate&hellip;</div>
+            <div class="ctx-item" id="ctx-share-limits" data-on-click="_shareLimitsSelected()">Share limits&hellip;</div>
+            <div class="ctx-item" id="ctx-seq-dl" data-on-click="_toggleOrderSelected('sequential')"><span class="ctx-check" id="ctx-seq-dl-mark"></span>Sequential download</div>
+            <div class="ctx-item" id="ctx-first-last" data-on-click="_toggleOrderSelected('first_last_piece')"><span class="ctx-check" id="ctx-first-last-mark"></span>First/last piece first</div>
+            <div class="ctx-item" id="ctx-seed-only" data-on-click="_toggleSeedOnlySelected()" title="Keeps serving every piece it holds and never asks for another one nor writes its files"><span class="ctx-check" id="ctx-seed-only-mark"></span>Seed only (never download)</div>
+            <div class="ctx-item" id="ctx-edit-tags" data-on-click="_showTagPicker(event)">Edit tags &rsaquo;</div>
         </div>
         <div class="ctx-separator" id="ctx-sep-node" style="display:none"></div>
         <div class="ctx-group" id="ctx-grp-node" style="display:none">
             <div class="ctx-group-title">Node</div>
-            <div class="ctx-item" id="ctx-node-duplicate" onclick="_showEnginePicker(event,'keep')">Duplicate to engine &rsaquo;</div>
-            <div class="ctx-item" id="ctx-node-move" onclick="_showEnginePicker(event,'remove')">Move to engine &rsaquo;</div>
+            <div class="ctx-item" id="ctx-node-duplicate" data-on-click="_showEnginePicker(event,'keep')">Duplicate to engine &rsaquo;</div>
+            <div class="ctx-item" id="ctx-node-move" data-on-click="_showEnginePicker(event,'remove')">Move to engine &rsaquo;</div>
         </div>
         <div class="ctx-separator"></div>
         <div class="ctx-group" id="ctx-grp-export">
             <div class="ctx-group-title">Export</div>
-            <div class="ctx-item" onclick="_exportSelected('zip')">Download .torrent files (.zip)</div>
-            <div class="ctx-item" onclick="_exportSelected('txt')">Download hash list (.txt)</div>
-            <div class="ctx-item" onclick="_exportSelected('csv')">Download as CSV</div>
+            <div class="ctx-item" data-on-click="_exportSelected('zip')">Download .torrent files (.zip)</div>
+            <div class="ctx-item" data-on-click="_exportSelected('txt')">Download hash list (.txt)</div>
+            <div class="ctx-item" data-on-click="_exportSelected('csv')">Download as CSV</div>
         </div>
         <div class="ctx-separator"></div>
         <div class="ctx-group" id="ctx-grp-remove">
             <div class="ctx-group-title">Remove</div>
-            <div class="ctx-item" onclick="_removeSelected(false)">Remove torrent</div>
-            <div class="ctx-item ctx-danger" onclick="_removeSelected(true)">Remove + delete files</div>
+            <div class="ctx-item" data-on-click="_removeSelected(false)">Remove torrent</div>
+            <div class="ctx-item ctx-danger" data-on-click="_removeSelected(true)">Remove + delete files</div>
         </div>
     </div>
 
@@ -1926,7 +1922,7 @@
 
     <!-- Where an export's form posts. A download never loads here; an error
          answer does, and _exportLoaded shows it. -->
-    <iframe name="hydra-dl" id="hydra-dl" style="display:none" onload="window._exportLoaded && _exportLoaded(this)"></iframe>
+    <iframe name="hydra-dl" id="hydra-dl" style="display:none"></iframe>
 
     <!-- Generic dialog. Native alert()/confirm() are not ours: they cannot be
          styled, they block the page, and an alert offers no way out but OK. -->
@@ -1950,8 +1946,9 @@
         </div>
     </div>
 
+    <script src="/static/inline-handlers.js?v=1.0.0"></script>
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.136-trackers"></script>
+    <script src="/static/app.js?v=1.6.137-csp"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

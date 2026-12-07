@@ -2734,7 +2734,7 @@ mod editor_delete_tests {
         ] {
             assert!(
                 html.contains(&format!(
-                    "<button class=\"{class}\" data-tab=\"workflows\" onclick=\"{switch}('workflows')\">"
+                    "<button class=\"{class}\" data-tab=\"workflows\" data-on-click=\"{switch}('workflows')\">"
                 )),
                 "no Workflows button in the {class} panel"
             );
@@ -2765,8 +2765,9 @@ mod editor_delete_tests {
         assert!(!load.contains("setInterval") && !load.contains("setTimeout"));
         assert!(!js_function(js, "refreshDetail").contains("loadWorkflowsTab"));
         assert!(
-            js_function(js, "renderWorkflowsTab")
-                .contains("onclick=\"loadWorkflowsTab(this.dataset.hash, this.dataset.body)\""),
+            js_function(js, "renderWorkflowsTab").contains(
+                "data-on-click=\"loadWorkflowsTab(this.dataset.hash, this.dataset.body)\""
+            ),
             "the Recalculate button reads its arguments from data attributes"
         );
 

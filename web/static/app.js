@@ -315,7 +315,7 @@ function renderPersonalisation() {
         const active = currentTheme();
         themeBox.innerHTML = THEMES.map(th => `
             <button type="button" class="theme-card${th.id === active ? " active" : ""}"
-                    data-theme-id="${esc(th.id)}" onclick="chooseTheme(this.dataset.themeId)"
+                    data-theme-id="${esc(th.id)}" data-on-click="chooseTheme(this.dataset.themeId)"
                     aria-pressed="${th.id === active}">
                 <span class="theme-swatch">
                     ${th.swatch.map(c => `<i style="background:${esc(c)}"></i>`).join("")}
@@ -358,7 +358,7 @@ function renderPersonalisation() {
             const shown = !hidden.includes(id);
             return `<label class="perso-tab${locked ? " locked" : ""}"${locked ? ` title="${esc(t("Always shown: this is the way back to these settings."))}"` : ""}>
                 <input type="checkbox" data-tab-id="${esc(id)}" ${shown ? "checked" : ""} ${locked ? "disabled" : ""}
-                       onchange="toggleTabVisible(this)">
+                       data-on-change="toggleTabVisible(this)">
                 <span>${esc(label)}</span>
             </label>`;
         }).join("");
@@ -428,7 +428,7 @@ function _languageCardHTML() {
         <div class="settings-section-title">${t("Language")}</div>
         <div class="settings-row">
             <div class="sr-label"><span class="sr-key">${t("Interface language")}</span><span class="sr-desc">${t("Language of the WebUI. Stored in this browser, so each browser can differ. Changing it reloads the page.")}</span></div>
-            <div class="sr-field"><select class="sr-input" onchange="setUiLang(this.value)">${opts}</select></div>
+            <div class="sr-field"><select class="sr-input" data-on-change="setUiLang(this.value)">${opts}</select></div>
         </div>
     </div>`;
 }
@@ -440,11 +440,11 @@ function _unitsCardHTML() {
         <div class="settings-section-title">${t("Display units")}</div>
         <div class="settings-row">
             <div class="sr-label"><span class="sr-key">${t("Sizes")}</span><span class="sr-desc">${t("Binary (MiB, \u00d71024) or decimal (MB, \u00d71000).")}</span></div>
-            <div class="sr-field"><select class="sr-input" onchange="setUnitPref('size', this.value)">${opt("binary", sz, t("Binary \u2014 KiB / MiB / GiB"))}${opt("decimal", sz, t("Decimal \u2014 KB / MB / GB"))}</select></div>
+            <div class="sr-field"><select class="sr-input" data-on-change="setUnitPref('size', this.value)">${opt("binary", sz, t("Binary \u2014 KiB / MiB / GiB"))}${opt("decimal", sz, t("Decimal \u2014 KB / MB / GB"))}</select></div>
         </div>
         <div class="settings-row">
             <div class="sr-label"><span class="sr-key">${t("Speeds")}</span><span class="sr-desc">${t("Bytes per second (MiB/s) or bits per second (Mbps).")}</span></div>
-            <div class="sr-field"><select class="sr-input" onchange="setUnitPref('speed', this.value)">${opt("bytes", sp, t("Bytes/s \u2014 KiB/s, MiB/s"))}${opt("bits", sp, t("Bits/s \u2014 Mbps, Gbps"))}</select></div>
+            <div class="sr-field"><select class="sr-input" data-on-change="setUnitPref('speed', this.value)">${opt("bytes", sp, t("Bytes/s \u2014 KiB/s, MiB/s"))}${opt("bits", sp, t("Bits/s \u2014 Mbps, Gbps"))}</select></div>
         </div>
     </div>`;
 }
@@ -2237,7 +2237,7 @@ function renderWorkflowsTab(d, infoHash, bodyId) {
         <div class="wft-foot">
             <span>${esc(t("computed at {time}", { time: at }))}</span>
             <button class="btn-small" data-hash="${esc(infoHash)}" data-body="${esc(bodyId)}"
-                onclick="loadWorkflowsTab(this.dataset.hash, this.dataset.body)">${esc(t("Recalculate"))}</button>
+                data-on-click="loadWorkflowsTab(this.dataset.hash, this.dataset.body)">${esc(t("Recalculate"))}</button>
         </div>`;
 }
 
@@ -2343,7 +2343,7 @@ function _filePrioSelect(infoHash, f, remote) {
         return esc(t(p ? p[1] : "Normal"));
     }
     const opts = _FILE_PRIOS.map(([v, l]) => `<option value="${v}"${v === cur ? " selected" : ""}>${esc(t(l))}</option>`).join("");
-    return `<select class="tc-prio" data-hash="${esc(infoHash)}" data-index="${Number(f.index)}" onchange="_setFilePriority(this.dataset.hash, Number(this.dataset.index), this)">${opts}</select>`;
+    return `<select class="tc-prio" data-hash="${esc(infoHash)}" data-index="${Number(f.index)}" data-on-change="_setFilePriority(this.dataset.hash, Number(this.dataset.index), this)">${opts}</select>`;
 }
 
 // Recheck one file: its pieces only, those it shares with the files beside it
@@ -2354,7 +2354,7 @@ function _fileRecheckButton(infoHash, f, remote, agent, bodyId, summaryId, mode)
     return `<button class="btn-small tc-recheck" data-hash="${esc(infoHash)}" data-index="${Number(f.index)}"
         data-agent="${esc(agent || "")}" data-body="${esc(bodyId)}" data-summary="${esc(summaryId)}" data-mode="${esc(mode || "")}"
         title="${esc(t("Hash-check this file only."))}"
-        onclick="_recheckFile(this)">${esc(t("Verify"))}</button>`;
+        data-on-click="_recheckFile(this)">${esc(t("Verify"))}</button>`;
 }
 
 async function _recheckFile(btn) {
@@ -3280,13 +3280,13 @@ async function _showTagPicker(ev) {
     const rows = known.map(t => {
         const jsT = String(t).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
         const on = cur.has(t);
-        return `<div class="ctx-item" data-tag="${esch(t)}" data-on="${on ? "false" : "true"}" onclick="_toggleTagSelected(this.dataset.tag, this.dataset.on === 'true')">${on ? "✓ " : " "}${esch(t)}</div>`;
+        return `<div class="ctx-item" data-tag="${esch(t)}" data-on="${on ? "false" : "true"}" data-on-click="_toggleTagSelected(this.dataset.tag, this.dataset.on === 'true')">${on ? "✓ " : " "}${esch(t)}</div>`;
     }).join("");
     const label = tp(n, "Edit tags, {n} torrent", "Edit tags, {n} torrents");
     _openCtxSubmenu(
         `<div class="ctx-label">${label}</div>` +
         `<div class="ctx-separator"></div>` +
-        `<div style="padding:6px 10px"><input type="text" id="ctx-new-tag" placeholder="${t("new tag + Enter")}" style="width:100%" onclick="event.stopPropagation()" onkeydown="if(event.key==='Enter'){event.preventDefault();_addNewTagSelected();}"></div>` +
+        `<div style="padding:6px 10px"><input type="text" id="ctx-new-tag" placeholder="${t("new tag + Enter")}" style="width:100%" data-on-click="event.stopPropagation()" data-on-keydown="_newTagKey(event)"></div>` +
         `<div class="ctx-separator"></div>` +
         `<div class="ctx-scroll">${rows || '<div class="ctx-item" style="opacity:.6">' + t("No tags yet") + '</div>'}</div>`, anchor);
 }
@@ -3467,7 +3467,7 @@ function _renderEngineTabs(engines) {
     if (!box) return;
     if (_hoardEngine && !_hoardEngineList.some(e => e.id === _hoardEngine)) _selectHoardEngine("");
     const choices = [{id:"", label:t("All")}, ..._hoardEngineList.map(e => ({id:e.id, label:e.id}))];
-    const html = choices.map(e => `<button class="btn-small${e.id === _hoardEngine ? " btn-accent" : ""}" role="tab" aria-selected="${e.id === _hoardEngine}" data-engine="${esc(e.id)}" onclick="_selectHoardEngine(this.dataset.engine)">${esc(e.label)}</button>`).join(" ");
+    const html = choices.map(e => `<button class="btn-small${e.id === _hoardEngine ? " btn-accent" : ""}" role="tab" aria-selected="${e.id === _hoardEngine}" data-engine="${esc(e.id)}" data-on-click="_selectHoardEngine(this.dataset.engine)">${esc(e.label)}</button>`).join(" ");
     if (box.innerHTML !== html) box.innerHTML = html;
     const strip = document.querySelector("#tab-hoard .engine-stats");
     if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
@@ -3829,13 +3829,13 @@ function _renderHoardCounts() {
     const container = document.getElementById("hoard-cat-chips");
     if (container) {
         let html = cats.map(c =>
-            `<button class="chip chip-cat${(catCounts[c] || 0) ? "" : " chip-orphan"}${_hoardCatInc.includes(c) ? " active" : ""}${_hoardCatExc.includes(c) ? " excluded" : ""}" data-cat="${esc(c)}" onclick="setHoardCatFilter(this,this.dataset.cat)" oncontextmenu="setHoardCatFilter(this,this.dataset.cat,true);return false" title="${t("Click to include, right-click to exclude")}">${esc(incoCat(c))} ${_chipCount("cat:" + c, catCounts[c] || 0)}</button>`
+            `<button class="chip chip-cat${(catCounts[c] || 0) ? "" : " chip-orphan"}${_hoardCatInc.includes(c) ? " active" : ""}${_hoardCatExc.includes(c) ? " excluded" : ""}" data-cat="${esc(c)}" data-on-click="setHoardCatFilter(this,this.dataset.cat)" data-on-contextmenu="setHoardCatFilter(this,this.dataset.cat,true);return false" title="${t("Click to include, right-click to exclude")}">${esc(incoCat(c))} ${_chipCount("cat:" + c, catCounts[c] || 0)}</button>`
         ).join("");
         // Meta-filter: only meaningful when at least one real category exists and
         // some torrents lack one (e.g. after a category was deleted).
         if (cats.length > 0 && nUncat > 0) _hoardSeenChips.uncat = true;
         if (_hoardSeenChips.uncat || (cats.length > 0 && nUncat > 0) || _hoardCatInc.includes("__none__") || _hoardCatExc.includes("__none__")) {
-            html = `<button class="chip chip-cat chip-none${nUncat ? "" : " chip-orphan"}${_hoardCatInc.includes("__none__") ? " active" : ""}${_hoardCatExc.includes("__none__") ? " excluded" : ""}" data-cat="__none__" style="font-style:italic;opacity:.85" onclick="setHoardCatFilter(this,'__none__')" oncontextmenu="setHoardCatFilter(this,'__none__',true);return false" title="${t("Click to include, right-click to exclude")}">${t("Uncategorized")} ${_chipCount("cat:__none__", nUncat)}</button>` + html;
+            html = `<button class="chip chip-cat chip-none${nUncat ? "" : " chip-orphan"}${_hoardCatInc.includes("__none__") ? " active" : ""}${_hoardCatExc.includes("__none__") ? " excluded" : ""}" data-cat="__none__" style="font-style:italic;opacity:.85" data-on-click="setHoardCatFilter(this,'__none__')" data-on-contextmenu="setHoardCatFilter(this,'__none__',true);return false" title="${t("Click to include, right-click to exclude")}">${t("Uncategorized")} ${_chipCount("cat:__none__", nUncat)}</button>` + html;
         }
         container.innerHTML = html;
     }
@@ -3846,14 +3846,14 @@ function _renderHoardCounts() {
     const trkContainer = document.getElementById("hoard-tracker-chips");
     if (trkContainer) {
         let trkHtml = trks.map(h =>
-            `<button class="chip chip-tracker${(trkCounts[h] || 0) ? "" : " chip-orphan"}${_hoardTrackerInc.includes(h) ? " active" : ""}${_hoardTrackerExc.includes(h) ? " excluded" : ""}" data-tracker="${esc(h)}" onclick="setHoardTrackerFilter(this,this.dataset.tracker)" oncontextmenu="setHoardTrackerFilter(this,this.dataset.tracker,true);return false" title="${t("Click to include, right-click to exclude")}">${esc(incoTracker(h))} ${_chipCount("tracker:" + h, trkCounts[h] || 0)}</button>`
+            `<button class="chip chip-tracker${(trkCounts[h] || 0) ? "" : " chip-orphan"}${_hoardTrackerInc.includes(h) ? " active" : ""}${_hoardTrackerExc.includes(h) ? " excluded" : ""}" data-tracker="${esc(h)}" data-on-click="setHoardTrackerFilter(this,this.dataset.tracker)" data-on-contextmenu="setHoardTrackerFilter(this,this.dataset.tracker,true);return false" title="${t("Click to include, right-click to exclude")}">${esc(incoTracker(h))} ${_chipCount("tracker:" + h, trkCounts[h] || 0)}</button>`
         ).join("");
         // First in the row, like Uncategorized and Untagged: a torrent with no
         // tracker at all was in no facet and matched by no filter, so the only
         // way to reach one was to already know its name.
         if (nNoTracker > 0) _hoardSeenChips.notracker = true;
         if (_hoardSeenChips.notracker || nNoTracker > 0 || _hoardTrackerInc.includes("__none__") || _hoardTrackerExc.includes("__none__")) {
-            trkHtml = `<button class="chip chip-tracker chip-none${nNoTracker ? "" : " chip-orphan"}${_hoardTrackerInc.includes("__none__") ? " active" : ""}${_hoardTrackerExc.includes("__none__") ? " excluded" : ""}" data-tracker="__none__" style="font-style:italic;opacity:.85" onclick="setHoardTrackerFilter(this,'__none__')" oncontextmenu="setHoardTrackerFilter(this,'__none__',true);return false" title="${t("Click to include, right-click to exclude")}">${t("No tracker")} ${_chipCount("tracker:__none__", nNoTracker)}</button>` + trkHtml;
+            trkHtml = `<button class="chip chip-tracker chip-none${nNoTracker ? "" : " chip-orphan"}${_hoardTrackerInc.includes("__none__") ? " active" : ""}${_hoardTrackerExc.includes("__none__") ? " excluded" : ""}" data-tracker="__none__" style="font-style:italic;opacity:.85" data-on-click="setHoardTrackerFilter(this,'__none__')" data-on-contextmenu="setHoardTrackerFilter(this,'__none__',true);return false" title="${t("Click to include, right-click to exclude")}">${t("No tracker")} ${_chipCount("tracker:__none__", nNoTracker)}</button>` + trkHtml;
         }
         trkContainer.innerHTML = trkHtml;
     }
@@ -3874,7 +3874,7 @@ function _renderHoardCounts() {
         errContainer.innerHTML = errKeys.map(k => {
             const label = t(ERR_CLASS_LABEL[k] || k);
             const hint = t(ERR_CLASS_HINT[k] || "");
-            return `<button class="chip chip-err chip-err-${esc(k)}${(errCounts[k] || 0) ? "" : " chip-orphan"}${_hoardErrInc.includes(k) ? " active" : ""}${_hoardErrExc.includes(k) ? " excluded" : ""}" data-err="${esc(k)}" onclick="setHoardErrFilter(this,this.dataset.err)" oncontextmenu="setHoardErrFilter(this,this.dataset.err,true);return false" title="${esc(hint)}">${esc(label)} ${_chipCount("err:" + k, errCounts[k] || 0)}</button>`;
+            return `<button class="chip chip-err chip-err-${esc(k)}${(errCounts[k] || 0) ? "" : " chip-orphan"}${_hoardErrInc.includes(k) ? " active" : ""}${_hoardErrExc.includes(k) ? " excluded" : ""}" data-err="${esc(k)}" data-on-click="setHoardErrFilter(this,this.dataset.err)" data-on-contextmenu="setHoardErrFilter(this,this.dataset.err,true);return false" title="${esc(hint)}">${esc(label)} ${_chipCount("err:" + k, errCounts[k] || 0)}</button>`;
         }).join("");
     }
 
@@ -3884,12 +3884,12 @@ function _renderHoardCounts() {
     const tagContainer = document.getElementById("hoard-tag-chips");
     if (tagContainer) {
         let html = tagNames.map(tg =>
-            `<button class="chip chip-tag${(tagCounts[tg] || 0) ? "" : " chip-orphan"}${_hoardTagInc.includes(tg) ? " active" : ""}${_hoardTagExc.includes(tg) ? " excluded" : ""}" data-tag="${esc(tg)}" onclick="setHoardTagFilter(this,this.dataset.tag)" oncontextmenu="setHoardTagFilter(this,this.dataset.tag,true);return false" title="${t("Click to include, right-click to exclude")}">${esc(tg)} ${_chipCount("tag:" + tg, tagCounts[tg] || 0)}</button>`
+            `<button class="chip chip-tag${(tagCounts[tg] || 0) ? "" : " chip-orphan"}${_hoardTagInc.includes(tg) ? " active" : ""}${_hoardTagExc.includes(tg) ? " excluded" : ""}" data-tag="${esc(tg)}" data-on-click="setHoardTagFilter(this,this.dataset.tag)" data-on-contextmenu="setHoardTagFilter(this,this.dataset.tag,true);return false" title="${t("Click to include, right-click to exclude")}">${esc(tg)} ${_chipCount("tag:" + tg, tagCounts[tg] || 0)}</button>`
         ).join("");
         // Untagged meta-filter: only when tags are actually in use.
         if (tagNames.length > 0 && nUntagged > 0) _hoardSeenChips.untagged = true;
         if (_hoardSeenChips.untagged || (tagNames.length > 0 && nUntagged > 0) || _hoardTagInc.includes("__none__") || _hoardTagExc.includes("__none__")) {
-            html = `<button class="chip chip-tag chip-none${nUntagged ? "" : " chip-orphan"}${_hoardTagInc.includes("__none__") ? " active" : ""}${_hoardTagExc.includes("__none__") ? " excluded" : ""}" data-tag="__none__" style="font-style:italic;opacity:.85" onclick="setHoardTagFilter(this,'__none__')" oncontextmenu="setHoardTagFilter(this,'__none__',true);return false" title="${t("Click to include, right-click to exclude")}">${t("Untagged")} ${_chipCount("tag:__none__", nUntagged)}</button>` + html;
+            html = `<button class="chip chip-tag chip-none${nUntagged ? "" : " chip-orphan"}${_hoardTagInc.includes("__none__") ? " active" : ""}${_hoardTagExc.includes("__none__") ? " excluded" : ""}" data-tag="__none__" style="font-style:italic;opacity:.85" data-on-click="setHoardTagFilter(this,'__none__')" data-on-contextmenu="setHoardTagFilter(this,'__none__',true);return false" title="${t("Click to include, right-click to exclude")}">${t("Untagged")} ${_chipCount("tag:__none__", nUntagged)}</button>` + html;
         }
         tagContainer.innerHTML = html;
     }
@@ -4215,7 +4215,7 @@ async function updateNodes() {
                         ? `<span class="sev sev-green"></span><span class="sev-label">listening</span>`
                         : `<span class="sev sev-red"></span><span class="sev-label">not listening</span>`}</td>
                      <td>${e.torrents ?? 0}</td>
-                     <td>${removable ? `<button class="btn-small" data-id="${esc(e.id)}" onclick="removeEngine(this.dataset.id)">${t("Remove")}</button>` : ""}</td>
+                     <td>${removable ? `<button class="btn-small" data-id="${esc(e.id)}" data-on-click="removeEngine(this.dataset.id)">${t("Remove")}</button>` : ""}</td>
                    </tr>`;
                   }).join("");
         }
@@ -4237,7 +4237,7 @@ async function updateNodes() {
                 ? `<span class="sev sev-green"></span><span class="sev-label">online</span>`
                 : `<span class="sev sev-red"></span><span class="sev-label">${esc(h.error || "offline")}</span>`;
             const open = h.online
-                ? `<button class="btn-small" data-name="${esc(n.name)}" onclick="openNode(this.dataset.name)">${t("Open")}</button>`
+                ? `<button class="btn-small" data-name="${esc(n.name)}" data-on-click="openNode(this.dataset.name)">${t("Open")}</button>`
                 : "";
             return `<tr>
                 <td><strong>${esc(n.name)}</strong></td>
@@ -4246,7 +4246,7 @@ async function updateNodes() {
                 <td>${esc((h.engines || []).join(", ") || "-")}</td>
                 <td>${h.torrents ?? 0}</td>
                 <td>${status}</td>
-                <td>${open} <button class="btn-small" data-name="${esc(n.name)}" data-url="${esc(n.url)}" onclick="editNode(this.dataset.name, this.dataset.url)">${t("Edit")}</button> <button class="btn-small" data-name="${esc(n.name)}" onclick="rotateNodeKey(this.dataset.name)"${h.online ? "" : " disabled"}>${t("Rotate key")}</button> <button class="btn-small" data-name="${esc(n.name)}" onclick="removeNode(this.dataset.name)">Remove</button></td>
+                <td>${open} <button class="btn-small" data-name="${esc(n.name)}" data-url="${esc(n.url)}" data-on-click="editNode(this.dataset.name, this.dataset.url)">${t("Edit")}</button> <button class="btn-small" data-name="${esc(n.name)}" data-on-click="rotateNodeKey(this.dataset.name)"${h.online ? "" : " disabled"}>${t("Rotate key")}</button> <button class="btn-small" data-name="${esc(n.name)}" data-on-click="removeNode(this.dataset.name)">Remove</button></td>
             </tr>`;
         }).join("");
     } catch (e) {
@@ -5335,16 +5335,16 @@ async function _showEnginePicker(ev, then) {
                 // differs -- easier, in fact, since the far side's address IS
                 // the node URL and needs no working out.
                 if (!fromNode) continue;
-                items += `<div class="ctx-item" data-n="${esc(fromNode)}" data-fe="${esc(fromEngine)}" data-e="${esc(e.id)}" onclick="_fetchFromNode(this.dataset.n, this.dataset.fe, this.dataset.e)">local-${esc(e.id)} <span class="sr-desc">(${t("bring it here")})</span></div>`;
+                items += `<div class="ctx-item" data-n="${esc(fromNode)}" data-fe="${esc(fromEngine)}" data-e="${esc(e.id)}" data-on-click="_fetchFromNode(this.dataset.n, this.dataset.fe, this.dataset.e)">local-${esc(e.id)} <span class="sr-desc">(${t("bring it here")})</span></div>`;
             } else if (then === "remove") {
-                items += `<div class="ctx-item" data-e="${esc(e.id)}" onclick="_moveToLocalEngine(this.dataset.e)">local-${esc(e.id)} <span class="sr-desc">(${t("here, no copy")})</span></div>`;
+                items += `<div class="ctx-item" data-e="${esc(e.id)}" data-on-click="_moveToLocalEngine(this.dataset.e)">local-${esc(e.id)} <span class="sr-desc">(${t("here, no copy")})</span></div>`;
             } else {
                 // Seed the same files from a second engine: its own peer_id,
                 // its own port, its own tunnel. Nothing is copied on disk --
                 // both engines are pointed at the same payload -- so what this
                 // buys is a second identity in the swarm, which is what pays
                 // when the tunnel saturates before the leechers do.
-                items += `<div class="ctx-item" data-e="${esc(e.id)}" onclick="_copyToLocalEngine(this.dataset.e)">local-${esc(e.id)} <span class="sr-desc">(${t("same files, second identity")})</span></div>`;
+                items += `<div class="ctx-item" data-e="${esc(e.id)}" data-on-click="_copyToLocalEngine(this.dataset.e)">local-${esc(e.id)} <span class="sr-desc">(${t("same files, second identity")})</span></div>`;
             }
         }
     }
@@ -5371,9 +5371,9 @@ async function _showEnginePicker(ev, then) {
                 // exactly as ours do, and pulling the payload here to push it
                 // back would be absurd.
                 if (then !== "remove") continue;
-                items += `<div class="ctx-item" data-n="${esc(n.name)}" data-e="${esc(e)}" onclick="_moveOnNode(this.dataset.n, this.dataset.e)">${esc(n.name)}-${esc(e)} <span class="sr-desc">(${t("there, no copy")})</span></div>`;
+                items += `<div class="ctx-item" data-n="${esc(n.name)}" data-e="${esc(e)}" data-on-click="_moveOnNode(this.dataset.n, this.dataset.e)">${esc(n.name)}-${esc(e)} <span class="sr-desc">(${t("there, no copy")})</span></div>`;
             } else if (allHere) {
-                items += `<div class="ctx-item" data-n="${esc(n.name)}" data-e="${esc(e)}" data-then="${esc(then)}" onclick="_sendToEngineSelected(this.dataset.n, this.dataset.e, this.dataset.then)">${esc(n.name)}-${esc(e)}</div>`;
+                items += `<div class="ctx-item" data-n="${esc(n.name)}" data-e="${esc(e)}" data-then="${esc(then)}" data-on-click="_sendToEngineSelected(this.dataset.n, this.dataset.e, this.dataset.then)">${esc(n.name)}-${esc(e)}</div>`;
             }
         }
     }
@@ -5632,7 +5632,7 @@ async function _showPasskeyPicker(ev) {
             catch (_) { return null; }
         }).filter(v => v && v.key);
         const html = _passkeyChoices.map((v, i) =>
-            `<div class="ctx-item" data-index="${i}" onclick="_copyPasskeyChoice(Number(this.dataset.index))">${esc(v.host)} (${i + 1})</div>`).join("");
+            `<div class="ctx-item" data-index="${i}" data-on-click="_copyPasskeyChoice(Number(this.dataset.index))">${esc(v.host)} (${i + 1})</div>`).join("");
         _openCtxSubmenu(html || `<div class="ctx-label">${esc(t("No passkey found in the announce URLs."))}</div>`, anchor);
     } catch (_) {
         _hideCtxMenu();
@@ -5681,14 +5681,14 @@ async function _showCategoryPicker(ev, move) {
     const items = cats.map(c => {
         const safeName = esc(c.name);
         const safePath = esc(c.save_path || "");
-        return `<div class="ctx-item" data-name="${safeName}" data-move="${move ? "true" : "false"}" onclick="_changeCategorySelected(this.dataset.name, this.dataset.move === 'true')" title="${esc(safePath)}">${safeName}</div>`;
+        return `<div class="ctx-item" data-name="${safeName}" data-move="${move ? "true" : "false"}" data-on-click="_changeCategorySelected(this.dataset.name, this.dataset.move === 'true')" title="${esc(safePath)}">${safeName}</div>`;
     }).join("");
     const verb = move ? t("Move to category") : t("Set category (no move)");
     const label = verb + ": " + tp(_selCount(), "{n} torrent", "{n} torrents");
     // Clearing the label had no control at all in 4.3. Only without a move:
     // "no category" names no save path to move to.
     const none = move ? "" :
-        `<div class="ctx-item" onclick="_changeCategorySelected('', false)"><i>${t("No category")}</i></div>`;
+        `<div class="ctx-item" data-on-click="_changeCategorySelected('', false)"><i>${t("No category")}</i></div>`;
     _openCtxSubmenu(
         `<div class="ctx-label">${label}</div>` +
         `<div class="ctx-separator"></div>` +
@@ -6270,6 +6270,29 @@ async function _exportSelected(format) {
     form.remove();
 }
 
+// The settings page's jump links, and the close button of the enrolment card.
+function scrollToSection(id) {
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: "smooth" });
+}
+
+function hideEnrolCard() {
+    const el = document.getElementById("enrol-card");
+    if (el) el.style.display = "none";
+}
+
+function _newTagKey(event) {
+    if (event.key === "Enter") { event.preventDefault(); _addNewTagSelected(); }
+}
+
+// The tracker editor of the torrent whose detail panel is open, in the race
+// list or in the hoard. Named, so a button can ask for it without the page
+// having to read a variable out of a handler.
+function _editTrackersOfOpenTorrent(which) {
+    if (which === "hoard") openTrackerEditor(selectedHoardTorrent, selectedHoardTorrentAgent);
+    else openTrackerEditor(selectedTorrent, selectedTorrentAgent);
+}
+
 // A download never loads into the iframe; a refusal does. Show it rather than
 // let the click do nothing.
 function _exportLoaded(frame) {
@@ -6280,6 +6303,10 @@ function _exportLoaded(frame) {
     let msg = text.trim();
     try { msg = JSON.parse(msg).error || msg; } catch (e) { /* not JSON: show as is */ }
     hydraNotify(t("Export failed"), msg);
+}
+{
+    const dl = document.getElementById("hydra-dl");
+    if (dl) dl.addEventListener("load", () => _exportLoaded(dl));
 }
 
 async function _removeSelected(deleteFiles) {
@@ -6884,8 +6911,8 @@ async function updateCategories(force) {
                 <td class="mono" style="font-size:12px">${esc(incoPath(cat.save_path))}</td>
                 <td>${cat.graduate_to ? '\u2192 ' + esc(incoCat(cat.graduate_to)) : '<span style="color:var(--text-muted)">\u2014</span>'}</td>
                 <td>
-                    <button class="btn-small" data-name="${esc(cat.name)}" onclick="editCategory(this.dataset.name)">${t("Edit")}</button>
-                    <button class="btn-small btn-danger" data-name="${esc(cat.name)}" onclick="deleteCategory(this.dataset.name)">${t("Delete")}</button>
+                    <button class="btn-small" data-name="${esc(cat.name)}" data-on-click="editCategory(this.dataset.name)">${t("Edit")}</button>
+                    <button class="btn-small btn-danger" data-name="${esc(cat.name)}" data-on-click="deleteCategory(this.dataset.name)">${t("Delete")}</button>
                 </td>
             </tr>`).join("");
 
@@ -6904,8 +6931,8 @@ async function updateCategories(force) {
                     <td class="mono" style="font-size:12px;color:var(--text-muted)">no longer configured, still on ${o.torrents} torrent${o.torrents > 1 ? "s" : ""}</td>
                     <td><span style="color:var(--text-muted)">\u2014</span></td>
                     <td>
-                        <button class="btn-small" data-i="${Number(i)}" onclick="adoptCategory(Number(this.dataset.i))">${t("Adopt")}</button>
-                        <button class="btn-small btn-danger" data-name="${esc(o.name)}" onclick="deleteCategory(this.dataset.name)">${t("Delete")}</button>
+                        <button class="btn-small" data-i="${Number(i)}" data-on-click="adoptCategory(Number(this.dataset.i))">${t("Adopt")}</button>
+                        <button class="btn-small btn-danger" data-name="${esc(o.name)}" data-on-click="deleteCategory(this.dataset.name)">${t("Delete")}</button>
                     </td>
                 </tr>`).join("");
 
@@ -7138,11 +7165,11 @@ function _catRenderTargets() {
         const on = i >= 0;
         const tag = c.missing ? t("not found") : (c.role || t("role unknown"));
         return `<div class="cat-target-row">
-            <label><input type="checkbox" data-k="${esc(c.key)}" ${on ? "checked" : ""} onchange="_catToggleTarget(this.dataset.k, this.checked)">
+            <label><input type="checkbox" data-k="${esc(c.key)}" ${on ? "checked" : ""} data-on-change="_catToggleTarget(this.dataset.k, this.checked)">
                 <span class="cat-target-rank">${on ? (i + 1) + "." : ""}</span>
                 <span>${esc(c.label)} <span class="sr-desc">(${esc(tag)})</span></span></label>
-            ${on ? `<button type="button" class="btn-small" data-k="${esc(c.key)}" aria-label="${esc(t("Move up"))}" title="${esc(t("Move up"))}" ${i === 0 ? "disabled" : ""} onclick="_catMoveTarget(this.dataset.k, -1)">↑</button>
-            <button type="button" class="btn-small" data-k="${esc(c.key)}" aria-label="${esc(t("Move down"))}" title="${esc(t("Move down"))}" ${i === _catTargets.length - 1 ? "disabled" : ""} onclick="_catMoveTarget(this.dataset.k, 1)">↓</button>` : ""}
+            ${on ? `<button type="button" class="btn-small" data-k="${esc(c.key)}" aria-label="${esc(t("Move up"))}" title="${esc(t("Move up"))}" ${i === 0 ? "disabled" : ""} data-on-click="_catMoveTarget(this.dataset.k, -1)">↑</button>
+            <button type="button" class="btn-small" data-k="${esc(c.key)}" aria-label="${esc(t("Move down"))}" title="${esc(t("Move down"))}" ${i === _catTargets.length - 1 ? "disabled" : ""} data-on-click="_catMoveTarget(this.dataset.k, 1)">↓</button>` : ""}
         </div>`;
     }).join("");
     const hint = document.getElementById("cat-targets-hint");
@@ -8462,8 +8489,8 @@ function _rpVolCard(v, i, histHtml) {
         + (v.basis === "quota" ? ' title="' + esc(t("disk: {used} used of {total}", { used: formatBytes(v.disk_used || 0), total: formatBytes(v.disk_total || 0) })) + '"' : "")
         + ">" + formatBytes(v.total || 0) + (v.basis === "quota" ? " " + t("quota") : "") + "</span>"
         + '<div class="rp2-spacer"></div>'
-        + '<button class="rp2-btn ghost" onclick="_rpToggleHist(' + i + ')">' + t("History") + "</button>"
-        + '<button class="rp2-btn" onclick="_rpVolDrain(this,' + i + ')">' + t("Drain now") + "</button></h3>"
+        + '<button class="rp2-btn ghost" data-on-click="_rpToggleHist(' + i + ')">' + t("History") + "</button>"
+        + '<button class="rp2-btn" data-on-click="_rpVolDrain(this,' + i + ')">' + t("Drain now") + "</button></h3>"
         + '<div class="card-body">'
         + '<div class="rp2-gauge"><div class="rp2-fill" style="width:' + pct.toFixed(1) + "%" + fill + '"></div>'
         + '<div class="rp2-mark low" style="left:' + (v.low_watermark || 0) + '%"></div>'
@@ -8475,14 +8502,14 @@ function _rpVolCard(v, i, histHtml) {
         + (hot ? '<span class="rp2-warn" style="color:var(--accent-yellow)">' + t("over its mark") + "</span>" : "")
         + "</div>"
         + '<div class="rp2-row"><div class="rp2-lbl"><label class="rp2-sw"><input type="checkbox"'
-        + (v.enabled ? " checked" : "") + ' onchange="_rpVolSave(' + i + ',\'enabled\',this.checked)">'
+        + (v.enabled ? " checked" : "") + ' data-on-change="_rpVolSave(' + i + ',\'enabled\',this.checked)">'
         + '<span class="rp2-sl"></span></label>' + t("Auto drain")
         + '<span class="rp2-info">i<span class="rp2-tip">' + _rpTip() + "</span></span></div>"
         + '<div class="rp2-body' + inh + '" style="flex-wrap:nowrap">'
         + '<div class="rp2-f">' + t("start") + ' <input type="number" min="1" max="100" value="' + (v.high_watermark || 0)
-        + '" onchange="_rpVolSave(' + i + ',\'high_watermark\',parseInt(this.value))">%</div>'
+        + '" data-on-change="_rpVolSave(' + i + ',\'high_watermark\',parseInt(this.value))">%</div>'
         + '<div class="rp2-f">' + t("down to") + ' <input type="number" min="1" max="100" value="' + (v.low_watermark || 0)
-        + '" onchange="_rpVolSave(' + i + ',\'low_watermark\',parseInt(this.value))">%</div>'
+        + '" data-on-change="_rpVolSave(' + i + ',\'low_watermark\',parseInt(this.value))">%</div>'
         + '<span class="abs">' + t("that is {at}, back to {back}", { at: at, back: back }) + "</span>"
         + "</div>"
         // Same row as the thresholds, outside their `inh` block: a quota is
@@ -8491,10 +8518,10 @@ function _rpVolCard(v, i, histHtml) {
         + '<div class="rp2-body"><div class="rp2-f">' + t("Quota")
         + '<span class="rp2-info">i<span class="rp2-tip" style="left:auto;right:0">' + esc(t("On a shared disk (a seedbox slot), the space you are allowed rather than the disk's size. The percentages and the drain then count the data of this engine's torrents against it. Empty: the whole disk.")) + "</span></span>"
         + '<input type="number" min="0" step="1" style="width:90px" placeholder="' + t("whole disk") + '" value="'
-        + (v.quota ? Math.round(v.quota / 1e9) : "") + '" onchange="_rpVolSave(' + i + ',\'quota_gb\',parseFloat(this.value)||0)"> GB</div></div>'
+        + (v.quota ? Math.round(v.quota / 1e9) : "") + '" data-on-change="_rpVolSave(' + i + ',\'quota_gb\',parseFloat(this.value)||0)"> GB</div></div>'
         // TRIM closes the same row: it is a drain setting like the others.
         + '<div class="rp2-lbl"><label class="rp2-sw"><input type="checkbox"'
-        + (v.trim_after_drain ? " checked" : "") + ' onchange="_rpVolSave(' + i + ',\'trim_after_drain\',this.checked)">'
+        + (v.trim_after_drain ? " checked" : "") + ' data-on-change="_rpVolSave(' + i + ',\'trim_after_drain\',this.checked)">'
         + '<span class="rp2-sl"></span></label>' + t("TRIM after drain")
         + '<span class="rp2-info">i<span class="rp2-tip" style="left:auto;right:0">' + esc(t("Tells the SSD which blocks the drain just freed. An SSD that is never trimmed treats deleted races as live data and can fall to a fraction of its write speed. Needs CAP_SYS_ADMIN; ZFS, network shares and hard disks refuse it.")) + "</span></span></div>"
         // Only once the switch is on: a refusal is news to the one turning it
@@ -8635,7 +8662,7 @@ async function loadIpFilter() {
     document.getElementById("ipf-bans").innerHTML = (d.bans || []).map(b => `<tr>
         <td>${esc(b.ip)}</td><td class="sr-desc">${esc(b.reason || "")}</td>
         <td>${esc(new Date(b.added_at * 1000).toLocaleString())}</td>
-        <td><button class="btn-cancel" data-ip="${esc(b.ip)}" onclick="removeBan(this.dataset.ip)">${esc(t("Remove"))}</button></td></tr>`).join("")
+        <td><button class="btn-cancel" data-ip="${esc(b.ip)}" data-on-click="removeBan(this.dataset.ip)">${esc(t("Remove"))}</button></td></tr>`).join("")
         || `<tr><td class="sr-desc">${esc(t("No ban."))}</td></tr>`;
 }
 
@@ -8709,7 +8736,7 @@ function _watchRow(f, st) {
         <td><input type="checkbox" class="w-paused" ${f.paused ? "checked" : ""}></td>
         <td><input type="checkbox" class="w-on" ${f.enabled !== false ? "checked" : ""}></td>
         <td>${status}</td>
-        <td><button class="btn-cancel" onclick="this.closest('tr').remove()">${esc(t("Remove"))}</button></td>
+        <td><button class="btn-cancel" data-on-click="this.closest('tr').remove()">${esc(t("Remove"))}</button></td>
     </tr>`;
 }
 
@@ -8766,9 +8793,9 @@ async function updateMagnets() {
         else if (m.next_try > now) st = esc(t("waiting to retry")) + ` (${Math.ceil((m.next_try - now) / 60)} min) -- ${esc(m.error)}`;
         else st = esc(t("fetching metadata..."));
         const retry = m.state === "failed"
-            ? `<button class="btn-small" data-hash="${esc(m.info_hash)}" onclick="retryMagnet(this.dataset.hash)">${esc(t("Retry"))}</button>` : "";
+            ? `<button class="btn-small" data-hash="${esc(m.info_hash)}" data-on-click="retryMagnet(this.dataset.hash)">${esc(t("Retry"))}</button>` : "";
         return `<tr><td title="${esc(m.info_hash)}">${esc(m.name)}</td><td>${esc(m.engine)}</td><td>${st}</td>
-            <td>${retry}<button class="btn-cancel" data-hash="${esc(m.info_hash)}" onclick="removeMagnet(this.dataset.hash)">${esc(t("Remove"))}</button></td></tr>`;
+            <td>${retry}<button class="btn-cancel" data-hash="${esc(m.info_hash)}" data-on-click="removeMagnet(this.dataset.hash)">${esc(t("Remove"))}</button></td></tr>`;
     }).join("");
 }
 
@@ -9804,8 +9831,8 @@ function _settingField(id, v, k) {
     if (k === "api_key") {
         return `<div class="sr-keygen">` +
             `<input type="text" id="${id}" value="${esc(String(v))}" class="sr-input">` +
-            `<button type="button" class="btn-small" data-field="${esc(id)}" onclick="genApiKey(this.dataset.field)" title="${t("Generate random key")}">\u21bb</button>` +
-            `<button type="button" class="btn-small" data-field="${esc(id)}" onclick="copyField(this.dataset.field, this)" title="${t("Copy")}">\u29c9</button>` +
+            `<button type="button" class="btn-small" data-field="${esc(id)}" data-on-click="genApiKey(this.dataset.field)" title="${t("Generate random key")}">\u21bb</button>` +
+            `<button type="button" class="btn-small" data-field="${esc(id)}" data-on-click="copyField(this.dataset.field, this)" title="${t("Copy")}">\u29c9</button>` +
             `</div>`;
     }
     if (typeof v === "boolean") {
@@ -9858,7 +9885,7 @@ function _configEngineNetworkMarkup(engines, measured, cfg, interfaces = [], sup
                 <div class="sr-desc">${esc(policy)}</div></div>
             <div class="sr-field" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
                 <select id="config-net-${i}" style="width:auto;min-width:180px;max-width:100%;flex:0 1 240px" aria-label="${esc(t("Network interface"))} ${esc(e.id)}"${supported ? "" : " disabled"}>${options}</select>
-                <button class="btn-small" data-engine="${esc(e.id)}" data-index="${i}" onclick="saveConfigEngineNetwork(this.dataset.engine, this.dataset.index)"${supported ? "" : " disabled"}>${t("Save")}</button>
+                <button class="btn-small" data-engine="${esc(e.id)}" data-index="${i}" data-on-click="saveConfigEngineNetwork(this.dataset.engine, this.dataset.index)"${supported ? "" : " disabled"}>${t("Save")}</button>
                 <span>${esc(t("Exit IP"))}: ${esc(probe.exit_ip ? incoExitIP(probe.exit_ip) : "—")}</span>${status}
             </div>
             <div id="config-net-result-${i}" role="status" class="sr-desc" style="flex-basis:100%">${pending ? esc(t("Saved interface differs from the active one. Restart to apply.")) : ""}</div>
@@ -9875,7 +9902,7 @@ async function saveConfigEngineNetwork(engine, index) {
         });
         result.textContent = t(r.restart_required ? "Saved. Restart required; the active route is unchanged until then." : "Saved.");
         if (r.restart_required) _setRestartBanner(t("Saved. The engines need a restart to apply the new network settings.") +
-            ` <button class="btn-small" onclick="restartDaemon()">${t("Apply &amp; restart")}</button>`);
+            ` <button class="btn-small" data-on-click="restartDaemon()">${t("Apply &amp; restart")}</button>`);
     } catch (e) { result.textContent = t("Error: {msg}", { msg: e.message }); }
 }
 async function loadConfigEngineNetwork(refresh = false) {
@@ -9928,10 +9955,10 @@ async function updateSettings() {
 
         const order = SETTINGS_DOMAINS.concat([_SETTINGS_FALLBACK]);
         let html = _languageCardHTML() + _unitsCardHTML() + `<div class="settings-toolbar">
-            <input type="text" id="settings-search" class="settings-search" placeholder="${t("Search a setting\u2026")}" oninput="filterSettings()">
-            <label class="settings-adv-toggle"><span class="toggle"><input type="checkbox" id="settings-show-adv" onchange="filterSettings()"><span class="toggle-track"></span></span> ${t("Show advanced settings")}</label>
+            <input type="text" id="settings-search" class="settings-search" placeholder="${t("Search a setting\u2026")}" data-on-input="filterSettings()">
+            <label class="settings-adv-toggle"><span class="toggle"><input type="checkbox" id="settings-show-adv" data-on-change="filterSettings()"><span class="toggle-track"></span></span> ${t("Show advanced settings")}</label>
             <span id="settings-search-count" class="settings-search-count"></span>
-            <button class="btn-small btn-danger" style="margin-left:auto" onclick="resetSettings()">${t("Reset to defaults")}</button>
+            <button class="btn-small btn-danger" style="margin-left:auto" data-on-click="resetSettings()">${t("Reset to defaults")}</button>
         </div>`;
 
         const _activeDomSaved = localStorage.getItem("hydra_settings_tab");
@@ -9941,7 +9968,7 @@ async function updateSettings() {
         // has to get right, and the flat list below cannot show that they are
         // alternatives rather than twenty independent knobs.
         let _firstDom = "__network";
-        _tabsHtml += `<button type="button" class="settings-tab" data-domain="__network" onclick="showSettingsPanel('__network')"><span class="sg-title">${t("Network")}</span></button>`;
+        _tabsHtml += `<button type="button" class="settings-tab" data-domain="__network" data-on-click="showSettingsPanel('__network')"><span class="sg-title">${t("Network")}</span></button>`;
         _panelsHtml += netModePanelHTML();
         for (const dom of order) {
             const sections = buckets[dom.id];
@@ -9985,13 +10012,13 @@ async function updateSettings() {
             if (dom.id === "race" || dom.id === "hoard") {
                 body = `<p class="sr-desc settings-panel-note" style="margin:0 0 12px">${t("Ports, interface and proxy live in the Network tab, which writes them as one coherent set.")}</p>` + body;
             }
-            _tabsHtml += `<button type="button" class="settings-tab" data-domain="${esc(dom.id)}" onclick="showSettingsPanel(this.dataset.domain)"><span class="sg-title">${esc(t(dom.label))}</span> <span class="sg-count">${count}</span></button>`;
+            _tabsHtml += `<button type="button" class="settings-tab" data-domain="${esc(dom.id)}" data-on-click="showSettingsPanel(this.dataset.domain)"><span class="sg-title">${esc(t(dom.label))}</span> <span class="sg-count">${count}</span></button>`;
             _panelsHtml += `<div class="settings-panel" data-domain="${dom.id}" data-label="${esc(t(dom.label))}"><div class="settings-group-body">${body}</div></div>`;
         }
-        _tabsHtml += `<button type="button" class="settings-tab" data-domain="__import" onclick="showSettingsPanel('__import')"><span class="sg-title">${t("Import")}</span></button>`;
-        _panelsHtml += `<div class="settings-panel" data-domain="__import"><div class="settings-import"><h3 style="margin:0 0 .5em">${t("Import from another client")}</h3><p class="sr-desc" style="margin:.4em 0 1em">${t("From <b>qBittorrent</b> (via its WebUI) or <b>Transmission</b> (by reading its config folder \u2014 it does not even need to be running). Seeds data already on disk (completed torrents skip the hash-check) \u2014 nothing is re-downloaded. Torrents stopped in the old client stay stopped. Already-present torrents are skipped, so it is safe to re-run.")}</p><button class="btn-primary" onclick="importFromQbit()">${t("Import\u2026")}</button></div></div>`;
+        _tabsHtml += `<button type="button" class="settings-tab" data-domain="__import" data-on-click="showSettingsPanel('__import')"><span class="sg-title">${t("Import")}</span></button>`;
+        _panelsHtml += `<div class="settings-panel" data-domain="__import"><div class="settings-import"><h3 style="margin:0 0 .5em">${t("Import from another client")}</h3><p class="sr-desc" style="margin:.4em 0 1em">${t("From <b>qBittorrent</b> (via its WebUI) or <b>Transmission</b> (by reading its config folder \u2014 it does not even need to be running). Seeds data already on disk (completed torrents skip the hash-check) \u2014 nothing is re-downloaded. Torrents stopped in the old client stay stopped. Already-present torrents are skipped, so it is safe to re-run.")}</p><button class="btn-primary" data-on-click="importFromQbit()">${t("Import\u2026")}</button></div></div>`;
         html += `<div class="settings-tabs" id="settings-tabs">${_tabsHtml}</div><div class="settings-panels" id="settings-panels">${_panelsHtml}</div>` +
-            `<div class="settings-save-bar" id="settings-save-bar"><button class="btn-primary" onclick="saveSettings()">${t("Save settings")}</button></div>`;
+            `<div class="settings-save-bar" id="settings-save-bar"><button class="btn-primary" data-on-click="saveSettings()">${t("Save settings")}</button></div>`;
         editor.innerHTML = html;
         // Search results are grouped by the tab they live in, headed by its
         // name: the Network panel is built elsewhere and gets its label here.
@@ -10208,7 +10235,7 @@ async function savePreallocate() {
         });
         banner.className = "result-msg ok";
         banner.innerHTML = esc(t("Saved. A restart is required for this to take effect.")) +
-            ` <button class="btn-small btn-danger" onclick="restartDaemon()" style="margin-left:8px">${t("Apply &amp; restart")}</button>`;
+            ` <button class="btn-small btn-danger" data-on-click="restartDaemon()" style="margin-left:8px">${t("Apply &amp; restart")}</button>`;
     } catch (e) {
         banner.className = "result-msg err";
         banner.textContent = String(e);
@@ -10313,7 +10340,7 @@ async function saveSettings() {
                 ? t("Daemon/auth settings changed, a full restart is required.")
                 : t("Settings changed, restart the engines to apply.");
             banner.innerHTML = `${base} ${what} ` +
-                `<button class="btn-small btn-danger" onclick="restartDaemon()" style="margin-left:8px">${t("Apply &amp; restart")}</button>`;
+                `<button class="btn-small btn-danger" data-on-click="restartDaemon()" style="margin-left:8px">${t("Apply &amp; restart")}</button>`;
             if (_kc) banner.innerHTML += ' <span style="color:var(--text-secondary)">' + t("(API key updated for this browser)") + '</span>';
         }
     } catch (e) {
@@ -10436,7 +10463,7 @@ function _renderHiddenTrackers(hidden) {
             : '<span class="sr-desc">-</span>';
         return `<tr><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td>`
             + `<td>${passkey}</td>`
-            + `<td><button class="btn-small" data-host="${esc(r.host)}" onclick="hideTracker(this.dataset.host,false)">${esc(t("Unhide"))}</button></td></tr>`;
+            + `<td><button class="btn-small" data-host="${esc(r.host)}" data-on-click="hideTracker(this.dataset.host,false)">${esc(t("Unhide"))}</button></td></tr>`;
     }).join("");
     _labelCells("trk-hidden-table");
 }
@@ -10684,8 +10711,8 @@ async function updateTrackers() {
                 amber: ["sev-amber", t("unreachable")],
                 muted: ["sev-muted", t("acknowledged")],
             };
-            const mute = `<button class="btn-small" data-host="${esc(r.host)}" data-to="${muted ? "false" : "true"}" onclick="muteTracker(this.dataset.host,this.dataset.to === 'true')">${muted ? "Unmute" : "Mute"}</button>`;
-            const hide = `<button class="btn-small" data-host="${esc(r.host)}" data-to="${r.hidden ? "false" : "true"}" onclick="hideTracker(this.dataset.host,this.dataset.to === 'true')" title="${esc(t("Still announced to. Out of this table and out of the tab badge until you show hidden trackers again"))}">${r.hidden ? t("Unhide") : t("Hide")}</button>`;
+            const mute = `<button class="btn-small" data-host="${esc(r.host)}" data-to="${muted ? "false" : "true"}" data-on-click="muteTracker(this.dataset.host,this.dataset.to === 'true')">${muted ? "Unmute" : "Mute"}</button>`;
+            const hide = `<button class="btn-small" data-host="${esc(r.host)}" data-to="${r.hidden ? "false" : "true"}" data-on-click="hideTracker(this.dataset.host,this.dataset.to === 'true')" title="${esc(t("Still announced to. Out of this table and out of the tab badge until you show hidden trackers again"))}">${r.hidden ? t("Unhide") : t("Hide")}</button>`;
             // The severity replaces the bare ok/error tag: two words saying the
             // same thing in one cell is noise. Tooltip on the whole row, so the
             // pointer aims at the wording rather than at a 9px circle.
@@ -10708,7 +10735,7 @@ async function updateTrackers() {
                     + (counts.length ? " (" + counts.map(([c, n]) => c + " x" + n).join(", ") + ")" : ""))
                 : esc(r.last_error || "");
             const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(r.last_error) || "");
-            return `<tr title="${rowTip}"><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td><td>${status}</td><td>${passkey}</td><td>${minseed}</td><td>${ipmode}</td><td class="sr-desc" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(errTip)}">${counts.length ? `<a href="#" class="trk-err-link" data-host="${esc(r.host)}" onclick="showTrackerErrors(this.dataset.host);return false">${err}</a>` : err}</td><td>${mute} ${hide} <button class="btn-small" data-host="${esc(r.host)}" data-cur="${esc(cur)}" data-msh="${typeof r.min_seed_hours === "number" ? r.min_seed_hours : -1}" onclick="editTracker(this.dataset.host,this.dataset.cur,Number(this.dataset.msh))">Edit</button></td></tr>`;
+            return `<tr title="${rowTip}"><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td><td>${status}</td><td>${passkey}</td><td>${minseed}</td><td>${ipmode}</td><td class="sr-desc" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(errTip)}">${counts.length ? `<a href="#" class="trk-err-link" data-host="${esc(r.host)}" data-on-click="showTrackerErrors(this.dataset.host);return false">${err}</a>` : err}</td><td>${mute} ${hide} <button class="btn-small" data-host="${esc(r.host)}" data-cur="${esc(cur)}" data-msh="${typeof r.min_seed_hours === "number" ? r.min_seed_hours : -1}" data-on-click="editTracker(this.dataset.host,this.dataset.cur,Number(this.dataset.msh))">Edit</button></td></tr>`;
         }).join("");
         updateTabBadges();
         if (_thtml === _trackersSig) return;
@@ -10759,7 +10786,7 @@ async function showTrackerErrors(host) {
             // which of them finds these torrents.
             const listClasses = [...new Set((c.samples || []).map(s => s.list_class).filter(Boolean))];
             const show = eng.engine === "hoard" && listClasses.length
-                ? `<button class="btn-small" data-host="${esc(host)}" data-classes="${esc(listClasses.join(","))}" onclick="showTrackerErrorTorrents(this.dataset.host,this.dataset.classes)">${esc(t("Show the torrents"))}</button>`
+                ? `<button class="btn-small" data-host="${esc(host)}" data-classes="${esc(listClasses.join(","))}" data-on-click="showTrackerErrorTorrents(this.dataset.host,this.dataset.classes)">${esc(t("Show the torrents"))}</button>`
                 : "";
             html += `<div class="trk-err-class"><div class="trk-err-head">${tag} <strong>${esc(c.class)}</strong> <span class="sr-desc">x${c.count}</span> ${show}</div>`;
             (c.samples || []).forEach(sm => {
@@ -11563,7 +11590,7 @@ function PEER_COLS() {
         { id: "downloaded", label: "Downloaded", sort: "downloaded", render: p => `<td>${formatBytes(p.total_download || 0)}</td>` },
         { id: "uploaded", label: "Uploaded", sort: "uploaded", render: p => `<td>${formatBytes(p.total_upload || 0)}</td>` },
         { id: "flags", label: "Flags", sort: "flags", render: p => `<td>${peerFlags(p) || "-"}</td>` },
-        { id: "ban", label: "Ban", sort: null, render: p => `<td><button class="btn-small" title="${esc(t("Ban this address: disconnected now, refused from now on"))}" data-ip="${esc(p.ip)}" onclick="banPeer(this.dataset.ip)">${esc(t("Ban"))}</button></td>` },
+        { id: "ban", label: "Ban", sort: null, render: p => `<td><button class="btn-small" title="${esc(t("Ban this address: disconnected now, refused from now on"))}" data-ip="${esc(p.ip)}" data-on-click="banPeer(this.dataset.ip)">${esc(t("Ban"))}</button></td>` },
     ];
 }
 const TABLE_COLS = {
@@ -11793,7 +11820,7 @@ function renderTableHeader(tableId, sortCol, sortAsc) {
     const thead = document.querySelector("#" + tableId + " thead");
     if (!thead) return;
     thead.innerHTML = "<tr>" + _visibleCols(tableId).map(c => {
-        const sortable = c.sort ? ` data-col="${esc(c.sort)}" onclick="_sortColumn(this)"` : "";
+        const sortable = c.sort ? ` data-col="${esc(c.sort)}" data-on-click="_sortColumn(this)"` : "";
         const cls = (c.sort && c.sort === sortCol) ? (sortAsc ? " sort-asc" : " sort-desc") : "";
         return `<th class="col-drag${cls}" draggable="true" data-colid="${c.id}"${sortable}>${esc(t(c.label))}</th>`;
     }).join("") + "</tr>";
@@ -11845,7 +11872,7 @@ function showColumnMenu(ev, tableId) {
         cfg.order.map(id => {
             const col = byId[id]; if (!col) return "";
             const on = !hidden.has(id);
-            return `<div class="ctx-item" data-table="${esc(tableId)}" data-col="${esc(id)}" onclick="toggleColumn(this.dataset.table,this.dataset.col,this)"><span class="col-chk">${on ? "✓" : ""}</span>${esc(t(col.label))}</div>`;
+            return `<div class="ctx-item" data-table="${esc(tableId)}" data-col="${esc(id)}" data-on-click="toggleColumn(this.dataset.table,this.dataset.col,this)"><span class="col-chk">${on ? "✓" : ""}</span>${esc(t(col.label))}</div>`;
         }).join("") + `</div>`;
     document.body.appendChild(menu);
     menu.style.left = Math.min(ev.clientX, window.innerWidth - 240) + "px";
@@ -12253,7 +12280,7 @@ function _netOptionSelect(id, label, value, options, hint, wgAgent) {
     }
     return `<div class="settings-row">
         <div class="sr-label"><span class="sr-key">${esc(t(label))}</span>${hint ? `<span class="sr-desc">${esc(t(hint))}</span>` : ""}</div>
-        <div class="sr-field"><select class="sr-input" id="${id}"${wgAgent ? ` data-agent="${esc(wgAgent)}" onchange="netWgProviderChanged(this.dataset.agent)"` : ""}>${html}</select></div>
+        <div class="sr-field"><select class="sr-input" id="${id}"${wgAgent ? ` data-agent="${esc(wgAgent)}" data-on-change="netWgProviderChanged(this.dataset.agent)"` : ""}>${html}</select></div>
     </div>`;
 }
 
@@ -12374,7 +12401,7 @@ function netModeRender() {
     let cards = "";
     for (const m of NET_MODES) {
         const refused = m.id === "wireguard" ? _netWgRefusal() : "";
-        cards += `<button type="button" class="net-mode-card${m.id === mode ? " active" : ""}" data-mode="${esc(m.id)}" onclick="netModeSelect(this.dataset.mode)"${
+        cards += `<button type="button" class="net-mode-card${m.id === mode ? " active" : ""}" data-mode="${esc(m.id)}" data-on-click="netModeSelect(this.dataset.mode)"${
             refused ? ` aria-disabled="true" title="${esc(t(refused))}" style="opacity:.55;cursor:not-allowed"` : ""}>
             <span class="nm-title">${esc(t(m.label))}</span>
             <span class="nm-blurb">${esc(t(refused || m.blurb))}</span>
@@ -12459,8 +12486,8 @@ function netModeRender() {
         ${env}
         <div id="net-egress-body"></div>
         <div style="margin:1em 0;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn-primary" onclick="netModeSave()">${t("Save this mode")}</button>
-            <button class="btn-small" id="net-check-btn" onclick="netModeCheck()">${t("Check what actually happens")}</button>
+            <button class="btn-primary" data-on-click="netModeSave()">${t("Save this mode")}</button>
+            <button class="btn-small" id="net-check-btn" data-on-click="netModeCheck()">${t("Check what actually happens")}</button>
         </div>
         <div id="net-mode-result"></div>`;
     // The WireGuard half loads on its own: it asks the daemon what the tunnels
@@ -12569,7 +12596,7 @@ function netEgressRender() {
         ${_netField("net-eg-bypass", "Bypass the VPN for", "text", (d.bypass || []).join(", "),
             "Networks and hosts the daemon's own requests (RSS feeds, .torrent URLs, webhooks, tracker and IP filter lists) reach by the host's default route, outside the tunnel or the proxy, even with the kill switch armed. Comma separated: 192.168.1.0/24, 10.0.0.5, prowlarr. A name listed here is resolved by the host's own DNS; a name not listed never is. Redirects are followed only to destinations on this list.")}
         <details style="margin:.5em 0"><summary class="sr-desc">${t("What the kill switch does not cover")}</summary><ul class="sr-desc">${outside}</ul></details>
-        <button class="btn-small" onclick="netEgressSave()">${t("Save daemon traffic")}</button>
+        <button class="btn-small" data-on-click="netEgressSave()">${t("Save daemon traffic")}</button>
         <div id="net-egress-result"></div>
     </div>`;
     _egressOrig = _stableJson(netEgressCollect());
@@ -12617,7 +12644,7 @@ async function netEgressSave() {
             : "Saved and applied, no restart needed."))}</div>`;
         if (_egress.restart_required) {
             _setRestartBanner(t("Saved. Which engines the kill switch blocks changes at the next restart.") +
-                ` <button class="btn-small btn-danger" onclick="restartDaemon()" style="margin-left:8px">${t("Apply and restart")}</button>`);
+                ` <button class="btn-small btn-danger" data-on-click="restartDaemon()" style="margin-left:8px">${t("Apply and restart")}</button>`);
         }
         return true;
     } catch (e) {
@@ -12727,7 +12754,7 @@ async function netModeSave(opts) {
         // (the same values, or a change undone) needs no restart.
         if (r.restart_required) {
             _setRestartBanner(t("Saved. The engines need a restart to apply the new network settings.") +
-                ` <button class="btn-small btn-danger" onclick="restartDaemon()" style="margin-left:8px">${t("Apply &amp; restart")}</button>`);
+                ` <button class="btn-small btn-danger" data-on-click="restartDaemon()" style="margin-left:8px">${t("Apply &amp; restart")}</button>`);
         } else {
             // A listen port moved on the running listener says so; the
             // other keys are read at boot, so "applied" is for the ports.
@@ -12854,7 +12881,7 @@ async function loadJobs() {
                   ? "(" + t("{done} / {total} torrents", { done: j.progress_bytes, total: j.total_bytes }) + ")"
                   : "(" + formatBytes(j.progress_bytes) + " / " + formatBytes(j.total_bytes) + ")"}</div></td>`;
         const action = running
-            ? `<td><button class="btn btn-small" data-id="${esc(j.id)}" onclick="cancelJob(this.dataset.id)">${t("Cancel")}</button></td>`
+            ? `<td><button class="btn btn-small" data-id="${esc(j.id)}" data-on-click="cancelJob(this.dataset.id)">${t("Cancel")}</button></td>`
             : "<td></td>";
         return `<tr>` +
             `<td>${esc(_jobStateLabel(j.state))}</td>` +
@@ -13271,7 +13298,7 @@ function netWgRender() {
         fileRows += `<div class="settings-row">
             <div class="sr-label"><span class="sr-key">${esc(f.name)}</span>
             <span class="sr-desc">${f.error ? esc(f.error) : esc((f.address || "") + (f.endpoint ? " to " + f.endpoint : ""))}</span></div>
-            <div class="sr-field"><button class="btn-small btn-danger" data-name="${esc(f.name)}" onclick="netWgDeleteConfig(this.dataset.name)">${t("Remove")}</button></div>
+            <div class="sr-field"><button class="btn-small btn-danger" data-name="${esc(f.name)}" data-on-click="netWgDeleteConfig(this.dataset.name)">${t("Remove")}</button></div>
         </div>`;
     }
     if (!fileRows) fileRows = `<p class="sr-desc">${t("No configuration file yet. Download one from your provider and add it here.")}</p>`;
@@ -13312,10 +13339,10 @@ function netWgRender() {
             <p class="sr-desc" style="margin:.2em 0 .8em">${t("A file is stored on this node and never shown again: it carries the tunnel's private key. Hydranos reads the address, the peer and the keys from it, and decides the routing itself, so your host keeps its own default route.")}</p>
             ${fileRows}
             <div class="settings-row"><div class="sr-label"><span class="sr-key">${t("Add a file")}</span></div>
-            <div class="sr-field"><input type="file" id="wg-upload" accept=".conf"> <button class="btn-small" onclick="netWgUpload()">${t("Upload")}</button></div></div>
+            <div class="sr-field"><input type="file" id="wg-upload" accept=".conf"> <button class="btn-small" data-on-click="netWgUpload()">${t("Upload")}</button></div></div>
         </div>
         ${agentBlocks}
-        <div style="margin:.6em 0"><button class="btn-primary" onclick="netWgSave()">${t("Save the tunnels")}</button></div>
+        <div style="margin:.6em 0"><button class="btn-primary" data-on-click="netWgSave()">${t("Save the tunnels")}</button></div>
         <div id="net-wg-result"></div>`;
 }
 
@@ -13408,7 +13435,7 @@ async function netWgSave() {
         out.innerHTML = extra + `<div class="result-msg success">${esc(t(r.note || "Saved."))}</div>`;
         if (r.restart_required) {
             _setRestartBanner(t("Saved. The tunnels come up at the next restart, before the engines start.") +
-                ` <button class="btn-small btn-danger" onclick="restartDaemon()" style="margin-left:8px">${t("Apply and restart")}</button>`);
+                ` <button class="btn-small btn-danger" data-on-click="restartDaemon()" style="margin-left:8px">${t("Apply and restart")}</button>`);
         }
     } catch (e) {
         out.innerHTML = `<div class="result-msg error">${esc(t("Error: {msg}", { msg: e.message }))}</div>`;
@@ -13461,18 +13488,18 @@ async function updateWorkflows() {
                 // mean inventing a completion. Preview, in Edit, shows which
                 // downloads it would act on.
                 const runs = onEvent ? "" : `
-                        <button class="btn-small" data-id="${esc(w.id)}" onclick="runWorkflow(this.dataset.id, true)">${t("Dry-run")}</button>
-                        <button class="btn-small" data-id="${esc(w.id)}" onclick="runWorkflow(this.dataset.id, false)">${t("Run now")}</button>`;
+                        <button class="btn-small" data-id="${esc(w.id)}" data-on-click="runWorkflow(this.dataset.id, true)">${t("Dry-run")}</button>
+                        <button class="btn-small" data-id="${esc(w.id)}" data-on-click="runWorkflow(this.dataset.id, false)">${t("Run now")}</button>`;
                 return `<tr>
                     <td><input type="checkbox" ${w.enabled ? "checked" : ""}
-                        data-id="${esc(w.id)}" onchange="toggleWorkflow(this.dataset.id, this.checked)"></td>
+                        data-id="${esc(w.id)}" data-on-change="toggleWorkflow(this.dataset.id, this.checked)"></td>
                     <td><strong>${esc(w.name)}</strong></td>
                     <td>${w.trigger === "added" ? esc(t("when added")) : onEvent ? esc(t("on completion")) : `${esc(String(w.interval_secs))}s`}</td>
                     <td>${esc(last)}</td>
                     <td>${esc(acts)}</td>
                     <td>${runs}
-                        <button class="btn-small" data-id="${esc(w.id)}" onclick="editWorkflow(this.dataset.id)">${t("Edit")}</button>
-                        <button class="btn-small" data-id="${esc(w.id)}" onclick="deleteWorkflow(this.dataset.id)">${t("Delete")}</button>
+                        <button class="btn-small" data-id="${esc(w.id)}" data-on-click="editWorkflow(this.dataset.id)">${t("Edit")}</button>
+                        <button class="btn-small" data-id="${esc(w.id)}" data-on-click="deleteWorkflow(this.dataset.id)">${t("Delete")}</button>
                     </td>
                 </tr>`;
             }).join("");
@@ -13691,12 +13718,12 @@ function addCondRow(cond, wrap) {
     const div = document.createElement("div");
     div.className = "wf-row";
     div.innerHTML = `
-        <select class="wf-c-field" onchange="syncCondOps(this)">${opts}</select>
+        <select class="wf-c-field" data-on-change="syncCondOps(this)">${opts}</select>
         <select class="wf-c-op"></select>
         ${_wfValueControl(f0, cond ? cond.value : "")}
         ${_wfForControl(cond ? cond.for : "")}
         <span class="sr-desc wf-c-hint"></span>
-        <button class="btn-cancel wf-row-del" onclick="this.parentElement.remove()" title="${t("Remove this condition")}">${t("Remove")}</button>`;
+        <button class="btn-cancel wf-row-del" data-on-click="this.parentElement.remove()" title="${t("Remove this condition")}">${t("Remove")}</button>`;
     wrap.appendChild(div);
     if (cond) div.querySelector(".wf-c-op").dataset.want = cond.op;
     if (cond && cond.tag) div.dataset.wantTag = cond.tag;
@@ -13964,10 +13991,10 @@ function addActionRow(act) {
     }
     const type = act ? shown : WF_ACTIONS[0].type;
     div.innerHTML = `
-        <select class="wf-a-type" onchange="syncActionRow(this)">${opts}</select>
+        <select class="wf-a-type" data-on-change="syncActionRow(this)">${opts}</select>
         ${_wfArgControl(type, arg, act)}
         <span class="sr-desc wf-a-note">${esc(_wfActionNote(type))}</span>
-        <button class="btn-cancel wf-row-del" onclick="this.parentElement.remove()" title="${t("Remove this action")}">${t("Remove")}</button>`;
+        <button class="btn-cancel wf-row-del" data-on-click="this.parentElement.remove()" title="${t("Remove this action")}">${t("Remove")}</button>`;
     wrap.appendChild(div);
 }
 
@@ -14205,10 +14232,10 @@ function _rssRenderFeeds(feeds) {
         <td>${esc(t("{u} unread of {n}", { u: f.unread, n: f.articles }))}</td>
         <td>${esc(t("{m} min", { m: Math.round(f.refresh_secs / 60) }))}</td>
         <td>
-            <button class="btn-small" data-id="${Number(f.id)}" onclick="rssOpenArticles(Number(this.dataset.id))">${esc(t("Articles"))}</button>
-            <button class="btn-small" data-id="${Number(f.id)}" onclick="rssRefresh(Number(this.dataset.id), this)">${esc(t("Refresh"))}</button>
-            <button class="btn-small" data-id="${Number(f.id)}" onclick="rssEditFeed(Number(this.dataset.id))">${esc(t("Edit"))}</button>
-            <button class="btn-small" data-id="${Number(f.id)}" onclick="rssDeleteFeed(Number(this.dataset.id))">${esc(t("Delete"))}</button>
+            <button class="btn-small" data-id="${Number(f.id)}" data-on-click="rssOpenArticles(Number(this.dataset.id))">${esc(t("Articles"))}</button>
+            <button class="btn-small" data-id="${Number(f.id)}" data-on-click="rssRefresh(Number(this.dataset.id), this)">${esc(t("Refresh"))}</button>
+            <button class="btn-small" data-id="${Number(f.id)}" data-on-click="rssEditFeed(Number(this.dataset.id))">${esc(t("Edit"))}</button>
+            <button class="btn-small" data-id="${Number(f.id)}" data-on-click="rssDeleteFeed(Number(this.dataset.id))">${esc(t("Delete"))}</button>
         </td>
     </tr>`).join("");
 }
@@ -14322,7 +14349,7 @@ async function rssOpenArticles(id) {
             <td>${title}</td>
             <td>${a.size > 0 ? esc(formatBytes(a.size)) : ""}</td>
             <td>${state}</td>
-            <td><button class="btn-small" ${a.torrent_url ? "" : "disabled"} data-i="${Number(i)}" onclick="rssDownload(Number(this.dataset.i), this)">${esc(t("Download"))}</button></td>
+            <td><button class="btn-small" ${a.torrent_url ? "" : "disabled"} data-i="${Number(i)}" data-on-click="rssDownload(Number(this.dataset.i), this)">${esc(t("Download"))}</button></td>
         </tr>`;
     }).join("");
 }
@@ -14372,15 +14399,15 @@ function _rssRenderRules(rules) {
     const feeds = (_rssState && _rssState.feeds) || [];
     const feedName = url => { const f = feeds.find(x => x.url === url); return f ? f.path : t("(removed feed)"); };
     body.innerHTML = rules.map((r, i) => `<tr>
-        <td><input type="checkbox" ${r.enabled ? "checked" : ""} data-i="${Number(i)}" onchange="rssToggleRule(Number(this.dataset.i), this.checked)"></td>
+        <td><input type="checkbox" ${r.enabled ? "checked" : ""} data-i="${Number(i)}" data-on-change="rssToggleRule(Number(this.dataset.i), this.checked)"></td>
         <td><strong>${esc(r.name)}</strong></td>
         <td>${esc(r.mustContain || "")}${r.mustNotContain ? `<div class="sr-desc">${esc(t("not: {x}", { x: r.mustNotContain }))}</div>` : ""}${_rssRuleSummary(r) ? `<div class="sr-desc">${esc(_rssRuleSummary(r))}</div>` : ""}</td>
         <td>${esc(r.assignedCategory || t("- none -"))}</td>
         <td>${esc((r.affectedFeeds || []).map(feedName).join(", "))}</td>
         <td>${esc(r.lastMatch ? new Date(r.lastMatch).toLocaleString() : t("never"))}</td>
         <td>
-            <button class="btn-small" data-i="${Number(i)}" onclick="rssEditRule(Number(this.dataset.i))">${esc(t("Edit"))}</button>
-            <button class="btn-small" data-i="${Number(i)}" onclick="rssDeleteRule(Number(this.dataset.i))">${esc(t("Delete"))}</button>
+            <button class="btn-small" data-i="${Number(i)}" data-on-click="rssEditRule(Number(this.dataset.i))">${esc(t("Edit"))}</button>
+            <button class="btn-small" data-i="${Number(i)}" data-on-click="rssDeleteRule(Number(this.dataset.i))">${esc(t("Delete"))}</button>
         </td>
     </tr>`).join("");
 }

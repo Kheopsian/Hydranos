@@ -54,6 +54,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - The launch notice about an empty `download_roots` now says what the rule leaves out: the configuration folder, the data folder and an engine's state folder, not only the configuration folder. The translated texts follow, so their lookup keys are the new English sentence.
 
+- The web interface page is served with a Content-Security-Policy that no longer allows inline script: `script-src 'self'` replaces `'self' 'unsafe-inline'`, and `connect-src 'self'` limits requests to the daemon's own origin. The theme choice and the buttons' handlers moved out of the page into `theme-init.js` and `inline-handlers.js`; buttons now carry `data-on-click` (and `-change`, `-input`, `-keydown`, `-contextmenu`) calls that the latter runs, only against functions the interface itself defines. Styles are unchanged (`style-src` is not set). The API key is still kept in the browser's `localStorage`; clients of the API are unaffected.
+
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
 ### Added
