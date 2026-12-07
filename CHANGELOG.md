@@ -21,18 +21,7 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- a crafted peer id no longer panics its session
-
-### Fixed
-
-- `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
-- A tracker that refuses for a reason waiting cannot change -- an invalid passkey, a client it does not allow, a disabled account -- no longer gets the race registration retries. Those retries (every 5 s for up to 6 minutes, about 72 announces per torrent) are for a tracker that has not registered a new upload yet; a refusal that will not change was getting them too. A torrent "unregistered", "not registered", "not found" or "unknown" keeps them, whatever else the message names, and so does any refusal not recognised as permanent.
-- What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.
-- A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
-
-## Unreleased -- security hardening
-
-## Unreleased -- security hardening and 4.12.0 follow-ups
+## Unreleased -- security hardening, 4.12.0 follow-ups, and a crafted peer id no longer panics its session
 
 ### Security
 
@@ -44,7 +33,17 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - In rescue mode, the status and setup answers that need no key name the store without saying where it lives. The repair, which wants the key, still reports the copy it made.
 
+- The web interface page is served with a Content-Security-Policy that no longer allows inline script: `script-src 'self'` replaces `'self' 'unsafe-inline'`, and `connect-src 'self'` limits requests to the daemon's own origin. The theme choice and the buttons' handlers moved out of the page into `theme-init.js` and `inline-handlers.js`; buttons now carry `data-on-click` (and `-change`, `-input`, `-keydown`, `-contextmenu`) calls that the latter runs, only against functions the interface itself defines. Styles are unchanged (`style-src` is not set). The API key is still kept in the browser's `localStorage`; clients of the API are unaffected.
+
 ### Fixed
+
+- `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
+
+- A tracker that refuses for a reason waiting cannot change -- an invalid passkey, a client it does not allow, a disabled account -- no longer gets the race registration retries. Those retries (every 5 s for up to 6 minutes, about 72 announces per torrent) are for a tracker that has not registered a new upload yet; a refusal that will not change was getting them too. A torrent "unregistered", "not registered", "not found" or "unknown" keeps them, whatever else the message names, and so does any refusal not recognised as permanent.
+
+- What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.
+
+- A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
 
 - Adding a magnet from Sonarr or Radarr through the qBittorrent API was refused with a bare 400 and nothing in the log. Their client sends a link with no file as a urlencoded form (`application/x-www-form-urlencoded`), and `/api/v2/torrents/add` only read multipart. It now reads both. Every 400 of that route is also logged as a `warn` with its reason and the names of the fields received, never their values.
 
@@ -53,8 +52,6 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 ### Changed
 
 - The launch notice about an empty `download_roots` now says what the rule leaves out: the configuration folder, the data folder and an engine's state folder, not only the configuration folder. The translated texts follow, so their lookup keys are the new English sentence.
-
-- The web interface page is served with a Content-Security-Policy that no longer allows inline script: `script-src 'self'` replaces `'self' 'unsafe-inline'`, and `connect-src 'self'` limits requests to the daemon's own origin. The theme choice and the buttons' handlers moved out of the page into `theme-init.js` and `inline-handlers.js`; buttons now carry `data-on-click` (and `-change`, `-input`, `-keydown`, `-contextmenu`) calls that the latter runs, only against functions the interface itself defines. Styles are unchanged (`style-src` is not set). The API key is still kept in the browser's `localStorage`; clients of the API are unaffected.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
