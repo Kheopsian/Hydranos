@@ -63,10 +63,12 @@ PY
 python3 /tmp/srv.py "$srv" &
 i=0; until curl -fs -m 1 http://127.0.0.1:18199/health >/dev/null 2>&1 || [ $i -ge 50 ]; do i=$((i + 1)); sleep 0.2; done
 
-enrol() {
+enrol() { # enrol [options...]; a later --dir wins
     HYDRANOS_RELEASE_BASE=http://127.0.0.1:18199/dl sh /src/install.sh \
-        --register-to http://127.0.0.1:18199 --token t0k3n --port 18199 --dir /opt/hydranos >/tmp/enrol.log 2>&1
+        --register-to http://127.0.0.1:18199 --token t0k3n --port 18199 --dir /opt/hydranos "$@" >/tmp/enrol.log 2>&1
 }
+unit=/etc/systemd/system/hydranos.service
+account_of_unit() { sed -n 's/^User=//p' "$unit"; }
 
 echo "== an archive that does not match its published checksum"
 cp /tmp/bad.tar.gz "$srv/dl/$VER/$name"
@@ -98,5 +100,76 @@ check "path-like version" refused "$status"
 check "binary left in place" absent "$( [ -e /usr/local/bin/hydranos ] && echo present || echo absent)"
 check "reason given" yes "$(grep -q 'not a plain version number' /tmp/enrol.log && echo yes || echo no)"
 rm -f /tmp/health_ver
+
+echo "== a new install runs as its own account"
+if enrol; then status=installed; else status=refused; cat /tmp/enrol.log; fi
+check "install" installed "$status"
+check "account in the unit" hydranos "$(account_of_unit)"
+check "owner of the config" hydranos "$(stat -c %U /opt/hydranos/default.toml)"
+check "owner of the data folder" hydranos "$(stat -c %U /opt/hydranos/data)"
+check "mode of the folder left alone" 755 "$(stat -c %a /opt/hydranos)"
+check "owner of the binary" root "$(stat -c %U /usr/local/bin/hydranos)"
+
+echo "== a link planted by the account is not followed with root's rights"
+echo secret > /tmp/rootfile; chmod 644 /tmp/rootfile
+sed -i '/^enrolled/d' /opt/hydranos/default.toml
+ln -s /tmp/rootfile /opt/hydranos/default.toml.new
+enrol || true
+check "root's file" secret "$(cat /tmp/rootfile)"
+check "mode of root's file" 644 "$(stat -c %a /tmp/rootfile)"
+rm -f /opt/hydranos/default.toml.new
+if enrol; then status=installed; else status=refused; cat /tmp/enrol.log; fi
+check "re-run" installed "$status"
+check "enrolled mark added back" 1 "$(grep -c '^enrolled = true' /opt/hydranos/default.toml)"
+check "owner of the config" hydranos "$(stat -c %U /opt/hydranos/default.toml)"
+
+echo "== an install that runs as root"
+sed -i '/^User=/d' "$unit"
+chown -R root:root /opt/hydranos
+if enrol; then status=installed; else status=refused; cat /tmp/enrol.log; fi
+check "re-run" installed "$status"
+check "account in the unit" "" "$(account_of_unit)"
+check "owner of the config" root "$(stat -c %U /opt/hydranos/default.toml)"
+if enrol --drop-root; then status=installed; else status=refused; cat /tmp/enrol.log; fi
+check "re-run with --drop-root" installed "$status"
+check "account in the unit" hydranos "$(account_of_unit)"
+check "owner of the config" hydranos "$(stat -c %U /opt/hydranos/default.toml)"
+
+echo "== a config the folder's owner cannot read"
+sed -i '/^User=/d' "$unit"
+chown nobody /opt/hydranos
+chown root:root /opt/hydranos/default.toml
+sed -i '/^enrolled/d' /opt/hydranos/default.toml
+before=$(sha256sum < /opt/hydranos/default.toml)
+if enrol; then status=installed; else status=refused; fi
+check "unreadable config" refused "$status"
+check "config untouched" "$before" "$(sha256sum < /opt/hydranos/default.toml)"
+chown -R root:root /opt/hydranos
+
+echo "== a config with no key"
+cp /opt/hydranos/default.toml /tmp/default.toml.kept
+sed -i '/^api_key/d' /opt/hydranos/default.toml
+before=$(sha256sum < /opt/hydranos/default.toml)
+if enrol; then status=installed; else status=refused; fi
+check "config with no key" refused "$status"
+check "config untouched" "$before" "$(sha256sum < /opt/hydranos/default.toml)"
+cp /tmp/default.toml.kept /opt/hydranos/default.toml
+
+echo "== a folder that holds other things"
+rm -f "$unit"
+mkdir -p /var/shared && touch /var/shared/theirs
+for d in /var/shared /srv; do
+    if enrol --dir "$d"; then status=installed; else status=refused; fi
+    check "--dir $d" refused "$status"
+done
+check "owner of their file" root "$(stat -c %U /var/shared/theirs)"
+
+echo "== no useradd"
+userdel hydranos
+mv "$(command -v useradd)" /tmp/useradd.away
+rm -f /usr/local/bin/hydranos
+if enrol --dir /opt/second; then status=installed; else status=refused; fi
+check "without useradd" refused "$status"
+check "binary left in place" absent "$( [ -e /usr/local/bin/hydranos ] && echo present || echo absent)"
 
 exit $fail

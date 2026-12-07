@@ -158,7 +158,13 @@ pub fn record(
                 None => {}
             }
             if !slot.started && is_refusal(e) {
-                slot.refusals = slot.refusals.saturating_add(1);
+                if is_permanent_refusal(e) {
+                    // Waiting does not change this answer: no race to retry,
+                    // and a window already open is closed.
+                    slot.refusals = 0;
+                } else {
+                    slot.refusals = slot.refusals.saturating_add(1);
+                }
             }
             // A departure is attempted once, as every client does: a tracker
             // that is down when we leave times the entry out on its own, and
@@ -189,12 +195,98 @@ pub fn is_refusal(err: &str) -> bool {
     err.contains("tracker: ")
 }
 
+/// A refusal that time will not change: the tracker has said no to us, not
+/// "not yet" to the torrent. Retrying it every few seconds would only hammer a
+/// tracker that has already made its decision, so it never opens a race.
+///
+/// Matched case-insensitively on the message, by family:
+/// - passkey: any message naming the passkey ("invalid passkey", "passkey not
+///   found", "unknown passkey");
+/// - client: a message about the client ("client not allowed / approved /
+///   whitelisted / authorized / accepted / supported", "banned client",
+///   "unsupported client", "blacklisted client");
+/// - account: a message about the account or user ("account disabled / banned
+///   / suspended / deleted / inactive", "user not found").
+///
+/// A message that says the torrent is not registered stays a race, whatever
+/// else it mentions, and so does anything not recognised here.
+pub fn is_permanent_refusal(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    if e.contains("unregistered") || e.contains("not registered") {
+        return false;
+    }
+    let any = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    // A refusal about the torrent is a torrent the tracker has not taken yet,
+    // whatever else it names: "torrent not found for this passkey", "unknown
+    // torrent (user ...)". Ruled out before the three families below, which
+    // would otherwise read the passkey, the user or the client it quotes.
+    if any(&["torrent", "infohash", "info hash", "info_hash"])
+        && any(&[
+            "not found",
+            "does not exist",
+            "doesn't exist",
+            "no such",
+            "unknown",
+        ])
+    {
+        return false;
+    }
+    // The passkey refused, not merely named.
+    if e.contains("passkey")
+        && any(&[
+            "invalid",
+            "incorrect",
+            "unknown",
+            "wrong",
+            "not valid",
+            "not found",
+            "disabled",
+            "banned",
+            "revoked",
+            "expired",
+            "missing",
+            "required",
+        ])
+    {
+        return true;
+    }
+    if any(&["client", "user agent", "user-agent", "peer id", "peer_id"])
+        && any(&[
+            "not allowed",
+            "not approved",
+            "not whitelisted",
+            "whitelist",
+            "not authorized",
+            "not authorised",
+            "not accepted",
+            "not supported",
+            "unsupported",
+            "banned",
+            "blacklisted",
+            "blocked",
+            "forbidden",
+        ])
+    {
+        return true;
+    }
+    any(&["account", "user"])
+        && any(&[
+            "disabled",
+            "banned",
+            "suspended",
+            "deleted",
+            "inactive",
+            "not found",
+        ])
+}
+
 /// How often a race retries a tracker that has not registered the torrent
 /// yet, and for how long by default. Read from the code of the clients
 /// trackers already accept: libtorrent 1.2 with `tracker_backoff = 0` retries
 /// a refusing tracker every 5 s with no limit; autobrr retries qBittorrent
 /// every 7 s for 50 attempts (~6 min). Hydranos takes the shorter interval and
-/// the bounded window. Configurable per engine (`registration_retry_minutes`).
+/// the bounded window. Only refusals that time can change are retried (see
+/// `is_permanent_refusal`). Configurable per engine (`registration_retry_minutes`).
 pub const REGISTRATION_RETRY: Duration = Duration::from_secs(5);
 pub const REGISTRATION_WINDOW: Duration = Duration::from_secs(6 * 60);
 
@@ -489,6 +581,70 @@ mod tests {
             "registered: the swarm finds us"
         );
         assert_eq!(book[0].refusals, 0);
+    }
+
+    /// A refusal that will not change opens no race: the tracker has decided
+    /// about the passkey, the client or the account, not about the torrent.
+    /// What is only "not yet" (or not recognised) keeps the retry.
+    #[test]
+    fn a_permanent_refusal_opens_no_race() {
+        let max = registration_attempts(REGISTRATION_WINDOW);
+        let pending_after = |msg: &str| {
+            let mut book = vec![TrackerSlot::default()];
+            let refused = Err::<AnnounceResponse, String>(format!("tracker: {msg}"));
+            record(&mut book[0], "started", &refused, 0);
+            (registration_pending(&book, max), book[0].refusals)
+        };
+        assert_eq!(pending_after("Invalid passkey"), (false, 0));
+        assert_eq!(pending_after("Passkey not found"), (false, 0));
+        assert_eq!(pending_after("Client not whitelisted"), (false, 0));
+        assert_eq!(pending_after("Banned client: foo/1.0"), (false, 0));
+        assert_eq!(pending_after("This client is not allowed"), (false, 0));
+        assert_eq!(pending_after("Account disabled"), (false, 0));
+        assert_eq!(pending_after("User not found"), (false, 0));
+        // Still a race: not yet registered, or not recognised.
+        assert_eq!(pending_after("Unregistered torrent"), (true, 1));
+        assert_eq!(
+            pending_after("Torrent not registered with this tracker"),
+            (true, 1)
+        );
+        assert_eq!(pending_after("Torrent not found"), (true, 1));
+        assert_eq!(pending_after("Torrent does not exist"), (true, 1));
+        // A refusal about the torrent that happens to name the passkey is
+        // still a torrent the tracker has not taken yet.
+        assert_eq!(
+            pending_after("Torrent not found for this passkey"),
+            (true, 1)
+        );
+        assert_eq!(
+            pending_after("torrent not found (passkey 0123abcd)"),
+            (true, 1)
+        );
+        assert_eq!(pending_after("Passkey: torrent does not exist"), (true, 1));
+        // The same for the account and client families: a refusal about the
+        // torrent that names the user or the client is still about the torrent.
+        assert_eq!(pending_after("Torrent not found for this user"), (true, 1));
+        assert_eq!(
+            pending_after("Unknown torrent (passkey 0123abcd)"),
+            (true, 1)
+        );
+        assert_eq!(pending_after("Unknown infohash for this client"), (true, 1));
+        // The passkey itself refused stays permanent, whatever the wording.
+        assert_eq!(pending_after("Incorrect passkey"), (false, 0));
+        assert_eq!(pending_after("Your passkey has been disabled"), (false, 0));
+        assert_eq!(pending_after("Unknown passkey"), (false, 0));
+    }
+
+    /// A race already open is closed by a refusal that will not change.
+    #[test]
+    fn a_permanent_refusal_closes_a_race_already_open() {
+        let max = registration_attempts(REGISTRATION_WINDOW);
+        let mut book = vec![TrackerSlot::default()];
+        let err = |m: &str| Err::<AnnounceResponse, String>(format!("tracker: {m}"));
+        record(&mut book[0], "started", &err("Unregistered torrent"), 0);
+        assert!(registration_pending(&book, max));
+        record(&mut book[0], "started", &err("Invalid passkey"), 5);
+        assert!(!registration_pending(&book, max));
     }
 
     /// The class of the last answer is kept per tracker: a refusal that says
