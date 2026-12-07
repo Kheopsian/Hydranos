@@ -21,7 +21,11 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- a crafted peer id no longer panics its session
+## Unreleased -- new system installs no longer run as root, and a crafted peer id no longer panics its session
+
+### Changed
+
+- A new system-mode install made by `install.sh` runs the daemon as a `hydranos` account instead of root. **That account can only write in its own folder (`--dir`, `/opt/hydranos` by default): a download folder elsewhere has to be given to it** (`chown -R hydranos: <folder>`). An existing install that runs as root stays so unless `--drop-root` is passed, and the same then applies to its download folders. A `--dir` that is not Hydranos's own folder is refused. The unit keeps `CAP_NET_ADMIN` for managed WireGuard and `CAP_NET_BIND_SERVICE` for ports below 1024.
 
 ### Fixed
 
