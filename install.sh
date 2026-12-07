@@ -250,14 +250,22 @@ if [ "$MODE" = "system" ] && [ "$(id -u)" -eq 0 ] && [ -d "$CFG_DIR" ]; then
         AS="runuser -u $owner --"
     fi
 fi
+# The folder's owner is not always the config's: an older install left it
+# root's, in a folder of another account. Working as that account would then
+# read nothing and replace the file with an empty one.
+if [ -n "$AS" ] && { [ -e "$CONFIG" ] || [ -L "$CONFIG" ]; }; then
+    if ! { $AS test -r "$CONFIG" && $AS test -w "$CONFIG"; }; then
+        echo "$owner owns $CFG_DIR but cannot read and write $CONFIG: give it the file (chown $owner: $CONFIG), then rerun" >&2
+        exit 1
+    fi
+fi
 $AS mkdir -p "$CFG_DIR" "$DATA_DIR"
 if ! $AS test -f "$CONFIG"; then
     # Created owner-only rather than chmod-ed afterwards: the key in here is the
     # node's whole authority, and it must never sit readable by other accounts,
     # even for an instant.
-    old_umask=$(umask)
-    umask 077
-    $AS tee "$CONFIG" >/dev/null <<TOML
+    # The umask is set in the shell that writes: runuser's PAM may reset it.
+    $AS sh -c 'umask 077; cat > "$1"' sh "$CONFIG" <<TOML
 [daemon]
 api_host = "$LISTEN"
 api_port = $PORT
@@ -273,19 +281,21 @@ enable_ipv6 = true
 listen_port = 16372
 enable_ipv6 = true
 TOML
-    umask "$old_umask"
 else
     # An existing install keeps its key: re-running enrolment must not lock the
     # operator out of a node they already had.
-    API_KEY=$($AS grep -m1 '^api_key' "$CONFIG" | cut -d'"' -f2)
+    # Not piped straight into cut: the pipeline would hide a failed read.
+    key_line=$($AS grep -m1 '^api_key' "$CONFIG") || key_line=""
+    API_KEY=$(printf '%s
+' "$key_line" | cut -s -d'"' -f2)
+    [ -n "$API_KEY" ] || { echo "no api_key could be read from $CONFIG: nothing changed" >&2; exit 1; }
     echo "==> keeping the existing config and key"
     # An enrolled node is driven by its controller: mark it so its first-run
     # setup is closed. Added once, in [daemon]; no password is set.
     if ! $AS grep -q '^enrolled[[:space:]]*=' "$CONFIG"; then
-        old_umask=$(umask)
-        umask 077
         # shellcheck disable=SC2016  # $1 belongs to the inner shell
-        $AS sh -c 'if grep -q "^\[daemon\]" "$1"; then
+        $AS sh -c 'set -e; umask 077
+        if grep -q "^\[daemon\]" "$1"; then
             awk "{print} /^\[daemon\]/ && !d {print \"enrolled = true\"; d=1}" "$1" > "$1.new"
         else
             { cat "$1"; printf "\n[daemon]\nenrolled = true\n"; } > "$1.new"
@@ -295,7 +305,6 @@ else
         $AS chown --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
         $AS chmod --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
         $AS mv "$CONFIG.new" "$CONFIG"
-        umask "$old_umask"
     fi
 fi
 # Every mode, an older config included: the system and docker installs used to

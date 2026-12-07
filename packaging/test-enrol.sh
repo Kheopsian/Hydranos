@@ -135,6 +135,26 @@ check "re-run with --drop-root" installed "$status"
 check "account in the unit" hydranos "$(account_of_unit)"
 check "owner of the config" hydranos "$(stat -c %U /opt/hydranos/default.toml)"
 
+echo "== a config the folder's owner cannot read"
+sed -i '/^User=/d' "$unit"
+chown nobody /opt/hydranos
+chown root:root /opt/hydranos/default.toml
+sed -i '/^enrolled/d' /opt/hydranos/default.toml
+before=$(sha256sum < /opt/hydranos/default.toml)
+if enrol; then status=installed; else status=refused; fi
+check "unreadable config" refused "$status"
+check "config untouched" "$before" "$(sha256sum < /opt/hydranos/default.toml)"
+chown -R root:root /opt/hydranos
+
+echo "== a config with no key"
+cp /opt/hydranos/default.toml /tmp/default.toml.kept
+sed -i '/^api_key/d' /opt/hydranos/default.toml
+before=$(sha256sum < /opt/hydranos/default.toml)
+if enrol; then status=installed; else status=refused; fi
+check "config with no key" refused "$status"
+check "config untouched" "$before" "$(sha256sum < /opt/hydranos/default.toml)"
+cp /tmp/default.toml.kept /opt/hydranos/default.toml
+
 echo "== a folder that holds other things"
 rm -f "$unit"
 mkdir -p /var/shared && touch /var/shared/theirs
