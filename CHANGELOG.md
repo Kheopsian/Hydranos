@@ -40,7 +40,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - A watched folder and the folder of a Transmission import follow the download roots, like a save folder or a listing: outside them (or holding the daemon's own files) the folder is refused with the same 403 and the same text whether it exists or not, and the Transmission import no longer tells apart a folder with no torrents in it from one that is not allowed. A watched folder saved earlier that now lies outside the roots is not scanned. An uploaded Transmission archive is still read from the folder it is unpacked into.
 
-- The store repair of rescue mode keeps one copy of the database instead of one more for every repair: the copy made before a repair replaces the ones an earlier repair left, once it is complete.
+- The store repair of rescue mode keeps at most two copies of the database instead of one more for every repair: the oldest, from before any repair, and the one made before this repair, which replaces the ones in between once it is complete.
 
 - In rescue mode, the status and setup answers that need no key name the store without saying where it lives. The repair, which wants the key, still reports the copy it made.
 

@@ -846,9 +846,10 @@ async fn the_rescue_status_never_says_where_the_store_lives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Repairing again does not pile up copies of the database: one is kept.
+/// Repairing again does not pile up copies of the database: the oldest one,
+/// from before any repair, and the new one are kept.
 #[tokio::test]
-async fn repeated_repairs_keep_one_copy_of_the_database() {
+async fn repeated_repairs_keep_the_first_and_the_last_copy_of_the_database() {
     let (app, dir) = rescue_repairable("one-copy");
     let copies = |dir: &std::path::Path| {
         std::fs::read_dir(dir)
@@ -867,7 +868,11 @@ async fn repeated_repairs_keep_one_copy_of_the_database() {
     std::fs::write(dir.join("hydra.db.bak-preconvert-2"), b"old").unwrap();
     let (code, done) = rescue_json(&app, "POST", "/api/store/repair", Some(KEY)).await;
     assert_eq!(code, StatusCode::OK, "{done}");
-    assert_eq!(copies(&dir), 1, "one copy of the database is kept");
+    assert_eq!(copies(&dir), 2, "the oldest copy and the new one are kept");
+    assert!(
+        dir.join("hydra.db.bak-preconvert-1").exists(),
+        "the copy from before any repair is kept"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
