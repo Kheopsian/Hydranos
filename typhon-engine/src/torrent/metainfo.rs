@@ -108,9 +108,17 @@ fn check_file(
 
 /// The extra checks of a torrent being ADDED, never of one read back from the
 /// store (`parse_torrent_bytes` stays as lenient as it was, so a torrent
-/// already held keeps loading, checking and seeding): with `windows`, names
-/// Windows cannot write faithfully are refused (`windows_name_problem`).
+/// already held keeps loading, checking and seeding):
+///
+/// - a folder of files with no name is refused: it would make the save path
+///   itself the torrent's folder, and whatever is done to "the torrent's
+///   folder" (a removal with data tidying empty folders) is then done to it;
+/// - with `windows`, names Windows cannot write faithfully are refused
+///   (`windows_name_problem`).
 pub fn check_new_torrent_with(meta: &TorrentMeta, windows: bool) -> Result<(), String> {
+    if meta.multi_file && meta.name.is_empty() {
+        return Err("unsafe path in torrent: a folder of files has no name".into());
+    }
     for f in &meta.files {
         check_file(&meta.name, &f.path, meta.multi_file, windows)?;
     }
@@ -1819,6 +1827,27 @@ mod tests {
         // A dot inside a name is still a name.
         parse_torrent_bytes(&with_paths(".x", &[])).expect("a dot-prefixed name is plain");
         parse_torrent_bytes(&with_paths("x.", &[&["a.bin"]])).expect("a trailing dot is plain");
+    }
+
+    /// ⭐ A torrent of several files with no name would make the download
+    /// folder itself its folder: refused when it is ADDED. One already held
+    /// (read back from the store by `parse_torrent_bytes`) keeps loading.
+    #[test]
+    fn a_folder_of_files_with_an_empty_name_is_refused_at_the_add_only() {
+        for bytes in [
+            with_paths("", &[&["a.bin"]]),
+            with_paths("", &[&["sub", "a.bin"], &["b.bin"]]),
+        ] {
+            let held = parse_torrent_bytes(&bytes).expect("a torrent already held still reads");
+            assert!(held.multi_file && held.name.is_empty());
+            let e = check_new_torrent_with(&held, false).unwrap_err();
+            assert!(e.contains("unsafe path"), "{e}");
+            let e = parse_new_torrent_bytes(&bytes).unwrap_err();
+            assert!(e.contains("has no name"), "{e}");
+        }
+        // A named folder, and a single file, are untouched.
+        parse_new_torrent_bytes(&with_paths("show", &[&["a.bin"]])).unwrap();
+        parse_new_torrent_bytes(&with_paths("one.bin", &[])).unwrap();
     }
 
     /// Names Windows cannot write faithfully are refused when a torrent is

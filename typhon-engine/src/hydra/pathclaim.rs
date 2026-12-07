@@ -4832,8 +4832,12 @@ mod tests {
         std::fs::write(dir.join("movieA.mkv"), &movie_a).unwrap();
         std::fs::write(dir.join("info.nfo"), &nfo_a).unwrap();
         std::fs::write(dir.join("movieB.mkv"), movie_b).unwrap();
-        let ta = torrent_over("", &[("movieA.mkv", &movie_a), ("info.nfo", &nfo_a)], 16384);
-        add(&s, &ta, &dir, true, true).unwrap();
+        let ta = torrent_over(
+            "movies",
+            &[("movieA.mkv", &movie_a), ("info.nfo", &nfo_a)],
+            16384,
+        );
+        add(&s, &ta, &s.dir, true, true).unwrap();
         (s, dir, nfo_a)
     }
 
@@ -4845,16 +4849,23 @@ mod tests {
         movie_b: &[u8],
         nfo: &[u8],
     ) -> (Arc<TorrentState>, PathBuf) {
-        let tb = torrent_over("", &[("movieB.mkv", movie_b), ("info.nfo", nfo)], 16384);
+        let tb = torrent_over(
+            "movies",
+            &[("movieB.mkv", movie_b), ("info.nfo", nfo)],
+            16384,
+        );
         // Read before the add: it starts a check of its own.
         wire_one(s, &tb);
-        let b = add(s, &tb, dir, false, false).unwrap();
+        let b = add(s, &tb, dir.parent().unwrap(), false, false).unwrap();
         let t = held(s, &b);
         settled(&t).await;
-        let own = engine_save_path(s, &b);
-        assert_ne!(own, dir, "not isolated");
-        assert_eq!(own, dir.join(format!(" [{}]", &b[..8])));
-        (t, own)
+        let own_root = engine_save_path(s, &b);
+        assert_ne!(own_root, dir.parent().unwrap(), "not isolated");
+        assert_eq!(
+            own_root,
+            dir.parent().unwrap().join(format!("movies [{}]", &b[..8]))
+        );
+        (t, own_root.join("movies"))
     }
 
     /// The measured case: the film B names is on the disk and no torrent has
@@ -4906,11 +4917,11 @@ mod tests {
     async fn a_file_another_torrent_names_at_another_size_is_not_linked() {
         let (s, dir, movie_b, nfo_a) = flat_library("pathclaim-free-claimed").await;
         let tc = torrent_over(
-            "",
+            "movies",
             &[("movieB.mkv", b"a much shorter file".as_slice())],
             16384,
         );
-        add(&s, &tc, &dir, true, true).unwrap();
+        add(&s, &tc, &s.dir, true, true).unwrap();
         let other_nfo: Vec<u8> = nfo_a.iter().map(|c| c ^ 0x20).collect();
         let (t, own) = add_movie_b(&s, &dir, &movie_b, &other_nfo).await;
         assert!(
@@ -5071,7 +5082,7 @@ mod tests {
         let (s, dir, movie_b, nfo_a) = flat_library("pathclaim-free-window").await;
         let other_nfo: Vec<u8> = nfo_a.iter().map(|c| c ^ 0x20).collect();
         let tb = torrent_over(
-            "",
+            "movies",
             &[("movieB.mkv", &movie_b), ("info.nfo", &other_nfo)],
             16384,
         );
@@ -5079,20 +5090,20 @@ mod tests {
         let held_a = typhon_engine::torrent::recheck_slot().await;
         let held_b = typhon_engine::torrent::recheck_slot().await;
         THREADED.with(|t| t.set(true));
-        let b = add(&s, &tb, &dir, false, false).unwrap();
+        let b = add(&s, &tb, &s.dir, false, false).unwrap();
         THREADED.with(|t| t.set(false));
         let tc = torrent_over(
-            "",
+            "movies",
             &[("movieB.mkv", b"a much shorter file".as_slice())],
             16384,
         );
-        add(&s, &tc, &dir, true, true).unwrap();
+        add(&s, &tc, &s.dir, true, true).unwrap();
         wire_one(&s, &tb);
         drop((held_a, held_b));
         tokio::time::sleep(Duration::from_millis(400)).await;
         let t = held(&s, &b);
         settled(&t).await;
-        let own = engine_save_path(&s, &b);
+        let own = engine_save_path(&s, &b).join("movies");
         assert_ne!(own, dir, "not isolated");
         assert!(
             std::fs::symlink_metadata(own.join("movieB.mkv")).is_err(),
@@ -5207,7 +5218,7 @@ mod tests {
         // on the original.
         let f = t.free_links().expect("the free link was not recorded");
         let f = f.lock();
-        let rel = std::path::Path::new("movieB.mkv");
+        let rel = std::path::Path::new("movies/movieB.mkv");
         assert_eq!(f.settlements, 1, "settled at every piece");
         assert!(f.settled.contains(rel));
         assert!(f.undone.contains(rel), "no longer written fresh");
@@ -5379,8 +5390,8 @@ mod tests {
         std::fs::write(dir.join("Été.mkv"), &data).unwrap();
         add(
             &s,
-            &torrent_over("", &[("Été.mkv", &data)], 16384),
-            &dir,
+            &torrent_over("Lib", &[("Été.mkv", &data)], 16384),
+            &s.dir,
             true,
             true,
         )

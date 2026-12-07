@@ -37,6 +37,10 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - A name from a `.torrent` that Windows cannot write faithfully (a device name such as `CON`, `NUL`, `COM1` or `LPT1`, with or without an extension; `:` or another character Windows forbids, which includes a stream suffix like `name:stream`; a trailing dot or space) is refused when a torrent is added on Windows, with a message naming the problem; a torrent already added stays readable. On Linux and macOS those are valid names and are taken as they are: nothing is renamed, silently or otherwise.
 
+- A torrent of several files whose `name` is empty is refused at the add, since it would make the download folder itself the torrent's folder; a torrent already added stays readable and keeps seeding.
+
+- Removing a torrent with its data no longer follows a link while it tidies the empty folders left behind: a link in the tree is left alone and nothing behind it is touched.
+
 ### Fixed
 
 - `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
