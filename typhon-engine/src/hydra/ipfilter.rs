@@ -132,6 +132,31 @@ fn decompress(bytes: Vec<u8>) -> Result<String, String> {
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+fn is_url(src: &str) -> bool {
+    src.starts_with("http://") || src.starts_with("https://")
+}
+
+/// A local source must lie under a download root, like any other path a caller
+/// names: otherwise any file the daemon can read is an IP-filter source.
+/// The answer is the same for every refusal.
+///
+/// Returns what to read: a URL as it is, a path in the canonical form that was
+/// judged. Opening the path as written would follow a link changed since.
+async fn confine_source(state: &AppState, src: &str) -> Result<String, String> {
+    if is_url(src) {
+        return Ok(src.to_string());
+    }
+    let (st, p) = (state.clone(), src.to_string());
+    tokio::task::spawn_blocking(move || {
+        crate::pathroots::within_roots(&st, &p)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| crate::pathroots::OUTSIDE_ROOTS.to_string())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
+
 pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
     let too_big = || format!("larger than {} MB", MAX_SOURCE_BYTES / 1024 / 1024);
     if source.starts_with("http://") || source.starts_with("https://") {
@@ -216,7 +241,11 @@ pub async fn reload(state: &AppState) {
             if src.is_empty() {
                 continue;
             }
-            let parsed = match fetch(&src).await {
+            let fetched = match confine_source(state, &src).await {
+                Ok(target) => fetch(&target).await,
+                Err(e) => Err(e),
+            };
+            let parsed = match fetched {
                 Ok(bytes) => tokio::task::spawn_blocking(move || {
                     decompress(bytes).map(|text| IpFilter::parse(&text))
                 })
@@ -420,6 +449,9 @@ async fn put_settings(
                 "{src:?}: a source is an absolute path on this node or an http(s) URL"
             ));
         }
+        if let Err(e) = confine_source(&state, src).await {
+            return bad(format!("{src:?}: {e}"));
+        }
     }
     let json = serde_json::to_string(&s).unwrap_or_default();
     if let Err(e) = state
@@ -542,6 +574,17 @@ mod tests {
         state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
     }
 
+    /// A folder for list files beside the data folder: a path under the data
+    /// folder is refused as a source, as it is anywhere a caller names a path.
+    fn lists_dir(s: &TestState) -> std::path::PathBuf {
+        let d = s.dir.with_file_name(format!(
+            "{}-lists",
+            s.dir.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
     }
@@ -562,9 +605,10 @@ mod tests {
     async fn sources_and_bans_become_one_filter() {
         let _one = SERIAL.lock().await;
         let s = st("ipf-sources");
-        let plain = s.dir.join("list.p2p");
+        let lists = lists_dir(&s);
+        let plain = lists.join("list.p2p");
         std::fs::write(&plain, "Test range:198.51.100.0-198.51.100.127\n").unwrap();
-        let gz = s.dir.join("list.gz");
+        let gz = lists.join("list.gz");
         {
             use std::io::Write;
             let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -636,7 +680,8 @@ mod tests {
     async fn a_source_that_fails_keeps_its_last_copy() {
         let _one = SERIAL.lock().await;
         let s = st("ipf-keep");
-        let f = s.dir.join("keep.txt");
+        let lists = lists_dir(&s);
+        let f = lists.join("keep.txt");
         std::fs::write(&f, "198.51.100.77\n").unwrap();
         put(&s, serde_json::json!({"enabled": true, "sources": [f]})).await;
         assert!(typhon_engine::ipfilter::blocked(ip("198.51.100.77")));
@@ -655,6 +700,20 @@ mod tests {
             "{v}"
         );
         put(&s, serde_json::json!({"enabled": false, "sources": []})).await;
+        let _ = std::fs::remove_dir_all(lists);
+    }
+
+    /// A local source is a path a caller names, so it is confined like one:
+    /// the data folder (config, database) is never a source.
+    #[tokio::test]
+    async fn a_source_in_the_data_folder_is_refused() {
+        let _one = SERIAL.lock().await;
+        let s = st("ipf-confine");
+        let f = s.dir.join("list.txt");
+        std::fs::write(&f, "198.51.100.9\n").unwrap();
+        let r = put(&s, serde_json::json!({"enabled": true, "sources": [f]})).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert!(!typhon_engine::ipfilter::blocked(ip("198.51.100.9")));
     }
 
     #[tokio::test]
