@@ -9205,6 +9205,17 @@ fn queue_data_move(
     }
 }
 
+/// Held while a move or graduation is checked for room and queued: see
+/// `queue_data_move_core`. Its own lock, so that the store is not held for it.
+static MOVE_QUEUING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    /// How long a test thread waits between the room check and the queuing.
+    pub(crate) static QUEUING_PAUSE: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 fn queue_data_move_core(
@@ -9244,6 +9255,12 @@ fn queue_data_move_core(
             }),
         ));
     }
+    // ⭐ The check of the room and the queuing of the job (with the room it
+    // reserves) are one step. Apart, two requests at once both read the same
+    // free space and the same reservations, both fit, and together they do
+    // not. Held only for that: a statvfs, two short store reads and the job's
+    // insert, never the copy itself, and not the store's own lock across them.
+    let _one_at_a_time = MOVE_QUEUING.lock().unwrap_or_else(|e| e.into_inner());
     // What this copy needs, on top of what the moves already queued to the
     // same volume will take: each of them saw the whole free space.
     let needed = plan.copy_bytes();
@@ -9262,6 +9279,12 @@ fn queue_data_move_core(
                 ));
             }
         }
+    }
+    // A test widens the gap between the check and the queuing, to prove that
+    // nothing gets in it.
+    #[cfg(test)]
+    if let Some(pause) = QUEUING_PAUSE.with(|c| c.get()) {
+        std::thread::sleep(pause);
     }
     let save_path = plan.new_root.to_string_lossy().to_string();
     let (kind, queued) = match &to {

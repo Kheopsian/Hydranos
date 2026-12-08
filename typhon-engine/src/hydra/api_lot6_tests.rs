@@ -1445,6 +1445,74 @@ async fn graduations_queued_together_share_the_room_there_is() {
     );
 }
 
+/// ⭐ The room is checked, and the job queued with the room it reserves, in
+/// two steps that other requests could get between: two graduations at once
+/// both read the same free space and the same (empty) reservations, both
+/// fit, and together they do not. Each fits alone, not both: exactly one
+/// is queued, whichever comes first. The pause between the two steps is
+/// widened so that the race does not depend on the scheduler.
+#[test]
+fn two_graduations_at_once_do_not_share_the_same_free_space() {
+    struct Clean;
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            crate::jobs::FREE_SPACE.with(|c| c.set(None));
+        }
+    }
+    let _clean = Clean;
+    let s = st("grad-race-room", "");
+    let target = s.dir.join("pool");
+    let plan_for = |name: &str| crate::jobsrun::MovePlan {
+        old_root: s.dir.join("race"),
+        new_root: target.clone(),
+        files: vec![crate::jobsrun::MoveFile {
+            from: s.dir.join("race").join(name),
+            to: target.join(name),
+            size: SIZE,
+            present: true,
+            rename: false,
+            hardlinked: false,
+        }],
+        unsafe_path: None,
+        shared_with: Vec::new(),
+        occupied: Vec::new(),
+        old_root_is_own: false,
+    };
+    let go = |hash: &str, name: &str| {
+        // Per thread: the free space is a thread-local in tests.
+        crate::jobs::FREE_SPACE.with(|c| c.set(Some(SIZE + SIZE / 2)));
+        QUEUING_PAUSE.with(|c| c.set(Some(std::time::Duration::from_millis(300))));
+        queue_data_move_core(
+            &s.state,
+            hash,
+            "race",
+            "pool",
+            plan_for(name),
+            name,
+            SIZE as i64,
+            Some("hoard".to_string()),
+            false,
+        )
+    };
+
+    let (a, b) = std::thread::scope(|sc| {
+        let a = sc.spawn(|| go(&"a".repeat(40), "ga"));
+        let b = sc.spawn(|| go(&"b".repeat(40), "gb"));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+
+    let queued = [&a, &b].iter().filter(|r| r.is_ok()).count();
+    assert_eq!(queued, 1, "each fits alone, not both: {a:?} {b:?}");
+    let refused = [a, b]
+        .into_iter()
+        .find_map(|r| r.err())
+        .expect("one refused");
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert_eq!(refused.1["reason"], "space");
+    assert_eq!(refused.1["reserved_bytes"], SIZE);
+    assert_eq!(s.store.lock().unwrap().list_jobs(10).unwrap().len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // The reannounce button
 // ---------------------------------------------------------------------------
