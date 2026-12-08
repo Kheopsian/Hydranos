@@ -21,11 +21,13 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- new system installs no longer run as root, and a crafted peer id no longer panics its session
+## Unreleased -- IP filter sources are confined, new system installs no longer run as root, and a crafted peer id no longer panics its session
 
 ### Changed
 
 - A new system-mode install made by `install.sh` runs the daemon as a `hydranos` account instead of root. **That account can only write in its own folder (`--dir`, `/opt/hydranos` by default): a download folder elsewhere has to be given to it** (`chown -R hydranos: <folder>`). An existing install that runs as root stays so unless `--drop-root` is passed, and the same then applies to its download folders. A `--dir` that is not Hydranos's own folder is refused. The unit keeps `CAP_NET_ADMIN` for managed WireGuard and `CAP_NET_BIND_SERVICE` for ports below 1024.
+
+- A local IP filter source has to lie under a download root, like any other path the API names. **After upgrading, a list kept in the data folder or the config folder no longer loads** (nor does one outside `[daemon] download_roots` when that list is set): move it to an allowed folder and save the source again.
 
 ### Fixed
 
@@ -35,6 +37,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
 - A seeding-time or inactivity limit too large to count in seconds wrapped negative and was reached at once, stopping or removing the torrent. It is now never reached. `nan` sent with a qBittorrent add is ignored instead of becoming a limit of zero minutes.
 - A rule such as `not(external_links > 0)` matched every torrent whose links had not been measured, so it could delete them. A condition on a value the torrent does not have (never happened, not measured, a tag not worn) now matches neither as written nor under `not`. A rule that counted on `not` to catch those torrents no longer does.
+- With one address family refusing for another reason and the other answering 404, a torrent was classed `dead`, which a delete rule acts on. `dead` now needs the tracker's own `failure reason` saying so; a bare 404 is `unreachable`, in the rules and in the torrent list alike.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 

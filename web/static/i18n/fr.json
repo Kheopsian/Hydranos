@@ -1655,5 +1655,21 @@
   "Our address in the tracker's peer list": "Notre adresse dans la liste des pairs du tracker",
   "Before you go on": "Avant de continuer",
   "Download folders are not limited": "Les dossiers de téléchargement ne sont pas limités",
-  "The API may name any folder except the configuration folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "L’API peut nommer n’importe quel dossier sauf celui de la configuration. Posez [daemon] download_roots dans le fichier de configuration pour limiter les dossiers où l’on peut ajouter, déplacer et lister des torrents (cela protège votre médiathèque)."
+  "The API may name any folder except the configuration folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "L’API peut nommer n’importe quel dossier sauf celui de la configuration. Posez [daemon] download_roots dans le fichier de configuration pour limiter les dossiers où l’on peut ajouter, déplacer et lister des torrents (cela protège votre médiathèque).",
+  "connection warning": "alerte de connexion",
+  "no recent alert": "aucune alerte récente",
+  "Connection warnings concern the named engine and errors in the last hour. A tracker can work on another engine; this is not a torrent file error.": "Les alertes de connexion concernent le moteur indiqué et les erreurs de la dernière heure. Un tracker peut fonctionner sur un autre moteur ; ce n'est pas une erreur des fichiers du torrent.",
+  "Timed out: the tracker did not respond in time.": "Délai dépassé : le tracker n'a pas répondu à temps.",
+  "DNS error: the tracker address could not be resolved.": "Erreur DNS : impossible de résoudre l'adresse du tracker.",
+  "Network unreachable: check this engine's connection.": "Réseau inaccessible : vérifiez la connexion de ce moteur.",
+  "Connection refused by the tracker.": "Connexion refusée par le tracker.",
+  "Network paths": "Chemins réseau",
+  "Proxy": "Proxy",
+  "Direct route": "Directe",
+  "Path unknown": "Chemin inconnu",
+  "No public IP (I2P)": "Pas d’IP publique (I2P)",
+  "Exit address unknown": "IP de sortie inconnue",
+  "I2P session active": "Session I2P active",
+  "I2P session unavailable": "Session I2P indisponible",
+  "HTTP/announces": "HTTP/annonces"
 }
