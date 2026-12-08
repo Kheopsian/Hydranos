@@ -2998,15 +2998,19 @@ function peerRate(p, dir) {
     return v || 0;
 }
 
-function trackerErrorText(message) {
+function trackerErrorText(message, detail = false) {
     const raw = String(message || "");
     // Classify only the message, never credentials or tokens inside an URL.
     const safe = raw.replace(/(?:https?|udp):\/\/[^\s)]+/gi, "<url>");
+    const original = safe.replace(/^<url>\)?\s*:?\s*/, "");
+    // Tracker responses are diagnostic evidence, not our transport errors.
+    // Detail views also retain transport wording, with URL credentials removed.
+    if (detail || /^tracker:/i.test(original)) return t(original);
     if (/timed? out|timeout/i.test(safe)) return t("Timed out: the tracker did not respond in time.");
     if (/dns error|has no address|name or service not known/i.test(safe)) return t("DNS error: the tracker address could not be resolved.");
     if (/no route to host|network is unreachable/i.test(safe)) return t("Network unreachable: check this engine's connection.");
     if (/connection refused/i.test(safe)) return t("Connection refused by the tracker.");
-    return t(safe.replace(/^<url>\)?\s*:?\s*/, ""));
+    return t(original);
 }
 
 function trackerRowHtml(tr) {
@@ -3021,7 +3025,7 @@ function trackerRowHtml(tr) {
     // announced behind a proxy) reads in the operator's language; a tracker's
     // own words have no translation and come back unchanged.
     const rawMsg = ep.message || ep.last_error || "";
-    const msg = rawMsg ? trackerErrorText(rawMsg) : "";
+    const msg = rawMsg ? trackerErrorText(rawMsg, true) : "";
     const nextAnn = ep.next_announce !== undefined ? ep.next_announce : -1;
     const lastAnn = ep.last_announce !== undefined ? ep.last_announce : -1;
     const etaMax = ep.next_announce_eta_max !== undefined ? ep.next_announce_eta_max : -1;
@@ -10728,7 +10732,7 @@ async function updateTrackers() {
                     + (sevWhy.length ? " -- " + sevWhy.join("; ") : "")
                     + (counts.length ? " (" + counts.map(([c, n]) => c + " x" + n).join(", ") + ")" : ""))
                 : esc(trackerErrorText(r.last_error || ""));
-            const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(trackerErrorText(r.last_error)) || "");
+            const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(trackerErrorText(r.last_error, true)) || "");
             return `<tr title="${rowTip}"><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td><td>${status}</td><td>${passkey}</td><td>${minseed}</td><td>${ipmode}</td><td class="sr-desc" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(errTip)}">${counts.length ? `<a href="#" class="trk-err-link" data-host="${esc(r.host)}" onclick="showTrackerErrors(this.dataset.host);return false">${err}</a>` : err}</td><td>${mute} ${hide} <button class="btn-small" data-host="${esc(r.host)}" data-cur="${esc(cur)}" data-msh="${typeof r.min_seed_hours === "number" ? r.min_seed_hours : -1}" onclick="editTracker(this.dataset.host,this.dataset.cur,Number(this.dataset.msh))">Edit</button></td></tr>`;
         }).join("");
         updateTabBadges();
@@ -10792,7 +10796,7 @@ async function showTrackerErrors(host) {
                     sm.event ? "event=" + sm.event : "",
                     who,
                 ].filter(Boolean).join(", ");
-                html += `<div class="trk-err-msg"><code>${esc(incoMsg(trackerErrorText(_oneHalfIfSame(sm.message))))}</code>`
+                html += `<div class="trk-err-msg"><code>${esc(incoMsg(trackerErrorText(_oneHalfIfSame(sm.message), true)))}</code>`
                     + `<div class="sr-desc" title="${esc(sm.info_hash || "")}">${esc(meta)}</div></div>`;
             });
             html += "</div>";
