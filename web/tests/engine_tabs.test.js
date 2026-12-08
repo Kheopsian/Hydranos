@@ -10,7 +10,7 @@ let cleared=0,closed=0,fetched=0;
 const _hoardCatInc=[],_hoardCatExc=[],_hoardTagInc=[],_hoardTagExc=[],_hoardTrackerInc=[],_hoardTrackerExc=[],_hoardErrInc=[],_hoardErrExc=[];
 let _hoardStateFilter='';
 const _errClassOf=()=>'';
-const esc=x=>String(x),t=x=>x,formatSpeed=x=>x+' B/s';
+const esc=x=>String(x),t=x=>x,formatSpeed=x=>x+' B/s',fmtInt=x=>String(x);
 const _clearSelection=()=>{cleared++;_selAll=null},closeHoardDetail=()=>closed++,renderHoardTable=()=>{},fetchHoardPage=()=>fetched++;
 ${['_locationLabel','_renderEngineTabs','_selectHoardEngine','_hoardFilterParams','_hoardMatches'].map(grab).join('\n')}
 return {matches:row=>_hoardMatches(row,"",null),render:_renderEngineTabs,select:_selectHoardEngine,label:_locationLabel,filter:()=>_hoardFilterParams(new URLSearchParams()).toString(),state:()=>({cleared,closed,fetched,rows:_hoardAllTorrents,selection:_selAll})};`)(document);

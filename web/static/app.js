@@ -3473,7 +3473,17 @@ function _renderEngineTabs(engines) {
     if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
     const summary = document.getElementById("hoard-engine-summary");
     const shown = _hoardEngineList.filter(e => !_hoardEngine || e.id === _hoardEngine);
-    if (summary) summary.textContent = `${shown.reduce((n,e) => n + (e.torrents ?? e.stats?.torrents ?? 0), 0)} ${t("Torrents")} · ${t("Upload")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.upload_rate || 0), 0))} · ${t("Download")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.download_rate || 0), 0))}`;
+    const count = e => e.torrents ?? e.stats?.torrents ?? 0;
+    // The strip shows the "hoard" engine: where the engines shown that hold
+    // anything come down to that one, this line would repeat it word for word.
+    // It speaks for another engine (strip hidden) or for "All" over several.
+    const held = shown.filter(e => count(e) > 0);
+    const repeats = (!strip || strip.style.display !== "none")
+        && held.length <= 1 && held.every(e => e.id === "hoard");
+    if (summary) {
+        summary.hidden = repeats;
+        summary.textContent = `${fmtInt(shown.reduce((n,e) => n + count(e), 0))} ${t("Torrents")} · ${t("Upload")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.upload_rate || 0), 0))} · ${t("Download")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.download_rate || 0), 0))}`;
+    }
 }
 function _selectHoardEngine(id) {
     if (id && !_hoardEngineList.some(e => e.id === id)) return;
