@@ -107,6 +107,23 @@ fn class_of_part(part: &str) -> &'static str {
     "other"
 }
 
+/// One half's class, with `dead` kept for what the tracker itself said.
+///
+/// `dead` is what a rule or a bulk delete acts on, and "not found" is also
+/// what a proxy's 404 or a failed lookup says: without a `failure reason` in
+/// this same half, we only know that the tracker could not be reached. The
+/// other half's refusal does not count, since it is a different answer.
+fn class_of_answer(part: &str) -> &'static str {
+    let said = part
+        .strip_prefix("v4: ")
+        .or_else(|| part.strip_prefix("v6: "))
+        .unwrap_or(part);
+    match class_of_part(part) {
+        "dead" if !said.starts_with("tracker: ") => "unreachable",
+        class => class,
+    }
+}
+
 /// The class of a whole tracker error message. `""` for no error at all, so a
 /// caller can use the empty string as "not in error" without a second check.
 ///
@@ -121,7 +138,7 @@ pub fn classify(msg: &str) -> &'static str {
         return "";
     }
     msg.split(" | ")
-        .map(class_of_part)
+        .map(class_of_answer)
         .min_by_key(|c| rank(c))
         .unwrap_or("other")
 }
@@ -134,6 +151,41 @@ mod tests {
     fn no_error_is_not_a_class() {
         assert_eq!(classify(""), "");
         assert_eq!(classify("   "), "");
+    }
+
+    /// One family refusing for its own reason does not turn the other
+    /// family's 404 into the tracker saying the torrent is gone.
+    #[test]
+    fn dead_comes_only_from_the_half_that_is_a_refusal() {
+        let throttled = "tracker: You already have 3 peers on this torrent. Ignoring.";
+        for (message, class) in [
+            (
+                format!("v4: {throttled} | v6: http 404 Not Found"),
+                "throttled",
+            ),
+            (
+                format!("v4: http 404 Not Found | v6: {throttled}"),
+                "throttled",
+            ),
+            (
+                "v4: tracker: busy | v6: http 404 Not Found".into(),
+                "unreachable",
+            ),
+            (
+                "http 404 Not Found: tracker: unregistered".into(),
+                "unreachable",
+            ),
+            (
+                "v4: tracker: Unregistered torrent | v6: http 404 Not Found".into(),
+                "dead",
+            ),
+            (
+                "v4: http 404 Not Found | v6: tracker: Unregistered torrent".into(),
+                "dead",
+            ),
+        ] {
+            assert_eq!(classify(&message), class, "{message}");
+        }
     }
 
     /// The messages the production library actually carries, verbatim.

@@ -141,13 +141,8 @@ pub fn record(
         }
         Err(e) => {
             // An error nobody could classify is still an error, never "ok".
-            // `dead` only from an answer of the tracker: a transport error
-            // that merely says "not found" (404 from a proxy) is a tracker we
-            // could not reach.
-            let class = match crate::errclass::classify(e) {
-                "dead" if !is_refusal(e) => "unreachable",
-                c => c,
-            };
+            // `classify` gives `dead` only to an answer of the tracker.
+            let class = crate::errclass::classify(e);
             slot.last_class = match class_code(class) {
                 0 => class_code("other"),
                 c => c,
