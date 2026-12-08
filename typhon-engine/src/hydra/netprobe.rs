@@ -455,8 +455,9 @@ mod tests {
             let server = tokio::spawn(async move {
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut buf = [0; 1024];
-                    socket.read(&mut buf).await.unwrap();
+                    let mut buf = [0; 4];
+                    socket.read_exact(&mut buf).await.unwrap();
+                    assert_eq!(&buf, b"GET ");
                     seen.fetch_add(1, Ordering::SeqCst);
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n203.0.113.9").await.unwrap();
                 }
