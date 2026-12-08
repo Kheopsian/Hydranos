@@ -455,9 +455,18 @@ mod tests {
             let server = tokio::spawn(async move {
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut buf = [0; 4];
-                    socket.read_exact(&mut buf).await.unwrap();
-                    assert_eq!(&buf, b"GET ");
+                    // Consume the complete request before closing the socket.
+                    // Closing with unread headers can reset TCP on Windows,
+                    // discarding the response the probe was meant to read.
+                    let mut request = Vec::new();
+                    let mut buf = [0; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        assert!(n > 0, "request ended before its headers");
+                        request.extend_from_slice(&buf[..n]);
+                        assert!(request.len() <= 8192, "request headers are bounded");
+                    }
+                    assert!(request.starts_with(b"GET "));
                     seen.fetch_add(1, Ordering::SeqCst);
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n203.0.113.9").await.unwrap();
                 }
