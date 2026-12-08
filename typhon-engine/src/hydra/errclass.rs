@@ -26,9 +26,32 @@ fn rank(class: &str) -> usize {
         .unwrap_or(CLASSES.len())
 }
 
+/// Classify the response, not words or status numbers inside its announce URL.
+/// A DNS error for `?passkey=...` must not become an authentication failure.
+fn without_urls(message: &str) -> String {
+    let mut result = String::new();
+    let mut rest = message;
+    while let Some(marker) = rest.find("://") {
+        let start = rest[..marker]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        result.push_str(&rest[..start]);
+        result.push_str("<url>");
+        let tail = &rest[marker + 3..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || c == ')' || c == '"')
+            .unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    result.push_str(rest);
+    result
+}
+
 /// Classify ONE half of a tracker error message.
 fn class_of_part(part: &str) -> &'static str {
-    let s = part.to_ascii_lowercase();
+    let s = without_urls(part).to_ascii_lowercase();
 
     // Credentials. Checked first because a tracker that rejects the passkey
     // often says so in the same breath as "unregistered", and the passkey is
@@ -145,6 +168,36 @@ mod tests {
         assert_eq!(
             classify("v4: <url>): operation timed out | v6: tracker: invalid passkey"),
             "auth",
+        );
+    }
+
+    #[test]
+    fn url_credentials_and_paths_cannot_change_the_error_class() {
+        for url in [
+            "https://tracker.example/announce?passkey=FAKE",
+            "http://unregistered.example/403/429",
+            "udp://tracker.example/passkey/FAKE",
+        ] {
+            assert_eq!(
+                classify(&format!("url ({url}): dns error: no address")),
+                "unreachable"
+            );
+            assert_eq!(
+                classify(&format!("url ({url}): operation timed out")),
+                "unreachable"
+            );
+            assert_eq!(
+                classify(&format!("url ({url}): tracker: invalid passkey")),
+                "auth"
+            );
+        }
+        assert_eq!(
+            classify("éhttps://tracker.example/?passkey=FAKE dns error"),
+            "unreachable"
+        );
+        assert_eq!(
+            classify("url (https://tracker.example/announce): HTTP 403"),
+            "auth"
         );
     }
 

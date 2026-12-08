@@ -18,6 +18,8 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
+Les alertes Trackers indiquent le moteur concerné et conservent la gravité la plus élevée, quel que soit l’ordre des moteurs. Un tracker peut fonctionner sur un moteur et être inaccessible sur un autre. Les délais dépassés, erreurs DNS et refus de connexion sont expliqués dans l’interface ; les URL sont masquées avant leur interprétation afin qu’une passkey ou un chemin ne transforme pas une panne réseau en erreur d’authentification.
+
 The exit-IP probe also measures engines explicitly opted into a direct route with `allow_direct` when the kill switch blocks the daemon's default route. A blocked engine is never probed; disabling `exit_probe` also disables these requests. Engines bound to an interface or proxy retain their own measurement path. The local HTTP test server consumes the complete request headers before replying and closing, avoiding TCP resets from unread data on Windows.
 
 ## Quick start
