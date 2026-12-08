@@ -37,6 +37,7 @@ pub type Snapshot = Arc<tokio::sync::Mutex<(Vec<serde_json::Value>, i64)>>;
 pub struct Probe {
     /// `false`: no request is sent to any echo service.
     pub enabled: bool,
+    network_mode: String,
     v4: String,
     /// None for a custom URL: it cannot be known to answer over IPv6 only.
     v6: Option<String>,
@@ -48,6 +49,7 @@ impl Probe {
         let v6 = (v4 == crate::config::DEFAULT_EXIT_PROBE_URL).then(|| ECHO_V6.to_string());
         Probe {
             enabled: cfg.daemon.exit_probe_enabled(),
+            network_mode: crate::netmode::current(cfg).to_string(),
             v4,
             v6,
         }
@@ -150,6 +152,7 @@ pub async fn measure(
         };
 
         let mut r = row(engine, bound.is_some(), v4, v6);
+        r["route_kind"] = route_kind(&engine.session, &probe.network_mode).into();
         if !probe.enabled && engine.blocked.get().is_none() {
             mark_unknown(&mut r);
         }
@@ -176,6 +179,28 @@ async fn echo_v6(device: Option<&str>, proxy: &str, probe: &Probe) -> Option<Str
     match &probe.v6 {
         Some(u) => echo(device, proxy, u).await,
         None => None,
+    }
+}
+
+/// A configured path, never a guess based on an IP or an interface name.
+fn route_kind(session: &crate::config::Session, mode: &str) -> &'static str {
+    if !crate::engines::session_http_proxy(session).is_empty() {
+        if crate::engines::session_socks5_url(session).is_empty() {
+            "announce_proxy"
+        } else {
+            "proxy"
+        }
+    } else if mode == "wireguard"
+        && session.wireguard_enabled == Some(true)
+        && !session.wireguard_config.trim().is_empty()
+    {
+        "wireguard"
+    } else if !session.bind_interface.is_empty() {
+        "interface"
+    } else if mode == "gluetun" {
+        "gluetun"
+    } else {
+        "direct"
     }
 }
 
@@ -304,6 +329,23 @@ async fn echo_via(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn route_labels_follow_configuration_not_interface_names() {
+        let mut session = crate::config::Session::default();
+        assert_eq!(super::route_kind(&session, "direct"), "direct");
+        assert_eq!(super::route_kind(&session, "gluetun"), "gluetun");
+        session.bind_interface = "wg-name-is-not-proof".into();
+        assert_eq!(super::route_kind(&session, "direct"), "interface");
+        session.wireguard_enabled = Some(true);
+        session.wireguard_config = "example.conf".into();
+        assert_eq!(super::route_kind(&session, "wireguard"), "wireguard");
+        session.announce_proxy = "socks5://127.0.0.1:1080".into();
+        assert_eq!(super::route_kind(&session, "wireguard"), "announce_proxy");
+        session.socks5_outbound_host = "127.0.0.1".into();
+        session.socks5_outbound_port = 1080;
+        assert_eq!(super::route_kind(&session, "wireguard"), "proxy");
+    }
+
     /// ⭐ #8. Each row is named by its engine and shows the port it holds
     /// now; "ok" means the exit probe answered, nothing more.
     #[test]
@@ -405,6 +447,7 @@ mod tests {
         );
         let probe = super::Probe {
             enabled: true,
+            network_mode: "direct".into(),
             v4: "http://echo.proxy-only.invalid/".into(),
             v6: None,
         };
@@ -473,7 +516,7 @@ mod tests {
             });
             let s = crate::api::testing::state_from("direct-probe-policy", "[race]\nallow_direct = true\n");
             typhon_engine::egress::set(typhon_engine::egress::Route { kill_switch: true, ..Default::default() });
-            let mut probe = super::Probe { enabled: true, v4: format!("http://{addr}/"), v6: None };
+            let mut probe = super::Probe { enabled: true, network_mode: "direct".into(), v4: format!("http://{addr}/"), v6: None };
             let snapshot: super::Snapshot = Default::default();
             let public_ip: crate::api::PublicIp = Default::default();
             super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;

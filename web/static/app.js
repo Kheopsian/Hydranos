@@ -136,7 +136,7 @@ function _exitIPMarkup(v4, v6, v6Wanted) {
 // hand dropped the second address.
 function _renderHeaderIP(v4, v6) {
     const el = document.getElementById("header-exit-ip");
-    if (!el || !v4) return;
+    if (!el || (!v4 && !v6)) return;
     const m = _exitIPMarkup(v4, v6, _ipv6Wanted);
     el.innerHTML = m.html;
     el.title = m.title;
@@ -13116,7 +13116,6 @@ async function updateNetPoly() {
     let d;
     try { d = await api("/api/network/engines"); } catch (e) { return; }
     _netEngines = (d && d.engines) || [];
-    if (!_netEngines.length) return;
     el.innerHTML = _netPolyMarkup(_netEngines, 30);
     const worst = _netEngines.some(e => e.state === "bad") ? "bad"
         : _netEngines.some(e => e.state === "off") ? "off"
@@ -13131,17 +13130,64 @@ async function updateNetPoly() {
     // The address only when there is ONE. Several engines behind several
     // tunnels have several exits, and printing one of them would name an
     // address most of the traffic does not leave by.
-    const exits = (d && d.exits) || [];
+    const exits = (d && d.exits && d.exits.length) ? d.exits
+        : [...new Set(_netEngines.filter(e => e.local !== false && e.network !== "i2p").map(e => e.exit_ip || e.exit_ip_v6).filter(Boolean))];
     if (exits.length === 1) {
-        _renderHeaderIP(exits[0], d.exit_ip_v6 || "");
+        if (exits[0].includes(":")) _renderHeaderIP("", exits[0]);
+        else _renderHeaderIP(exits[0], d.exit_ip_v6 || "");
     } else if (exits.length > 1) {
         const hdr = document.getElementById("header-exit-ip");
         if (hdr) {
             hdr.textContent = tp(exits.length, "{n} exit", "{n} exits", { n: exits.length });
-            hdr.title = exits.join("\n");
         }
     }
+    if (!exits.length) {
+        const hdr = document.getElementById("header-exit-ip");
+        if (hdr) { hdr.textContent = _netEngines.length && _netEngines.every(e => e.network === "i2p") ? "I2P" : t("Exit address unknown"); hdr.title = ""; }
+    }
+    const hdr = document.getElementById("header-exit-ip");
+    if (hdr) hdr.title = _netEngines.map(e => _netRowName(e) + " · " + _netRouteLabel(e) + ": "
+        + (e.network === "i2p" ? t("No public IP (I2P)") : [e.exit_ip, e.exit_ip_v6].filter(Boolean).map(incoExitIP).join(" / ") || t("Exit address unknown"))).join("\n");
+    if (document.getElementById("net-panel")?.classList.contains("open")) _renderNetPanelRows();
 }
+
+// The API reports the configured route alongside each measurement. Older
+// servers can only identify I2P and an explicit interface; do not infer a VPN.
+function _netRouteLabel(e) {
+    if (e.network === "i2p") return "I2P";
+    switch (e.route_kind) {
+        case "wireguard": return t("VPN") + " · WireGuard";
+        case "gluetun": return t("VPN") + " · Gluetun";
+        case "proxy": return t("Proxy") + " · SOCKS5";
+        case "announce_proxy": return t("Proxy") + " · " + t("HTTP/announces");
+        case "direct": return t("Direct route");
+        case "interface": return t("Interface");
+        default: return e.bind_interface ? t("Interface") : t("Path unknown");
+    }
+}
+
+function _netPanelRowsMarkup(engines) {
+    return engines.map(e => {
+        const i2p = e.network === "i2p";
+        const addresses = i2p ? esc(t("No public IP (I2P)"))
+            : [e.exit_ip, e.exit_ip_v6].filter(Boolean).map(ip => esc(incoExitIP(ip))).join("<br>") || esc(t("Exit address unknown"));
+        const where = e.bind_interface ? " · " + esc(e.bind_interface) : "";
+        const port = e.listen_port ? " · " + esc(t("port {port}", {port: e.listen_port})) : "";
+        const state = i2p ? (e.state === "ok" ? t("I2P session active") : t("I2P session unavailable")) : _netStateWord(e.state);
+        return `<div class="net-row">
+            <div class="nr-dot" style="background:${NET_STATE_COLOR[e.state] || NET_STATE_COLOR.off}" title="${esc(state)}"></div>
+            <div><div class="nr-name">${esc(_netRowName(e))} <span class="nr-route">${esc(_netRouteLabel(e))}</span></div>
+            <div class="nr-sub">${esc(e.role || "")}${where}${port} · ${esc(state)}</div></div>
+            <div class="nr-ip">${addresses}</div>
+        </div>`;
+    }).join("") || `<div class="net-row"><div></div><div class="nr-sub">${esc(t("No engine measured yet"))}</div><div></div></div>`;
+}
+
+function _renderNetPanelRows() {
+    const rows = document.getElementById("net-panel-rows");
+    if (rows) rows.innerHTML = _netPanelRowsMarkup(_netEngines);
+}
+let _netPanelFrom = null;
 
 // The panel grows out of the polygon: same object, one opening it, the other
 // being it. transform-origin is the polygon's centre expressed in the panel's
@@ -13150,21 +13196,10 @@ function openNetPanel(from) {
     const panel = document.getElementById("net-panel");
     const scrim = document.getElementById("net-panel-scrim");
     if (!panel || !from) return;
-    const rows = document.getElementById("net-panel-rows");
-    rows.innerHTML = _netEngines.map(e => {
-        const where = e.bind_interface
-            ? `<span class="nr-iface">${esc(e.bind_interface)}</span>`
-            : t("default route");
-        const port = e.listen_port ? " · " + t("port {port}", { port: e.listen_port }) : "";
-        const ip = e.exit_ip ? esc(incoExitIP(e.exit_ip)) : "\u2014";
-        const ip6 = e.exit_ip_v6 ? "<br>" + esc(incoExitIP(e.exit_ip_v6)) : "";
-        return `<div class="net-row">
-            <div class="nr-dot" style="background:${NET_STATE_COLOR[e.state] || NET_STATE_COLOR.off}" title="${esc(_netStateWord(e.state) + ". " + t("Outbound only: whether peers can reach this engine is the health dot's tooltip."))}"></div>
-            <div><div class="nr-name">${esc(_netRowName(e))}</div>
-                 <div class="nr-sub">${esc(e.role)} · ${where}${port}${e.detail ? " · " + esc(e.detail) : ""}</div></div>
-            <div class="nr-ip">${ip}${ip6}</div>
-        </div>`;
-    }).join("") || `<div class="net-row"><div></div><div class="nr-sub">${t("No engine measured yet")}</div><div></div></div>`;
+    panel.inert = false;
+    _renderNetPanelRows();
+    _netPanelFrom = from;
+    from.setAttribute("aria-expanded", "true");
 
     const r = from.getBoundingClientRect();
     panel.style.visibility = "hidden";
@@ -13172,21 +13207,32 @@ function openNetPanel(from) {
     const h = panel.offsetHeight, w = panel.offsetWidth;
     panel.classList.remove("open");
     panel.style.visibility = "";
-    const top = Math.min(r.bottom + 10, window.innerHeight - h - 12);
+    const top = Math.max(12, Math.min(r.bottom + 10, window.innerHeight - h - 12));
     const left = Math.min(Math.max(12, r.right - w), window.innerWidth - w - 12);
     panel.style.top = top + "px";
     panel.style.left = left + "px";
     panel.style.transformOrigin = `${(r.left + r.width / 2 - left).toFixed(0)}px ${(r.top + r.height / 2 - top).toFixed(0)}px`;
-    requestAnimationFrame(() => { panel.classList.add("open"); scrim.classList.add("open"); });
+    requestAnimationFrame(() => { panel.classList.add("open"); scrim.classList.add("open"); panel.querySelector("button")?.focus(); });
 }
 
 function closeNetPanel() {
+    if (_netPanelFrom) { _netPanelFrom.setAttribute("aria-expanded", "false"); _netPanelFrom.focus(); }
     const panel = document.getElementById("net-panel");
     const scrim = document.getElementById("net-panel-scrim");
-    if (panel) panel.classList.remove("open");
+    if (panel) { panel.classList.remove("open"); panel.inert = true; }
     if (scrim) scrim.classList.remove("open");
 }
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeNetPanel(); });
+document.addEventListener("keydown", e => {
+    const panel = document.getElementById("net-panel");
+    if (!panel?.classList.contains("open")) return;
+    if (e.key === "Escape") closeNetPanel();
+    if (e.key === "Tab") {
+        const buttons = panel.querySelectorAll("button");
+        const first = buttons[0], last = buttons[buttons.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+});
 
 // --- WireGuard, managed by Hydranos ------------------------------------------
 //

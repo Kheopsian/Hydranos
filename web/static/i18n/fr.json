@@ -1662,5 +1662,14 @@
   "Timed out: the tracker did not respond in time.": "Délai dépassé : le tracker n'a pas répondu à temps.",
   "DNS error: the tracker address could not be resolved.": "Erreur DNS : impossible de résoudre l'adresse du tracker.",
   "Network unreachable: check this engine's connection.": "Réseau inaccessible : vérifiez la connexion de ce moteur.",
-  "Connection refused by the tracker.": "Connexion refusée par le tracker."
+  "Connection refused by the tracker.": "Connexion refusée par le tracker.",
+  "Network paths": "Chemins réseau",
+  "Proxy": "Proxy",
+  "Direct route": "Directe",
+  "Path unknown": "Chemin inconnu",
+  "No public IP (I2P)": "Pas d’IP publique (I2P)",
+  "Exit address unknown": "IP de sortie inconnue",
+  "I2P session active": "Session I2P active",
+  "I2P session unavailable": "Session I2P indisponible",
+  "HTTP/announces": "HTTP/annonces"
 }
