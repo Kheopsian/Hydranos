@@ -18,6 +18,8 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
+Pour un moteur lié à une interface gérée hors Hydranos, `[network.interface_dns]` associe le nom de cette interface à une liste d’adresses IP DNS, par exemple `vpn0 = ["10.0.0.1"]`. La résolution utilise cette interface sans repli vers le résolveur de l’hôte, même si elle est absente au démarrage. Un redémarrage applique le réglage. Ce paramètre ne crée aucune interface et ne modifie ni routage ni pare-feu.
+
 ## Quick start
 
 ```sh
