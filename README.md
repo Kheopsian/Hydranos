@@ -18,6 +18,8 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
+The exit-IP probe also measures engines explicitly opted into a direct route with `allow_direct` when the kill switch blocks the daemon's default route. A blocked engine is never probed; disabling `exit_probe` also disables these requests. Engines bound to an interface or proxy retain their own measurement path. The local HTTP test server consumes the complete request headers before replying and closing, avoiding TCP resets from unread data on Windows.
+
 ## Quick start
 
 ```sh
