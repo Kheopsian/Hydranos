@@ -77,7 +77,7 @@ assert.ok(/<option value="gone" selected>/.test(lib._wfArgControl("graduate", "g
 
 // It explains itself, and says it is not the label.
 const note = lib._wfActionNote("graduate");
-assert.ok(/other mode/.test(note) && /20 torrents/.test(note), note);
+assert.ok(/other mode/.test(note) && /20 graduations are queued/.test(note) && /refused/.test(note) && /takes no place/.test(note), note);
 
 // The tab of a torrent names the target.
 assert.strictEqual(lib._wfTabAction({ type: "graduate", to: "films" }), entry.label + ": films");

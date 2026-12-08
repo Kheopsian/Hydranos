@@ -941,6 +941,39 @@ fn apply_matches(
     links: &std::collections::HashMap<String, crate::linkindex::LinkFacts>,
     report: &mut rulesrun::PassReport,
 ) {
+    apply_matches_with(
+        state,
+        w,
+        matches,
+        links,
+        report,
+        &|engine: &str, hash: &str, category: &str, allow: bool| {
+            crate::api::queue_category_graduation(state, engine, hash, category, allow)
+        },
+    );
+}
+
+/// How a graduation is queued (engine, hash, category, allow breaking
+/// hardlinks): `api::queue_category_graduation`, or a stand-in in a test.
+type QueueGraduation<'a> = dyn Fn(&str, &str, &str, bool) -> Result<(), String> + 'a;
+
+/// `apply_matches`, with the way a graduation is queued given.
+///
+/// ⭐ A workflow that graduates is bounded here, by what its graduations do
+/// (`rulesrun::GraduationBudget`): at most `MAX_GRADUATIONS_PER_PASS` queued,
+/// at most `MAX_GRADUATION_ATTEMPTS_PER_PASS` tried. A refusal is not a place
+/// taken. When either limit is reached the rest of the matches wait for the
+/// next pass and the report says `capped`.
+fn apply_matches_with(
+    state: &AppState,
+    w: &Workflow,
+    matches: &[rulesrun::Match],
+    links: &std::collections::HashMap<String, crate::linkindex::LinkFacts>,
+    report: &mut rulesrun::PassReport,
+    queue_graduation: &QueueGraduation<'_>,
+) {
+    let budget = rulesrun::GraduationBudget::default();
+    let graduates = w.then.iter().any(rules::Action::is_graduate);
     // The pause hook takes the same route a human click does, so a workflow
     // cannot pause more or less thoroughly than a person can -- except that
     // it leaves a check running: the user asked for that one, the rule did
@@ -963,12 +996,18 @@ fn apply_matches(
     let category_hook =
         |engine: &str, category: &str| crate::api::check_category_label(state, engine, category);
     let graduate_hook = |engine: &str, hash: &str, category: &str, allow: bool| {
-        crate::api::queue_category_graduation(state, engine, hash, category, allow)
+        let queued = queue_graduation(engine, hash, category, allow);
+        budget.record(queued.is_ok());
+        queued
     };
     let trackers_hook =
         |_engine: &str, hash: &str, urls: &[String]| crate::api::add_trackers_to(state, hash, urls);
 
     for m in matches {
+        if graduates && budget.exhausted() {
+            report.capped = true;
+            break;
+        }
         let action_name = m
             .actions
             .iter()
@@ -3651,3 +3690,7 @@ mod timeline_tests;
 #[cfg(test)]
 #[path = "rulesapi_lot6_tests.rs"]
 mod lot6_tests;
+
+#[cfg(test)]
+#[path = "rulesapi_graduate_cap_tests.rs"]
+mod graduate_cap_tests;

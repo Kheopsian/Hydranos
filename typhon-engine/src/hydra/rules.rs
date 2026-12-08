@@ -260,7 +260,7 @@ pub const REGEX_SIZE_LIMIT: usize = 1 << 20;
 /// person writes; it bounds the work of compiling a tree and of running it.
 pub const MAX_CONDITIONS: usize = 200;
 
-/// How many torrents one pass of a workflow that graduates may take on.
+/// How many graduations one pass of a workflow may put in the queue.
 ///
 /// ⭐ Below `DEFAULT_CAP` on purpose. A graduation is a job that copies the
 /// torrent's data, jobs run one at a time, and a rule matching a thousand
@@ -270,7 +270,23 @@ pub const MAX_CONDITIONS: usize = 200;
 /// limit on the pass, not the delete breaker: a graduation can be undone by
 /// graduating back, and stopping a rule whole because it matches a lot is
 /// what a drain rule is for.
+///
+/// ⚠️ It counts the graduations that WERE queued (or already were, for that
+/// torrent), not the torrents that matched. A torrent whose graduation is
+/// refused (hardlinks, space, a folder outside the roots...) keeps its
+/// category, matches again next pass, and would otherwise take one of the
+/// places each time: twenty of them at the head of the order would block the
+/// rule for good. A refusal takes no place; the pass goes on to the next match.
 pub const MAX_GRADUATIONS_PER_PASS: usize = 20;
+
+/// How many graduations one pass of a workflow may TRY, refused ones included.
+///
+/// Each attempt plans the move (a walk of the torrent's files) and may stat
+/// the target volume, which is disk wait. A rule whose first thousand matches
+/// are all refused would pay that thousand times, every pass; this bounds the
+/// cost. When it is reached the pass stops and says it was capped, and the
+/// next pass starts again from the head of the order.
+pub const MAX_GRADUATION_ATTEMPTS_PER_PASS: usize = 200;
 
 /// How many torrents one pass of one workflow may touch.
 pub const DEFAULT_CAP: usize = 500;

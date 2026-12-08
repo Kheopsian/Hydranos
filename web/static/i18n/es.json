@@ -965,7 +965,7 @@
   "set category (files stay)": "fijar categoría (los archivos se quedan)",
   "move files to a folder": "mover archivos a una carpeta",
   "move to the other engine (graduate)": "mover al otro motor (graduate)",
-  "Moves the data to the engine of the other mode (race to hoard, or back) and files the torrent in this category, as Graduate does. A torrent whose engine is already of this category's mode is reported as failed. At most 20 torrents are taken on per pass.": "Mueve los datos al motor del otro modo (race a hoard, o al revés) y archiva el torrent en esta categoría, como hace la acción graduate. Un torrent cuyo motor ya es del modo de esta categoría se informa como fallido. Se toman como máximo 20 torrents por pasada.",
+  "Moves the data to the engine of the other mode (race to hoard, or back) and files the torrent in this category, as Graduate does. A torrent whose engine is already of this category's mode, or whose graduation is refused (hardlinks, space, a folder outside the roots...), is reported as failed and takes no place: at most 20 graduations are queued per pass, and at most 200 are tried.": "Mueve los datos al motor del otro modo (race a hoard, o al revés) y archiva el torrent en esta categoría, como hace la acción graduate. Un torrent cuyo motor ya es del modo de esta categoría, o cuya graduación se rechaza (hardlinks, espacio, una carpeta fuera de las raíces...), se informa como fallido y no ocupa ningún lugar: por pasada se ponen en cola como máximo 20 graduaciones y se intentan como máximo 200.",
   "Cannot run as written:": "No se puede ejecutar tal como está:",
   "add trackers": "añadir trackers",
   "one announce URL per line": "una URL de anuncio por línea",

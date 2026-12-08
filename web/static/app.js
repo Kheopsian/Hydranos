@@ -13972,7 +13972,7 @@ function _wfActionNote(type) {
     if (type === "set_location") return t("Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.");
     if (type === "add_trackers") return t("Never applied to a private torrent. Every tracker added learns this node's IP for the torrent.");
     if (type === "set_category") return t("Changes the label only; use \"move files to a folder\" to move the data.");
-    if (type === "graduate") return t("Moves the data to the engine of the other mode (race to hoard, or back) and files the torrent in this category, as Graduate does. A torrent whose engine is already of this category's mode is reported as failed. At most 20 torrents are taken on per pass.");
+    if (type === "graduate") return t("Moves the data to the engine of the other mode (race to hoard, or back) and files the torrent in this category, as Graduate does. A torrent whose engine is already of this category's mode, or whose graduation is refused (hardlinks, space, a folder outside the roots...), is reported as failed and takes no place: at most 20 graduations are queued per pass, and at most 200 are tried.");
     return "";
 }
 
