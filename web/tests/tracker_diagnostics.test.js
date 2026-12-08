@@ -13,6 +13,7 @@ assert.equal(explain('https://tracker.test/passkey-timeout: tracker: Unregistere
 assert.equal(explain('<url>): client error (Connect): dns error: host has no address'),'DNS error: the tracker address could not be resolved.');
 assert.equal(explain('tracker: Unregistered torrent'),'tracker: Unregistered torrent');
 assert.equal(explain('tracker: Backend request timed out; retry later'), 'tracker: Backend request timed out; retry later');
+assert.equal(explain('v4: tracker: Request timed out | v6: tracker: Request timed out'), 'v4: tracker: Request timed out | v6: tracker: Request timed out');
 assert.equal(explain('https://tracker.test/private-token: operation timed out', true), 'operation timed out');
 assert.equal(explain('<url>): client error (Connect): dns error: host has no address', true), 'client error (Connect): dns error: host has no address');
 assert.ok(src.includes('trackerErrorText(rawMsg, true)'), 'torrent tracker detail retains original wording');

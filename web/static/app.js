@@ -3005,7 +3005,7 @@ function trackerErrorText(message, detail = false) {
     const original = safe.replace(/^<url>\)?\s*:?\s*/, "");
     // Tracker responses are diagnostic evidence, not our transport errors.
     // Detail views also retain transport wording, with URL credentials removed.
-    if (detail || /^tracker:/i.test(original)) return t(original);
+    if (detail || /(?:^|\bv[46]:\s*)tracker:/i.test(original)) return t(original);
     if (/timed? out|timeout/i.test(safe)) return t("Timed out: the tracker did not respond in time.");
     if (/dns error|has no address|name or service not known/i.test(safe)) return t("DNS error: the tracker address could not be resolved.");
     if (/no route to host|network is unreachable/i.test(safe)) return t("Network unreachable: check this engine's connection.");
