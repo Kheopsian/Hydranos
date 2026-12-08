@@ -2998,6 +2998,21 @@ function peerRate(p, dir) {
     return v || 0;
 }
 
+function trackerErrorText(message, detail = false) {
+    const raw = String(message || "");
+    // Classify only the message, never credentials or tokens inside an URL.
+    const safe = raw.replace(/(?:https?|udp):\/\/[^\s)]+/gi, "<url>");
+    const original = safe.replace(/^<url>\)?\s*:?\s*/, "");
+    // Tracker responses are diagnostic evidence, not our transport errors.
+    // Detail views also retain transport wording, with URL credentials removed.
+    if (detail || /(?:^|\bv[46]:\s*)tracker:/i.test(original)) return t(original);
+    if (/timed? out|timeout/i.test(safe)) return t("Timed out: the tracker did not respond in time.");
+    if (/dns error|has no address|name or service not known/i.test(safe)) return t("DNS error: the tracker address could not be resolved.");
+    if (/no route to host|network is unreachable/i.test(safe)) return t("Network unreachable: check this engine's connection.");
+    if (/connection refused/i.test(safe)) return t("Connection refused by the tracker.");
+    return t(original);
+}
+
 function trackerRowHtml(tr) {
     let domain = tr.url;
     try { domain = new URL(tr.url).hostname; } catch (_) {}
@@ -3010,7 +3025,7 @@ function trackerRowHtml(tr) {
     // announced behind a proxy) reads in the operator's language; a tracker's
     // own words have no translation and come back unchanged.
     const rawMsg = ep.message || ep.last_error || "";
-    const msg = rawMsg ? t(rawMsg) : "";
+    const msg = rawMsg ? trackerErrorText(rawMsg, true) : "";
     const nextAnn = ep.next_announce !== undefined ? ep.next_announce : -1;
     const lastAnn = ep.last_announce !== undefined ? ep.last_announce : -1;
     const etaMax = ep.next_announce_eta_max !== undefined ? ep.next_announce_eta_max : -1;
@@ -10581,6 +10596,26 @@ function _trkBulkNote(msg) {
 // "Show hidden (n)" count both need the whole set, not the drawn subset.
 let _lastTrackerRows = [];
 
+function _trackerHealthByHost(health) {
+    const agg = {};
+    if (health) {
+        Object.entries(health).forEach(([engine, eng]) => {
+            Object.entries((eng && eng.hosts) || {}).forEach(([host, h]) => {
+                const a = agg[host] = agg[host] || { errors: {}, verify: null, engines: {} };
+                (h.errors || []).forEach(e => {
+                    a.errors[e.class] = (a.errors[e.class] || 0) + e.count;
+                });
+                if (h.verify) a.verify = h.verify;
+                const rank = {none: 0, muted: 1, amber: 2, red: 3};
+                if ((rank[h.severity] || 0) > (rank[a.severity] || 0)) a.severity = h.severity;
+                a.engines[engine] = h.severity || "none";
+                if (h.muted) a.muted = true;
+            });
+        });
+    }
+    return agg;
+}
+
 async function updateTrackers() {
     try {
         // Two sources: /api/trackers carries the per-host settings and the LAST
@@ -10592,22 +10627,8 @@ async function updateTrackers() {
             api("/api/trackers"),
             api("/api/announce/health").catch(() => null),
         ]);
-        // Both engines are merged: a tracker is a tracker, and whoever reads
-        // this row does not care which engine hit it.
-        const agg = {};
-        if (health) {
-            Object.values(health).forEach(eng => {
-                Object.entries((eng && eng.hosts) || {}).forEach(([host, h]) => {
-                    const a = agg[host] = agg[host] || { errors: {}, verify: null };
-                    (h.errors || []).forEach(e => {
-                        a.errors[e.class] = (a.errors[e.class] || 0) + e.count;
-                    });
-                    if (h.verify) a.verify = h.verify;
-                    if (h.severity && h.severity !== "none") a.severity = h.severity;
-                    if (h.muted) a.muted = true;
-                });
-            });
-        }
+        // Keep one row per tracker while retaining each engine’s diagnosis.
+        const agg = _trackerHealthByHost(health);
         const tbody = document.getElementById("trackers-tbody");
         if (!rows || !rows.length) {
             tbody.innerHTML = `<tr><td colspan="8" class="empty">${t("No tracker known yet. They appear here as soon as a torrent names one, announced to or not.")}</td></tr>`;
@@ -10668,7 +10689,7 @@ async function updateTrackers() {
             // words the Network tab warned with when the proxy was saved.
             const err = counts.length
                 ? esc(counts.map(([c, n]) => (c === "udp_proxied" ? t(UDP_PROXIED_MSG) : c) + " x" + n).join(", "))
-                : (r.last_error ? esc(r.last_error) : "-");
+                : (r.last_error ? esc(trackerErrorText(r.last_error)) : "-");
             // Read-only here on purpose: this row carries a torrent count and a
             // last-announce time, so it is rewritten on every poll. A control
             // living in it would be torn out from under the pointer mid-click.
@@ -10681,7 +10702,7 @@ async function updateTrackers() {
             const muted = !!(agg[r.host] && agg[r.host].muted);
             const SEV = {
                 red:   ["sev-red",   t("needs action")],
-                amber: ["sev-amber", t("unreachable")],
+                amber: ["sev-amber", t("connection warning")],
                 muted: ["sev-muted", t("acknowledged")],
             };
             const mute = `<button class="btn-small" data-host="${esc(r.host)}" data-to="${muted ? "false" : "true"}" onclick="muteTracker(this.dataset.host,this.dataset.to === 'true')">${muted ? "Unmute" : "Mute"}</button>`;
@@ -10692,6 +10713,10 @@ async function updateTrackers() {
             if (SEV[sev]) {
                 status = `<span class="sev ${SEV[sev][0]}"></span><span class="sev-label">${SEV[sev][1]}</span>`;
             }
+            const perEngine = Object.entries((agg[r.host] || {}).engines || {});
+            if (perEngine.length) status += '<div class="sr-desc">' + perEngine.map(([engine, severity]) =>
+                esc(engine) + ': ' + esc(t(({red: "needs action", amber: "connection warning", muted: "acknowledged"})[severity] || "no recent alert"))
+            ).join('<br>') + '</div>';
             // Why the row is red, in words: the same three causes the daemon
             // ranks red (api.rs tracker_severity), so the pointer says what
             // to look at instead of only that something is wrong.
@@ -10706,8 +10731,8 @@ async function updateTrackers() {
                 ? esc(incoTracker(r.host) + ": " + SEV[sev][1]
                     + (sevWhy.length ? " -- " + sevWhy.join("; ") : "")
                     + (counts.length ? " (" + counts.map(([c, n]) => c + " x" + n).join(", ") + ")" : ""))
-                : esc(r.last_error || "");
-            const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(r.last_error) || "");
+                : esc(trackerErrorText(r.last_error || ""));
+            const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(trackerErrorText(r.last_error, true)) || "");
             return `<tr title="${rowTip}"><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td><td>${status}</td><td>${passkey}</td><td>${minseed}</td><td>${ipmode}</td><td class="sr-desc" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(errTip)}">${counts.length ? `<a href="#" class="trk-err-link" data-host="${esc(r.host)}" onclick="showTrackerErrors(this.dataset.host);return false">${err}</a>` : err}</td><td>${mute} ${hide} <button class="btn-small" data-host="${esc(r.host)}" data-cur="${esc(cur)}" data-msh="${typeof r.min_seed_hours === "number" ? r.min_seed_hours : -1}" onclick="editTracker(this.dataset.host,this.dataset.cur,Number(this.dataset.msh))">Edit</button></td></tr>`;
         }).join("");
         updateTabBadges();
@@ -10771,7 +10796,7 @@ async function showTrackerErrors(host) {
                     sm.event ? "event=" + sm.event : "",
                     who,
                 ].filter(Boolean).join(", ");
-                html += `<div class="trk-err-msg"><code>${esc(incoMsg(_oneHalfIfSame(sm.message)))}</code>`
+                html += `<div class="trk-err-msg"><code>${esc(incoMsg(trackerErrorText(_oneHalfIfSame(sm.message), true)))}</code>`
                     + `<div class="sr-desc" title="${esc(sm.info_hash || "")}">${esc(meta)}</div></div>`;
             });
             html += "</div>";
@@ -11568,10 +11593,10 @@ function PEER_COLS() {
 }
 const TABLE_COLS = {
     "hoard-table": [
-        { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? (t.tracker_error_msg || 'Tracker error') : t.info_hash))}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn">!</span>' : ''}${t.torrent_error ? ' <span class="torrent-err-badge">ERR</span>' : ''}${(() => {
+        { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? trackerErrorText(t.tracker_error_msg || 'Tracker error') : t.info_hash))}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn">!</span>' : ''}${t.torrent_error ? ' <span class="torrent-err-badge">ERR</span>' : ''}${(() => {
             // The reason under the name, so a torrent in error is readable
             // without hovering; a torrent error outranks a tracker one.
-            const m = t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? (t.tracker_error_msg || 'Tracker error') : '');
+            const m = t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? trackerErrorText(t.tracker_error_msg || 'Tracker error') : '');
             return m ? `<div class="name-err${t.torrent_error ? '' : ' tracker'}" title="${esc(m)}">${esc(m)}</div>` : '';
         })()}</td>` },
         { id: "total_size", label: "Size", sort: "total_size", render: t => `<td>${t.total_size ? formatBytes(t.total_size) : "-"}</td>` },
