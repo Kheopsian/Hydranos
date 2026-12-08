@@ -37,6 +37,7 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 - A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
 - A seeding-time or inactivity limit too large to count in seconds wrapped negative and was reached at once, stopping or removing the torrent. It is now never reached. `nan` sent with a qBittorrent add is ignored instead of becoming a limit of zero minutes.
 - A `hashes` value such as `%`, `_` or a single digit selected an arbitrary torrent, which a qBittorrent delete would then remove with its files. A hash is now resolved only from at least 6 hex digits that match one torrent; anything else matches nothing.
+- With one address family refusing for another reason and the other answering 404, a torrent was classed `dead`, which a delete rule acts on. `dead` now needs the tracker's own `failure reason` saying so; a bare 404 is `unreachable`, in the rules and in the torrent list alike.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 

@@ -136,7 +136,7 @@ function _exitIPMarkup(v4, v6, v6Wanted) {
 // hand dropped the second address.
 function _renderHeaderIP(v4, v6) {
     const el = document.getElementById("header-exit-ip");
-    if (!el || !v4) return;
+    if (!el || (!v4 && !v6)) return;
     const m = _exitIPMarkup(v4, v6, _ipv6Wanted);
     el.innerHTML = m.html;
     el.title = m.title;
@@ -2998,6 +2998,21 @@ function peerRate(p, dir) {
     return v || 0;
 }
 
+function trackerErrorText(message, detail = false) {
+    const raw = String(message || "");
+    // Classify only the message, never credentials or tokens inside an URL.
+    const safe = raw.replace(/(?:https?|udp):\/\/[^\s)]+/gi, "<url>");
+    const original = safe.replace(/^<url>\)?\s*:?\s*/, "");
+    // Tracker responses are diagnostic evidence, not our transport errors.
+    // Detail views also retain transport wording, with URL credentials removed.
+    if (detail || /(?:^|\bv[46]:\s*)tracker:/i.test(original)) return t(original);
+    if (/timed? out|timeout/i.test(safe)) return t("Timed out: the tracker did not respond in time.");
+    if (/dns error|has no address|name or service not known/i.test(safe)) return t("DNS error: the tracker address could not be resolved.");
+    if (/no route to host|network is unreachable/i.test(safe)) return t("Network unreachable: check this engine's connection.");
+    if (/connection refused/i.test(safe)) return t("Connection refused by the tracker.");
+    return t(original);
+}
+
 function trackerRowHtml(tr) {
     let domain = tr.url;
     try { domain = new URL(tr.url).hostname; } catch (_) {}
@@ -3010,7 +3025,7 @@ function trackerRowHtml(tr) {
     // announced behind a proxy) reads in the operator's language; a tracker's
     // own words have no translation and come back unchanged.
     const rawMsg = ep.message || ep.last_error || "";
-    const msg = rawMsg ? t(rawMsg) : "";
+    const msg = rawMsg ? trackerErrorText(rawMsg, true) : "";
     const nextAnn = ep.next_announce !== undefined ? ep.next_announce : -1;
     const lastAnn = ep.last_announce !== undefined ? ep.last_announce : -1;
     const etaMax = ep.next_announce_eta_max !== undefined ? ep.next_announce_eta_max : -1;
@@ -3256,7 +3271,10 @@ function _errClassOf(msg) {
         const s = part.toLowerCase();
         for (const [cls, needles] of _ERR_CLASS_RULES) {
             if (needles.some(n => s.includes(n))) {
-                if (ERR_CLASS_ORDER.indexOf(cls) < ERR_CLASS_ORDER.indexOf(best)) best = cls;
+                // `dead` only from what the tracker itself said in this half.
+                const said = part.replace(/^v[46]: /, "").startsWith("tracker: ");
+                const got = cls === "dead" && !said ? "unreachable" : cls;
+                if (ERR_CLASS_ORDER.indexOf(got) < ERR_CLASS_ORDER.indexOf(best)) best = got;
                 break;
             }
         }
@@ -10581,6 +10599,26 @@ function _trkBulkNote(msg) {
 // "Show hidden (n)" count both need the whole set, not the drawn subset.
 let _lastTrackerRows = [];
 
+function _trackerHealthByHost(health) {
+    const agg = {};
+    if (health) {
+        Object.entries(health).forEach(([engine, eng]) => {
+            Object.entries((eng && eng.hosts) || {}).forEach(([host, h]) => {
+                const a = agg[host] = agg[host] || { errors: {}, verify: null, engines: {} };
+                (h.errors || []).forEach(e => {
+                    a.errors[e.class] = (a.errors[e.class] || 0) + e.count;
+                });
+                if (h.verify) a.verify = h.verify;
+                const rank = {none: 0, muted: 1, amber: 2, red: 3};
+                if ((rank[h.severity] || 0) > (rank[a.severity] || 0)) a.severity = h.severity;
+                a.engines[engine] = h.severity || "none";
+                if (h.muted) a.muted = true;
+            });
+        });
+    }
+    return agg;
+}
+
 async function updateTrackers() {
     try {
         // Two sources: /api/trackers carries the per-host settings and the LAST
@@ -10592,22 +10630,8 @@ async function updateTrackers() {
             api("/api/trackers"),
             api("/api/announce/health").catch(() => null),
         ]);
-        // Both engines are merged: a tracker is a tracker, and whoever reads
-        // this row does not care which engine hit it.
-        const agg = {};
-        if (health) {
-            Object.values(health).forEach(eng => {
-                Object.entries((eng && eng.hosts) || {}).forEach(([host, h]) => {
-                    const a = agg[host] = agg[host] || { errors: {}, verify: null };
-                    (h.errors || []).forEach(e => {
-                        a.errors[e.class] = (a.errors[e.class] || 0) + e.count;
-                    });
-                    if (h.verify) a.verify = h.verify;
-                    if (h.severity && h.severity !== "none") a.severity = h.severity;
-                    if (h.muted) a.muted = true;
-                });
-            });
-        }
+        // Keep one row per tracker while retaining each engine’s diagnosis.
+        const agg = _trackerHealthByHost(health);
         const tbody = document.getElementById("trackers-tbody");
         if (!rows || !rows.length) {
             tbody.innerHTML = `<tr><td colspan="8" class="empty">${t("No tracker known yet. They appear here as soon as a torrent names one, announced to or not.")}</td></tr>`;
@@ -10668,7 +10692,7 @@ async function updateTrackers() {
             // words the Network tab warned with when the proxy was saved.
             const err = counts.length
                 ? esc(counts.map(([c, n]) => (c === "udp_proxied" ? t(UDP_PROXIED_MSG) : c) + " x" + n).join(", "))
-                : (r.last_error ? esc(r.last_error) : "-");
+                : (r.last_error ? esc(trackerErrorText(r.last_error)) : "-");
             // Read-only here on purpose: this row carries a torrent count and a
             // last-announce time, so it is rewritten on every poll. A control
             // living in it would be torn out from under the pointer mid-click.
@@ -10681,7 +10705,7 @@ async function updateTrackers() {
             const muted = !!(agg[r.host] && agg[r.host].muted);
             const SEV = {
                 red:   ["sev-red",   t("needs action")],
-                amber: ["sev-amber", t("unreachable")],
+                amber: ["sev-amber", t("connection warning")],
                 muted: ["sev-muted", t("acknowledged")],
             };
             const mute = `<button class="btn-small" data-host="${esc(r.host)}" data-to="${muted ? "false" : "true"}" onclick="muteTracker(this.dataset.host,this.dataset.to === 'true')">${muted ? "Unmute" : "Mute"}</button>`;
@@ -10692,6 +10716,10 @@ async function updateTrackers() {
             if (SEV[sev]) {
                 status = `<span class="sev ${SEV[sev][0]}"></span><span class="sev-label">${SEV[sev][1]}</span>`;
             }
+            const perEngine = Object.entries((agg[r.host] || {}).engines || {});
+            if (perEngine.length) status += '<div class="sr-desc">' + perEngine.map(([engine, severity]) =>
+                esc(engine) + ': ' + esc(t(({red: "needs action", amber: "connection warning", muted: "acknowledged"})[severity] || "no recent alert"))
+            ).join('<br>') + '</div>';
             // Why the row is red, in words: the same three causes the daemon
             // ranks red (api.rs tracker_severity), so the pointer says what
             // to look at instead of only that something is wrong.
@@ -10706,8 +10734,8 @@ async function updateTrackers() {
                 ? esc(incoTracker(r.host) + ": " + SEV[sev][1]
                     + (sevWhy.length ? " -- " + sevWhy.join("; ") : "")
                     + (counts.length ? " (" + counts.map(([c, n]) => c + " x" + n).join(", ") + ")" : ""))
-                : esc(r.last_error || "");
-            const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(r.last_error) || "");
+                : esc(trackerErrorText(r.last_error || ""));
+            const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(trackerErrorText(r.last_error, true)) || "");
             return `<tr title="${rowTip}"><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td><td>${status}</td><td>${passkey}</td><td>${minseed}</td><td>${ipmode}</td><td class="sr-desc" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(errTip)}">${counts.length ? `<a href="#" class="trk-err-link" data-host="${esc(r.host)}" onclick="showTrackerErrors(this.dataset.host);return false">${err}</a>` : err}</td><td>${mute} ${hide} <button class="btn-small" data-host="${esc(r.host)}" data-cur="${esc(cur)}" data-msh="${typeof r.min_seed_hours === "number" ? r.min_seed_hours : -1}" onclick="editTracker(this.dataset.host,this.dataset.cur,Number(this.dataset.msh))">Edit</button></td></tr>`;
         }).join("");
         updateTabBadges();
@@ -10771,7 +10799,7 @@ async function showTrackerErrors(host) {
                     sm.event ? "event=" + sm.event : "",
                     who,
                 ].filter(Boolean).join(", ");
-                html += `<div class="trk-err-msg"><code>${esc(incoMsg(_oneHalfIfSame(sm.message)))}</code>`
+                html += `<div class="trk-err-msg"><code>${esc(incoMsg(trackerErrorText(_oneHalfIfSame(sm.message), true)))}</code>`
                     + `<div class="sr-desc" title="${esc(sm.info_hash || "")}">${esc(meta)}</div></div>`;
             });
             html += "</div>";
@@ -11568,10 +11596,10 @@ function PEER_COLS() {
 }
 const TABLE_COLS = {
     "hoard-table": [
-        { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? (t.tracker_error_msg || 'Tracker error') : t.info_hash))}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn">!</span>' : ''}${t.torrent_error ? ' <span class="torrent-err-badge">ERR</span>' : ''}${(() => {
+        { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? trackerErrorText(t.tracker_error_msg || 'Tracker error') : t.info_hash))}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn">!</span>' : ''}${t.torrent_error ? ' <span class="torrent-err-badge">ERR</span>' : ''}${(() => {
             // The reason under the name, so a torrent in error is readable
             // without hovering; a torrent error outranks a tracker one.
-            const m = t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? (t.tracker_error_msg || 'Tracker error') : '');
+            const m = t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? trackerErrorText(t.tracker_error_msg || 'Tracker error') : '');
             return m ? `<div class="name-err${t.torrent_error ? '' : ' tracker'}" title="${esc(m)}">${esc(m)}</div>` : '';
         })()}</td>` },
         { id: "total_size", label: "Size", sort: "total_size", render: t => `<td>${t.total_size ? formatBytes(t.total_size) : "-"}</td>` },
@@ -13091,7 +13119,6 @@ async function updateNetPoly() {
     let d;
     try { d = await api("/api/network/engines"); } catch (e) { return; }
     _netEngines = (d && d.engines) || [];
-    if (!_netEngines.length) return;
     el.innerHTML = _netPolyMarkup(_netEngines, 30);
     const worst = _netEngines.some(e => e.state === "bad") ? "bad"
         : _netEngines.some(e => e.state === "off") ? "off"
@@ -13106,17 +13133,64 @@ async function updateNetPoly() {
     // The address only when there is ONE. Several engines behind several
     // tunnels have several exits, and printing one of them would name an
     // address most of the traffic does not leave by.
-    const exits = (d && d.exits) || [];
+    const exits = (d && d.exits && d.exits.length) ? d.exits
+        : [...new Set(_netEngines.filter(e => e.local !== false && e.network !== "i2p").map(e => e.exit_ip || e.exit_ip_v6).filter(Boolean))];
     if (exits.length === 1) {
-        _renderHeaderIP(exits[0], d.exit_ip_v6 || "");
+        if (exits[0].includes(":")) _renderHeaderIP("", exits[0]);
+        else _renderHeaderIP(exits[0], d.exit_ip_v6 || "");
     } else if (exits.length > 1) {
         const hdr = document.getElementById("header-exit-ip");
         if (hdr) {
             hdr.textContent = tp(exits.length, "{n} exit", "{n} exits", { n: exits.length });
-            hdr.title = exits.join("\n");
         }
     }
+    if (!exits.length) {
+        const hdr = document.getElementById("header-exit-ip");
+        if (hdr) { hdr.textContent = _netEngines.length && _netEngines.every(e => e.network === "i2p") ? "I2P" : t("Exit address unknown"); hdr.title = ""; }
+    }
+    const hdr = document.getElementById("header-exit-ip");
+    if (hdr) hdr.title = _netEngines.map(e => _netRowName(e) + " · " + _netRouteLabel(e) + ": "
+        + (e.network === "i2p" ? t("No public IP (I2P)") : [e.exit_ip, e.exit_ip_v6].filter(Boolean).map(incoExitIP).join(" / ") || t("Exit address unknown"))).join("\n");
+    if (document.getElementById("net-panel")?.classList.contains("open")) _renderNetPanelRows();
 }
+
+// The API reports the configured route alongside each measurement. Older
+// servers can only identify I2P and an explicit interface; do not infer a VPN.
+function _netRouteLabel(e) {
+    if (e.network === "i2p") return "I2P";
+    switch (e.route_kind) {
+        case "wireguard": return t("VPN") + " · WireGuard";
+        case "gluetun": return t("VPN") + " · Gluetun";
+        case "proxy": return t("Proxy") + " · SOCKS5";
+        case "announce_proxy": return t("Proxy") + " · " + t("HTTP/announces");
+        case "direct": return t("Direct route");
+        case "interface": return t("Interface");
+        default: return e.bind_interface ? t("Interface") : t("Path unknown");
+    }
+}
+
+function _netPanelRowsMarkup(engines) {
+    return engines.map(e => {
+        const i2p = e.network === "i2p";
+        const addresses = i2p ? esc(t("No public IP (I2P)"))
+            : [e.exit_ip, e.exit_ip_v6].filter(Boolean).map(ip => esc(incoExitIP(ip))).join("<br>") || esc(t("Exit address unknown"));
+        const where = e.bind_interface ? " · " + esc(e.bind_interface) : "";
+        const port = e.listen_port ? " · " + esc(t("port {port}", {port: e.listen_port})) : "";
+        const state = i2p ? (e.state === "ok" ? t("I2P session active") : t("I2P session unavailable")) : _netStateWord(e.state);
+        return `<div class="net-row">
+            <div class="nr-dot" style="background:${NET_STATE_COLOR[e.state] || NET_STATE_COLOR.off}" title="${esc(state)}"></div>
+            <div><div class="nr-name">${esc(_netRowName(e))} <span class="nr-route">${esc(_netRouteLabel(e))}</span></div>
+            <div class="nr-sub">${esc(e.role || "")}${where}${port} · ${esc(state)}</div></div>
+            <div class="nr-ip">${addresses}</div>
+        </div>`;
+    }).join("") || `<div class="net-row"><div></div><div class="nr-sub">${esc(t("No engine measured yet"))}</div><div></div></div>`;
+}
+
+function _renderNetPanelRows() {
+    const rows = document.getElementById("net-panel-rows");
+    if (rows) rows.innerHTML = _netPanelRowsMarkup(_netEngines);
+}
+let _netPanelFrom = null;
 
 // The panel grows out of the polygon: same object, one opening it, the other
 // being it. transform-origin is the polygon's centre expressed in the panel's
@@ -13125,21 +13199,10 @@ function openNetPanel(from) {
     const panel = document.getElementById("net-panel");
     const scrim = document.getElementById("net-panel-scrim");
     if (!panel || !from) return;
-    const rows = document.getElementById("net-panel-rows");
-    rows.innerHTML = _netEngines.map(e => {
-        const where = e.bind_interface
-            ? `<span class="nr-iface">${esc(e.bind_interface)}</span>`
-            : t("default route");
-        const port = e.listen_port ? " · " + t("port {port}", { port: e.listen_port }) : "";
-        const ip = e.exit_ip ? esc(incoExitIP(e.exit_ip)) : "\u2014";
-        const ip6 = e.exit_ip_v6 ? "<br>" + esc(incoExitIP(e.exit_ip_v6)) : "";
-        return `<div class="net-row">
-            <div class="nr-dot" style="background:${NET_STATE_COLOR[e.state] || NET_STATE_COLOR.off}" title="${esc(_netStateWord(e.state) + ". " + t("Outbound only: whether peers can reach this engine is the health dot's tooltip."))}"></div>
-            <div><div class="nr-name">${esc(_netRowName(e))}</div>
-                 <div class="nr-sub">${esc(e.role)} · ${where}${port}${e.detail ? " · " + esc(e.detail) : ""}</div></div>
-            <div class="nr-ip">${ip}${ip6}</div>
-        </div>`;
-    }).join("") || `<div class="net-row"><div></div><div class="nr-sub">${t("No engine measured yet")}</div><div></div></div>`;
+    panel.inert = false;
+    _renderNetPanelRows();
+    _netPanelFrom = from;
+    from.setAttribute("aria-expanded", "true");
 
     const r = from.getBoundingClientRect();
     panel.style.visibility = "hidden";
@@ -13147,21 +13210,32 @@ function openNetPanel(from) {
     const h = panel.offsetHeight, w = panel.offsetWidth;
     panel.classList.remove("open");
     panel.style.visibility = "";
-    const top = Math.min(r.bottom + 10, window.innerHeight - h - 12);
+    const top = Math.max(12, Math.min(r.bottom + 10, window.innerHeight - h - 12));
     const left = Math.min(Math.max(12, r.right - w), window.innerWidth - w - 12);
     panel.style.top = top + "px";
     panel.style.left = left + "px";
     panel.style.transformOrigin = `${(r.left + r.width / 2 - left).toFixed(0)}px ${(r.top + r.height / 2 - top).toFixed(0)}px`;
-    requestAnimationFrame(() => { panel.classList.add("open"); scrim.classList.add("open"); });
+    requestAnimationFrame(() => { panel.classList.add("open"); scrim.classList.add("open"); panel.querySelector("button")?.focus(); });
 }
 
 function closeNetPanel() {
+    if (_netPanelFrom) { _netPanelFrom.setAttribute("aria-expanded", "false"); _netPanelFrom.focus(); }
     const panel = document.getElementById("net-panel");
     const scrim = document.getElementById("net-panel-scrim");
-    if (panel) panel.classList.remove("open");
+    if (panel) { panel.classList.remove("open"); panel.inert = true; }
     if (scrim) scrim.classList.remove("open");
 }
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeNetPanel(); });
+document.addEventListener("keydown", e => {
+    const panel = document.getElementById("net-panel");
+    if (!panel?.classList.contains("open")) return;
+    if (e.key === "Escape") closeNetPanel();
+    if (e.key === "Tab") {
+        const buttons = panel.querySelectorAll("button");
+        const first = buttons[0], last = buttons[buttons.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+});
 
 // --- WireGuard, managed by Hydranos ------------------------------------------
 //
