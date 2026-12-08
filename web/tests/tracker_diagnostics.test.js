@@ -15,12 +15,12 @@ assert.equal(explain('tracker: Unregistered torrent'),'tracker: Unregistered tor
 console.log('tracker diagnostics: OK');
 
 const aggregate = new Function(grab('_trackerHealthByHost') + '; return _trackerHealthByHost;')();
-const mixed = {VPN1:{hosts:{'c411.test':{severity:'amber', errors:[{class:'timeout',count:3}]}}}, hoard:{hosts:{'c411.test':{severity:'none',errors:[]}}}};
+const mixed = {VPN1:{hosts:{'tracker.test':{severity:'amber', errors:[{class:'timeout',count:3}]}}}, hoard:{hosts:{'tracker.test':{severity:'none',errors:[]}}}};
 for (const h of [mixed, Object.fromEntries(Object.entries(mixed).reverse())]) {
- const a = aggregate(h)['c411.test'];
+ const a = aggregate(h)['tracker.test'];
  assert.equal(a.severity, 'amber');
  assert.deepEqual(a.engines,{VPN1:'amber',hoard:'none'});
  assert.equal(a.errors.timeout,3);
 }
-const highest = aggregate({...mixed, Comics:{hosts:{'c411.test':{severity:'red',errors:[]}}}});
-assert.equal(highest['c411.test'].severity,'red');
+const highest = aggregate({...mixed, Comics:{hosts:{'tracker.test':{severity:'red',errors:[]}}}});
+assert.equal(highest['tracker.test'].severity,'red');
