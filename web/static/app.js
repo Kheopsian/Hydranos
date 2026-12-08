@@ -2176,7 +2176,7 @@ function _wfTabAction(a) {
     let s = t(known ? known.label : type);
     // Never the URL of a webhook: it often carries a secret.
     if (a.type === "set_location" && a.to) s += `: ${a.to}`;
-    else if (a.type === "set_category" && a.to) s += `: ${a.to}`;
+    else if ((a.type === "set_category" || a.type === "graduate") && a.to) s += `: ${a.to}`;
     else if ((a.type === "add_tags" || a.type === "remove_tags") && a.tags) s += `: ${a.tags.join(", ")}`;
     return s;
 }
@@ -13493,7 +13493,7 @@ async function updateWorkflows() {
                 return `<tr>
                     <td><input type="checkbox" ${w.enabled ? "checked" : ""}
                         data-id="${esc(w.id)}" data-on-change="toggleWorkflow(this.dataset.id, this.checked)"></td>
-                    <td><strong>${esc(w.name)}</strong></td>
+                    <td><strong>${esc(w.name)}</strong>${_wfProblemHtml(w.problem)}</td>
                     <td>${w.trigger === "added" ? esc(t("when added")) : onEvent ? esc(t("on completion")) : `${esc(String(w.interval_secs))}s`}</td>
                     <td>${esc(last)}</td>
                     <td>${esc(acts)}</td>
@@ -13899,6 +13899,9 @@ const WF_ACTIONS = [
     // moved nothing, the opposite of what the word promised.
     { type: "set_category", label: "set category (files stay)" },
     { type: "set_location", label: "move files to a folder" },
+    // The one that moves the data to the OTHER engine and files it under a
+    // category there: "set category" only writes the label.
+    { type: "graduate", label: "move to the other engine (graduate)" },
     { type: "add_trackers", label: "add trackers" },
     { type: "add_tags", label: "add tags" },
     { type: "remove_tags", label: "remove tags" },
@@ -13910,6 +13913,17 @@ const WF_ACTIONS = [
     { type: "delete_with_files", label: "delete the torrent and its files" },
     { type: "webhook", label: "call a webhook" },
 ];
+
+// The categories the node has, as a list: a name typed by hand is how a rule
+// ends up pointing at a category that does not exist.
+function _wfCategorySelect(value) {
+    const list = (_wfChoices && _wfChoices.categories) || [];
+    const opts = list.slice();
+    if (value && !opts.includes(value)) opts.unshift(value);
+    return `<select class="wf-a-arg">`
+        + opts.map(o => `<option value="${esc(o)}" ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")
+        + `</select>`;
+}
 
 /// The argument control for an action. One box captioned
 /// "category / tags / with_files" asked the operator to know which of three
@@ -13930,13 +13944,13 @@ function _wfArgControl(type, value, act) {
             + `<input type="url" class="wf-a-arg2" placeholder="${esc(t("or the URL of a list, e.g. https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt"))}" value="${esc(list)}" autocomplete="off">`
             + `</span>`;
     }
-    if (type === "set_category") {
-        const list = (_wfChoices && _wfChoices.categories) || [];
-        const opts = list.slice();
-        if (value && !opts.includes(value)) opts.unshift(value);
-        return `<select class="wf-a-arg">`
-            + opts.map(o => `<option value="${esc(o)}" ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")
-            + `</select>`;
+    if (type === "set_category") return _wfCategorySelect(value);
+    if (type === "graduate") {
+        const allow = !!(act && act.allow_breaking_hardlinks);
+        return `<span class="wf-a-arg-wrap" style="display:flex;flex-direction:column;gap:4px;flex:1">`
+            + _wfCategorySelect(value)
+            + `<label class="sr-desc"><input type="checkbox" class="wf-a-allow" ${allow ? "checked" : ""}> ${esc(t("copy hardlinked files across disks anyway (breaks the link, uses the space twice)"))}</label>`
+            + `</span>`;
     }
     if (type === "add_tags" || type === "remove_tags") {
         return `<input type="text" class="wf-a-arg" placeholder="tag, tag, tag" value="${esc(value || "")}" autocomplete="off">`;
@@ -13958,6 +13972,7 @@ function _wfActionNote(type) {
     if (type === "set_location") return t("Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.");
     if (type === "add_trackers") return t("Never applied to a private torrent. Every tracker added learns this node's IP for the torrent.");
     if (type === "set_category") return t("Changes the label only; use \"move files to a folder\" to move the data.");
+    if (type === "graduate") return t("Moves the data to the engine of the other mode (race to hoard, or back) and files the torrent in this category, as Graduate does. A torrent whose engine is already of this category's mode is reported as failed. At most 20 torrents are taken on per pass.");
     return "";
 }
 
@@ -13998,6 +14013,35 @@ function addActionRow(act) {
     wrap.appendChild(div);
 }
 
+// One action as the API takes it, from the type chosen, its main argument and
+// the extra controls of the row (`allow`: the hardlink box; `list`: the second
+// box of "add trackers"). Pure, so what a row sends can be tested.
+function _wfActionPayload(type, arg, extra) {
+    const allow = !!(extra && extra.allow);
+    if (type === "delete") return { type, with_files: false };
+    if (type === "delete_with_files") return { type: "delete", with_files: true };
+    if (type === "set_category") return { type, to: arg };
+    // The checkbox is the only way to keep this: 4.3 had no control and
+    // every save through the editor reset it to false.
+    if (type === "set_location") return { type, to: arg, allow_breaking_hardlinks: allow };
+    if (type === "graduate") return { type, to: arg, allow_breaking_hardlinks: allow };
+    if (type === "add_trackers") {
+        return { type, urls: arg.split(/\s+/).map(s => s.trim()).filter(Boolean), list_url: (extra && extra.list) || "" };
+    }
+    if (type === "webhook") return { type, url: arg };
+    if (type === "add_tags" || type === "remove_tags") {
+        return { type, tags: arg.split(",").map(s => s.trim()).filter(Boolean) };
+    }
+    return { type };
+}
+
+// What the list says under a workflow that cannot run as written (it no
+// longer compiles, or sets a label it may not): empty for a sound one.
+function _wfProblemHtml(problem) {
+    if (!problem) return "";
+    return `<div class="sr-desc" style="color:#c0392b">${esc(t("Cannot run as written:"))} ${esc(problem)}</div>`;
+}
+
 function _wfCollect() {
     const root = document.querySelector("#wf-conds .wf-group");
     const then = [...document.getElementById("wf-actions").children].map(r => {
@@ -14006,19 +14050,10 @@ function _wfCollect() {
         if (type === "delete") return { type, with_files: false };
         if (type === "delete_with_files") return { type: "delete", with_files: true };
         const arg = (el && el.value ? el.value : "").trim();
-        if (type === "set_category") return { type, to: arg };
-        // The checkbox is the only way to keep this: 4.3 had no control and
-        // every save through the editor reset it to false.
-        if (type === "set_location") return { type, to: arg, allow_breaking_hardlinks: !!r.querySelector(".wf-a-allow")?.checked };
-        if (type === "add_trackers") {
-            const list = (r.querySelector(".wf-a-arg2")?.value || "").trim();
-            return { type, urls: arg.split(/\s+/).map(s => s.trim()).filter(Boolean), list_url: list };
-        }
-        if (type === "webhook") return { type, url: arg };
-        if (type === "add_tags" || type === "remove_tags") {
-            return { type, tags: arg.split(",").map(s => s.trim()).filter(Boolean) };
-        }
-        return { type };
+        return _wfActionPayload(type, arg, {
+            allow: !!r.querySelector(".wf-a-allow")?.checked,
+            list: (r.querySelector(".wf-a-arg2")?.value || "").trim(),
+        });
     });
     return {
         id: _wfEditing || "",

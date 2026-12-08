@@ -159,9 +159,10 @@ pub enum Node {
 pub enum Action {
     Pause,
     Resume,
-    /// Changing a category MOVES DATA in Hydra. Carried out as a job, never
-    /// inline in a pass: a rule matching a thousand torrents would otherwise
-    /// hold the pass open for terabytes of copying.
+    /// The LABEL only: nothing moves the data, and nothing queues a job for
+    /// it. A category of the other mode than the engine holding the torrent
+    /// is refused (see `Graduate`, which moves the data to the other engine,
+    /// and `SetLocation`, which moves it inside one).
     SetCategory {
         to: String,
     },
