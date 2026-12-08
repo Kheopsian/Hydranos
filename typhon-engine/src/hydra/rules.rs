@@ -231,6 +231,21 @@ impl Action {
     }
 }
 
+/// The one engine a workflow is limited to, when its condition says so:
+/// `engine is X` on its own or as one of the conditions that must all hold.
+/// `None` when the workflow may reach torrents of more than one engine (an
+/// `any`, a `not`, or no condition on the engine at all) -- which of them a
+/// torrent is in is then only known as the pass reaches it.
+pub fn engine_scope(node: &Node) -> Option<&str> {
+    match node {
+        Node::Cond(c) if c.field == "engine" && c.op == Op::Eq && c.hold.is_none() => {
+            Some(c.value.trim())
+        }
+        Node::All { of } => of.iter().find_map(engine_scope),
+        _ => None,
+    }
+}
+
 /// A folder, compared the way a person reads it: `/data/films/` is `/data/films`.
 pub fn same_folder(a: &str, b: &str) -> bool {
     let t = |s: &str| s.trim().trim_end_matches('/').to_string();

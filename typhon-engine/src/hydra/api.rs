@@ -9079,14 +9079,8 @@ fn category_change_checked(
     let Some(torrent) = find_copy(state, engine, hash) else {
         return Err(refuse(StatusCode::NOT_FOUND, "torrent not found".into()));
     };
-    let role = state
-        .engines
-        .engines()
-        .iter()
-        .find(|e| e.id == engine)
-        .map(|e| e.role.clone())
-        .unwrap_or_default();
-    let target = if (cat.mode == "hoard") == (role == "hoard") {
+    let role = role_of_engine(state, engine).unwrap_or_default();
+    let target = if category_fits_role(&cat, &role) {
         engine.to_string()
     } else {
         placement(state, category, "").0
@@ -9430,6 +9424,53 @@ pub(crate) fn queue_location_move(
         }
         Err((_, v)) => Err(v["error"].as_str().unwrap_or("move refused").to_string()),
     }
+}
+
+/// Does a category of this mode belong to an engine of this role? A hoard
+/// category to a hoard engine, anything else to anything else.
+fn category_fits_role(cat: &Category, role: &str) -> bool {
+    (cat.mode == "hoard") == (role == "hoard")
+}
+
+fn role_of_engine(state: &AppState, engine: &str) -> Option<String> {
+    state
+        .engines
+        .engines()
+        .iter()
+        .find(|e| e.id == engine)
+        .map(|e| e.role.clone())
+}
+
+/// May a LABEL put this copy in `category`? Not when the category is of the
+/// other mode than the engine that holds it: the label would say hoard over
+/// bytes that sit on the race disk, and nothing would ever move them -- only
+/// a graduation does. A category that does not exist is only a label, and an
+/// engine this node does not run is not judged.
+///
+/// Where a workflow's `set_category` is checked: when it is saved for a
+/// workflow limited to one engine, and for every torrent when it runs.
+pub(crate) fn check_category_label(
+    state: &AppState,
+    engine: &str,
+    category: &str,
+) -> Result<(), String> {
+    let Some(cat) = category_entry(state, category) else {
+        return Ok(());
+    };
+    let Some(role) = role_of_engine(state, engine) else {
+        return Ok(());
+    };
+    if category_fits_role(&cat, &role) {
+        return Ok(());
+    }
+    let (of, held) = if cat.mode == "hoard" {
+        ("hoard", "race")
+    } else {
+        ("race", "hoard")
+    };
+    Err(format!(
+        "category {category:?} is a {of} category and engine {engine} holds {held} torrents: set_category only changes the label, the data would stay where it is. Use the graduate action to move the torrent to the engine of the other mode"
+    ))
 }
 
 /// Queue the graduation of one copy into `category`, as the graduate route

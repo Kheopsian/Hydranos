@@ -1773,6 +1773,9 @@ pub fn apply(
     // Queue a graduation (engine, hash, target category, allow breaking
     // hardlinks): the job the graduate route queues, after its checks.
     graduate_hook: &dyn Fn(&str, &str, &str, bool) -> Result<(), String>,
+    // May this engine's torrent wear this label (engine, category)? Refuses a
+    // category of the other mode: only a graduation moves the data there.
+    category_hook: &dyn Fn(&str, &str) -> Result<(), String>,
     // Add announce URLs (engine, hash, urls); answers whether anything changed.
     trackers_hook: &dyn Fn(&str, &str, &[String]) -> Result<bool, String>,
     // The scan's answer for this torrent, when the rule depended on it.
@@ -1815,9 +1818,12 @@ pub fn apply(
                     .map_err(|e| e.to_string())?;
             }
             Action::SetCategory { to } => {
-                // Only the label here. Moving the bytes is a job, submitted by
-                // the caller: a pass that copied terabytes inline would hold
-                // itself open for hours.
+                // Only the label here, and nothing moves the bytes: no caller
+                // submits a job for it (the `graduate` and `set_location`
+                // actions are the ones that do). So a label that claims the
+                // other engine's mode is refused for this torrent, before it
+                // is written -- it would say hoard over data on the race disk.
+                category_hook(&m.engine, to)?;
                 let store = store.lock().map_err(|_| "store lock")?;
                 // Per COPY, unlike the tag write above: a tag identifies the
                 // content, a category decides where THIS copy lives and what
@@ -2673,6 +2679,7 @@ mod tests {
             &hook,
             &|_, _, _, _| Ok(()),
             &|_, _, _, _| Ok(()),
+            &|_, _| Ok(()),
             &|_, _, _| Ok(false),
             facts,
         )
@@ -2974,6 +2981,7 @@ mod tests {
                 &hook,
                 &|_, _, _, _| Ok(()),
                 &|_, _, _, _| Ok(()),
+                &|_, _| Ok(()),
                 &|_, _, _| Ok(false),
                 None,
             )

@@ -48,6 +48,36 @@ fn to_json(s: &crate::store::StoredWorkflow) -> serde_json::Value {
     })
 }
 
+/// Why a workflow that is limited to one engine cannot do what it says, when
+/// a label it sets puts a torrent in a category of the other mode: needs this
+/// node's categories and engines, which the compiler does not see.
+///
+/// A workflow that may reach torrents of both engines is not judged here --
+/// it is judged torrent by torrent when it runs (see `rulesrun::apply`).
+fn category_problem(state: &AppState, w: &Workflow) -> Option<String> {
+    let engine = rules::engine_scope(&w.when)?;
+    w.then.iter().find_map(|a| match a {
+        rules::Action::SetCategory { to } => {
+            crate::api::check_category_label(state, engine, to).err()
+        }
+        _ => None,
+    })
+}
+
+/// What is wrong with a stored workflow, for the list: it no longer
+/// compiles (or never did, saved by an older version), or sets a label it may
+/// not. `None` for a sound one. A body that does not parse says so.
+fn problem_of(state: &AppState, s: &crate::store::StoredWorkflow) -> Option<String> {
+    let w: Workflow = match serde_json::from_str(&s.body) {
+        Ok(w) => w,
+        Err(e) => return Some(format!("the stored workflow cannot be read: {e}")),
+    };
+    if let Err(e) = rules::compile_workflow(&w) {
+        return Some(e.to_string());
+    }
+    category_problem(state, &w)
+}
+
 pub async fn list(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -61,7 +91,25 @@ pub async fn list(
         let store = state.store.lock().unwrap();
         store.workflows().unwrap_or_default()
     };
-    Json(rows.iter().map(to_json).collect::<Vec<_>>()).into_response()
+    // Compiled off the async runtime, like a save: a pattern may be costly.
+    let st = state.clone();
+    let listed = tokio::task::spawn_blocking(move || {
+        rows.iter()
+            .map(|s| {
+                let mut v = to_json(s);
+                v["problem"] = match problem_of(&st, s) {
+                    Some(p) => serde_json::json!(p),
+                    None => serde_json::Value::Null,
+                };
+                v
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    match listed {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad(e),
+    }
 }
 
 /// The field catalogue the editor builds its dropdowns from.
@@ -336,6 +384,9 @@ pub async fn save(
         Ok(w) => w,
         Err(e) => return bad(e),
     };
+    if let Some(why) = category_problem(&state, &w) {
+        return bad(why);
+    }
     let stored = crate::store::StoredWorkflow {
         id: w.id.clone(),
         name: w.name.clone(),
@@ -429,6 +480,9 @@ pub async fn preview(
         Ok(w) => w,
         Err(e) => return bad(e),
     };
+    if let Some(why) = category_problem(&state, &w) {
+        return bad(why);
+    }
 
     if w.trigger.is_event() {
         let run = move || match w.trigger {
@@ -807,6 +861,21 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
     } = match decide(state, w, !dry) {
         Ok(d) => d,
         Err(e) => {
+            // A pass that cannot even compile -- a workflow stored by an
+            // older version, say -- is in the activity too, not only in the
+            // answer nobody reads on a timer: the page lists it.
+            if !dry {
+                let store = state.store.lock().unwrap();
+                let _ = store.log_workflow_activity(&crate::store::ActivityEntry {
+                    at: crate::store::now_secs(),
+                    workflow_id: w.id.clone(),
+                    workflow_name: w.name.clone(),
+                    action: "pass".into(),
+                    outcome: "failed".into(),
+                    detail: e.clone(),
+                    ..Default::default()
+                });
+            }
             return serde_json::json!({"error": e});
         }
     };
@@ -890,6 +959,9 @@ fn apply_matches(
     let move_hook = |engine: &str, hash: &str, to: &str, allow: bool| {
         crate::api::queue_location_move(state, engine, hash, to, allow)
     };
+    // A label is only what it says when the engine holds torrents of that mode.
+    let category_hook =
+        |engine: &str, category: &str| crate::api::check_category_label(state, engine, category);
     let graduate_hook = |engine: &str, hash: &str, category: &str, allow: bool| {
         crate::api::queue_category_graduation(state, engine, hash, category, allow)
     };
@@ -924,6 +996,7 @@ fn apply_matches(
             &delete_hook,
             &move_hook,
             &graduate_hook,
+            &category_hook,
             &trackers_hook,
             links.get(&m.info_hash),
         ) {
@@ -2549,6 +2622,259 @@ mod event_tests {
             "{}",
             refused[0].detail
         );
+    }
+
+    /// Save a workflow with these conditions and actions; the answer as is.
+    async fn save_with(
+        s: &TestState,
+        trigger: &str,
+        when: serde_json::Value,
+        then: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let body = serde_json::json!({
+            "id": "", "name": "wf", "enabled": true, "trigger": trigger,
+            "when": when, "then": then,
+        });
+        let r = save(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            body.to_string(),
+        )
+        .await;
+        let status = r.status();
+        (status, body_json(r).await)
+    }
+
+    fn two_modes(s: &TestState) {
+        put_categories(
+            s,
+            serde_json::json!({
+                "films": {"save_path": "/hoard/films", "mode": "hoard"},
+                "rapide": {"save_path": "/race/rapide", "mode": "race"},
+            }),
+        );
+    }
+
+    fn only_in(engine: &str) -> serde_json::Value {
+        serde_json::json!({"kind": "all", "of": [
+            {"kind": "cond", "field": "engine", "op": "eq", "value": engine},
+            {"kind": "cond", "field": "ratio", "op": "ge", "value": "0"},
+        ]})
+    }
+
+    /// ⭐ A label is not a move. A workflow that can only ever reach race
+    /// torrents and files them under a hoard category would put the hoard
+    /// label on data that stays on the race disk: refused when it is saved,
+    /// with the way out. The same label inside the mode, and a workflow that
+    /// may reach both engines, are not.
+    #[tokio::test]
+    async fn a_workflow_limited_to_one_engine_may_not_label_into_the_other_mode() {
+        let s = st("wf-label-scope");
+        two_modes(&s);
+        let relabel = |to: &str| serde_json::json!([{"type": "set_category", "to": to}]);
+
+        let (code, v) = save_with(&s, "schedule", only_in("race"), relabel("films")).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
+        let why = v["error"].as_str().unwrap();
+        assert!(
+            why.contains("graduate") && why.contains("\"films\""),
+            "{why}"
+        );
+        assert!(s
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .workflows()
+            .unwrap()
+            .is_empty());
+
+        // The other way round: a race label for the hoard engine.
+        let (code, _) = save_with(&s, "schedule", only_in("hoard"), relabel("rapide")).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+
+        // Same mode as the engine: as it always was.
+        let (code, v) = save_with(&s, "schedule", only_in("race"), relabel("rapide")).await;
+        assert!(code.is_success(), "{v}");
+        let (code, v) = save_with(&s, "schedule", only_in("hoard"), relabel("films")).await;
+        assert!(code.is_success(), "{v}");
+
+        // Either engine may be reached: judged torrent by torrent, below.
+        let any = serde_json::json!({"kind": "any", "of": [
+            {"kind": "cond", "field": "engine", "op": "eq", "value": "race"},
+            {"kind": "cond", "field": "engine", "op": "eq", "value": "hoard"},
+        ]});
+        let (code, v) = save_with(&s, "schedule", any, relabel("films")).await;
+        assert!(code.is_success(), "{v}");
+    }
+
+    /// ⭐ A workflow that may reach both engines labels a hoard category on
+    /// the torrents of the hoard engine, and FAILS for the race ones, with the
+    /// reason: the label is not written. One torrent's refusal is not the
+    /// pass's: the other is done.
+    #[tokio::test]
+    async fn a_label_of_the_other_mode_fails_for_that_torrent_and_is_not_written() {
+        let s = st("wf-label-runtime");
+        two_modes(&s);
+        let root = std::env::temp_dir().join(format!("wf-label-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (race, _) = race_torrent(&s, &root, "labelrace");
+        let hoard = add(&s, "labelhoard");
+        let (code, v) = save_with(
+            &s,
+            "completed",
+            serde_json::json!({"kind": "all", "of": []}),
+            serde_json::json!([{"type": "set_category", "to": "films"}]),
+        )
+        .await;
+        assert!(code.is_success(), "{v}");
+        complete(&s, "race", &race);
+        complete(&s, "hoard", &hoard);
+
+        let store = s.state.store.lock().unwrap();
+        assert_eq!(store.category_of(&race, "race").unwrap_or_default(), "");
+        assert_eq!(
+            store.category_of(&hoard, "hoard").unwrap_or_default(),
+            "films"
+        );
+        let act = store.workflow_activity(10).unwrap();
+        let of = |h: &str| act.iter().find(|a| a.info_hash == h).unwrap().clone();
+        assert_eq!(of(&race).outcome, "failed", "{act:?}");
+        assert!(
+            of(&race).detail.contains("graduate"),
+            "{}",
+            of(&race).detail
+        );
+        assert_eq!(of(&hoard).outcome, "applied", "{act:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ⭐ A workflow stored before the refusal existed (or put there by hand)
+    /// is not silently mislabelling: its pass fails for each torrent with the
+    /// reason, the label is not written, and the list says what is wrong with
+    /// it, next to the workflow. A stored workflow that no longer compiles is
+    /// listed the same way, and its pass leaves a line in the activity.
+    #[tokio::test]
+    async fn a_stored_workflow_with_a_bad_label_says_so_in_the_list_and_writes_nothing() {
+        let s = st("wf-label-stored");
+        two_modes(&s);
+        let root = std::env::temp_dir().join(format!("wf-labelst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (race, _) = race_torrent(&s, &root, "storedrace");
+        let store_wf = |id: &str, then: serde_json::Value| {
+            let body = serde_json::json!({
+                "id": id, "name": id, "enabled": true, "interval_secs": 3600, "cap": 10,
+                "when": only_in("race"), "then": then,
+            });
+            s.state
+                .store
+                .lock()
+                .unwrap()
+                .put_workflow(&crate::store::StoredWorkflow {
+                    id: id.into(),
+                    name: id.into(),
+                    body: body.to_string(),
+                    enabled: true,
+                    position: 0,
+                    interval_secs: 3600,
+                    last_run: 0,
+                })
+                .unwrap();
+            serde_json::from_value::<Workflow>(body).unwrap()
+        };
+        let mislabel = store_wf(
+            "mislabel",
+            serde_json::json!([{"type": "set_category", "to": "films"}]),
+        );
+        let _ = store_wf("empty", serde_json::json!([]));
+        let _ = store_wf(
+            "fine",
+            serde_json::json!([{"type": "set_category", "to": "rapide"}]),
+        );
+
+        let r = list(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+        let rows = body_json(r).await;
+        let problem = |id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["id"] == id)
+                .unwrap()["problem"]
+                .clone()
+        };
+        assert!(
+            problem("mislabel").as_str().unwrap().contains("graduate"),
+            "{rows}"
+        );
+        assert!(
+            problem("empty").as_str().unwrap().contains("no action"),
+            "{rows}"
+        );
+        assert!(problem("fine").is_null(), "{rows}");
+
+        let report = run_one(&s.state, &mislabel, false);
+        assert_eq!(report["failed"], 1, "{report}");
+        assert_eq!(
+            s.state
+                .store
+                .lock()
+                .unwrap()
+                .category_of(&race, "race")
+                .unwrap_or_default(),
+            "",
+            "the label was not written"
+        );
+
+        let w = serde_json::from_value::<Workflow>(serde_json::json!({
+            "id": "empty", "name": "empty", "enabled": true,
+            "when": only_in("race"), "then": [],
+        }))
+        .unwrap();
+        let report = run_one(&s.state, &w, false);
+        assert!(
+            report["error"].as_str().unwrap().contains("no action"),
+            "{report}"
+        );
+        let act = s.state.store.lock().unwrap().workflow_activity(10).unwrap();
+        assert!(
+            act.iter()
+                .any(|a| a.workflow_id == "empty" && a.action == "pass" && a.outcome == "failed"),
+            "{act:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A label inside the mode, from a workflow limited to that engine: what
+    /// it has always done.
+    #[tokio::test]
+    async fn a_label_inside_the_mode_is_still_written() {
+        let s = st("wf-label-same-mode");
+        two_modes(&s);
+        let root = std::env::temp_dir().join(format!("wf-labelok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (race, _) = race_torrent(&s, &root, "samemode");
+        let (code, v) = save_with(
+            &s,
+            "completed",
+            serde_json::json!({"kind": "cond", "field": "engine", "op": "eq", "value": "race"}),
+            serde_json::json!([{"type": "set_category", "to": "rapide"}]),
+        )
+        .await;
+        assert!(code.is_success(), "{v}");
+        complete(&s, "race", &race);
+        assert_eq!(
+            s.state
+                .store
+                .lock()
+                .unwrap()
+                .category_of(&race, "race")
+                .unwrap_or_default(),
+            "rapide"
+        );
+        let act = s.state.store.lock().unwrap().workflow_activity(10).unwrap();
+        assert_eq!(act[0].outcome, "applied", "{act:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// ⭐ The whole road: the engine says a download finished, through the
