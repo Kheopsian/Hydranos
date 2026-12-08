@@ -77,10 +77,10 @@
                 <span class="stat-value" id="header-ratio" style="color:var(--accent-purple)">--</span>
             </div>
             {{if not .FrontOnly}}
-            <div class="stat hide-mobile exit-ip-stat" onclick="fetchPublicIp(true)" title="Refresh the IP now">
-                <span class="stat-label">Exit IP <span class="ip-refresh-btn">&#x21bb;</span></span>
+            <button type="button" class="stat hide-mobile exit-ip-stat" onclick="openNetPanel(this)" aria-haspopup="dialog" title="Network paths">
+                <span class="stat-label">Exit IP <span aria-hidden="true">&#x2304;</span></span>
                 <span class="stat-value" id="header-exit-ip" style="font-size:13px">--</span>
-            </div>
+            </button>
             {{end}}
             <button id="incognito-toggle" class="icon-btn" type="button" onclick="toggleIncognito()" aria-label="Incognito" title="Anonymize names, categories & IPs for screenshots">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/><line x1="3" y1="21" x2="21" y2="3"/></svg>
@@ -101,8 +101,8 @@
     <!-- Every engine's network, opened from the polygon in the header. It grows
          out of the polygon it came from, so the two read as one object. -->
     <div id="net-panel-scrim" class="net-panel-scrim" onclick="closeNetPanel()"></div>
-    <div id="net-panel" class="net-panel" role="dialog" aria-modal="true" aria-labelledby="net-panel-title">
-        <h3 id="net-panel-title">Network</h3>
+    <div id="net-panel" class="net-panel" inert role="dialog" aria-modal="true" aria-labelledby="net-panel-title">
+        <div class="net-panel-head"><h3 id="net-panel-title">Network paths</h3><button type="button" class="icon-btn ip-refresh-btn" onclick="fetchPublicIp(true)" title="Refresh the IP now" aria-label="Refresh the IP now">&#x21bb;</button><button type="button" class="icon-btn" onclick="closeNetPanel()" aria-label="Close">&#x2715;</button></div>
         <div id="net-panel-rows"></div>
     </div>
 

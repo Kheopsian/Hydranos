@@ -22,6 +22,8 @@ Tracker alerts name the affected engine and keep the highest severity regardless
 
 The exit-IP probe also measures engines explicitly opted into a direct route with `allow_direct` when the kill switch blocks the daemon's default route. A blocked engine is never probed; disabling `exit_probe` also disables these requests. Engines bound to an interface or proxy retain their own measurement path. The local HTTP test server consumes the complete request headers before replying and closing, avoiding TCP resets from unread data on Windows.
 
+The exit-IP badge opens a per-engine network panel showing the configured path (WireGuard/Gluetun VPN, SOCKS5 or HTTP announce proxy, direct route or explicit interface) alongside its measured IPv4/IPv6 addresses. Engines sharing an exit remain listed separately. Unknown addresses stay unknown, and the incognito setting also masks IP tooltips. Refreshing is a separate action in the panel. The path label describes configuration; an HTTP exit probe does not establish inbound reachability or prove the absence of leaks.
+
 ## Quick start
 
 ```sh
