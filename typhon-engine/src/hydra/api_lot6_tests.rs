@@ -1386,6 +1386,65 @@ async fn a_graduation_needs_room_for_exactly_the_bytes_it_copies() {
     assert_eq!(s.store.lock().unwrap().list_jobs(10).unwrap().len(), 1);
 }
 
+/// ⭐ Each graduation checked the free space as if it were the only one: a
+/// thousand queued together all saw the whole disk, and together overflowed
+/// it. Room for two of three: the third is refused, for the space, with the
+/// two already queued counted against it.
+#[cfg(target_os = "linux")] // needs /dev/shm as a second filesystem
+#[tokio::test]
+async fn graduations_queued_together_share_the_room_there_is() {
+    struct Clean(std::path::PathBuf);
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+            crate::jobs::FREE_SPACE.with(|c| c.set(None));
+        }
+    }
+    let s = st("grad-shared-room", "");
+    let shm = std::path::Path::new("/dev/shm");
+    if !shm.exists() || crate::jobs::same_filesystem(shm, &s.dir) {
+        crate::jobs::no_second_filesystem();
+        return;
+    }
+    let src = shm.join(format!("hydra-grad-shared-{}", std::process::id()));
+    let _clean = Clean(src.clone());
+    std::fs::create_dir_all(&src).unwrap();
+    let body =
+        serde_json::json!({"engine": "hoard", "save_path": s.dir.join("pool").to_str().unwrap()})
+            .to_string();
+    let mut hashes = Vec::new();
+    for name in ["gr1", "gr2", "gr3"] {
+        std::fs::write(src.join(name), vec![0u8; SIZE as usize]).unwrap();
+        let (hash, _) = add_torrent_bytes(
+            &s.state,
+            &torrent_bytes(name),
+            "",
+            src.to_str().unwrap(),
+            "",
+            true,
+            true,
+            "race",
+        )
+        .expect("added");
+        hashes.push(hash);
+    }
+
+    crate::jobs::FREE_SPACE.with(|c| c.set(Some(2 * SIZE)));
+    let (code, v) = graduate(&s, &hashes[0], &body).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    let (code, v) = graduate(&s, &hashes[1], &body).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    let (code, v) = graduate(&s, &hashes[2], &body).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["reason"], "space");
+    assert_eq!(v["reserved_bytes"], 2 * SIZE);
+    assert_eq!(
+        s.store.lock().unwrap().list_jobs(10).unwrap().len(),
+        2,
+        "only the two that fit are queued"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The reannounce button
 // ---------------------------------------------------------------------------

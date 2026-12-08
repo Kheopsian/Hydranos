@@ -3613,6 +3613,36 @@ impl Store {
         Ok(rows)
     }
 
+    /// Every move or graduation not yet over: what the disk is already
+    /// promised to. No limit -- a cap here would let the oldest promises drop
+    /// out of the sum, which is the very error it exists to prevent.
+    pub fn pending_move_jobs(&self) -> anyhow::Result<Vec<Job>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, type, state, info_hash, params, progress_bytes, total_bytes,
+                    error, created_at, updated_at
+             FROM jobs
+             WHERE type IN ('graduate','move_data')
+               AND state IN ('queued','running','cancelling','waiting')",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Job {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    state: row.get(2)?,
+                    info_hash: row.get(3)?,
+                    params: row.get(4)?,
+                    progress_bytes: row.get(5)?,
+                    total_bytes: row.get(6)?,
+                    error: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn list_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, type, state, info_hash, params, progress_bytes, total_bytes,

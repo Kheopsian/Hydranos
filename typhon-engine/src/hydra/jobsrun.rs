@@ -85,6 +85,61 @@ pub fn queue_graduation_allowing(
         .ok()
 }
 
+/// Bytes already promised to the volume `target` lands on by moves and
+/// graduations that are queued or running, and not yet written.
+///
+/// ⭐ Each job's free-space check sees the disk as it is NOW. A rule that
+/// queues a thousand graduations would have every one of them see all of the
+/// free space, and together they overflow it halfway through the copy. A job
+/// records what it will copy (`reserve_bytes`); a running one has written
+/// `progress_bytes` of it already, which the free-space figure includes.
+///
+/// A graduation queued without a plan (the race drain) has no record: its
+/// whole size stands in, an over-estimate that errs towards refusing.
+pub fn reserved_copy_bytes(state: &AppState, target: &std::path::Path) -> u64 {
+    let jobs = {
+        let store = match state.store.lock() {
+            Ok(s) => s,
+            Err(e) => e.into_inner(),
+        };
+        store.pending_move_jobs().unwrap_or_default()
+    };
+    jobs.iter()
+        .filter_map(|j| {
+            let p: serde_json::Value = serde_json::from_str(&j.params).ok()?;
+            let there = std::path::Path::new(p.get("save_path")?.as_str()?);
+            if !crate::jobs::same_volume(there, target) {
+                return None;
+            }
+            let promised = match p.get("reserve_bytes").and_then(|v| v.as_u64()) {
+                Some(n) => n,
+                None if j.kind == "graduate" => j.total_bytes.max(0) as u64,
+                None => 0,
+            };
+            let written = if j.state == "running" {
+                j.progress_bytes.max(0) as u64
+            } else {
+                0
+            };
+            Some(promised.saturating_sub(written))
+        })
+        .sum()
+}
+
+/// Record what a queued job will copy, for `reserved_copy_bytes`.
+pub fn set_reserve(state: &AppState, job: &str, bytes: u64) {
+    let store = match state.store.lock() {
+        Ok(s) => s,
+        Err(e) => e.into_inner(),
+    };
+    let Some(j) = store.job(job) else { return };
+    let Ok(mut p) = serde_json::from_str::<serde_json::Value>(&j.params) else {
+        return;
+    };
+    p["reserve_bytes"] = serde_json::json!(bytes);
+    let _ = store.set_job_params(job, &p.to_string());
+}
+
 pub fn spawn(state: AppState) {
     tokio::spawn(async move {
         {

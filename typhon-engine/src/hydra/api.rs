@@ -9235,16 +9235,23 @@ fn queue_data_move_core(
             }),
         ));
     }
-    if let Some(free) = crate::jobs::free_space_near(&plan.new_root) {
-        if free < plan.copy_bytes() {
-            return Err((
-                StatusCode::CONFLICT,
-                serde_json::json!({
-                    "error": "not enough free space at the target",
-                    "reason": "space",
-                    "plan": plan.summary(),
-                }),
-            ));
+    // What this copy needs, on top of what the moves already queued to the
+    // same volume will take: each of them saw the whole free space.
+    let needed = plan.copy_bytes();
+    if needed > 0 {
+        if let Some(free) = crate::jobs::free_space_near(&plan.new_root) {
+            let promised = crate::jobsrun::reserved_copy_bytes(state, &plan.new_root);
+            if free < needed.saturating_add(promised) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "error": "not enough free space at the target",
+                        "reason": "space",
+                        "reserved_bytes": promised,
+                        "plan": plan.summary(),
+                    }),
+                ));
+            }
         }
     }
     let save_path = plan.new_root.to_string_lossy().to_string();
@@ -9263,9 +9270,12 @@ fn queue_data_move_core(
         ),
     };
     match queued {
-        Some(job) => Ok(
-            serde_json::json!({"status": "moving", "job": job, "kind": kind, "plan": plan.summary()}),
-        ),
+        Some(job) => {
+            crate::jobsrun::set_reserve(state, &job, needed);
+            Ok(
+                serde_json::json!({"status": "moving", "job": job, "kind": kind, "plan": plan.summary()}),
+            )
+        }
         None => Err((
             StatusCode::CONFLICT,
             serde_json::json!({"error": "a move is already queued or running for this torrent"}),

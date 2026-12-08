@@ -78,6 +78,15 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether two TARGETS land on the same device: neither need exist yet, so
+/// each is asked through its nearest existing ancestor.
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    match (device_of_nearest(a), device_of_nearest(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 fn device_of(p: &Path) -> Option<u64> {
     crate::platform::volume_id(p)
 }
