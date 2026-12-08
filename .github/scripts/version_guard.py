@@ -110,8 +110,10 @@ def check(version: str, fingerprint: str, changelog: str, tags: list) -> list:
         elif top.lstrip("v") != version:
             problems.append(
                 f"HYDRANOS_VERSION is {version} but the changelog leads with {top!r}.\n"
-                f"    Add a `## v{version}` entry at the top of CHANGELOG.md, or title "
-                f"the new entry `## Unreleased` and let the release set the number.\n"
+                f"    Assemble the release entry with `sh packaging/changelog-assemble.sh "
+                f"v{version} \"title\"`, which writes `## v{version}` at the top of "
+                f"CHANGELOG.md from changelog.d/, or leave HYDRANOS_VERSION alone until "
+                f"the release.\n"
                 f"    The changelog is embedded in the binary, so this ships as a "
                 f"release that does not describe itself."
             )
@@ -128,7 +130,8 @@ def check(version: str, fingerprint: str, changelog: str, tags: list) -> list:
                 problems.append(
                     f"HYDRANOS_VERSION {version} is not above the highest tag v{dotted}.\n"
                     f"    This branch picked its number before {dotted} was tagged. "
-                    f"Renumber above it, or use `## Unreleased`, which cannot go stale."
+                    f"Renumber above it at release time; between releases, changes go "
+                    f"in changelog.d/ and carry no number."
                 )
 
     # -- Rule 3: the fingerprint is still DERIVED, and still pinned ---------

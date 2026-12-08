@@ -22,7 +22,7 @@ The bullet as it is written in `CHANGELOG.md`, one or several `- ...` lines:
       made the session task panic. Such an id is now treated as following no
       convention.
 
-Example: `changelog.d/peer-multibyte-version-id.fixed.md`.
+Example: `changelog.d/peer-multibyte-version-id-panic.fixed.md`.
 
 ## At release
 
