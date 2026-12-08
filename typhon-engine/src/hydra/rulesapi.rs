@@ -890,6 +890,9 @@ fn apply_matches(
     let move_hook = |engine: &str, hash: &str, to: &str, allow: bool| {
         crate::api::queue_location_move(state, engine, hash, to, allow)
     };
+    let graduate_hook = |engine: &str, hash: &str, category: &str, allow: bool| {
+        crate::api::queue_category_graduation(state, engine, hash, category, allow)
+    };
     let trackers_hook =
         |_engine: &str, hash: &str, urls: &[String]| crate::api::add_trackers_to(state, hash, urls);
 
@@ -906,6 +909,7 @@ fn apply_matches(
                 rules::Action::Delete { .. } => "delete",
                 rules::Action::Webhook { .. } => "webhook",
                 rules::Action::SetLocation { .. } => "set_location",
+                rules::Action::Graduate { .. } => "graduate",
                 rules::Action::AddTrackers { .. } => "add_trackers",
             })
             .collect::<Vec<_>>()
@@ -919,6 +923,7 @@ fn apply_matches(
             &hook,
             &delete_hook,
             &move_hook,
+            &graduate_hook,
             &trackers_hook,
             links.get(&m.info_hash),
         ) {
@@ -2332,6 +2337,218 @@ mod event_tests {
             "{act:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A race torrent in the workspace `root`: its file on disk, its row in
+    /// the race engine. Returns its hash and the folder it sits in.
+    fn race_torrent(
+        s: &TestState,
+        root: &std::path::Path,
+        name: &str,
+    ) -> (String, std::path::PathBuf) {
+        let src = root.join("race");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join(name), vec![0u8; 16384]).unwrap();
+        let hash = crate::api::add_torrent_bytes(
+            &s.state,
+            &torrent_bytes(name),
+            "",
+            src.to_str().unwrap(),
+            "",
+            true,
+            true,
+            "race",
+        )
+        .expect("added")
+        .0;
+        (hash, src)
+    }
+
+    fn put_categories(s: &TestState, doc: serde_json::Value) {
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .put_meta("categories", &doc.to_string())
+            .unwrap();
+    }
+
+    /// Fire the completion workflows on `hash`, held by `engine`.
+    fn complete(s: &TestState, engine: &str, hash: &str) {
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .push_workflow_event("completed", engine, hash)
+            .unwrap();
+        run_events(&s.state);
+    }
+
+    /// ⭐ "Graduate" moves a race torrent's data to the hoard engine, into the
+    /// category named, by the job the graduate route queues -- not by a label,
+    /// and not inline: the file is where it was when the pass ends.
+    #[tokio::test]
+    async fn a_graduate_action_queues_the_graduation_into_the_hoard_category() {
+        let s = st("wf-graduate");
+        let root = std::env::temp_dir().join(format!("wf-grad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (hash, src) = race_torrent(&s, &root, "gradwf");
+        let pool = root.join("pool");
+        put_categories(
+            &s,
+            serde_json::json!({"films": {"save_path": pool.to_str().unwrap(), "mode": "hoard"}}),
+        );
+        save_wf_then(
+            &s,
+            "completed",
+            serde_json::json!([{"type": "graduate", "to": "films"}]),
+        )
+        .await;
+        complete(&s, "race", &hash);
+
+        let jobs = s.state.store.lock().unwrap().list_jobs(10).unwrap();
+        assert_eq!(jobs.len(), 1, "one graduation queued: {jobs:?}");
+        assert_eq!(jobs[0].kind, "graduate");
+        assert_eq!(jobs[0].info_hash, hash);
+        let p: serde_json::Value = serde_json::from_str(&jobs[0].params).unwrap();
+        assert_eq!(p["from_engine"], "race");
+        assert_eq!(p["to_engine"], "hoard");
+        assert_eq!(p["to_category"], "films");
+        assert_eq!(p["allow_breaking_hardlinks"], false);
+        assert!(
+            p["save_path"]
+                .as_str()
+                .unwrap()
+                .starts_with(pool.to_str().unwrap()),
+            "towards the category's folder: {p}"
+        );
+        assert!(
+            src.join("gradwf").exists(),
+            "the data moves in the job, not in the pass"
+        );
+        let act = s.state.store.lock().unwrap().workflow_activity(10).unwrap();
+        assert_eq!(
+            (act[0].action.as_str(), act[0].outcome.as_str()),
+            ("graduate", "applied"),
+            "{act:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A graduation moves a torrent to the engine of the OTHER mode. A
+    /// category of the mode the torrent is already in, or one that does not
+    /// exist, is refused for that torrent with the reason, and queues nothing.
+    #[tokio::test]
+    async fn a_graduate_action_into_the_same_mode_or_no_category_queues_nothing() {
+        let s = st("wf-graduate-refused");
+        let root = std::env::temp_dir().join(format!("wf-gradref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        put_categories(
+            &s,
+            serde_json::json!({"more-race": {"save_path": root.join("r2").to_str().unwrap(), "mode": "race"}}),
+        );
+        // One torrent each: an event is recorded once per torrent.
+        for (n, (target, why)) in [("more-race", "same mode"), ("nowhere", "unknown category")]
+            .into_iter()
+            .enumerate()
+        {
+            let (hash, _src) = race_torrent(&s, &root, &format!("gradref{n}"));
+            save_wf_then(
+                &s,
+                "completed",
+                serde_json::json!([{"type": "graduate", "to": target}]),
+            )
+            .await;
+            complete(&s, "race", &hash);
+            let act = s.state.store.lock().unwrap().workflow_activity(10).unwrap();
+            // Two entries may carry the same second: pick this torrent's.
+            let mine: Vec<_> = act.iter().filter(|a| a.info_hash == hash).collect();
+            assert_eq!(mine.len(), 1, "{act:?}");
+            assert_eq!(
+                (mine[0].action.as_str(), mine[0].outcome.as_str()),
+                ("graduate", "failed"),
+                "{act:?}"
+            );
+            assert!(mine[0].detail.contains(why), "{target}: {}", mine[0].detail);
+            assert!(
+                s.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .list_jobs(10)
+                    .unwrap()
+                    .is_empty(),
+                "{target}: nothing queued"
+            );
+            // Fresh start for the next target.
+            let ids: Vec<String> = s
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .workflows()
+                .unwrap()
+                .into_iter()
+                .map(|w| w.id)
+                .collect();
+            for id in ids {
+                s.state.store.lock().unwrap().delete_workflow(&id).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ⭐ The workflow action and the graduate route are one path: a graduation
+    /// that does not fit the free space beside what is already queued is
+    /// refused for that torrent, with the reason, and the rest are queued.
+    #[cfg(target_os = "linux")] // needs /dev/shm as a second filesystem
+    #[tokio::test]
+    async fn graduations_asked_by_a_workflow_share_the_room_there_is() {
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+                crate::jobs::FREE_SPACE.with(|c| c.set(None));
+            }
+        }
+        let s = st("wf-graduate-room");
+        let shm = std::path::Path::new("/dev/shm");
+        if !shm.exists() || crate::jobs::same_filesystem(shm, &s.dir) {
+            crate::jobs::no_second_filesystem();
+            return;
+        }
+        let root = shm.join(format!("wf-gradroom-{}", std::process::id()));
+        let _clean = Clean(root.clone());
+        let _ = std::fs::remove_dir_all(&root);
+        let hashes: Vec<String> = ["gradr1", "gradr2", "gradr3"]
+            .iter()
+            .map(|n| race_torrent(&s, &root, n).0)
+            .collect();
+        put_categories(
+            &s,
+            serde_json::json!({"films": {"save_path": s.dir.join("pool").to_str().unwrap(), "mode": "hoard"}}),
+        );
+        save_wf_then(
+            &s,
+            "completed",
+            serde_json::json!([{"type": "graduate", "to": "films"}]),
+        )
+        .await;
+        // Room for two of the three (each is 16 KiB).
+        crate::jobs::FREE_SPACE.with(|c| c.set(Some(2 * 16384)));
+        for h in &hashes {
+            complete(&s, "race", h);
+        }
+        let jobs = s.state.store.lock().unwrap().list_jobs(10).unwrap();
+        assert_eq!(jobs.len(), 2, "only the two that fit: {jobs:?}");
+        let act = s.state.store.lock().unwrap().workflow_activity(10).unwrap();
+        let refused: Vec<_> = act.iter().filter(|a| a.outcome == "failed").collect();
+        assert_eq!(refused.len(), 1, "{act:?}");
+        assert!(
+            refused[0].detail.contains("(space)"),
+            "{}",
+            refused[0].detail
+        );
     }
 
     /// ⭐ The whole road: the engine says a download finished, through the

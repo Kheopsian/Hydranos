@@ -192,6 +192,15 @@ pub enum Action {
         #[serde(default)]
         allow_breaking_hardlinks: bool,
     },
+    /// Move the torrent's data to the other engine, into the category `to`
+    /// (which is of the other mode: race to hoard, or back), and file it
+    /// there: the job the "graduate" route queues, with the same checks.
+    /// Queued, never inline. Not a `SetCategory`, which only relabels.
+    Graduate {
+        to: String,
+        #[serde(default)]
+        allow_breaking_hardlinks: bool,
+    },
     /// Add trackers: announce URLs given here, and/or the URL of a list to
     /// fetch (ngosang's trackerslist, say). ⚠️ NEVER on a private torrent,
     /// whatever the conditions: giving a private torrent's hash to public
@@ -210,6 +219,9 @@ impl Action {
     }
     pub fn is_webhook(&self) -> bool {
         matches!(self, Action::Webhook { .. })
+    }
+    pub fn is_graduate(&self) -> bool {
+        matches!(self, Action::Graduate { .. })
     }
     /// Its convergence check reads `Facts::trackers`, which a pass gathers only
     /// when asked: copying every torrent's tracker list costs memory on a
@@ -231,6 +243,18 @@ pub const REGEX_SIZE_LIMIT: usize = 1 << 20;
 /// The most conditions (and groups) one workflow may hold. Far past anything a
 /// person writes; it bounds the work of compiling a tree and of running it.
 pub const MAX_CONDITIONS: usize = 200;
+
+/// How many torrents one pass of a workflow that graduates may take on.
+///
+/// ⭐ Below `DEFAULT_CAP` on purpose. A graduation is a job that copies the
+/// torrent's data, jobs run one at a time, and a rule matching a thousand
+/// torrents of a race disk would put a thousand of them in the queue in one
+/// pass, each a promise of space. The ones left over are not lost: they still
+/// match, and the next pass takes the next ones as these finish. It is a
+/// limit on the pass, not the delete breaker: a graduation can be undone by
+/// graduating back, and stopping a rule whole because it matches a lot is
+/// what a drain rule is for.
+pub const MAX_GRADUATIONS_PER_PASS: usize = 20;
 
 /// How many torrents one pass of one workflow may touch.
 pub const DEFAULT_CAP: usize = 500;
@@ -352,6 +376,8 @@ pub enum CompileError {
     BadTracker(String),
     /// Add trackers with neither a tracker nor a list.
     NoTrackers,
+    /// Graduate without saying into which category.
+    NoGraduateTarget,
     /// A `for` on an event workflow. An event fires once, at the moment it
     /// happens: there is no stretch of time for a condition to have held.
     ForOnEvent,
@@ -392,6 +418,9 @@ impl std::fmt::Display for CompileError {
             CompileError::BadLocation(x) => write!(f, "{x:?} is not an absolute folder (no `..`)"),
             CompileError::BadTracker(x) => write!(f, "{x:?} is not an http://, https:// or udp:// announce URL"),
             CompileError::NoTrackers => write!(f, "add trackers needs at least one tracker or the URL of a list"),
+            CompileError::NoGraduateTarget => {
+                write!(f, "graduate needs the category to move the torrent into")
+            }
             CompileError::TagAgeOnEvent => write!(
                 f,
                 "\"tag age\" needs a schedule: an event fires at the moment it happens, not on the dates of the tags"
@@ -1285,6 +1314,9 @@ pub fn compile_workflow_in(
                     return Err(CompileError::BadLocation(to.clone()));
                 }
             }
+            Action::Graduate { to, .. } if to.trim().is_empty() => {
+                return Err(CompileError::NoGraduateTarget);
+            }
             Action::AddTrackers { urls, list_url } => {
                 if let Some(bad) = urls
                     .iter()
@@ -1350,6 +1382,10 @@ pub fn already_satisfied(action: &Action, f: &Facts) -> bool {
         // Nor is telling someone. When it is sent is decided by `evaluate`.
         Action::Webhook { .. } => false,
         Action::SetLocation { to, .. } => same_folder(&f.save_path, to),
+        // Done once the torrent wears the target category: the job files it
+        // there when its data has arrived. While the job runs the label is
+        // still the old one, and the hook treats a job already queued as done.
+        Action::Graduate { to, .. } => f.category.eq_ignore_ascii_case(to.trim()),
         // A private torrent counts as done: it is never touched, and skipping
         // it here keeps it out of the pass instead of failing every time.
         // A list not fetched yet is not done; the action fetches it.

@@ -23,6 +23,10 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ## Unreleased -- security hardening, 4.12.0 follow-ups, and a crafted peer id no longer panics its session
 
+### Added
+
+- A workflow action `graduate` (`{"type":"graduate","to":"<category>","allow_breaking_hardlinks":false}`) moves a torrent's data to the engine of the other mode, into the category named, and files it there: "when a race torrent has done its course, hoard it and keep seeding". It queues the job the graduate route queues, after the same checks (unsafe path, files another torrent reads, hardlinks unless the box is ticked, free space), never inside the pass. A torrent already in the category is left alone; a category that does not exist, that is of the same mode as the engine holding the torrent, or that files into an engine this node does not run is refused for that torrent, with the reason, in the activity. A pass that graduates takes on at most 20 torrents (the rest still match, and the next pass takes them as these finish). The editor offers it as "move to the other engine (graduate)".
+
 ### Security
 
 - A local IP-filter source is read only from a folder the daemon allows: the download roots, or the `ipfilter/` folder under the data folder, which is meant for list files. A path anywhere else, one that does not exist and one that cannot be read all get the same status, "cannot read this file", with no count; the cause goes to the log. A list kept outside those folders is no longer loaded: move it to `<data_dir>/ipfilter/`.

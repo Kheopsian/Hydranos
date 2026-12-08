@@ -9046,9 +9046,24 @@ fn category_change(
     hash: &str,
     category: &str,
 ) -> Result<CategoryChange, Response> {
-    let refuse = |code: StatusCode, msg: String| {
-        (code, Json(serde_json::json!({"error": msg}))).into_response()
-    };
+    category_change_checked(state, engine, hash, category).map_err(|(code, msg)| {
+        if code == StatusCode::NOT_FOUND {
+            not_found()
+        } else {
+            (code, Json(serde_json::json!({"error": msg}))).into_response()
+        }
+    })
+}
+
+/// `category_change`, its refusal as a status and a sentence, for a caller
+/// that is not a route (a workflow action).
+fn category_change_checked(
+    state: &AppState,
+    engine: &str,
+    hash: &str,
+    category: &str,
+) -> Result<CategoryChange, (StatusCode, String)> {
+    let refuse = |code: StatusCode, msg: String| (code, msg);
     let Some(cat) = category_entry(state, category) else {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
@@ -9062,7 +9077,7 @@ fn category_change(
         ));
     }
     let Some(torrent) = find_copy(state, engine, hash) else {
-        return Err(not_found());
+        return Err(refuse(StatusCode::NOT_FOUND, "torrent not found".into()));
     };
     let role = state
         .engines
@@ -9417,6 +9432,69 @@ pub(crate) fn queue_location_move(
     }
 }
 
+/// Queue the graduation of one copy into `category`, as the graduate route
+/// does: the engine is the one the category's mode names, and the same plan
+/// and the same refusals apply (unsafe path, files another torrent reads,
+/// hardlinks, free space). For a workflow action.
+///
+/// Refused, with the reason, when the category does not exist, has no folder,
+/// is of the same mode as the engine that holds the copy (that is a label or
+/// a move inside the engine, not a graduation), or names an engine this node
+/// does not run. Already being moved is not an error: the next pass sees the
+/// job settle.
+pub(crate) fn queue_category_graduation(
+    state: &AppState,
+    engine: &str,
+    hash: &str,
+    category: &str,
+    allow: bool,
+) -> Result<(), String> {
+    let change = category_change_checked(state, engine, hash, category).map_err(|(_, why)| why)?;
+    let CategoryChange::Graduate {
+        to,
+        plan,
+        name,
+        total,
+    } = change
+    else {
+        return Err(format!(
+            "category {category:?} is of the same mode as engine {engine}: there is nothing to graduate (a graduation moves a torrent to the engine of the other mode)"
+        ));
+    };
+    if state.engines.get(&to).is_none() {
+        return Err(format!(
+            "category {category:?} files torrents in engine {to}, which this node does not run"
+        ));
+    }
+    match queue_data_move_core(
+        state,
+        hash,
+        engine,
+        category,
+        plan,
+        &name,
+        total,
+        Some(to),
+        allow,
+    ) {
+        Ok(_) => Ok(()),
+        Err((_, v))
+            if v["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("already queued")) =>
+        {
+            Ok(())
+        }
+        Err((_, v)) => {
+            let why = v["error"].as_str().unwrap_or("graduation refused");
+            Err(match v["reason"].as_str() {
+                Some(r) => format!("{why} ({r})"),
+                None => why.to_string(),
+            })
+        }
+    }
+}
+
 async fn set_torrent_location(
     State(state): State<AppState>,
     Path(info_hash): Path<String>,
@@ -9759,7 +9837,9 @@ fn rename_category_references(
         };
         let mut n = walk(&mut w.when, old, new);
         for a in w.then.iter_mut() {
-            if let crate::rules::Action::SetCategory { to } = a {
+            if let crate::rules::Action::SetCategory { to }
+            | crate::rules::Action::Graduate { to, .. } = a
+            {
                 if to == old {
                     *to = new.to_string();
                     n += 1;

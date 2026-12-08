@@ -118,6 +118,13 @@ fn only_adding_trackers_needs_the_tracker_list() {
             false,
         ),
         (
+            Action::Graduate {
+                to: "films".into(),
+                allow_breaking_hardlinks: false,
+            },
+            false,
+        ),
+        (
             Action::AddTrackers {
                 urls: vec![],
                 list_url: String::new(),
@@ -272,6 +279,10 @@ fn each_refusal_says_its_own_reason() {
         (
             CompileError::NoTrackers,
             "add trackers needs at least one tracker or the URL of a list",
+        ),
+        (
+            CompileError::NoGraduateTarget,
+            "graduate needs the category to move the torrent into",
         ),
         (
             CompileError::LinkFieldOnEvent("link_count".into()),

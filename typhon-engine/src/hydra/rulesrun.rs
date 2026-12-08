@@ -1512,6 +1512,14 @@ pub fn evaluate_with(
     let mut out = Vec::new();
     let deletes = w.then.iter().any(Action::is_delete);
     let mut would_delete = 0usize;
+    // A pass that graduates queues a job per torrent: see the constant.
+    let pass_cap = if w.then.iter().any(Action::is_graduate) {
+        w.cap
+            .min(rules::MAX_CAP)
+            .min(rules::MAX_GRADUATIONS_PER_PASS)
+    } else {
+        w.cap.min(rules::MAX_CAP)
+    };
 
     for f in facts {
         if !matcher(f) {
@@ -1539,7 +1547,7 @@ pub fn evaluate_with(
         if todo.iter().any(Action::is_delete) {
             would_delete += 1;
         }
-        if out.len() >= w.cap.min(rules::MAX_CAP) {
+        if out.len() >= pass_cap {
             report.capped = true;
             // A delete rule keeps counting past the cap: the breaker below
             // judges the whole share of the catalogue the rule would take,
@@ -1762,6 +1770,9 @@ pub fn apply(
     delete_hook: &dyn Fn(&str, &str, bool) -> Result<(), String>,
     // Queue a data move (engine, hash, folder, allow breaking hardlinks).
     move_hook: &dyn Fn(&str, &str, &str, bool) -> Result<(), String>,
+    // Queue a graduation (engine, hash, target category, allow breaking
+    // hardlinks): the job the graduate route queues, after its checks.
+    graduate_hook: &dyn Fn(&str, &str, &str, bool) -> Result<(), String>,
     // Add announce URLs (engine, hash, urls); answers whether anything changed.
     trackers_hook: &dyn Fn(&str, &str, &[String]) -> Result<bool, String>,
     // The scan's answer for this torrent, when the rule depended on it.
@@ -1844,6 +1855,17 @@ pub fn apply(
                 allow_breaking_hardlinks,
             } => {
                 move_hook(
+                    &m.engine,
+                    &m.info_hash,
+                    to.trim(),
+                    *allow_breaking_hardlinks,
+                )?;
+            }
+            Action::Graduate {
+                to,
+                allow_breaking_hardlinks,
+            } => {
+                graduate_hook(
                     &m.engine,
                     &m.info_hash,
                     to.trim(),
@@ -2397,6 +2419,35 @@ mod tests {
         assert!(report.capped);
     }
 
+    /// ⭐ A graduation is a job that copies the data, and a rule matching a
+    /// thousand torrents would queue a thousand in one pass: a pass that
+    /// graduates takes on at most `MAX_GRADUATIONS_PER_PASS`, whatever its cap
+    /// says, and says it was capped. The rest still match for the next pass.
+    #[test]
+    fn a_pass_that_graduates_takes_on_a_bounded_number() {
+        let grad = Action::Graduate {
+            to: "films".into(),
+            allow_breaking_hardlinks: false,
+        };
+        let w = wf(vec![grad.clone()], 500);
+        let (matches, report) = evaluate(&w, &facts(100)).unwrap();
+        assert_eq!(matches.len(), rules::MAX_GRADUATIONS_PER_PASS);
+        assert!(report.capped);
+        assert_eq!(
+            report.matched,
+            rules::MAX_GRADUATIONS_PER_PASS + 1,
+            "it stops counting at the cap"
+        );
+
+        // A cap of the author's own, lower, still wins.
+        let w = wf(vec![grad], 3);
+        assert_eq!(evaluate(&w, &facts(100)).unwrap().0.len(), 3);
+
+        // Another action keeps the cap it always had.
+        let w = wf(vec![Action::SetCategory { to: "done".into() }], 500);
+        assert_eq!(evaluate(&w, &facts(100)).unwrap().0.len(), 100);
+    }
+
     /// ⭐ A delete pass that would take more than half of the catalogue is
     /// stopped whole; any other action, or a delete of a small share, is not.
     #[test]
@@ -2620,6 +2671,7 @@ mod tests {
             m,
             &|_, _, _| {},
             &hook,
+            &|_, _, _, _| Ok(()),
             &|_, _, _, _| Ok(()),
             &|_, _, _| Ok(false),
             facts,
@@ -2920,6 +2972,7 @@ mod tests {
                 &m,
                 &|_, _, _| {},
                 &hook,
+                &|_, _, _, _| Ok(()),
                 &|_, _, _, _| Ok(()),
                 &|_, _, _| Ok(false),
                 None,

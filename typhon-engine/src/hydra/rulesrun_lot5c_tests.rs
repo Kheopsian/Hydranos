@@ -241,3 +241,53 @@ fn only_announce_urls_may_be_added_and_the_bad_one_is_named() {
     assert_eq!(adding(&[], "https://list.example/trackers.txt"), None);
     assert_eq!(adding(&[], "  "), Some(rules::CompileError::NoTrackers));
 }
+
+/// Graduating names the category to move into; an empty one is refused when
+/// the workflow is saved, not discovered by a pass that fails on every torrent.
+#[test]
+fn a_graduate_action_must_name_its_category() {
+    let graduating = |to: &str| {
+        let mut w = workflow(Trigger::Schedule);
+        w.then = vec![Action::Graduate {
+            to: to.into(),
+            allow_breaking_hardlinks: false,
+        }];
+        rules::compile_workflow(&w).err()
+    };
+    assert_eq!(graduating("films"), None);
+    assert_eq!(graduating(""), Some(rules::CompileError::NoGraduateTarget));
+    assert_eq!(
+        graduating("  "),
+        Some(rules::CompileError::NoGraduateTarget)
+    );
+}
+
+/// A torrent already filed under the target category is done: the pass leaves
+/// it alone instead of queuing a graduation for it every time.
+#[test]
+fn a_torrent_already_in_the_target_category_is_graduated_enough() {
+    let graduate = |to: &str| Action::Graduate {
+        to: to.into(),
+        allow_breaking_hardlinks: false,
+    };
+    let f = facts(); // category "films"
+    assert!(rules::already_satisfied(&graduate("Films"), &f));
+    assert!(!rules::already_satisfied(&graduate("archive"), &f));
+}
+
+/// The action as a script writes it, and as it is stored.
+#[test]
+fn a_graduate_action_reads_and_writes_the_documented_json() {
+    let a: Action = serde_json::from_str(r#"{"type":"graduate","to":"films"}"#).unwrap();
+    assert_eq!(
+        a,
+        Action::Graduate {
+            to: "films".into(),
+            allow_breaking_hardlinks: false
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&a).unwrap(),
+        serde_json::json!({"type":"graduate","to":"films","allow_breaking_hardlinks":false})
+    );
+}

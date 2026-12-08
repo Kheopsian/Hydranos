@@ -426,7 +426,7 @@ async fn a_rename_follows_every_reference() {
         let w = serde_json::json!({
             "id": "w1", "name": "w", "enabled": false,
             "when": {"kind": "cond", "field": "category", "op": "eq", "value": "Films"},
-            "then": [{"type": "set_category", "to": "films"}],
+            "then": [{"type": "set_category", "to": "films"}, {"type": "graduate", "to": "films"}],
         });
         store
             .put_workflow(&crate::store::StoredWorkflow {
