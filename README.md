@@ -18,6 +18,8 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
+La sonde d’IP mesure aussi les moteurs explicitement autorisés en direct par `allow_direct` lorsque le coupe-circuit bloque la route par défaut du daemon. Un moteur bloqué reste sans sonde ; désactiver `exit_probe` désactive ces requêtes également. Les moteurs liés à une interface ou à un proxy conservent leur propre chemin de mesure.
+
 ## Quick start
 
 ```sh

@@ -127,6 +127,12 @@ pub async fn measure(
             _ if engine.blocked.get().is_some() => (None, None),
             // An engine with a proxy of its own does not leave where the
             // daemon does: it is measured through that proxy, below.
+            // Explicit direct engines remain measurable when the daemon's
+            // own default route is refused by the global kill switch.
+            None if proxy.is_empty() && engine.session.allow_direct && probe.enabled => (
+                echo(None, &proxy, &probe.v4).await,
+                echo_v6(None, &proxy, probe).await,
+            ),
             None if proxy.is_empty() && daemon_route.is_direct() => {
                 (proc_v4.clone(), proc_v6.clone())
             }
@@ -422,5 +428,56 @@ mod tests {
             "the proxy was asked for the echo: {:?}",
             asked.lock().unwrap()
         );
+    }
+    #[test]
+    fn direct_engine_probe_respects_its_own_policy() {
+        const CHILD: &str = "HYDRANOS_DIRECT_PROBE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "netprobe::tests::direct_engine_probe_respects_its_own_policy",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let count = std::sync::Arc::new(AtomicUsize::new(0));
+            let seen = count.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = [0; 1024];
+                    socket.read(&mut buf).await.unwrap();
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n203.0.113.9").await.unwrap();
+                }
+            });
+            let s = crate::api::testing::state_from("direct-probe-policy", "[race]\nallow_direct = true\n");
+            typhon_engine::egress::set(typhon_engine::egress::Route { kill_switch: true, ..Default::default() });
+            let mut probe = super::Probe { enabled: true, v4: format!("http://{addr}/"), v6: None };
+            let snapshot: super::Snapshot = Default::default();
+            let public_ip: crate::api::PublicIp = Default::default();
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            let rows = snapshot.lock().await.0.clone();
+            assert_eq!(rows.iter().find(|r| r["engine"] == "race").unwrap()["exit_ip"], "203.0.113.9");
+            assert_eq!(count.load(Ordering::SeqCst), 1, "daemon and non-opted-in hoard send no request");
+            probe.enabled = false;
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            probe.enabled = true;
+            s.state.engines.get("race").unwrap().blocked.set("test refusal".into()).unwrap();
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            assert_eq!(count.load(Ordering::SeqCst), 1, "a blocked engine is never probed");
+            server.abort();
+        });
     }
 }
