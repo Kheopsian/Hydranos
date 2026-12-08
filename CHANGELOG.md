@@ -16,58 +16,15 @@ This file is compiled into the binary and served at `/api/changelog`, so a
 release with no entry here is a release that cannot describe itself. CI checks
 that the top entry matches `HYDRANOS_VERSION` (`.github/scripts/version_guard.py`).
 
-During the week, changes go under `## Unreleased -- title`. The number is only
-decided when the release is cut, by looking at what went in: whoever tags it
-renames the heading to `## v<major>.<release>.<patch> -- title` and sets
-`HYDRANOS_VERSION` in the same commit.
-
-## Unreleased -- security hardening, 4.12.0 follow-ups, and a crafted peer id no longer panics its session
-
-### Added
-
-- A workflow action `graduate` (`{"type":"graduate","to":"<category>","allow_breaking_hardlinks":false}`) moves a torrent's data to the engine of the other mode, into the category named, and files it there: "when a race torrent has done its course, hoard it and keep seeding". It queues the job the graduate route queues, after the same checks (unsafe path, files another torrent reads, hardlinks unless the box is ticked, free space), never inside the pass. A torrent already in the category is left alone; a category that does not exist, that is of the same mode as the engine holding the torrent, or that files into an engine this node does not run is refused for that torrent, with the reason, in the activity. A pass that graduates queues at most 20 graduations, and tries at most 200: a graduation that is refused (hardlinks without the box, space, a folder outside the roots...) takes none of the 20 places, is `failed` in the activity with its reason, and the pass goes on to the next match, so refused torrents at the head of the order cannot block the rule. When a limit leaves matches unreached the report says `capped`, and the next pass takes them as the queued ones finish. A dry run and the preview list the matches without trying them. The editor offers it as "move to the other engine (graduate)".
-
-### Security
-
-- A local IP-filter source is read only from a folder the daemon allows: the download roots, or the `ipfilter/` folder under the data folder, which is meant for list files. A path anywhere else, one that does not exist and one that cannot be read all get the same status, "cannot read this file", with no count; the cause goes to the log. A list kept outside those folders is no longer loaded: move it to `<data_dir>/ipfilter/`.
-
-- A watched folder and the folder of a Transmission import follow the download roots, like a save folder or a listing: outside them (or holding the daemon's own files) the folder is refused with the same 403 and the same text whether it exists or not, and the Transmission import no longer tells apart a folder with no torrents in it from one that is not allowed. A watched folder saved earlier that now lies outside the roots is not scanned. An uploaded Transmission archive is still read from the folder it is unpacked into.
-
-- The store repair of rescue mode keeps at most two copies of the database instead of one more for every repair: the oldest, from before any repair, and the one made before this repair, which replaces the ones in between once it is complete.
-
-- In rescue mode, the status and setup answers that need no key name the store without saying where it lives. The repair, which wants the key, still reports the copy it made.
-
-- The web interface page is served with a Content-Security-Policy that no longer allows inline script: `script-src 'self'` replaces `'self' 'unsafe-inline'`, and `connect-src 'self'` limits requests to the daemon's own origin. The theme choice and the buttons' handlers moved out of the page into `theme-init.js` and `inline-handlers.js`; buttons now carry `data-on-click` (and `-change`, `-input`, `-keydown`, `-contextmenu`) calls that the latter runs, only against functions the interface itself defines. Styles are unchanged (`style-src` is not set). The API key is still kept in the browser's `localStorage`; clients of the API are unaffected.
-
-- A name from a `.torrent` that Windows cannot write faithfully (a device name such as `CON`, `NUL`, `COM1` or `LPT1`, with or without an extension; `:` or another character Windows forbids, which includes a stream suffix like `name:stream`; a trailing dot or space) is refused when a torrent is added on Windows, with a message naming the problem; a torrent already added stays readable. On Linux and macOS those are valid names and are taken as they are: nothing is renamed, silently or otherwise.
-
-- A torrent of several files whose `name` is empty is refused at the add, since it would make the download folder itself the torrent's folder; a torrent already added stays readable and keeps seeding.
-
-- Removing a torrent with its data no longer follows a link while it tidies the empty folders left behind: a link in the tree is left alone and nothing behind it is touched.
-
-- A data file that is reached through a symbolic link (the file itself or a folder above it) is checked when its descriptor is opened: the link is resolved and its target has to lie under `[daemon] download_roots` (with no list, outside the config, data and engine state folders), the same rule as for any folder the API names. Data reached through a link to somewhere allowed, such as cross-seeding in `symlink` mode, keeps opening, reading and writing as before; a link to anywhere else is refused with a reason in the log and the torrent errors. A link that leads nowhere is refused too, and a file the engine creates is created with `create_new`, which a link put in its place cannot redirect. On Unix, once the file is open, its path is resolved again and the descriptor is compared (device and inode) to what the path names, so a link put in place meanwhile is caught; a file this call created and that is refused is removed again while it is still empty. The check runs once per opened file, never per block. On Windows links are followed as before.
-
-### Fixed
-
-- `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
-
-- A tracker that refuses for a reason waiting cannot change -- an invalid passkey, a client it does not allow, a disabled account -- no longer gets the race registration retries. Those retries (every 5 s for up to 6 minutes, about 72 announces per torrent) are for a tracker that has not registered a new upload yet; a refusal that will not change was getting them too. A torrent "unregistered", "not registered", "not found" or "unknown" keeps them, whatever else the message names, and so does any refusal not recognised as permanent.
-
-- What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.
-
-- A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
-
-- Adding a magnet from Sonarr or Radarr through the qBittorrent API was refused with a bare 400 and nothing in the log. Their client sends a link with no file as a urlencoded form (`application/x-www-form-urlencoded`), and `/api/v2/torrents/add` only read multipart. It now reads both. Every 400 of that route is also logged as a `warn` with its reason and the names of the fields received, never their values.
-
-- `/api/fs/browse` (the save-path picker) read a folder whole, however many entries it held, and the listings (`/api/fs/list`, `getDirectoryContent`) were bounded only by an entry count. Both now also stop after 3 seconds and answer what they have, marked `"truncated": true` (the picker returns at most 10 000 folders), and at most four listings are read at once (a fifth that waits more than 5 seconds for its turn gets 503), so a folder of hundreds of thousands of entries on a slow disk can no longer hold up the rest of the API. The qBittorrent shim keeps refusing a listing that is not whole.
-
-- Moves and graduations queued together now share the free space of the volume they land on. Each one checked the disk as if it were alone, so a script queuing many graduations to the same pool saw all of the free space every time and overflowed it halfway through the copies. A copy is now refused with `reason: "space"` (and `reserved_bytes`, what the moves already queued to that volume will still write) when it does not fit beside them. The check is the one every route shares: the graduate route, the category move, the location move. The check and the queuing of the job (with the room it reserves) now happen under one lock, so two requests arriving together can no longer both read the same free space and both be queued when only one of them fits.
-
-### Changed
-
-- A workflow action `set_category` (a label, which moves nothing) is now refused where it would put a torrent in a category of the other mode than the engine that holds it: it used to leave a race torrent labelled hoard, with its data on the race disk, with no warning. A workflow whose condition limits it to one engine (`engine is X`, alone or among the conditions that must all hold) is refused when it is saved, and `POST /api/workflows/preview` refuses it too, with the way out: the `graduate` action. A workflow that may reach both engines is judged torrent by torrent as it runs: for a torrent of the other mode the action fails, with the same reason in the activity, and the label is not written; the others are done. A workflow stored before this that does it fails the same way, torrent by torrent, instead of mislabelling. `GET /api/workflows` gives each workflow a `problem` (the reason it cannot run as written -- a body that no longer compiles, or such a label -- or `null`), which the Workflows tab shows beside it, and a pass that cannot compile leaves a `pass` / `failed` line in the activity. A label inside the mode, or for a category that does not exist, is unchanged.
-
-- The launch notice about an empty `download_roots` now says what the rule leaves out: the configuration folder, the data folder and an engine's state folder, not only the configuration folder. The translated texts follow, so their lookup keys are the new English sentence.
+A change is not written here: it is a file in `changelog.d/`
+(`<zone>-<slug>.<type>.md`, see its README), so that open pull requests never
+conflict on this file, and CI refuses a pull request that edits it. The number
+is decided when the release is cut, by looking at what went in: whoever tags it
+runs `sh packaging/changelog-assemble.sh v<major>.<release>.<patch> "title"`,
+which writes the section below this header and removes the fragments, and sets
+`HYDRANOS_VERSION` in the same commit. A build made between two releases adds
+the fragments not yet released to the page it serves, as a `## Unreleased`
+section; this file never holds one.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 

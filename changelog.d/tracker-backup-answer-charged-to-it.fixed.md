@@ -1,0 +1,1 @@
+- What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.

@@ -23,6 +23,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A change is a fragment in changelog.d/, not an entry in CHANGELOG.md: two
+  # pull requests that edit the same lines conflict, two fragments never do.
+  # Only the diff that cuts a release may change CHANGELOG.md (see the script).
+  changelog-fragments:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: CHANGELOG.md is not edited by a pull request
+        run: sh packaging/changelog-guard.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+
   leaks:
     # This repository is public and tied to a named account. The check that was
     # missing let a real public IP sit in three files for seven weeks, entered
@@ -138,6 +151,7 @@ jobs:
           shellcheck -s sh install.sh packaging/test-enrol.sh
           shellcheck -s sh packaging/test-unit.sh packaging/test-entrypoint.sh packaging/test-options.sh
           shellcheck -s sh packaging/release-notes.sh packaging/test-release-notes.sh
+          shellcheck -s sh packaging/changelog-assemble.sh packaging/changelog-guard.sh packaging/test-changelog-assemble.sh
       - name: Bare-metal installer, run as root in a container
         run: sh packaging/test-install.sh
       - name: Node enrolment script, against a stand-in controller
@@ -150,6 +164,8 @@ jobs:
         run: sh packaging/test-options.sh
       - name: Release notes come from the changelog, not the commit log
         run: sh packaging/test-release-notes.sh
+      - name: Changelog fragments assemble into a release section
+        run: sh packaging/test-changelog-assemble.sh
 
   # The conformance suite in `rust` checks the client against OUR reading of
   # the BEPs, on trackers we wrote for the purpose. This checks it against

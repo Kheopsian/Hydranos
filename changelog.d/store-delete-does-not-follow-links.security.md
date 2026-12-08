@@ -1,0 +1,1 @@
+- Removing a torrent with its data no longer follows a link while it tidies the empty folders left behind: a link in the tree is left alone and nothing behind it is touched.

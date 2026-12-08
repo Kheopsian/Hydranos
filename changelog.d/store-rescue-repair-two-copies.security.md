@@ -1,0 +1,1 @@
+- The store repair of rescue mode keeps at most two copies of the database instead of one more for every repair: the oldest, from before any repair, and the one made before this repair, which replaces the ones in between once it is complete.

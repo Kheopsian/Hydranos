@@ -1,0 +1,1 @@
+- `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.

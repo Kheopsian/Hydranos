@@ -12198,7 +12198,12 @@ async fn get_job(
 /// 3.x embeds it too (embed.go) rather than reading a file: a release is one
 /// binary, and a changelog that lives beside it is a changelog that goes
 /// missing in a container. Compiled in, it cannot.
-const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+///
+/// Not the file as it is: `build.rs` writes CHANGELOG.md, with the fragments of
+/// `changelog.d/` that no release has assembled yet above it as a
+/// `## Unreleased` section, to OUT_DIR. A binary built between two releases
+/// says what it carries; one built from a release is the file itself.
+const CHANGELOG: &str = include_str!(concat!(env!("OUT_DIR"), "/CHANGELOG.md"));
 
 async fn get_changelog() -> Response {
     (
@@ -19046,6 +19051,10 @@ mod api_bulk_body_tests;
 #[cfg(test)]
 #[path = "api_general_tests.rs"]
 mod api_general_tests;
+
+#[cfg(test)]
+#[path = "api_changelog_tests.rs"]
+mod api_changelog_tests;
 
 /// Fixtures shared by the handler tests of this binary.
 ///

@@ -1,0 +1,1 @@
+- In rescue mode, the status and setup answers that need no key name the store without saying where it lives. The repair, which wants the key, still reports the copy it made.

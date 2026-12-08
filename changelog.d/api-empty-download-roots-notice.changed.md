@@ -1,0 +1,1 @@
+- The launch notice about an empty `download_roots` now says what the rule leaves out: the configuration folder, the data folder and an engine's state folder, not only the configuration folder. The translated texts follow, so their lookup keys are the new English sentence.

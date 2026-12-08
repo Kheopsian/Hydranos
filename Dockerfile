@@ -31,6 +31,12 @@ RUN mkdir -p src/hydra src/update benches \
 # repository root, so the builder needs them even though it builds one crate.
 # They come after the dependency layer, so editing one never invalidates it.
 COPY CHANGELOG.md /build/CHANGELOG.md
+# The fragments not released yet, which build.rs puts above it as an Unreleased
+# section: without this folder the image would serve the file alone and not say
+# what main carries. The README alone keeps the folder from being missing.
+COPY changelog.d /build/changelog.d
+# The build script that does the assembly, and the module it shares with the tests.
+COPY typhon-engine/build.rs typhon-engine/changelog_build.rs ./
 # Baked in like the changelog and the front: /install.sh is served to a machine
 # that is about to become a node, so it has to travel inside the binary.
 COPY install.sh /build/install.sh
