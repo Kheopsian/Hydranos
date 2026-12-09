@@ -402,6 +402,19 @@ fn tracker_wait(interval: u32, min_interval: u32) -> Duration {
     stated.max(Duration::from_secs(u64::from(min_interval)))
 }
 
+/// Whether an answer's `complete` and `incomplete` describe the swarm. A
+/// tracker that holds an announce back for coming too soon answers with a
+/// `warning message`, no peers and both counts at zero: a remark on our pace,
+/// not a swarm that emptied. Read as counts, it showed a populated torrent with
+/// no seeder and no leecher until the next answer.
+fn carries_swarm_counts(resp: &typhon_engine::tracker::http::AnnounceResponse) -> bool {
+    let withheld_with_a_remark = resp.warning.is_some()
+        && resp.peers.is_empty()
+        && resp.complete == 0
+        && resp.incomplete == 0;
+    !withheld_with_a_remark
+}
+
 /// A family that failed while another family of the same tracker answered
 /// waits for the one that answered: a host with no IPv6 route, or a tracker
 /// with no AAAA record, would otherwise see its v6 half sent again at every
@@ -840,17 +853,20 @@ pub(super) async fn announce_one(
                         interval = Some(shortest);
                         // The swarm counts only exist here. Nothing else in the
                         // process can tell how many seeders a parked torrent has.
-                        cache.record(
-                            &hash,
-                            Entry {
-                                complete: resp.complete as i64,
-                                incomplete: resp.incomplete as i64,
-                                host: typhon_engine::torrent::meta::intern_host(
-                                    super::cache::host_of(tracker_url),
-                                ),
-                                at: std::time::Instant::now(),
-                            },
-                        );
+                        let counts_the_swarm = carries_swarm_counts(&resp);
+                        if counts_the_swarm {
+                            cache.record(
+                                &hash,
+                                Entry {
+                                    complete: resp.complete as i64,
+                                    incomplete: resp.incomplete as i64,
+                                    host: typhon_engine::torrent::meta::intern_host(
+                                        super::cache::host_of(tracker_url),
+                                    ),
+                                    at: std::time::Instant::now(),
+                                },
+                            );
+                        }
                         // Publish the answer onto the torrent itself.
                         //
                         // These atomics are what every reader in the process
@@ -863,13 +879,15 @@ pub(super) async fn announce_one(
                         // "never announced" for all 300k torrents while
                         // announcing normally, with no error anywhere.
                         {
-                            torrent
-                                .scrape_seeders
-                                .store(resp.complete, Ordering::Relaxed);
-                            torrent
-                                .scrape_leechers
-                                .store(resp.incomplete, Ordering::Relaxed);
-                            torrent.scrape_known.store(true, Ordering::Relaxed);
+                            if counts_the_swarm {
+                                torrent
+                                    .scrape_seeders
+                                    .store(resp.complete, Ordering::Relaxed);
+                                torrent
+                                    .scrape_leechers
+                                    .store(resp.incomplete, Ordering::Relaxed);
+                                torrent.scrape_known.store(true, Ordering::Relaxed);
+                            }
                             let now_unix = typhon_engine::torrent::meta::now_secs();
                             torrent.last_announce_at.store(now_unix, Ordering::Relaxed);
                             torrent
@@ -1895,6 +1913,47 @@ mod announce_one_tests {
         assert!(
             (2_760..=2_770).contains(&valeur_obtenue),
             "back at the tracker's interval, got {valeur_obtenue} s"
+        );
+    }
+
+    /// An answer withheld for coming too soon -- a `warning message`, no peers,
+    /// both counts at zero -- leaves the swarm counts the tracker gave before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_too_soon_warning_does_not_empty_the_swarm_counts() {
+        use std::sync::atomic::Ordering;
+        let t = scripted_tracker(&[
+            b"d8:completei3e10:incompletei1e8:intervali1800e12:min intervali60e5:peers0:e",
+            b"d8:completei0e10:incompletei0e8:intervali930e12:min intervali600e5:peers0:15:warning message27:Announcing too often. Wait.e",
+        ])
+        .await;
+        let (mgr, _root) = manager("too-soon-warning");
+        let hash = add(&mgr, "warned", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let mut forced = job(&hash);
+        forced.forced = true;
+        let outcome =
+            announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, forced).await;
+        let torrent = state(&mgr, &hash);
+        let valeur_obtenue = (
+            torrent.scrape_seeders.load(Ordering::Relaxed),
+            torrent.scrape_leechers.load(Ordering::Relaxed),
+        );
+        assert_eq!(valeur_obtenue, (3, 1), "the counts of the last real answer");
+        let retour = outcome.next_in.as_secs();
+        assert!(
+            (930..=990).contains(&retour),
+            "back at the rendez-vous the warning gave, never before it: {retour} s"
         );
     }
 
