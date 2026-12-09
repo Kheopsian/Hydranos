@@ -286,6 +286,11 @@ struct Deadline {
     at: Instant,
     info_hash: InfoHash,
     epoch: u64,
+    /// Brought forward out of band -- a port change, a bump -- rather than
+    /// due (`Job::out_of_band`). In the padding: the deadline does not grow.
+    out_of_band: bool,
+    /// Brought forward because the announced port moved (`Job::port_moved`).
+    port_moved: bool,
 }
 
 impl Ord for Deadline {
@@ -313,6 +318,13 @@ pub struct Job {
     pub first: bool,
     /// Asked for by a person: allowed past `min interval` (see `BumpReq`).
     pub forced: bool,
+    /// Brought forward out of band -- a port change, a bump -- rather than
+    /// due: the trackers' intervals do not hold it, their floors do
+    /// (`book::periodic_step`).
+    pub out_of_band: bool,
+    /// Brought forward because the announced port moved: every engine tells
+    /// its trackers at once, once their floors allow (#116).
+    pub port_moved: bool,
 }
 
 /// What a worker reports back.
@@ -658,6 +670,7 @@ pub async fn run<C, F, Fut>(
                     continue;
                 }
                 state.first_announce = false;
+                let carried_the_old_port = state.port_stale;
                 let wait = wait_for(state, &outcome, || catalogue.reopens_in(&key));
                 // Spread the return too, or the group re-forms: everyone
                 // admitted together gets the same `wait` and comes due in the
@@ -670,6 +683,8 @@ pub async fn run<C, F, Fut>(
                     at: Instant::now() + wait + jitter,
                     info_hash: key,
                     epoch: state.epoch,
+                    out_of_band: carried_the_old_port,
+                    port_moved: carried_the_old_port,
                 }));
             }
             Some(req) = bump_rx.recv() => {
@@ -920,6 +935,8 @@ impl Pool {
                     info_hash: hex_encode(&d.info_hash),
                     first: state.first_announce,
                     forced: state.forced_next,
+                    out_of_band: d.out_of_band,
+                    port_moved: d.port_moved,
                 };
                 // try_send, not send: a full queue means the workers are
                 // behind, and blocking here would stop the scheduler from
@@ -1155,6 +1172,8 @@ fn reconcile_now<C: Catalogue>(
             at,
             info_hash: hash,
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
     };
 
@@ -1271,7 +1290,12 @@ fn reannounce_all<C: Catalogue + ?Sized>(
         }
         if at < d.at {
             moved += 1;
-            kept.push(Reverse(Deadline { at, ..d }));
+            kept.push(Reverse(Deadline {
+                at,
+                out_of_band: true,
+                port_moved: true,
+                ..d
+            }));
         } else {
             kept.push(Reverse(d));
         }
@@ -1345,6 +1369,8 @@ fn bump_now(
         at: now,
         info_hash: hash,
         epoch: state.epoch,
+        out_of_band: true,
+        port_moved: false,
     }));
     BumpOutcome::Bumped
 }
@@ -1411,6 +1437,8 @@ mod tests {
                     info_hash: label.into(),
                     first: true,
                     forced: false,
+                    out_of_band: false,
+                    port_moved: false,
                 })
                 .await
                 .unwrap();
@@ -1480,16 +1508,22 @@ mod tests {
             at: now + Duration::from_secs(30),
             info_hash: k("c"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
         heap.push(Reverse(Deadline {
             at: now + Duration::from_secs(10),
             info_hash: k("a"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
         heap.push(Reverse(Deadline {
             at: now + Duration::from_secs(20),
             info_hash: k("b"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
         let order: Vec<InfoHash> =
             std::iter::from_fn(|| heap.pop().map(|Reverse(d)| d.info_hash)).collect();
@@ -1509,11 +1543,15 @@ mod tests {
             at: now,
             info_hash: k("aaa"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         };
         let b = Deadline {
             at: now,
             info_hash: k("bbb"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         };
         assert!(a < b);
     }
@@ -2004,6 +2042,8 @@ mod tests {
                 at: Instant::now(),
                 info_hash: k("q"),
                 epoch: 0,
+                out_of_band: false,
+                port_moved: false,
             });
         } else {
             t.pending.clear();
@@ -2086,6 +2126,8 @@ mod tests {
                 at: Instant::now(),
                 info_hash: k("q"),
                 epoch: 0,
+                out_of_band: false,
+                port_moved: false,
             });
             t.adjust();
         }
@@ -2234,6 +2276,8 @@ mod tests {
                     at: now,
                     info_hash: hash,
                     epoch: 0,
+                    out_of_band: false,
+                    port_moved: false,
                 }));
             }
         }
@@ -2294,6 +2338,8 @@ mod tests {
                 at: now,
                 info_hash: h,
                 epoch: 0,
+                out_of_band: false,
+                port_moved: false,
             }));
         }
         let mut pool = Pool::default();
@@ -2356,6 +2402,8 @@ mod tests {
                 at: now,
                 info_hash: h,
                 epoch: 0,
+                out_of_band: false,
+                port_moved: false,
             }));
         }
         for i in 0..10 {
@@ -2371,6 +2419,8 @@ mod tests {
                 at: now,
                 info_hash: h,
                 epoch: 0,
+                out_of_band: false,
+                port_moved: false,
             }));
         }
         let mut pool = Pool::default();
@@ -2451,6 +2501,8 @@ mod tests {
                 at,
                 info_hash: k(h),
                 epoch,
+                out_of_band: false,
+                port_moved: false,
             })
         };
         heap.push(d("late", now - Duration::from_secs(100), 0));
@@ -2476,6 +2528,8 @@ mod tests {
             at: now - Duration::from_secs(2),
             info_hash: k("a"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
         assert_eq!(
             measure(&states, &heap, &Pool::default(), now).late,
@@ -2537,11 +2591,15 @@ mod tests {
             at: now + DEFAULT_INTERVAL,
             info_hash: k("a"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
         heap.push(Reverse(Deadline {
             at: now + Duration::from_secs(60),
             info_hash: k("b"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
 
         assert_eq!(
@@ -2572,6 +2630,8 @@ mod tests {
             at: Instant::now(),
             info_hash: k("a"),
             epoch: 0,
+            out_of_band: false,
+            port_moved: false,
         }));
 
         assert_eq!(
@@ -2689,6 +2749,8 @@ mod tests {
                 at: now + due,
                 info_hash: nth(i),
                 epoch: 0,
+                out_of_band: false,
+                port_moved: false,
             }));
         }
         (states, heap)
@@ -2740,6 +2802,8 @@ mod tests {
             at: now,
             info_hash: nth(1),
             epoch: 1,
+            out_of_band: false,
+            port_moved: false,
         }));
 
         assert_eq!(reannounce_all(&Open, &mut states, &mut heap, now), 0);

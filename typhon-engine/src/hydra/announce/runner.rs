@@ -436,6 +436,15 @@ fn opens_a_session_alone(event: &str) -> bool {
     event == "started"
 }
 
+/// Whether this pass may go out before the trackers' intervals, once their
+/// floors allow. A port change does in every engine: the trackers must stop
+/// handing out a dead port (#116). Another pass brought forward -- the end of
+/// a recheck, a resume -- does in a race; a hoard, the calm engine, announces
+/// at the time the tracker set.
+fn crosses_the_interval(job: &Job, mode: Mode) -> bool {
+    job.port_moved || (job.out_of_band && mode == Mode::Race)
+}
+
 /// One announce request, over the transport its URL names.
 async fn send_request(
     req: &policy::Request,
@@ -647,12 +656,13 @@ pub(super) async fn announce_one(
                         .unwrap_or_else(|e| e.into_inner());
                     for &family in policy::families(policy, tracker_url) {
                         let slot = book::slot_mut_family(&mut book, tracker_url, family);
-                        let st = book::step(
+                        let st = book::periodic_step(
                             slot,
                             now,
                             (tier_done && mode == Mode::Hoard) || tier_rate_limited,
                             silent,
                             job.forced,
+                            crosses_the_interval(&job, mode),
                         );
                         match st {
                             book::Step::Skip(why) => {
@@ -1035,7 +1045,16 @@ pub(super) async fn announce_one(
         *torrent.announced_peer_id.write() = Some((sent, now));
     }
 
-    let mut next_in = next_announce_in(interval.unwrap_or(DEFAULT_INTERVAL));
+    // No family answered: back when the first one the tracker has us for is
+    // due, not after a default it never asked for.
+    let due_again = {
+        let book = torrent
+            .announce_book
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        book::earliest_due(&book, typhon_engine::torrent::meta::now_secs())
+    };
+    let mut next_in = next_announce_in(interval.or(due_again).unwrap_or(DEFAULT_INTERVAL));
     // A race the tracker has not registered yet: the .torrent reached us
     // before the tracker finished taking the upload, and it answers
     // "unregistered torrent". Retried every 5 seconds for 6 minutes at most
@@ -1843,6 +1862,42 @@ mod announce_one_tests {
         );
     }
 
+    /// A refused announce comes back when the tracker expects us -- the
+    /// interval of its last accepted answer -- not after the 30-minute
+    /// default: at that pace a tracker whose interval is longer refuses every
+    /// other announce.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_announce_comes_back_at_the_interval_the_tracker_set() {
+        let t = scripted_tracker(&[
+            b"d8:intervali2770e12:min intervali60e5:peers0:e",
+            b"d14:failure reason18:announced too soone",
+        ])
+        .await;
+        let (mgr, _root) = manager("due-after-refusal");
+        let hash = add(&mgr, "due", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let mut forced = job(&hash);
+        forced.forced = true;
+        let outcome =
+            announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, forced).await;
+        let valeur_obtenue = outcome.next_in.as_secs();
+        assert!(
+            (2_760..=2_770).contains(&valeur_obtenue),
+            "back at the tracker's interval, got {valeur_obtenue} s"
+        );
+    }
+
     /// A tracker reached over IPv4 only: the v6 half fails at once. It is not
     /// sent again while the v4 half's floor holds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1896,11 +1951,67 @@ mod announce_one_tests {
         );
     }
 
+    /// A race, a tracker with no `min interval` reached over IPv4 only: the
+    /// v6 half, never registered, is not sent alone as `started` while the v4
+    /// half waits for its interval, and nothing is charged to the tracker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_race_never_sends_an_unregistered_family_alone() {
+        let seen: Arc<std::sync::Mutex<usize>> = Arc::default();
+        let counter = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    b"d8:intervali1800e5:peers0:e".to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("race-v4-only-no-floor");
+        let hash = add(&mgr, "raceonly", &url);
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let after_first = (*seen.lock().unwrap(), cache.outcomes());
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let valeur_obtenue = (*seen.lock().unwrap(), cache.outcomes());
+        assert_eq!(
+            valeur_obtenue, after_first,
+            "no lone v6 `started`, no failure counted"
+        );
+    }
+
     fn job(hash: &str) -> Job {
         Job {
             info_hash: hash.to_string(),
             first: false,
             forced: false,
+            out_of_band: false,
+            port_moved: false,
         }
     }
 
@@ -2029,6 +2140,8 @@ mod announce_one_tests {
                 info_hash: "a".repeat(40),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2061,6 +2174,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2095,6 +2210,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2131,6 +2248,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2159,6 +2278,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2188,6 +2309,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2202,6 +2325,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: false,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2246,6 +2371,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2286,6 +2413,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2346,6 +2475,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2412,6 +2543,105 @@ mod announce_one_tests {
         }
     }
 
+    /// The announced port, as the tracker last heard it, after a port change
+    /// in an engine of `mode` -- end to end: the scheduler, the runner and a
+    /// tracker over HTTP that asks for 30 minutes between announces but only
+    /// one second of `min interval`. Whether the new port reached it within
+    /// `watch`, and every query it received.
+    async fn port_heard_after_a_port_change(mode: Mode, watch: Duration) -> (bool, Vec<String>) {
+        const LONG_INTERVAL_SHORT_FLOOR: &[u8] = b"d8:intervali1800e12:min intervali1e5:peers0:e";
+        const ANNOUNCED_BEFORE: u16 = 16371;
+        const ANNOUNCED_AFTER: u16 = 45200;
+        const FIRST_ANNOUNCE_DEADLINE: Duration = Duration::from_secs(60);
+        let t = recording_tracker(LONG_INTERVAL_SHORT_FLOOR).await;
+        let (mgr, root) = manager(&format!("port-change-e2e-{mode:?}"));
+        add(&mgr, "moved", &t.url);
+        mgr.set_live_port(ANNOUNCED_BEFORE);
+        let policy = Policy {
+            no_ipv6: true,
+            ..Default::default()
+        };
+        let _bump = start(
+            mgr.clone(),
+            Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            ANNOUNCED_BEFORE,
+            mode,
+            Arc::new(Cache::default()),
+            Arc::new(scheduler::Admission::default()),
+            Arc::new(crate::config::LiveAnnounceSort::default()),
+        );
+        let announced_on = |port: u16| {
+            t.queries()
+                .iter()
+                .any(|q| param(q, "port").as_deref() == Some(port.to_string().as_str()))
+        };
+        assert!(
+            waited_for(FIRST_ANNOUNCE_DEADLINE, || announced_on(ANNOUNCED_BEFORE)).await,
+            "the first announce went out"
+        );
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        mgr.set_external_port(ANNOUNCED_AFTER);
+
+        let heard = waited_for(watch, || announced_on(ANNOUNCED_AFTER)).await;
+        let queries = t.queries();
+        let _ = std::fs::remove_dir_all(root);
+        (heard, queries)
+    }
+
+    /// ⭐ #116: a race's trackers hear a new port -- a VPN reconnected on a new
+    /// forwarded port -- inside the re-announce window, once `min interval`
+    /// has passed, not at the interval half an hour away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_race_port_change_reaches_the_tracker_before_its_interval() {
+        let (heard, queries) =
+            port_heard_after_a_port_change(Mode::Race, Duration::from_secs(60)).await;
+        assert!(
+            heard,
+            "the new port reached the tracker inside the window: {queries:?}"
+        );
+    }
+
+    /// A hoard tells its trackers about a new port as soon as their floors
+    /// allow, like a race: a long-term library seeded on a dead port is
+    /// unreachable for every leecher until the interval.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hoard_port_change_reaches_the_tracker_before_its_interval() {
+        let (heard, queries) =
+            port_heard_after_a_port_change(Mode::Hoard, Duration::from_secs(60)).await;
+        assert!(
+            heard,
+            "the new port reached the tracker inside the window: {queries:?}"
+        );
+    }
+
+    /// Only a port change crosses the interval in a hoard: another pass
+    /// brought forward waits for the time the tracker set; in a race it goes
+    /// once `min interval` allows.
+    #[test]
+    fn a_hoard_crosses_the_interval_only_for_a_port_change() {
+        let pass = |out_of_band, port_moved| Job {
+            info_hash: String::new(),
+            first: false,
+            forced: false,
+            out_of_band,
+            port_moved,
+        };
+        assert!(crosses_the_interval(&pass(true, true), Mode::Hoard));
+        assert!(!crosses_the_interval(&pass(true, false), Mode::Hoard));
+        assert!(crosses_the_interval(&pass(true, false), Mode::Race));
+        assert!(!crosses_the_interval(&pass(false, false), Mode::Race));
+    }
+
+    /// Whether `condition` came true within `deadline`, looking every 200 ms.
+    async fn waited_for(deadline: Duration, condition: impl Fn() -> bool) -> bool {
+        let started = std::time::Instant::now();
+        while !condition() && started.elapsed() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        condition()
+    }
+
     fn param(q: &str, name: &str) -> Option<String> {
         q.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -2427,6 +2657,10 @@ mod announce_one_tests {
             .unwrap()
     }
 
+    /// A periodic pass, as the scheduler makes it: once each tracker's
+    /// interval has gone by since its last answer. Only the interval is
+    /// aged; `min interval`, `retry in` and `Retry-After` are left as they
+    /// are, so the floors these tests check still hold.
     async fn run(
         mgr: &Arc<TorrentManager>,
         policy: &Policy,
@@ -2435,6 +2669,9 @@ mod announce_one_tests {
         mode: Mode,
         hash: &str,
     ) -> Outcome {
+        for slot in state(mgr, hash).announce_book.lock().unwrap().iter_mut() {
+            slot.last_ok -= slot.interval_secs();
+        }
         announce_one(
             mgr,
             policy,
@@ -2446,6 +2683,8 @@ mod announce_one_tests {
                 info_hash: hash.to_string(),
                 first: false,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await
@@ -2596,6 +2835,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: false,
                 forced: true,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;

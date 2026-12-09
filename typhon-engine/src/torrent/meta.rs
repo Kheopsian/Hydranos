@@ -1053,6 +1053,41 @@ pub struct TrackerSlot {
     pub last_class: u8,
     /// BEP 3 `tracker id`, echoed back as `trackerid=`.
     pub tracker_id: Option<Box<str>>,
+    /// The wait this tracker asked for in its last answer -- its `interval`,
+    /// raised to its `min interval` -- 0 = no answer yet. A periodic announce
+    /// is due `last_ok` plus this: the tracker counts from the last announce
+    /// it accepted, not from our last attempt. Two bytes, in the padding the
+    /// bools leave, so the slot does not grow: read and written through
+    /// `interval_secs` and `set_interval_secs`, never directly.
+    pub interval: u16,
+}
+
+/// `TrackerSlot::interval` above this is minutes, not seconds.
+const INTERVAL_IN_MINUTES: u16 = 1 << 15;
+
+impl TrackerSlot {
+    /// The wait the tracker asked for in its last answer, in seconds; 0 when
+    /// it has not answered.
+    pub fn interval_secs(&self) -> i64 {
+        if self.interval & INTERVAL_IN_MINUTES == 0 {
+            i64::from(self.interval)
+        } else {
+            i64::from(self.interval & !INTERVAL_IN_MINUTES) * 60
+        }
+    }
+
+    /// Keep `secs` as the wait the tracker asked for: to the second up to
+    /// 32 767 s (about 9 hours), in minutes rounded up beyond, so it is never
+    /// kept shorter than asked.
+    pub fn set_interval_secs(&mut self, secs: u32) {
+        self.interval = match u16::try_from(secs) {
+            Ok(exact) if exact < INTERVAL_IN_MINUTES => exact,
+            _ => {
+                let minutes = secs.div_ceil(60).min(u32::from(!INTERVAL_IN_MINUTES));
+                INTERVAL_IN_MINUTES | minutes as u16
+            }
+        };
+    }
 }
 
 /// The classes of a tracker error, most ACTIONABLE first: what an operator
@@ -4291,6 +4326,20 @@ mod announce_session_tests {
 
     /// The slot is one per tracker per torrent, a node holds a million
     /// torrents: the class byte must fit in the padding.
+    #[test]
+    fn the_interval_is_kept_to_the_second_and_never_shorter() {
+        let mut slot = TrackerSlot::default();
+        assert_eq!(slot.interval_secs(), 0, "no answer yet");
+        slot.set_interval_secs(2_770);
+        assert_eq!(slot.interval_secs(), 2_770, "to the second");
+        slot.set_interval_secs(32_767);
+        assert_eq!(slot.interval_secs(), 32_767);
+        slot.set_interval_secs(32_768);
+        assert_eq!(slot.interval_secs(), 32_820, "beyond, minutes rounded up");
+        slot.set_interval_secs(7 * 24 * 3600);
+        assert_eq!(slot.interval_secs(), 7 * 24 * 3600, "a week still fits");
+    }
+
     #[test]
     fn the_class_byte_does_not_grow_the_slot() {
         assert_eq!(std::mem::size_of::<TrackerSlot>(), 56);
