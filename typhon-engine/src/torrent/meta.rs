@@ -1053,6 +1053,12 @@ pub struct TrackerSlot {
     pub last_class: u8,
     /// BEP 3 `tracker id`, echoed back as `trackerid=`.
     pub tracker_id: Option<Box<str>>,
+    /// The wait this tracker asked for in its last answer -- its `interval`,
+    /// raised to its `min interval` -- in minutes rounded up, 0 = no answer
+    /// yet. A periodic announce is due `last_ok` plus this: the tracker
+    /// counts from the last announce it accepted, not from our last attempt.
+    /// Two bytes, in the padding the bools leave: the slot does not grow.
+    pub interval_minutes: u16,
 }
 
 /// The classes of a tracker error, most ACTIONABLE first: what an operator

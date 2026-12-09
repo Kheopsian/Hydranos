@@ -991,7 +991,16 @@ pub(super) async fn announce_one(
         *torrent.announced_peer_id.write() = Some((sent, now));
     }
 
-    let mut next_in = next_announce_in(interval.unwrap_or(DEFAULT_INTERVAL));
+    // No family answered: back when the first one the tracker has us for is
+    // due, not after a default it never asked for.
+    let due_again = {
+        let book = torrent
+            .announce_book
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        book::earliest_due(&book, typhon_engine::torrent::meta::now_secs())
+    };
+    let mut next_in = next_announce_in(interval.or(due_again).unwrap_or(DEFAULT_INTERVAL));
     // A race the tracker has not registered yet: the .torrent reached us
     // before the tracker finished taking the upload, and it answers
     // "unregistered torrent". Retried every 5 seconds for 6 minutes at most
@@ -1799,6 +1808,42 @@ mod announce_one_tests {
         );
     }
 
+    /// A refused announce comes back when the tracker expects us -- the
+    /// interval of its last accepted answer -- not after the 30-minute
+    /// default: at that pace a tracker whose interval is longer refuses every
+    /// other announce.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_announce_comes_back_at_the_interval_the_tracker_set() {
+        let t = scripted_tracker(&[
+            b"d8:intervali2770e12:min intervali60e5:peers0:e",
+            b"d14:failure reason18:announced too soone",
+        ])
+        .await;
+        let (mgr, _root) = manager("due-after-refusal");
+        let hash = add(&mgr, "due", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let mut forced = job(&hash);
+        forced.forced = true;
+        let outcome =
+            announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, forced).await;
+        let valeur_obtenue = outcome.next_in.as_secs();
+        assert!(
+            (2_700..=2_820).contains(&valeur_obtenue),
+            "back at the tracker's interval, got {valeur_obtenue} s"
+        );
+    }
+
     fn job(hash: &str) -> Job {
         Job {
             info_hash: hash.to_string(),
@@ -2330,6 +2375,10 @@ mod announce_one_tests {
             .unwrap()
     }
 
+    /// A periodic pass, as the scheduler makes it: once each tracker's
+    /// interval has gone by since its last answer. Only the interval is
+    /// aged; `min interval`, `retry in` and `Retry-After` are left as they
+    /// are, so the floors these tests check still hold.
     async fn run(
         mgr: &Arc<TorrentManager>,
         policy: &Policy,
@@ -2338,6 +2387,9 @@ mod announce_one_tests {
         mode: Mode,
         hash: &str,
     ) -> Outcome {
+        for slot in state(mgr, hash).announce_book.lock().unwrap().iter_mut() {
+            slot.last_ok -= i64::from(slot.interval_minutes) * 60;
+        }
         announce_one(
             mgr,
             policy,
