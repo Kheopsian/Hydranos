@@ -415,6 +415,31 @@ fn carries_swarm_counts(resp: &typhon_engine::tracker::http::AnnounceResponse) -
     !withheld_with_a_remark
 }
 
+/// A family that failed while another family of the same tracker answered
+/// waits for the one that answered: a host with no IPv6 route, or a tracker
+/// with no AAAA record, would otherwise see its v6 half sent again at every
+/// pass and every bump, while the v4 half keeps its floor.
+fn hold_failed_families(
+    book: &mut Vec<typhon_engine::torrent::meta::TrackerSlot>,
+    tracker_url: &str,
+    requests: &[(Family, &'static str, policy::Request)],
+    answers: &[Result<typhon_engine::tracker::http::AnnounceResponse, String>],
+) {
+    let answered = requests
+        .iter()
+        .zip(answers)
+        .find(|(_, answer)| answer.is_ok())
+        .map(|((family, _, _), _)| book::slot_mut_family(book, tracker_url, *family).clone());
+    let Some(answered) = answered else {
+        return;
+    };
+    for ((family, _, _), answer) in requests.iter().zip(answers) {
+        if answer.is_err() {
+            book::hold_like(book::slot_mut_family(book, tracker_url, *family), &answered);
+        }
+    }
+}
+
 /// One announce request, over the transport its URL names.
 async fn send_request(
     req: &policy::Request,
@@ -750,6 +775,7 @@ pub(super) async fn announce_one(
                             typhon_engine::torrent::meta::now_secs(),
                         );
                     }
+                    hold_failed_families(&mut book, tracker_url, &requests, &answers);
                 }
                 // A 429 on one family is not swallowed by the other's answer:
                 // its slot already holds the tracker's wait, and the scheduler
@@ -1900,6 +1926,59 @@ mod announce_one_tests {
         assert!(
             (930..=990).contains(&retour),
             "back at the rendez-vous the warning gave, never before it: {retour} s"
+        );
+    }
+
+    /// A tracker reached over IPv4 only: the v6 half fails at once. It is not
+    /// sent again while the v4 half's floor holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_family_that_failed_waits_for_the_one_that_answered() {
+        let seen: Arc<std::sync::Mutex<usize>> = Arc::default();
+        let counter = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    b"d8:intervali1800e12:min intervali900e5:peers0:e".to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("v4-only-tracker");
+        let hash = add(&mgr, "v4only", &url);
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let after_first = (*seen.lock().unwrap(), cache.outcomes());
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let valeur_obtenue = (*seen.lock().unwrap(), cache.outcomes());
+        assert_eq!(
+            valeur_obtenue, after_first,
+            "nothing sent inside the floor, by either family"
         );
     }
 

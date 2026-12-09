@@ -123,6 +123,18 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
     Step::Send("")
 }
 
+/// Hold a family that failed until the family of the same tracker that
+/// answered may be asked again: its `min interval` and, once registered, the
+/// interval it asked for. A re-announce a person forces still crosses it.
+pub fn hold_like(failed: &mut TrackerSlot, answered: &TrackerSlot) {
+    let answered_due = if answered.started {
+        due_at(answered)
+    } else {
+        0
+    };
+    failed.not_before = failed.not_before.max(answered.not_before).max(answered_due);
+}
+
 /// The wait a tracker's answer asks for, in minutes rounded up so it is never
 /// shorter: `interval` (the 30-minute default when it states none), raised to
 /// `min interval`.
