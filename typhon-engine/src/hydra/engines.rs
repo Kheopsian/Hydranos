@@ -1762,6 +1762,7 @@ mod network_wiring_tests {
             "started",
             None,
             None,
+            typhon_engine::tracker::http::Family::V4,
         )
         .expect("request");
         let out = typhon_engine::tracker::http::send_announce_on(
@@ -1805,6 +1806,7 @@ mod network_wiring_tests {
             "",
             None,
             None,
+            typhon_engine::tracker::http::Family::V4,
         )
         .unwrap();
         assert!(!http.url.contains("&ip="), "{}", http.url);
@@ -1819,6 +1821,7 @@ mod network_wiring_tests {
             "",
             None,
             None,
+            typhon_engine::tracker::http::Family::V4,
         )
         .unwrap();
         assert_eq!(udp.udp.unwrap().ip, 0);
@@ -1836,6 +1839,7 @@ mod network_wiring_tests {
             "",
             None,
             None,
+            typhon_engine::tracker::http::Family::V4,
         )
         .unwrap();
         assert_eq!(
@@ -1862,6 +1866,7 @@ mod network_wiring_tests {
             "",
             None,
             None,
+            typhon_engine::tracker::http::Family::V4,
         )
         .unwrap();
         let out = typhon_engine::tracker::udp::send_announce_on(
@@ -2029,9 +2034,20 @@ mod network_wiring_tests {
         });
         let policy = announce_policy(&Config::default(), &s, &c);
         assert_eq!(policy.device, GONE);
-        let req =
-            crate::announce::policy::prepare(&policy, &url, IH, 1, 0, 0, 0, "started", None, None)
-                .unwrap();
+        let req = crate::announce::policy::prepare(
+            &policy,
+            &url,
+            IH,
+            1,
+            0,
+            0,
+            0,
+            "started",
+            None,
+            None,
+            typhon_engine::tracker::http::Family::V4,
+        )
+        .unwrap();
         let pinned = typhon_engine::tracker::http::send_announce_on(
             &req.url,
             &req.user_agent,

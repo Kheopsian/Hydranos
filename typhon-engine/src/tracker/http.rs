@@ -84,7 +84,7 @@ pub(crate) fn proxy_for(configured: &str) -> Result<Option<reqwest::Proxy>, Stri
 
 /// Whether this engine's announces go through a proxy. A UDP announce
 /// cannot, and must not go out beside it.
-pub(crate) fn announces_proxied(configured: &str) -> bool {
+pub fn announces_proxied(configured: &str) -> bool {
     effective_proxy(configured).is_some()
 }
 
@@ -155,8 +155,49 @@ pub fn retry_hint(err: &str) -> Option<RetryHint> {
 /// torrent, so one key per torrent loses nothing, and the same value does not
 /// tie every torrent we announce together.
 pub fn announce_key(peer_id: &[u8], info_hash: &[u8; 20]) -> String {
+    key_with_salt(session_salt(), peer_id, info_hash)
+}
+
+/// One address family of a dual-stack announce.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    V4,
+    V6,
+}
+
+/// The peer id announced to trackers for one torrent.
+///
+/// The client fingerprint of `base`, then twelve characters drawn from the
+/// process secret and the info hash: one identity per torrent, as libtorrent
+/// gives each torrent its own. The same on both address families, and so is
+/// the `key` derived from it -- BEP 7: "the key should remain the same for a
+/// particular infohash during a torrent session" -- so a tracker reads one
+/// peer reachable at two addresses, not two clients each claiming the
+/// session's upload. The info hash is the one announced, so the v1 and v2
+/// hashes of a torrent get two identities. The whole of `base` goes in, its
+/// random part too: two engines carrying the same torrent stay two peers.
+/// Stable for the process, like `announce_key`.
+pub fn announce_peer_id(base: &[u8], info_hash: &[u8; 20]) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let fingerprint_len = base.len().min(8);
+    let mut id = [0u8; 20];
+    id[..fingerprint_len].copy_from_slice(&base[..fingerprint_len]);
+    let digest = Sha1::new()
+        .chain_update(session_salt().to_le_bytes())
+        .chain_update(base)
+        .chain_update(info_hash)
+        .finalize();
+    for (octet, drawn) in id[fingerprint_len..].iter_mut().zip(digest.iter()) {
+        *octet = ALPHABET[*drawn as usize % ALPHABET.len()];
+    }
+    id
+}
+
+/// The secret drawn once per process that keys and peer ids are salted with.
+fn session_salt() -> u64 {
     static SALT: OnceLock<u64> = OnceLock::new();
-    key_with_salt(*SALT.get_or_init(rand::random::<u64>), peer_id, info_hash)
+    *SALT.get_or_init(rand::random::<u64>)
 }
 
 fn key_with_salt(salt: u64, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
@@ -689,7 +730,7 @@ async fn send_announce_family(
 /// answer is the base and v6 only contributes peers the v4 list did not carry.
 /// One family failing is not a failure: an A-only tracker has no v6 to reach
 /// and a AAAA-only one has no v4, and both are normal.
-pub(crate) fn merge_announce(
+pub fn merge_announce(
     v4: Result<AnnounceResponse, String>,
     v6: Result<AnnounceResponse, String>,
 ) -> Result<AnnounceResponse, String> {
@@ -710,9 +751,11 @@ pub(crate) fn merge_announce(
             if a.warning.is_none() {
                 a.warning = b.warning;
             }
-            // The stricter floor of the two: both answers speak for the same
-            // tracker, and honouring the shorter one would undercut the other.
+            // The stricter floor and the longer interval of the two: the
+            // tracker paces each family on its own, and coming back at the
+            // shorter pace would ask the other family too early.
             a.min_interval = a.min_interval.max(b.min_interval);
+            a.interval = a.interval.max(b.interval);
             Ok(a)
         }
         (Ok(a), Err(_)) => Ok(a),
@@ -1537,6 +1580,50 @@ mod announce_wire_tests {
         let m = merge_announce(Ok(mk(60, None)), Ok(mk(300, Some("t")))).unwrap();
         assert_eq!(m.min_interval, 300);
         assert_eq!(m.tracker_id.as_deref(), Some("t"));
+    }
+
+    /// A tracker paces each family on its own: the v6 answer may ask for a
+    /// longer wait than the v4 one, and coming back at the v4 pace would ask
+    /// the v6 half too early.
+    #[test]
+    fn the_merge_keeps_the_longer_interval_of_the_two_families() {
+        let mk = |interval: u32| AnnounceResponse {
+            interval,
+            min_interval: 0,
+            peers: vec![],
+            complete: 0,
+            incomplete: 0,
+            failure: None,
+            tracker_id: None,
+            warning: None,
+        };
+        let valeur_attendue = 2701;
+        let valeur_obtenue = merge_announce(Ok(mk(2462)), Ok(mk(2701))).unwrap().interval;
+        assert_eq!(valeur_obtenue, valeur_attendue);
+    }
+
+    /// One identity per torrent, the same over both families, as libtorrent
+    /// and BEP 7 have it: a tracker reads one peer at two addresses.
+    #[test]
+    fn each_torrent_announces_one_stable_peer_id_whatever_the_family() {
+        let base = b"-HY4C00-abcdefghijkl";
+        let premier = [1u8; 20];
+        let second = [2u8; 20];
+        let id = announce_peer_id(base, &premier);
+        assert_ne!(id, announce_peer_id(base, &second), "one per torrent");
+        assert_eq!(
+            id,
+            announce_peer_id(base, &premier),
+            "stable for the process"
+        );
+        assert_eq!(&id[..8], b"-HY4C00-", "the client fingerprint is kept");
+        let printable = |octet: &u8| octet.is_ascii_alphanumeric() || *octet == b'-';
+        assert!(id.iter().all(printable), "{id:?}");
+        assert_ne!(
+            id,
+            announce_peer_id(b"-HY4C00-mnopqrstuvwx", &premier),
+            "two engines on one torrent are two peers"
+        );
     }
 
     /// RFC 9110 lets `Retry-After` be a date as well as a number of seconds.

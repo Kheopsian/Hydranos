@@ -14,9 +14,9 @@
 use std::time::Duration;
 
 use typhon_engine::torrent::meta::{
-    class_code, tracker_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
+    class_code, tracker_family_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
 };
-use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, RetryHint};
+use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, Family, RetryHint};
 
 /// What to do with one tracker on this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +38,20 @@ pub enum Why {
     Quiet,
 }
 
-/// The slot for a tracker URL, created on first contact.
+/// The v4 slot for a tracker URL, created on first contact.
+#[cfg(test)]
 pub fn slot_mut<'a>(book: &'a mut Vec<TrackerSlot>, url: &str) -> &'a mut TrackerSlot {
-    let key = tracker_key(url);
+    slot_mut_family(book, url, Family::V4)
+}
+
+/// The slot of one address family for a tracker URL, created on first
+/// contact. Each family keeps its own events, floors and tracker id.
+pub fn slot_mut_family<'a>(
+    book: &'a mut Vec<TrackerSlot>,
+    url: &str,
+    family: Family,
+) -> &'a mut TrackerSlot {
+    let key = tracker_family_key(url, family);
     if let Some(i) = book.iter().position(|s| s.key == key) {
         return &mut book[i];
     }

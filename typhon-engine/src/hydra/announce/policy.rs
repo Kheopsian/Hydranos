@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use super::overrides::{longest_override_key, override_host};
 use super::url::{self, Announce};
+use typhon_engine::tracker::http::Family;
 
 /// Everything the announcer knows about how to talk to trackers.
 #[derive(Debug, Default, Clone)]
@@ -323,18 +324,35 @@ pub struct Request {
     pub proxy: String,
 }
 
-/// The peer id this policy sends. One identity, the same to every tracker and
-/// to every peer.
-///
-/// It used to depend on which tracker was being addressed. It does not any
-/// more, and the argument is kept only so the call sites read the same: what a
-/// tracker is told cannot vary by tracker.
-pub fn announced_peer_id(policy: &Policy, _trackers: &[Vec<String>]) -> [u8; 20] {
-    let mut out = [0u8; 20];
-    let base = policy.peer_id.as_bytes();
-    let n = base.len().min(20);
-    out[..n].copy_from_slice(&base[..n]);
-    out
+/// The peer id this policy sends for one torrent: the same to every tracker
+/// and over both families, one per torrent (`announce_peer_id`).
+pub fn announced_peer_id(policy: &Policy, info_hash: &[u8; 20]) -> [u8; 20] {
+    typhon_engine::tracker::http::announce_peer_id(policy.peer_id.as_bytes(), info_hash)
+}
+
+/// The address families an announce to this tracker goes out over, one
+/// request and one book slot each. One through a proxy: the tracker sees the
+/// proxy's exit whatever family reaches it.
+pub fn families(policy: &Policy, tracker_url: &str) -> &'static [Family] {
+    use typhon_engine::tracker::http::IpMode;
+    if typhon_engine::tracker::http::announces_proxied(&policy.proxy) || policy.no_ipv6 {
+        return &[Family::V4];
+    }
+    match ip_mode_for(policy, tracker_url) {
+        IpMode::V4 => &[Family::V4],
+        IpMode::V6 => &[Family::V6],
+        IpMode::Auto => &[Family::V4, Family::V6],
+    }
+}
+
+fn info_hash_bytes(info_hash: &str) -> [u8; 20] {
+    let mut bytes = [0u8; 20];
+    if info_hash.len() == 40 {
+        for (index, octet) in bytes.iter_mut().enumerate() {
+            *octet = u8::from_str_radix(&info_hash[2 * index..2 * index + 2], 16).unwrap_or(0);
+        }
+    }
+    bytes
 }
 
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
@@ -350,8 +368,16 @@ pub fn prepare(
     event: &str,
     numwant_override: Option<u32>,
     tracker_id: Option<&str>,
+    family: Family,
 ) -> Option<Request> {
     if refused_for_cleartext(policy, tracker_url) {
+        return None;
+    }
+    // A family the engine does not announce over now -- IPv6 turned off, a
+    // proxy added, the tracker pinned to the other family -- is never sent,
+    // whatever slot still remembers it: a direct v6 request would leak the
+    // host's own address.
+    if !families(policy, tracker_url).contains(&family) {
         return None;
     }
     if policy.cleartext_passkey == CleartextPasskey::Warn
@@ -365,7 +391,11 @@ pub fn prepare(
     }
     let url_with_key = keyed_url(policy, tracker_url);
 
-    let peer_id = policy.peer_id.clone();
+    let peer_id_bytes = typhon_engine::tracker::http::announce_peer_id(
+        policy.peer_id.as_bytes(),
+        &info_hash_bytes(info_hash),
+    );
+    let peer_id = String::from_utf8_lossy(&peer_id_bytes).into_owned();
     let user_agent = policy.user_agent.clone();
 
     let a = Announce {
@@ -388,10 +418,10 @@ pub fn prepare(
         None
     };
 
-    let mut ip_mode = ip_mode_for(policy, tracker_url);
-    if policy.no_ipv6 {
-        ip_mode = typhon_engine::tracker::http::IpMode::V4;
-    }
+    let ip_mode = match family {
+        Family::V4 => typhon_engine::tracker::http::IpMode::V4,
+        Family::V6 => typhon_engine::tracker::http::IpMode::V6,
+    };
     Some(Request {
         url: primary,
         user_agent,
@@ -445,28 +475,37 @@ fn udp_request(a: &Announce, tracker: &str) -> Option<typhon_engine::tracker::ud
 mod identity_tests {
     use super::*;
 
-    fn tiers(urls: &[&str]) -> Vec<Vec<String>> {
-        vec![urls.iter().map(|u| u.to_string()).collect()]
-    }
-
-    /// One identity, whatever the tracker. A per-tracker override used to
-    /// replace the first eight bytes here; a client that presents itself
-    /// differently depending on who is asking cannot then ask to be trusted on
-    /// anything else it reports.
+    /// One identity per torrent, whatever the tracker. A per-tracker override
+    /// used to replace the first eight bytes here; a client that presents
+    /// itself differently depending on who is asking cannot then ask to be
+    /// trusted on anything else it reports.
     #[test]
     fn the_peer_id_does_not_depend_on_the_tracker() {
         let p = Policy {
             peer_id: "-HY4R00-abcdefghijkl".into(),
             ..Default::default()
         };
-
-        let a = announced_peer_id(&p, &tiers(&["https://tracker.example.org/announce"]));
-        let b = announced_peer_id(&p, &tiers(&["https://other.example.net/announce"]));
-        let c = announced_peer_id(&p, &[]);
-
-        assert_eq!(&a, b"-HY4R00-abcdefghijkl");
+        let ih = "ab".repeat(20);
+        let peer_id_in = |url: &str| {
+            let req =
+                prepare(&p, url, &ih, 6881, 0, 0, 0, "", None, None, Family::V4).expect("request");
+            req.url
+                .split("&peer_id=")
+                .nth(1)
+                .and_then(|rest| rest.split('&').next())
+                .map(String::from)
+                .expect("a peer id")
+        };
+        let a = peer_id_in("https://tracker.example.org/announce");
+        let b = peer_id_in("https://other.example.net/announce");
+        assert!(a.starts_with("-HY4R00-"), "{a}");
         assert_eq!(a, b, "two trackers, one identity");
-        assert_eq!(a, c, "and the same with no tracker at all");
+        let announced = announced_peer_id(&p, &info_hash_bytes(&ih));
+        assert_eq!(
+            String::from_utf8_lossy(&announced),
+            a,
+            "what the panel shows is what was sent"
+        );
     }
 }
 
@@ -495,29 +534,99 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .expect("request");
         assert_eq!(r.ip_mode, typhon_engine::tracker::http::IpMode::V4);
         assert_eq!(r.device, "wg1");
-        let r = prepare(
-            &policy(),
-            "https://other.example/announce",
-            &ih,
-            6881,
-            0,
-            0,
-            0,
-            "",
-            None,
-            None,
-        )
-        .expect("request");
         assert_eq!(
-            r.ip_mode,
-            typhon_engine::tracker::http::IpMode::Auto,
+            families(&p, "https://tracker.example/announce"),
+            &[Family::V4]
+        );
+        assert_eq!(
+            families(&policy(), "https://other.example/announce"),
+            &[Family::V4, Family::V6],
             "a default policy keeps both families"
         );
-        assert_eq!(r.device, "");
+    }
+
+    /// Each family is its own request, sent over that family, with the
+    /// torrent's one peer id and key: a tracker reads one peer at two
+    /// addresses (BEP 7), as libtorrent announces.
+    #[test]
+    fn both_families_carry_the_torrents_one_peer_id_and_key() {
+        let p = policy();
+        let ih = "ab".repeat(20);
+        let request = |family| {
+            prepare(
+                &p,
+                "https://tracker.example/announce",
+                &ih,
+                6881,
+                0,
+                0,
+                0,
+                "",
+                None,
+                None,
+                family,
+            )
+            .expect("request")
+        };
+        let v4 = request(Family::V4);
+        let v6 = request(Family::V6);
+        assert_eq!(v4.ip_mode, typhon_engine::tracker::http::IpMode::V4);
+        assert_eq!(v6.ip_mode, typhon_engine::tracker::http::IpMode::V6);
+        let param = |url: &str, name: &str| {
+            url.split(&format!("&{name}="))
+                .nth(1)
+                .and_then(|rest| rest.split('&').next())
+                .map(String::from)
+                .expect(name)
+        };
+        assert_eq!(param(&v4.url, "peer_id"), param(&v6.url, "peer_id"));
+        assert_eq!(
+            param(&v4.url, "key"),
+            param(&v6.url, "key"),
+            "BEP 7: one key per infohash"
+        );
+    }
+
+    /// A family the policy does not announce over is never prepared, even for
+    /// a slot that heard `started` before IPv6 was turned off.
+    #[test]
+    fn a_family_the_policy_does_not_announce_over_is_never_prepared() {
+        let mut p = policy();
+        p.no_ipv6 = true;
+        let ih = "ab".repeat(20);
+        let request = |family| {
+            prepare(
+                &p,
+                "https://tracker.example/announce",
+                &ih,
+                6881,
+                0,
+                0,
+                0,
+                "stopped",
+                None,
+                None,
+                family,
+            )
+        };
+        assert!(request(Family::V6).is_none());
+        assert!(request(Family::V4).is_some());
+    }
+
+    /// A proxied engine sends one request: the tracker sees the proxy's exit.
+    #[test]
+    fn a_proxied_engine_announces_one_family() {
+        let mut p = policy();
+        p.proxy = "socks5h://127.0.0.1:1080".into();
+        assert_eq!(
+            families(&p, "https://tracker.example/announce"),
+            &[Family::V4]
+        );
     }
 
     /// Two torrents announced with the same peer id do not share a `key`:
@@ -542,6 +651,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         let b = prepare(
@@ -555,6 +665,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert_ne!(key_of(&a.url), key_of(&b.url), "HTTP key");
@@ -570,6 +681,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert_eq!(key_of(&a.url), key_of(&again.url), "stable for one torrent");
@@ -603,6 +715,7 @@ mod tests {
             "completed",
             None,
             None,
+            Family::V4,
         )
         .expect("prepared");
         let u = r.udp.expect("a UDP request for a udp:// tracker");
@@ -611,7 +724,11 @@ mod tests {
             "the passkey is rewritten here too"
         );
         assert_eq!(u.info_hash, [0xAB; 20]);
-        assert_eq!(&u.peer_id, b"-TY0001-abcdefghijkl");
+        assert_eq!(
+            u.peer_id,
+            announced_peer_id(&p, &[0xAB; 20]),
+            "the torrent's own v4 peer id"
+        );
         assert_eq!((u.uploaded, u.downloaded, u.left), (30, 20, 10));
         assert_eq!(u.event, 1, "completed");
         assert_eq!(u.port, 16172);
@@ -623,7 +740,7 @@ mod tests {
         assert_eq!(u.ip, u32::from(std::net::Ipv4Addr::new(203, 0, 113, 9)));
         assert_eq!(
             format!("{:08x}", u.key),
-            url::key_for(&p.peer_id, &"ab".repeat(20)),
+            url::key_for(&String::from_utf8_lossy(&u.peer_id), &"ab".repeat(20)),
             "the same key as &key="
         );
 
@@ -638,6 +755,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert!(http.udp.is_none(), "an HTTP tracker gets no UDP request");
@@ -664,12 +782,14 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .expect("announces");
+        let ours = String::from_utf8_lossy(&announced_peer_id(&p, &[0xAB; 20])).into_owned();
         let expected = format!(
-            "http://clear-default.example/announce/NEWKEY?info_hash={}&peer_id=-TY0001-abcdefghijkl&port=6881&uploaded=0&downloaded=0&left=0&compact=1&numwant=0&key={}",
+            "http://clear-default.example/announce/NEWKEY?info_hash={}&peer_id={ours}&port=6881&uploaded=0&downloaded=0&left=0&compact=1&numwant=0&key={}",
             "%AB".repeat(20),
-            url::key_for(&p.peer_id, &"ab".repeat(20)),
+            url::key_for(&ours, &"ab".repeat(20)),
         );
         assert_eq!(r.url, expected);
     }
@@ -679,13 +799,13 @@ mod tests {
     fn only_refuse_refuses_a_cleartext_passkey() {
         let u = "http://clear-default.example/announce/0123456789abcdef0123456789abcdef";
         let mut p = policy();
-        let default =
-            prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None).expect("default announces");
+        let default = prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None, Family::V4)
+            .expect("default announces");
         for mode in [CleartextPasskey::Warn, CleartextPasskey::Allow] {
             p.cleartext_passkey = mode;
             assert!(!refused_for_cleartext(&p, u));
             assert_eq!(
-                prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None)
+                prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None, Family::V4)
                     .expect("announces")
                     .url,
                 default.url
@@ -721,7 +841,8 @@ mod tests {
         p.passkeys
             .insert("configured.example".into(), "NEWKEY".into());
         p.cleartext_passkey = CleartextPasskey::Refuse;
-        let refused = |u: &str| prepare(&p, u, IH40, 1, 0, 0, 0, "", None, None).is_none();
+        let refused =
+            |u: &str| prepare(&p, u, IH40, 1, 0, 0, 0, "", None, None, Family::V4).is_none();
         assert!(
             refused("http://t.example/announce/0123456789abcdef0123456789abcdef"),
             "key after announce"
@@ -806,9 +927,12 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
-        assert!(r.url.contains("peer_id=-TY0001-abcdefghijkl"), "{}", r.url);
+        let ours = String::from_utf8_lossy(&announced_peer_id(&p, &[0xAB; 20])).into_owned();
+        assert!(ours.starts_with("-TY0001-"), "{ours}");
+        assert!(r.url.contains(&format!("peer_id={ours}")), "{}", r.url);
         assert_eq!(
             r.user_agent, "Hydra/4.0.0",
             "no tracker gets told anything else"
@@ -829,6 +953,7 @@ mod tests {
             "started",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert!(
@@ -836,7 +961,8 @@ mod tests {
             "{}",
             r.url
         );
-        assert!(r.url.contains("peer_id=-TY0001-abcdefghijkl"));
+        let ours = String::from_utf8_lossy(&announced_peer_id(&p, &[0xAB; 20])).into_owned();
+        assert!(r.url.contains(&format!("peer_id={ours}")));
         assert_eq!(r.user_agent, "Hydra/4.0.0");
     }
 
@@ -985,6 +1111,7 @@ mod tests {
             "started",
             None,
             None,
+            Family::V4,
         )
         .expect("prepared");
         assert!(r.url.contains(&format!("passkey={K2}")), "{}", r.url);
