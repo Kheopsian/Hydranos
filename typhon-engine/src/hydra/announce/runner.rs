@@ -15,6 +15,8 @@ use super::cache::{Cache, Entry, Verify};
 use super::overrides::override_host;
 use super::policy::{self, Policy};
 use super::scheduler::{self, Catalogue, Job, Outcome};
+use typhon_engine::torrent::meta::{tracker_family_key, LeavingTracker};
+use typhon_engine::tracker::http::Family;
 
 /// Which bucket an announce failure belongs in.
 ///
@@ -204,23 +206,27 @@ pub async fn depart(
     port: u16,
     breaker: &Breaker,
 ) -> usize {
-    let mut owed: Vec<(String, Option<String>)> = {
+    // Every family slot that heard `started`: each one is a peer the tracker
+    // lists, and each is told it is leaving.
+    let mut owed: Vec<LeavingTracker> = {
         let book = torrent
             .announce_book
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        torrent
-            .live_trackers
-            .read()
-            .iter()
-            .flatten()
-            .filter_map(|url| {
-                let key = typhon_engine::torrent::meta::tracker_key(url);
-                book.iter()
+        let mut owed = Vec::new();
+        for url in torrent.live_trackers.read().iter().flatten() {
+            for family in [Family::V4, Family::V6] {
+                let key = tracker_family_key(url, family);
+                if let Some(slot) = book
+                    .iter()
                     .find(|s| s.key == key && s.started && !s.disabled)
-                    .map(|s| (url.clone(), s.tracker_id.as_deref().map(String::from)))
-            })
-            .collect()
+                {
+                    let id = slot.tracker_id.as_deref().map(String::from);
+                    owed.push((url.clone(), family, id));
+                }
+            }
+        }
+        owed
     };
     // Trackers an edit of the list dropped while they held our session.
     owed.extend(torrent.take_leaving());
@@ -231,8 +237,8 @@ pub async fn depart(
             .announce_book
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        owed.retain(|(url, _)| {
-            let key = typhon_engine::torrent::meta::tracker_key(url);
+        owed.retain(|(url, family, _)| {
+            let key = tracker_family_key(url, *family);
             !book.iter().any(|s| s.key == key && now < s.hint_until)
         });
     }
@@ -270,14 +276,14 @@ async fn send_stopped(
     peer_id: &str,
     port: u16,
     breaker: &Breaker,
-    owed: Vec<(String, Option<String>)>,
+    owed: Vec<LeavingTracker>,
 ) -> usize {
     let ih = typhon_engine::torrent::hex_encode(&torrent.info_hash);
     let uploaded = torrent.session_uploaded() as i64;
     let downloaded = torrent.session_downloaded() as i64;
     let left = torrent.bytes_left() as i64;
     let mut acknowledged = 0;
-    for (url, tracker_id) in owed {
+    for (url, family, tracker_id) in owed {
         if policy.skip_udp && typhon_engine::tracker::udp::is_udp(&url) {
             continue;
         }
@@ -293,6 +299,7 @@ async fn send_stopped(
             "stopped",
             None,
             tracker_id.as_deref(),
+            family,
         ) else {
             continue;
         };
@@ -303,27 +310,7 @@ async fn send_stopped(
         if !breaker.allows(&endpoint, std::time::Instant::now()) {
             continue;
         }
-        let result = match &req.udp {
-            Some(u) => {
-                typhon_engine::tracker::udp::send_announce_on(
-                    u,
-                    req.ip_mode,
-                    &req.device,
-                    &req.proxy,
-                )
-                .await
-            }
-            None => {
-                typhon_engine::tracker::http::send_announce_on(
-                    &req.url,
-                    &req.user_agent,
-                    req.ip_mode,
-                    &req.device,
-                    &req.proxy,
-                )
-                .await
-            }
-        };
+        let result = send_request(&req).await;
         match result {
             Ok(_) => {
                 breaker.record(&endpoint, true, std::time::Instant::now());
@@ -538,6 +525,142 @@ fn tracker_wait(interval: u32, min_interval: u32) -> Duration {
     stated.max(Duration::from_secs(u64::from(min_interval)))
 }
 
+/// One family of a tracker to send to now: its event and its `trackerid`.
+type DueFamily = (Family, &'static str, Option<String>);
+
+/// Which families of a tracker go out on this pass, each with its own event:
+/// the tracker paces, registers and throttles the v4 and v6 halves as two
+/// peers.
+struct FamilyPlan {
+    due: Vec<DueFamily>,
+    /// The soonest a family left alone for its own floor is due again.
+    waits: Option<Duration>,
+    /// A family held by its floor has us (hoard: the tier has us).
+    holds_us: bool,
+}
+
+/// Plan one tracker. `tier_done` is what the trackers BEFORE this one settled:
+/// a family held here must not make a due family of the same tracker skip.
+fn plan_families(
+    book: &mut Vec<typhon_engine::torrent::meta::TrackerSlot>,
+    tracker_url: &str,
+    families: &[Family],
+    now: i64,
+    tier_done: bool,
+    silent: bool,
+    forced: bool,
+) -> FamilyPlan {
+    let mut plan = FamilyPlan {
+        due: Vec::with_capacity(families.len()),
+        waits: None,
+        holds_us: false,
+    };
+    let mut registered_waits = false;
+    for &family in families {
+        let slot = book::slot_mut_family(book, tracker_url, family);
+        match book::step(slot, now, tier_done, silent, forced) {
+            book::Step::Send(event) => {
+                let id = slot.tracker_id.as_deref().map(String::from);
+                plan.due.push((family, event, id));
+            }
+            book::Step::Skip(why) => {
+                registered_waits |= slot.started && !slot.disabled;
+                plan.holds_us |= book::holds_us(slot, why);
+                // Left alone for its own pace: due again at its own time, not
+                // one interval of another family or tracker later.
+                if why == book::Why::Floor {
+                    plan.waits = sooner(plan.waits, book::due_in(slot, now));
+                }
+            }
+        }
+    }
+    // A family the tracker has not registered -- a v6 half with no AAAA record
+    // or no route -- goes with the family it has registered, at that family's
+    // time: sent alone, it would ask for a session at every pass, and charge
+    // its failures to a tracker that answers fine over the other family.
+    if registered_waits {
+        plan.due.retain(|(_, event, _)| *event != "started");
+    }
+    plan
+}
+
+/// The shorter of two waits, either of which may be unknown.
+fn sooner(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
+    a.into_iter().chain(b).min()
+}
+
+/// File each family's answer on its own slot. A family that failed while the
+/// tracker has us over the other one waits for that one: a host with no IPv6
+/// route would otherwise see its v6 half sent again at every pass.
+fn record_families(
+    book: &mut Vec<typhon_engine::torrent::meta::TrackerSlot>,
+    tracker_url: &str,
+    requests: &[(Family, &'static str, policy::Request)],
+    answers: &[Result<typhon_engine::tracker::http::AnnounceResponse, String>],
+    now: i64,
+) {
+    for ((family, event, _), answer) in requests.iter().zip(answers) {
+        let slot = book::slot_mut_family(book, tracker_url, *family);
+        book::record(slot, event, answer, now);
+    }
+    for ((family, _, _), answer) in requests.iter().zip(answers) {
+        if answer.is_ok() {
+            continue;
+        }
+        let other = match family {
+            Family::V4 => Family::V6,
+            Family::V6 => Family::V4,
+        };
+        let key = tracker_family_key(tracker_url, other);
+        let registered = book
+            .iter()
+            .find(|s| s.key == key && s.started && !s.disabled && s.last_class == 0)
+            .cloned();
+        if let Some(registered) = registered {
+            let slot = book::slot_mut_family(book, tracker_url, *family);
+            book::hold_like(slot, &registered);
+        }
+    }
+}
+
+/// One announce request, over the transport its URL names.
+async fn send_request(
+    req: &policy::Request,
+) -> Result<typhon_engine::tracker::http::AnnounceResponse, String> {
+    match &req.udp {
+        Some(u) => {
+            typhon_engine::tracker::udp::send_announce_on(u, req.ip_mode, &req.device, &req.proxy)
+                .await
+        }
+        None => {
+            typhon_engine::tracker::http::send_announce_on(
+                &req.url,
+                &req.user_agent,
+                req.ip_mode,
+                &req.device,
+                &req.proxy,
+            )
+            .await
+        }
+    }
+}
+
+/// The answers of one tracker's families read as one: the peers of both, and
+/// an error only when no family answered. The v4 answer
+/// comes first, as `policy::families` lists it.
+fn merge_family_answers(
+    answers: Vec<Result<typhon_engine::tracker::http::AnnounceResponse, String>>,
+) -> Result<typhon_engine::tracker::http::AnnounceResponse, String> {
+    let mut answers = answers.into_iter();
+    let first = answers
+        .next()
+        .unwrap_or_else(|| Err("no family to announce over".to_string()));
+    match answers.next() {
+        Some(second) => typhon_engine::tracker::http::merge_announce(first, second),
+        None => first,
+    }
+}
+
 pub(super) async fn announce_one(
     manager: &Arc<TorrentManager>,
     policy: &Policy,
@@ -736,44 +859,42 @@ pub(super) async fn announce_one(
             // a periodic announce -- that is two requests where one is due.
             for pass in 0..2 {
                 let now = typhon_engine::torrent::meta::now_secs();
-                let (step, tracker_id) = {
+                let due = {
                     let mut book = torrent
                         .announce_book
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    let slot = book::slot_mut(&mut book, tracker_url);
-                    let st = book::step(
-                        slot,
+                    let mut plan = plan_families(
+                        &mut book,
+                        tracker_url,
+                        policy::families(policy, tracker_url),
                         now,
                         (tier_done && mode == Mode::Hoard) || tier_rate_limited,
                         silent,
                         job.forced,
                     );
-                    if let book::Step::Skip(why) = st {
-                        if mode == Mode::Hoard && book::holds_us(slot, why) {
-                            tier_done = true;
-                        }
-                        // A tracker left alone for its own pace is due again
-                        // at its own time: the next pass comes back then, not
-                        // one interval of another tracker later.
-                        if pass == 0 && why == book::Why::Floor {
-                            if let Some(due) = book::due_in(slot, now) {
-                                interval = Some(interval.map_or(due, |i| i.min(due)));
-                            }
-                        }
+                    if mode == Mode::Hoard && plan.holds_us {
+                        tier_done = true;
                     }
-                    (st, slot.tracker_id.as_deref().map(String::from))
+                    if pass == 0 {
+                        interval = sooner(interval, plan.waits);
+                    } else {
+                        plan.due
+                            .retain(|(_, ev, _)| *ev == "completed" || *ev == "stopped");
+                    }
+                    plan.due
                 };
-                let event = match step {
-                    book::Step::Send(ev) if pass == 0 || ev == "completed" || ev == "stopped" => ev,
-                    _ => break,
+                let Some(&(_, event, _)) = due.first() else {
+                    break;
                 };
                 if !breaker.allows(&endpoint, std::time::Instant::now()) {
                     let mut book = torrent
                         .announce_book
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    book::record_cut(book::slot_mut(&mut book, tracker_url));
+                    for (family, _, _) in &due {
+                        book::record_cut(book::slot_mut_family(&mut book, tracker_url, *family));
+                    }
                     break;
                 }
                 // Per tracker, not per torrent: we can be visible to one and
@@ -798,19 +919,27 @@ pub(super) async fn announce_one(
                 } else {
                     None
                 };
-                let Some(req) = policy::prepare_as(
-                    policy,
-                    &pid,
-                    tracker_url,
-                    &job.info_hash,
-                    port,
-                    uploaded,
-                    downloaded,
-                    left,
-                    event,
-                    numwant_this,
-                    tracker_id.as_deref(),
-                ) else {
+                let requests: Option<Vec<(Family, &'static str, policy::Request)>> = due
+                    .iter()
+                    .map(|(family, family_event, tracker_id)| {
+                        policy::prepare_as(
+                            policy,
+                            &pid,
+                            tracker_url,
+                            &job.info_hash,
+                            port,
+                            uploaded,
+                            downloaded,
+                            left,
+                            family_event,
+                            numwant_this,
+                            tracker_id.as_deref(),
+                            *family,
+                        )
+                        .map(|req| (*family, *family_event, req))
+                    })
+                    .collect();
+                let Some(requests) = requests else {
                     if let Some(e) = policy::refusal(policy, tracker_url) {
                         let result: Result<typhon_engine::tracker::http::AnnounceResponse, String> =
                             Err(e.clone());
@@ -819,12 +948,14 @@ pub(super) async fn announce_one(
                                 .announce_book
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            book::record(
-                                book::slot_mut(&mut book, tracker_url),
-                                event,
-                                &result,
-                                typhon_engine::torrent::meta::now_secs(),
-                            );
+                            for (family, family_event, _) in &due {
+                                book::record(
+                                    book::slot_mut_family(&mut book, tracker_url, *family),
+                                    family_event,
+                                    &result,
+                                    typhon_engine::torrent::meta::now_secs(),
+                                );
+                            }
                         }
                         cache.count_failed_message(&host, "refused", &e, &job.info_hash, event);
                         torrent.last_announce_ok.store(false, Ordering::Relaxed);
@@ -835,48 +966,51 @@ pub(super) async fn announce_one(
                     break;
                 };
                 let sent_at = std::time::Instant::now();
-                let result = match &req.udp {
-                    Some(u) => {
-                        typhon_engine::tracker::udp::send_announce_on(
-                            u,
-                            req.ip_mode,
-                            &req.device,
-                            &req.proxy,
-                        )
-                        .await
-                    }
-                    None => {
-                        typhon_engine::tracker::http::send_announce_on(
-                            &req.url,
-                            &req.user_agent,
-                            req.ip_mode,
-                            &req.device,
-                            &req.proxy,
-                        )
-                        .await
-                    }
-                };
+                let answers =
+                    futures::future::join_all(requests.iter().map(|(_, _, req)| send_request(req)))
+                        .await;
                 {
                     let mut book = torrent
                         .announce_book
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    book::record(
-                        book::slot_mut(&mut book, tracker_url),
-                        event,
-                        &result,
+                    record_families(
+                        &mut book,
+                        tracker_url,
+                        &requests,
+                        &answers,
                         typhon_engine::torrent::meta::now_secs(),
                     );
                 }
+                // A 429 on one family is not swallowed by the other's answer:
+                // its slot already holds the tracker's wait, and the scheduler
+                // hears that this host asked for less.
+                let family_throttled = answers.iter().any(
+                    |answer| matches!(answer, Err(e) if classify(&redact(e)) == "rate_limited"),
+                );
+                // `min interval` is a floor, not a suggestion. It exists so a
+                // tracker can refuse to be asked again too soon whatever the
+                // client thinks -- so it wins over `interval` when the two
+                // disagree. Each family waits its own: the pass comes back for
+                // the sooner one, and the other's slot holds it until its time.
+                let wants = answers
+                    .iter()
+                    .flatten()
+                    .map(|resp| tracker_wait(resp.interval, resp.min_interval))
+                    .min();
+                let only_departures = requests.iter().all(|(_, ev, _)| *ev == "stopped");
+                let req = &requests[0].2;
+                let result = merge_family_answers(answers);
                 let took = sent_at.elapsed();
                 match result {
                     Ok(resp) => {
                         results.push(scheduler::HostResult {
                             host: super::cache::host_of(tracker_url).to_string(),
                             took,
-                            throttled: false,
+                            throttled: family_throttled,
                             timed_out: false,
                         });
+                        throttled |= family_throttled;
                         breaker.record(&endpoint, true, std::time::Instant::now());
                         cache.count_ok(&host);
                         // UDP (BEP 15) has no `min interval`: None, not 0.
@@ -892,19 +1026,14 @@ pub(super) async fn announce_one(
                             let w = loggable_warning(w, &req.url);
                             tracing::info!(tracker = %host, warning = %w, "tracker warning");
                         }
-                        if event == "stopped" {
+                        if only_departures {
                             // A departure answers nothing we act on: no peers
                             // to dial, no swarm counts for a torrent that is
                             // leaving, no interval to wait for.
                             continue;
                         }
-                        // `min interval` is a floor, not a suggestion. It exists
-                        // so a tracker can refuse to be asked again too soon
-                        // whatever the client thinks -- so it wins over
-                        // `interval` when the two disagree.
-                        let wants = tracker_wait(resp.interval, resp.min_interval);
-                        let shortest = interval.map_or(wants, |i| i.min(wants));
-                        interval = Some(shortest);
+                        interval = sooner(interval, wants);
+                        let shortest = interval.unwrap_or(DEFAULT_INTERVAL);
                         // The swarm counts only exist here. Nothing else in the
                         // process can tell how many seeders a parked torrent has.
                         cache.record(
@@ -1070,7 +1199,10 @@ pub(super) async fn announce_one(
                     }
                 }
                 // Only an event can be followed by a second send in one pass.
-                if event.is_empty() || event == "started" {
+                if due
+                    .iter()
+                    .all(|(_, ev, _)| ev.is_empty() || *ev == "started")
+                {
                     break;
                 }
             }
@@ -1827,6 +1959,394 @@ mod announce_one_tests {
         let v = cache.interval_seen()["127.0.0.1"];
         assert_eq!((v.interval, v.min_interval), (2700, Some(0)));
         assert_eq!((v.interval_min, v.interval_max), (1800, 2700));
+    }
+
+    /// A tracker reached over both families, which throttles the v6 half.
+    /// Each request it saw: (came over v6, its query string).
+    struct DualStackTracker {
+        url: String,
+        seen: Arc<std::sync::Mutex<Vec<(bool, String)>>>,
+        _stops: Vec<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    /// `None` when this host has no IPv6 loopback to listen on.
+    async fn dual_stack_tracker() -> Option<DualStackTracker> {
+        use axum::extract::{ConnectInfo, RawQuery};
+        let seen: Arc<std::sync::Mutex<Vec<(bool, String)>>> = Arc::default();
+        let recorder = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(
+                move |ConnectInfo(from): ConnectInfo<std::net::SocketAddr>,
+                      RawQuery(query): RawQuery| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let over_v6 = from.is_ipv6();
+                        recorder
+                            .lock()
+                            .unwrap()
+                            .push((over_v6, query.unwrap_or_default()));
+                        if over_v6 {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                [(axum::http::header::RETRY_AFTER, "600")],
+                                Vec::new(),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CACHE_CONTROL, "no-store")],
+                                OK_BODY.to_vec(),
+                            )
+                        }
+                    }
+                },
+            ),
+        );
+        let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let v6 = tokio::net::TcpListener::bind(("::1", port)).await.ok()?;
+        let mut stops = Vec::new();
+        for listener in [v4, v6] {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            stops.push(tx);
+            let service = app
+                .clone()
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, service)
+                    .with_graceful_shutdown(async {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+        }
+        Some(DualStackTracker {
+            url: format!("http://localhost:{port}/announce"),
+            seen,
+            _stops: stops,
+        })
+    }
+
+    /// The v4 and v6 halves are one peer at two addresses -- one peer id and
+    /// key on both -- each with its own floor, and a 429 on one is kept on its
+    /// slot even though the other answered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_family_keeps_its_own_floor_under_one_peer_id() {
+        use typhon_engine::torrent::meta::{class_code, tracker_family_key};
+        let Some(t) = dual_stack_tracker().await else {
+            eprintln!("no IPv6 loopback here: nothing to test");
+            return;
+        };
+        let (mgr, _root) = manager("dual-stack");
+        let hash = add(&mgr, "ds", &t.url);
+        let (policy, breaker, cache) = parts();
+        let outcome = announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let seen = t.seen.lock().unwrap().clone();
+        let param = |query: &str, name: &str| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .map(String::from)
+                .expect(name)
+        };
+        let v4: Vec<&String> = seen
+            .iter()
+            .filter(|(over_v6, _)| !over_v6)
+            .map(|(_, q)| q)
+            .collect();
+        let v6: Vec<&String> = seen
+            .iter()
+            .filter(|(over_v6, _)| *over_v6)
+            .map(|(_, q)| q)
+            .collect();
+        assert_eq!(
+            (v4.len(), v6.len()),
+            (1, 1),
+            "one request per family: {seen:?}"
+        );
+        assert_eq!(
+            param(v4[0], "peer_id"),
+            param(v6[0], "peer_id"),
+            "one peer, two addresses"
+        );
+        assert_eq!(
+            param(v4[0], "key"),
+            param(v6[0], "key"),
+            "BEP 7: one key per infohash"
+        );
+        assert!(outcome.throttled, "the v6 429 reaches the scheduler");
+
+        let now = typhon_engine::torrent::meta::now_secs();
+        let torrent = mgr.get(&parse_hex(&hash).unwrap()).unwrap();
+        {
+            let book = torrent.announce_book.lock().unwrap();
+            let slot_of = |family| {
+                let key = tracker_family_key(&t.url, family);
+                book.iter()
+                    .find(|s| s.key == key)
+                    .cloned()
+                    .expect("a slot per family")
+            };
+            let v4_slot = slot_of(Family::V4);
+            let v6_slot = slot_of(Family::V6);
+            assert!(
+                v4_slot.started && v4_slot.not_before >= now + 890,
+                "{v4_slot:?}"
+            );
+            assert!(
+                !v6_slot.started && v6_slot.hint_until >= now + 590,
+                "{v6_slot:?}"
+            );
+            assert_eq!(v6_slot.last_class, class_code("throttled"));
+        }
+
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        assert_eq!(
+            t.seen.lock().unwrap().len(),
+            2,
+            "both floors hold a plain visit back"
+        );
+    }
+
+    /// A tracker reached over IPv4 only: the v6 half fails at once. It is not
+    /// sent again while the v4 half's floor holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_family_that_failed_waits_for_the_one_that_answered() {
+        let seen: Arc<std::sync::Mutex<usize>> = Arc::default();
+        let counter = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    b"d8:intervali1800e12:min intervali900e5:peers0:e".to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("v4-only-tracker");
+        let hash = add(&mgr, "v4only", &url);
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let after_first = (*seen.lock().unwrap(), cache.outcomes());
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let valeur_obtenue = (*seen.lock().unwrap(), cache.outcomes());
+        assert_eq!(
+            valeur_obtenue, after_first,
+            "nothing sent inside the floor, by either family"
+        );
+    }
+
+    /// A race, a tracker with no `min interval` reached over IPv4 only: the
+    /// v6 half, never registered, is not sent alone as `started` while the v4
+    /// half waits for its interval, and nothing is charged to the tracker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_race_never_sends_an_unregistered_family_alone() {
+        let seen: Arc<std::sync::Mutex<usize>> = Arc::default();
+        let counter = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    b"d8:intervali1800e5:peers0:e".to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("race-v4-only-no-floor");
+        let hash = add(&mgr, "raceonly", &url);
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let after_first = (*seen.lock().unwrap(), cache.outcomes());
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let valeur_obtenue = (*seen.lock().unwrap(), cache.outcomes());
+        assert_eq!(
+            valeur_obtenue, after_first,
+            "no lone v6 `started`, no failure counted"
+        );
+    }
+
+    /// Hoard: a v4 half held by its floor holds back the trackers after it, not
+    /// the v6 half of the same tracker, whose own time has come.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hoard_sends_a_due_family_while_the_other_is_held() {
+        let Some(t) = dual_stack_tracker().await else {
+            eprintln!("no IPv6 loopback here: nothing to test");
+            return;
+        };
+        let (mgr, _root) = manager("hoard-v6-due");
+        let hash = add(&mgr, "v6due", &t.url);
+        let now = typhon_engine::torrent::meta::now_secs();
+        {
+            let torrent = state(&mgr, &hash);
+            let mut book = torrent.announce_book.lock().unwrap();
+            for (family, last_ok) in [(Family::V4, now), (Family::V6, now - 3600)] {
+                let slot = book::slot_mut_family(&mut book, &t.url, family);
+                slot.started = true;
+                slot.last_ok = last_ok;
+                slot.pace = 1800;
+            }
+        }
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let over_v6: Vec<bool> = t.seen.lock().unwrap().iter().map(|(v6, _)| *v6).collect();
+        assert_eq!(over_v6, [true], "the v6 half alone, once");
+    }
+
+    /// Two trackers of different paces, the slower one skipped: the pass comes
+    /// back for the sooner of the two, whichever family or tracker that is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_next_pass_follows_a_skipped_tracker_due_sooner() {
+        let t = scripted_tracker(&[b"d8:intervali3400e5:peers0:e"]).await;
+        const HELD: &str = "http://held.invalid/announce";
+        let (mgr, _root) = manager("skipped-due-sooner");
+        let hash = add(&mgr, "two-paces", HELD);
+        let torrent = state(&mgr, &hash);
+        *torrent.live_trackers.write() = vec![vec![HELD.into()], vec![t.url.clone()]];
+        {
+            // Told 3400 s ago, for 3600 s: due in 200 s.
+            let mut book = torrent.announce_book.lock().unwrap();
+            let slot = book::slot_mut(&mut book, HELD);
+            slot.started = true;
+            slot.last_ok = typhon_engine::torrent::meta::now_secs() - 3400;
+            slot.pace = 3600;
+        }
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        let outcome = announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let back = outcome.next_in.as_secs();
+        assert!((190..=260).contains(&back), "back in {back} s");
+    }
+
+    /// Each family is paced by its own answer: the plan sends the due one,
+    /// keeps the other, and says when that one is due.
+    #[test]
+    fn a_plan_paces_each_family_by_its_own_answer() {
+        const URL: &str = "http://t.example/announce";
+        let both = &[Family::V4, Family::V6];
+        let mut book = Vec::new();
+        for (family, pace) in [(Family::V4, 3600), (Family::V6, 1800)] {
+            let slot = book::slot_mut_family(&mut book, URL, family);
+            slot.started = true;
+            slot.last_ok = 1_000;
+            slot.pace = pace;
+        }
+        let plan = plan_families(&mut book, URL, both, 2_800, false, false, false);
+        let sent: Vec<Family> = plan.due.iter().map(|(family, _, _)| *family).collect();
+        assert_eq!(sent, [Family::V6]);
+        assert_eq!(plan.waits, Some(Duration::from_secs(1_800)));
+        assert!(plan.holds_us);
+
+        let plan = plan_families(&mut book, URL, both, 2_800, true, false, false);
+        assert!(plan.due.is_empty(), "an earlier tracker has us");
+    }
+
+    /// A registered family that fails alone waits for the one the tracker still
+    /// answers, instead of going out on every pass brought forward meanwhile.
+    #[test]
+    fn a_family_failing_alone_waits_for_the_registered_one() {
+        const URL: &str = "http://t.example/announce";
+        let mut book = Vec::new();
+        for (family, last_ok) in [(Family::V4, 2_000), (Family::V6, 1_000)] {
+            let slot = book::slot_mut_family(&mut book, URL, family);
+            slot.started = true;
+            slot.last_ok = last_ok;
+            slot.pace = 1_800;
+        }
+        let (policy, _, _) = parts();
+        let ih = "ab".repeat(20);
+        let req = policy::prepare(&policy, URL, &ih, 1, 0, 0, 0, "", None, None, Family::V6);
+        let requests = [(Family::V6, "", req.expect("prepared"))];
+        let answers = [Err("http request: connect error".to_string())];
+        record_families(&mut book, URL, &requests, &answers, 2_900);
+        let v6 = book::slot_mut_family(&mut book, URL, Family::V6);
+        assert_eq!(v6.not_before, 3_800, "when v4 is due");
     }
 
     fn job(hash: &str) -> Job {

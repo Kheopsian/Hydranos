@@ -84,7 +84,7 @@ pub(crate) fn proxy_for(configured: &str) -> Result<Option<reqwest::Proxy>, Stri
 
 /// Whether this engine's announces go through a proxy. A UDP announce
 /// cannot, and must not go out beside it.
-pub(crate) fn announces_proxied(configured: &str) -> bool {
+pub fn announces_proxied(configured: &str) -> bool {
     effective_proxy(configured).is_some()
 }
 
@@ -167,6 +167,13 @@ pub fn retry_hint(err: &str) -> Option<RetryHint> {
 pub fn announce_key(peer_id: &[u8], info_hash: &[u8; 20]) -> String {
     static SALT: OnceLock<u128> = OnceLock::new();
     key_with_salt(*SALT.get_or_init(rand::random::<u128>), peer_id, info_hash)
+}
+
+/// One address family of a dual-stack announce.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    V4,
+    V6,
 }
 
 fn key_with_salt(salt: u128, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
@@ -717,7 +724,7 @@ async fn send_announce_family(
 /// answer is the base and v6 only contributes peers the v4 list did not carry.
 /// One family failing is not a failure: an A-only tracker has no v6 to reach
 /// and a AAAA-only one has no v4, and both are normal.
-pub(crate) fn merge_announce(
+pub fn merge_announce(
     v4: Result<AnnounceResponse, String>,
     v6: Result<AnnounceResponse, String>,
 ) -> Result<AnnounceResponse, String> {
