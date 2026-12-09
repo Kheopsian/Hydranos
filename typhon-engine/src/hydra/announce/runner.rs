@@ -1247,7 +1247,16 @@ pub(super) async fn announce_one(
         *torrent.announced_peer_id.write() = Some((sent, now));
     }
 
-    let mut next_in = next_announce_in(interval.unwrap_or(DEFAULT_INTERVAL));
+    // The sooner of what this pass met and what each tracker that has us still
+    // expects: one that refused this pass is due at the time it set before.
+    let due_again = {
+        let book = torrent
+            .announce_book
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        book::earliest_due(&book, typhon_engine::torrent::meta::now_secs())
+    };
+    let mut next_in = next_announce_in(sooner(interval, due_again).unwrap_or(DEFAULT_INTERVAL));
     // A race the tracker has not registered yet: the .torrent reached us
     // before the tracker finished taking the upload, and it answers
     // "unregistered torrent". Retried every 5 seconds for 6 minutes at most
@@ -2349,6 +2358,42 @@ mod announce_one_tests {
         assert_eq!(v6.not_before, 3_800, "when v4 is due");
     }
 
+    /// A refused announce comes back when the tracker expects us -- the
+    /// interval of its last accepted answer -- not after the 30-minute
+    /// default: at that pace a tracker whose interval is longer refuses every
+    /// other announce.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_announce_comes_back_at_the_interval_the_tracker_set() {
+        let t = scripted_tracker(&[
+            b"d8:intervali2770e12:min intervali60e5:peers0:e",
+            b"d14:failure reason18:announced too soone",
+        ])
+        .await;
+        let (mgr, _root) = manager("due-after-refusal");
+        let hash = add(&mgr, "due", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let mut forced = job(&hash);
+        forced.forced = true;
+        let outcome =
+            announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, forced).await;
+        let valeur_obtenue = outcome.next_in.as_secs();
+        assert!(
+            (2_760..=2_770).contains(&valeur_obtenue),
+            "back at the tracker's interval, got {valeur_obtenue} s"
+        );
+    }
+
     fn job(hash: &str) -> Job {
         Job {
             info_hash: hash.to_string(),
@@ -2865,6 +2910,15 @@ mod announce_one_tests {
         }
     }
 
+    /// Whether `condition` came true within `deadline`, looking every 200 ms.
+    async fn waited_for(deadline: Duration, condition: impl Fn() -> bool) -> bool {
+        let started = std::time::Instant::now();
+        while !condition() && started.elapsed() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        condition()
+    }
+
     fn param(q: &str, name: &str) -> Option<String> {
         q.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -3320,6 +3374,78 @@ mod announce_one_tests {
             "the session is closed on our side all the same"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The announced port, as the tracker last heard it, after a port change
+    /// in an engine of `mode` -- end to end: the scheduler, the runner and a
+    /// tracker over HTTP that asks for 30 minutes between announces but only
+    /// one second of `min interval`. Whether the new port reached it within
+    /// `watch`, and every query it received.
+    async fn port_heard_after_a_port_change(mode: Mode, watch: Duration) -> (bool, Vec<String>) {
+        const LONG_INTERVAL_SHORT_FLOOR: &[u8] = b"d8:intervali1800e12:min intervali1e5:peers0:e";
+        const ANNOUNCED_BEFORE: u16 = 16371;
+        const ANNOUNCED_AFTER: u16 = 45200;
+        const FIRST_ANNOUNCE_DEADLINE: Duration = Duration::from_secs(60);
+        let t = recording_tracker(LONG_INTERVAL_SHORT_FLOOR).await;
+        let (mgr, root) = manager(&format!("port-change-e2e-{mode:?}"));
+        add(&mgr, "moved", &t.url);
+        mgr.set_live_port(ANNOUNCED_BEFORE);
+        let policy = Policy {
+            no_ipv6: true,
+            ..Default::default()
+        };
+        let _bump = start(
+            mgr.clone(),
+            Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            ANNOUNCED_BEFORE,
+            mode,
+            Arc::new(Cache::default()),
+            Arc::new(scheduler::Admission::default()),
+            Arc::new(crate::config::LiveAnnounceSort::default()),
+        );
+        let announced_on = |port: u16| {
+            t.queries()
+                .iter()
+                .any(|q| param(q, "port").as_deref() == Some(port.to_string().as_str()))
+        };
+        assert!(
+            waited_for(FIRST_ANNOUNCE_DEADLINE, || announced_on(ANNOUNCED_BEFORE)).await,
+            "the first announce went out"
+        );
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        mgr.set_external_port(ANNOUNCED_AFTER);
+
+        let heard = waited_for(watch, || announced_on(ANNOUNCED_AFTER)).await;
+        let queries = t.queries();
+        let _ = std::fs::remove_dir_all(root);
+        (heard, queries)
+    }
+
+    /// ⭐ #116: a race's trackers hear a new port -- a VPN reconnected on a new
+    /// forwarded port -- inside the re-announce window, once `min interval`
+    /// has passed, not at the interval half an hour away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_race_port_change_reaches_the_tracker_before_its_interval() {
+        let (heard, queries) =
+            port_heard_after_a_port_change(Mode::Race, Duration::from_secs(60)).await;
+        assert!(
+            heard,
+            "the new port reached the tracker inside the window: {queries:?}"
+        );
+    }
+
+    /// A hoard tells its trackers about a new port as soon as their floors
+    /// allow, like a race: a long-term library seeded on a dead port is
+    /// unreachable for every leecher until the interval.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hoard_port_change_reaches_the_tracker_before_its_interval() {
+        let (heard, queries) =
+            port_heard_after_a_port_change(Mode::Hoard, Duration::from_secs(60)).await;
+        assert!(
+            heard,
+            "the new port reached the tracker inside the window: {queries:?}"
+        );
     }
 
     /// A tracker that said to wait (`Retry-After`, `retry in`) is not sent a

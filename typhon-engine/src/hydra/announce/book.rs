@@ -356,6 +356,17 @@ pub fn due_in(slot: &TrackerSlot, now: i64) -> Option<Duration> {
     (until > now).then(|| Duration::from_secs((until - now) as u64))
 }
 
+/// How long before the first tracker that has us, and whose own interval is
+/// still running, is due again. A tracker that refused or throttled an
+/// announce still expects the next one at the time its last accepted answer
+/// set, not after a default it never asked for.
+pub fn earliest_due(book: &[TrackerSlot], now: i64) -> Option<Duration> {
+    book.iter()
+        .filter(|s| !s.disabled && s.started && s.last_ok + i64::from(s.pace) > now)
+        .filter_map(|s| due_in(s, now))
+        .min()
+}
+
 /// The earliest moment any live tracker of this torrent will accept an
 /// announce, as a delay from `now`. Zero when one already does.
 pub fn earliest_open(book: &[TrackerSlot], now: i64) -> Duration {
@@ -407,6 +418,29 @@ mod tests {
             last_ok: 1,
             ..Default::default()
         }
+    }
+
+    /// The next pass follows the soonest tracker still inside its interval,
+    /// and leaves out one that is not ours, retired, or already due.
+    #[test]
+    fn the_earliest_due_is_the_soonest_running_interval() {
+        let slot = |pace: u16| TrackerSlot {
+            started: true,
+            last_ok: 1_000,
+            pace,
+            ..Default::default()
+        };
+        let not_ours = TrackerSlot {
+            started: false,
+            ..slot(700)
+        };
+        let retired = TrackerSlot {
+            disabled: true,
+            ..slot(700)
+        };
+        let book = [slot(3_600), slot(900), slot(100), not_ours, retired];
+        assert_eq!(earliest_due(&book, 1_200), Some(Duration::from_secs(700)));
+        assert_eq!(earliest_due(&book[2..], 1_200), None);
     }
 
     // --- the sequence of one session ---------------------------------------
