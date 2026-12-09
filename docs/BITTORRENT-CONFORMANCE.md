@@ -130,8 +130,8 @@ A periodic announce carries **no `event` key at all**, not an empty one.
 | `peers` (list of dicts) | Non-compact form, also accepted. A port outside 1–65535 is dropped rather than wrapped. |
 | `peers6` | Compact IPv6, 18 bytes per peer (BEP 7). |
 
-An HTTP error status is an error, not an empty swarm. A `Retry-After` header
-in seconds is honoured like `retry in`. A body that is not bencode (a captive
+An HTTP error status is an error, not an empty swarm. A `Retry-After` header,
+in seconds or as an HTTP date, is honoured like `retry in`. A body that is not bencode (a captive
 portal, a CDN error page) is an error, not a panic.
 
 ## Events and counters

@@ -759,20 +759,31 @@ pub async fn send_announce_on(
     merge_announce(a, b)
 }
 
+/// The wait a `Retry-After` value asks for, in seconds: a number of seconds
+/// or an HTTP date (RFC 9110). A date already past asks for no wait.
+fn retry_after_secs(value: &str, now: std::time::SystemTime) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds);
+    }
+    let until = httpdate::parse_http_date(value).ok()?;
+    Some(until.duration_since(now).map_or(0, |wait| wait.as_secs()))
+}
+
 /// The error for a non-2xx answer.
 ///
 /// Up to 200 characters of body: a tracker's own reason for a 403 or a 502 is
 /// the only thing that tells an operator whether they are banned or merely
-/// behind a broken CDN. A `Retry-After` in seconds (RFC 9110) is carried as a
-/// marker, so the runner waits as long as the tracker asked rather than as
-/// long as it guesses.
+/// behind a broken CDN. A `Retry-After` (RFC 9110, seconds or a date) is
+/// carried as a marker, so the runner waits as long as the tracker asked
+/// rather than as long as it guesses.
 async fn http_error(resp: reqwest::Response) -> String {
     let st = resp.status();
     let retry_after = resp
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
+        .and_then(|v| retry_after_secs(v, std::time::SystemTime::now()));
     // 200 characters are at most 800 bytes of UTF-8: nothing past that is read.
     let (body, _) = read_prefix(resp, 800).await.unwrap_or_default();
     let text = String::from_utf8_lossy(&body);
@@ -1526,6 +1537,22 @@ mod announce_wire_tests {
         let m = merge_announce(Ok(mk(60, None)), Ok(mk(300, Some("t")))).unwrap();
         assert_eq!(m.min_interval, 300);
         assert_eq!(m.tracker_id.as_deref(), Some("t"));
+    }
+
+    /// RFC 9110 lets `Retry-After` be a date as well as a number of seconds.
+    #[test]
+    fn a_retry_after_given_as_a_date_is_read_as_the_wait_until_then() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_820_000);
+        let date = httpdate::fmt_http_date(now + std::time::Duration::from_secs(120));
+        assert_eq!(retry_after_secs(&date, now), Some(120));
+        assert_eq!(retry_after_secs("90", now), Some(90));
+        let past = httpdate::fmt_http_date(now - std::time::Duration::from_secs(5));
+        assert_eq!(
+            retry_after_secs(&past, now),
+            Some(0),
+            "a date gone by is no wait"
+        );
+        assert_eq!(retry_after_secs("soon", now), None);
     }
 }
 
