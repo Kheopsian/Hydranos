@@ -872,7 +872,7 @@ async fn a_trackers_errors_come_back_with_their_messages() {
     hoard.announce_cache.count_failed_message(
         "tracker.example",
         "unknown_torrent",
-        "Unregistered torrent",
+        "tracker: Unregistered torrent",
         &hashes[2],
         "",
     );
@@ -888,7 +888,10 @@ async fn a_trackers_errors_come_back_with_their_messages() {
     let class = &body["engines"][0]["classes"][0];
     assert_eq!(body["engines"][0]["engine"], "hoard", "got {body}");
     assert_eq!(class["class"], "unknown_torrent");
-    assert_eq!(class["samples"][0]["message"], "Unregistered torrent");
+    assert_eq!(
+        class["samples"][0]["message"],
+        "tracker: Unregistered torrent"
+    );
     assert_eq!(
         class["samples"][0]["name"], "charlie",
         "named, not just hashed: {body}"

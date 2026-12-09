@@ -1,0 +1,1 @@
+- A rule such as `not(external_links > 0)` matched every torrent whose links had not been measured, so it could delete them. A condition on a value the torrent does not have (never happened, not measured, a tag not worn) now matches neither as written nor under `not`. A rule that counted on `not` to catch those torrents no longer does.

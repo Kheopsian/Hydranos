@@ -99,7 +99,9 @@ pub struct Facts {
 /// "finished in the last day" would match the entire never-finished catalogue.
 /// NaN compares false to every ordering operator, which is exactly the wanted
 /// answer. `!=` is handled explicitly below, because NaN != x is true and that
-/// would leak the same bug back through the other door.
+/// would leak the same bug back through the other door. `not` is the third
+/// door, closed by `Judge`: a comparison with `NEVER` is neither true nor
+/// false.
 pub const NEVER: f64 = f64::NAN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +379,18 @@ fn default_cap() -> usize {
 
 /// A compiled condition: no parsing, no allocation, one call per torrent.
 pub type Matcher = Box<dyn Fn(&Facts) -> bool + Send + Sync>;
+
+/// A condition tree while it is being judged: `None` is "cannot tell", for a
+/// value the torrent does not have (`NEVER`, a tag not worn).
+///
+/// ⚠️ A plain `false` is not enough there: `not` would turn it into a match,
+/// and `not(external_links > 0)` would delete torrents nobody has measured.
+type Judge = Box<dyn Fn(&Facts) -> Option<bool> + Send + Sync>;
+
+/// A rule acts on what it knows to hold: "cannot tell" does not match.
+fn matcher(judge: Judge) -> Matcher {
+    Box::new(move |f: &Facts| judge(f) == Some(true))
+}
 
 #[derive(Debug, PartialEq)]
 pub enum CompileError {
@@ -807,14 +821,14 @@ fn bad_value(field: &str, value: &str) -> CompileError {
     }
 }
 
-fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
+fn compile_cond(c: &Cond) -> Result<Judge, CompileError> {
     let kind = kind_of(&c.field).ok_or_else(|| CompileError::UnknownField(c.field.clone()))?;
     let field = c.field.clone();
     let op = c.op;
 
     // The age of ONE tag. A torrent that does not wear it has no age at all:
-    // false for every operator (NaN's rule, and `ne` included), never an
-    // infinite one that "older than" would match.
+    // no match for any operator (NaN's rule, `ne` and `not` included), never
+    // an infinite one that "older than" would match.
     if field == "tag_age" {
         let tag = c.tag.as_deref().map(str::trim).unwrap_or_default();
         if tag.is_empty() {
@@ -832,7 +846,7 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
             f.tag_ages
                 .iter()
                 .find(|(t, _)| *t == tag)
-                .is_some_and(|(_, age)| cmp_num(op, *age, want))
+                .map(|(_, age)| cmp_num(op, *age, want))
         }));
     }
 
@@ -844,7 +858,9 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
                     value: c.value.clone(),
                 })?;
             Ok(Box::new(move |f: &Facts| {
-                number_of(f, &field).is_some_and(|got| cmp_num(op, got, want))
+                number_of(f, &field)
+                    .filter(|got| !got.is_nan())
+                    .map(|got| cmp_num(op, got, want))
             }))
         }
         Kind::Bool => {
@@ -860,7 +876,7 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
                 return Err(bad_value(&c.field, &c.value));
             }
             Ok(Box::new(move |f: &Facts| {
-                bool_of(f, &field).is_some_and(|got| match op {
+                bool_of(f, &field).map(|got| match op {
                     Op::Ne => got != want,
                     _ => got == want,
                 })
@@ -875,10 +891,10 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
             }
             Ok(Box::new(move |f: &Facts| {
                 let present = f.tags.iter().any(|t| t == &want);
-                match op {
+                Some(match op {
                     Op::NotHasTag | Op::Ne | Op::NotContains => !present,
                     _ => present,
-                }
+                })
             }))
         }
         Kind::Text => {
@@ -900,18 +916,15 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
                     .build()
                     .map_err(|e| CompileError::BadRegex(e.to_string()))?;
                 return Ok(Box::new(move |f: &Facts| {
-                    text_of(f, &field).is_some_and(|got| re.is_match(got))
+                    text_of(f, &field).map(|got| re.is_match(got))
                 }));
             }
             // Case-insensitive, like qui: a category typed `Done` and stored
             // `done` is the same category to everyone except a comparison.
             let want = c.value.to_lowercase();
             Ok(Box::new(move |f: &Facts| {
-                let Some(got) = text_of(f, &field) else {
-                    return false;
-                };
-                let got = got.to_lowercase();
-                match op {
+                let got = text_of(f, &field)?.to_lowercase();
+                Some(match op {
                     Op::Eq => got == want,
                     Op::Ne => got != want,
                     Op::Contains => got.contains(&want),
@@ -919,7 +932,7 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
                     Op::StartsWith => got.starts_with(&want),
                     Op::EndsWith => got.ends_with(&want),
                     _ => false,
-                }
+                })
             }))
         }
     }
@@ -930,7 +943,7 @@ fn compile_cond(c: &Cond) -> Result<Matcher, CompileError> {
 /// and a tag grows older with it. A real pass never moves it. On the
 /// "held long enough" clock of a preview, "older than" holds for any torrent
 /// that wears the tag: the age is the time that is waited for.
-fn compile_tag_age_in(c: &Cond, timing: &Arc<Timing>) -> Result<Matcher, CompileError> {
+fn compile_tag_age_in(c: &Cond, timing: &Arc<Timing>) -> Result<Judge, CompileError> {
     let fixed = compile_cond(c)?;
     let (Some(tag), Some(want)) = (c.tag.as_deref().map(str::trim), parse_duration(&c.value))
     else {
@@ -938,13 +951,10 @@ fn compile_tag_age_in(c: &Cond, timing: &Arc<Timing>) -> Result<Matcher, Compile
     };
     let (tag, op, timing) = (tag.to_string(), c.op, timing.clone());
     Ok(Box::new(move |f: &Facts| {
-        f.tag_ages
-            .iter()
-            .find(|(t, _)| *t == tag)
-            .is_some_and(|(_, age)| {
-                (timing.is_ungated() && matches!(op, Op::Gt | Op::Ge))
-                    || cmp_num(op, *age + timing.elapsed() as f64, want)
-            })
+        f.tag_ages.iter().find(|(t, _)| *t == tag).map(|(_, age)| {
+            (timing.is_ungated() && matches!(op, Op::Gt | Op::Ge))
+                || cmp_num(op, *age + timing.elapsed() as f64, want)
+        })
     }))
 }
 
@@ -990,7 +1000,7 @@ pub fn tag_age_conditions(n: &Node) -> Vec<&Cond> {
 
 /// One condition judged on the torrent as it is now, its `for` ignored.
 pub fn compile_raw(c: &Cond) -> Result<Matcher, CompileError> {
-    compile_cond(c)
+    compile_cond(c).map(matcher)
 }
 
 /// Compile a condition tree into one closure.
@@ -1005,6 +1015,10 @@ pub fn compile(node: &Node) -> Result<Matcher, CompileError> {
 
 /// `compile`, with the record of how long each condition has held.
 pub fn compile_in(node: &Node, timing: Option<&Arc<Timing>>) -> Result<Matcher, CompileError> {
+    judge_in(node, timing).map(matcher)
+}
+
+fn judge_in(node: &Node, timing: Option<&Arc<Timing>>) -> Result<Judge, CompileError> {
     match node {
         Node::Cond(c) => {
             let raw = match timing {
@@ -1020,46 +1034,63 @@ pub fn compile_in(node: &Node, timing: Option<&Arc<Timing>>) -> Result<Matcher, 
                 let c = c.clone();
                 let timing = timing.cloned();
                 return Ok(Box::new(move |f: &Facts| {
-                    raw(f)
-                        && timing.as_ref().is_some_and(|t| {
+                    raw(f).map(|now| {
+                        now && timing.as_ref().is_some_and(|t| {
                             t.is_ungated()
                                 || t.origin() + t.elapsed() >= tag_age_hold_due(&c, f, t, secs)
                         })
+                    })
                 }));
             }
             let (key, timing) = (condition_key(c), timing.cloned());
             Ok(Box::new(move |f: &Facts| {
-                raw(f)
-                    && timing
+                raw(f).map(|now| {
+                    now && timing
                         .as_ref()
                         .is_some_and(|t| t.held(&key, &f.info_hash, secs))
+                })
             }))
         }
         Node::Not { of } => {
-            let inner = compile_in(of, timing)?;
-            Ok(Box::new(move |f: &Facts| !inner(f)))
+            let inner = judge_in(of, timing)?;
+            Ok(Box::new(move |f: &Facts| inner(f).map(|v| !v)))
         }
         Node::All { of } => {
             if of.is_empty() {
                 return Err(CompileError::Empty);
             }
-            let parts: Vec<Matcher> = of
+            let parts: Vec<Judge> = of
                 .iter()
-                .map(|n| compile_in(n, timing))
+                .map(|n| judge_in(n, timing))
                 .collect::<Result<_, _>>()?;
-            Ok(Box::new(move |f: &Facts| parts.iter().all(|p| p(f))))
+            Ok(Box::new(move |f: &Facts| settle(&parts, f, false)))
         }
         Node::Any { of } => {
             if of.is_empty() {
                 return Err(CompileError::Empty);
             }
-            let parts: Vec<Matcher> = of
+            let parts: Vec<Judge> = of
                 .iter()
-                .map(|n| compile_in(n, timing))
+                .map(|n| judge_in(n, timing))
                 .collect::<Result<_, _>>()?;
-            Ok(Box::new(move |f: &Facts| parts.iter().any(|p| p(f))))
+            Ok(Box::new(move |f: &Facts| settle(&parts, f, true)))
         }
     }
+}
+
+/// `all` and `any` over parts that may not know: one part equal to `decides`
+/// (a false one for `all`, a true one for `any`) settles it whatever the
+/// others say; otherwise one unknown part leaves the whole unknown.
+fn settle(parts: &[Judge], f: &Facts, decides: bool) -> Option<bool> {
+    let mut unknown = false;
+    for part in parts {
+        match part(f) {
+            Some(v) if v == decides => return Some(decides),
+            Some(_) => {}
+            None => unknown = true,
+        }
+    }
+    (!unknown).then_some(!decides)
 }
 
 // ---------------------------------------------------------------------------
@@ -1257,7 +1288,7 @@ pub fn since_delta<'a>(
 ) -> Result<SinceDelta<'a>, CompileError> {
     let mut out = SinceDelta::default();
     for (i, t) in timed.iter().enumerate() {
-        let raw = compile_cond(&t.cond)?;
+        let raw = compile_raw(&t.cond)?;
         let have = rows.get(&t.key);
         let mut kept: std::collections::HashSet<&str> = Default::default();
         let mut lost: Vec<&str> = Vec::new();
@@ -1444,6 +1475,62 @@ pub fn already_satisfied(action: &Action, f: &Facts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `not` of a value the torrent does not have is no match either: a
+    /// delete guard written as `not(external_links > 0)` must not fire on a
+    /// torrent nobody has measured.
+    #[test]
+    fn not_of_an_unknown_value_does_not_match() {
+        let cond = |field: &str, op: Op, value: &str| {
+            Node::Cond(Cond {
+                field: field.into(),
+                op,
+                value: value.into(),
+                hold: None,
+                tag: None,
+            })
+        };
+        let not = |n: Node| Node::Not { of: Box::new(n) };
+        let holds = |n: &Node, f: &Facts| compile(n).unwrap()(f);
+
+        let unmeasured = Facts {
+            external_links: NEVER,
+            ratio: 2.0,
+            ..Facts::default()
+        };
+        let free = Facts {
+            external_links: 0.0,
+            ..unmeasured.clone()
+        };
+        let linked = || cond("external_links", Op::Gt, "0");
+        let seeded = || cond("ratio", Op::Gt, "1");
+        let unseeded = || cond("ratio", Op::Lt, "1");
+
+        assert!(!holds(&not(linked()), &unmeasured));
+        assert!(holds(&not(linked()), &free));
+        // Twice negated is still unknown, and so is a group that depends on it.
+        assert!(!holds(&not(not(linked())), &unmeasured));
+        for group in [
+            Node::All {
+                of: vec![seeded(), linked()],
+            },
+            Node::Any {
+                of: vec![unseeded(), linked()],
+            },
+        ] {
+            assert!(!holds(&group, &unmeasured));
+            assert!(!holds(&not(group), &unmeasured));
+        }
+        // A part that settles the group on its own still does.
+        let none = Node::All {
+            of: vec![unseeded(), linked()],
+        };
+        assert!(holds(&not(none), &unmeasured));
+        let either = Node::Any {
+            of: vec![seeded(), linked()],
+        };
+        assert!(holds(&either, &unmeasured));
+    }
 
     /// `data_missing` is read like every other flag: 4.3 offered it and
     /// answered None for it, so it never matched and its NOT matched all.

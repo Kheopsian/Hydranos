@@ -1,0 +1,1 @@
+- A seeding-time or inactivity limit too large to count in seconds wrapped negative and was reached at once, stopping or removing the torrent. It is now never reached. `nan` sent with a qBittorrent add is ignored instead of becoming a limit of zero minutes.

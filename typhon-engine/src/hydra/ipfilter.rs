@@ -132,6 +132,23 @@ fn decompress(bytes: Vec<u8>) -> Result<String, String> {
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+fn is_url(src: &str) -> bool {
+    src.starts_with("http://") || src.starts_with("https://")
+}
+
+/// What to read for a source: a URL as it is, a local path in the canonical
+/// form [`allowed_local`] judged (opening the path as written would follow a
+/// link changed since). The same refusal for every local path not allowed.
+async fn confine_source(state: &AppState, src: &str) -> Result<String, String> {
+    if is_url(src) {
+        return Ok(src.to_string());
+    }
+    let (st, p) = (state.clone(), src.to_string());
+    tokio::task::spawn_blocking(move || allowed_local(&st, &p))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
 pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
     let too_big = || format!("larger than {} MB", MAX_SOURCE_BYTES / 1024 / 1024);
     if source.starts_with("http://") || source.starts_with("https://") {
@@ -227,18 +244,6 @@ fn allowed_local(state: &AppState, path: &str) -> Result<String, String> {
         .ok_or_else(|| UNREADABLE.to_string())
 }
 
-/// [`fetch`], after confining a local path (the resolved one is what is read).
-async fn confined_fetch(state: &AppState, source: &str) -> Result<Vec<u8>, String> {
-    if source.starts_with("http://") || source.starts_with("https://") {
-        return fetch(source).await;
-    }
-    let (st, src) = (state.clone(), source.to_string());
-    let path = tokio::task::spawn_blocking(move || allowed_local(&st, &src))
-        .await
-        .map_err(|e| e.to_string())??;
-    fetch(&path).await
-}
-
 /// Load every source again, keeping the last good copy of any that fails.
 pub async fn reload(state: &AppState) {
     let s = settings(state);
@@ -255,7 +260,11 @@ pub async fn reload(state: &AppState) {
             if src.is_empty() {
                 continue;
             }
-            let parsed = match confined_fetch(state, &src).await {
+            let fetched = match confine_source(state, &src).await {
+                Ok(target) => fetch(&target).await,
+                Err(e) => Err(e),
+            };
+            let parsed = match fetched {
                 Ok(bytes) => tokio::task::spawn_blocking(move || {
                     decompress(bytes).map(|text| IpFilter::parse(&text))
                 })
@@ -715,6 +724,8 @@ mod tests {
         put(&s, serde_json::json!({"enabled": false, "sources": []})).await;
     }
 
+    /// A local source is a path a caller names, so it is confined like one:
+    /// the data folder (config, database) is never a source.
     #[tokio::test]
     async fn a_source_must_be_a_path_or_a_url_and_the_routes_need_the_key() {
         let _one = SERIAL.lock().await;

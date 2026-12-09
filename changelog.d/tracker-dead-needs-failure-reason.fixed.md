@@ -1,0 +1,1 @@
+- With one address family refusing for another reason and the other answering 404, a torrent was classed `dead`, which a delete rule acts on. `dead` now needs the tracker's own `failure reason` saying so; a bare 404 is `unreachable`, in the rules and in the torrent list alike.

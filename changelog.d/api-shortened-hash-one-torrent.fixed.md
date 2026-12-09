@@ -1,0 +1,1 @@
+- A `hashes` value such as `%`, `_` or a single digit selected an arbitrary torrent, which a qBittorrent delete would then remove with its files. A hash is now resolved only from at least 6 hex digits that match one torrent; anything else matches nothing.

@@ -236,7 +236,9 @@ pub fn reached(
             });
         }
     }
-    if eff.seeding_minutes >= 0 && seeding_secs >= eff.seeding_minutes * 60 {
+    // Saturating: a limit too large to count in seconds is one never reached.
+    // A plain product wraps negative in release, which every seed has passed.
+    if eff.seeding_minutes >= 0 && seeding_secs >= eff.seeding_minutes.saturating_mul(60) {
         return Some(Reached::SeedingTime {
             minutes: seeding_secs / 60,
             limit: eff.seeding_minutes,
@@ -244,7 +246,7 @@ pub fn reached(
     }
     if eff.inactive_minutes >= 0 {
         if let Some(idle) = inactive_secs {
-            if idle >= eff.inactive_minutes * 60 {
+            if idle >= eff.inactive_minutes.saturating_mul(60) {
                 return Some(Reached::Inactive {
                     minutes: idle / 60,
                     limit: eff.inactive_minutes,
@@ -658,6 +660,24 @@ mod tests {
         assert_eq!(normalize_minutes(-7), -2);
         assert_eq!(normalize_minutes(-1), -1);
         assert_eq!(normalize_minutes(90), 90);
+    }
+
+    #[test]
+    fn a_limit_too_large_for_seconds_is_never_reached() {
+        for minutes in [i64::MAX, i64::MAX / 60 + 1] {
+            let seeding = Effective {
+                ratio: -1.0,
+                seeding_minutes: minutes,
+                inactive_minutes: -1,
+            };
+            assert_eq!(reached(&seeding, || 0.0, 3600, Some(3600)), None);
+            let inactive = Effective {
+                ratio: -1.0,
+                seeding_minutes: -1,
+                inactive_minutes: minutes,
+            };
+            assert_eq!(reached(&inactive, || 0.0, 3600, Some(3600)), None);
+        }
     }
 
     /// qBittorrent's table: 0 stop, 1 remove, 2 super seeding (not here),
@@ -1277,6 +1297,8 @@ mod worker_tests {
             ("skip_checking", "true".into()),
             ("ratioLimit", "1.5".into()),
             ("seedingTimeLimit", "4320".into()),
+            // Not a number is not a limit of zero minutes.
+            ("inactiveSeedingTimeLimit", "nan".into()),
         ] {
             body.extend_from_slice(
                 format!(

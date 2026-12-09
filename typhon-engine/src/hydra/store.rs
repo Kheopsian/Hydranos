@@ -559,6 +559,26 @@ impl SlimFacts {
     }
 }
 
+/// The shortest shortened hash that names a torrent.
+const MIN_HASH_PREFIX: usize = 6;
+
+// ⚠ By range, not LIKE. `info_hash LIKE ?2 || '%'` cannot use an index (the
+// pattern is an expression, and LIKE folds case), so every write route
+// resolved its hash by scanning the whole session under the store's lock:
+// 215-430 ms per tag, pause or category at a million torrents, found by the
+// lock log. Stored hashes are lowercase hex, and every string that starts
+// with a hex prefix p sorts in [p, p || 'g').
+const RESOLVE_IN_SESSION: &str = "SELECT DISTINCT info_hash FROM torrents WHERE session = ?1 AND info_hash >= ?2 AND info_hash < ?2 || 'g' LIMIT 2";
+const RESOLVE_ANYWHERE: &str = "SELECT DISTINCT info_hash FROM torrents WHERE info_hash >= ?1 AND info_hash < ?1 || 'g' LIMIT 2";
+
+/// What a caller sent, as a prefix worth looking up: hex only, so that `%`
+/// or `_` is never a pattern, and at least `MIN_HASH_PREFIX` digits, so that
+/// a stray character does not select a torrent.
+fn hash_prefix(sent: &str) -> Option<String> {
+    let prefix = sent.to_lowercase();
+    (prefix.len() >= MIN_HASH_PREFIX && is_hex(&prefix)).then_some(prefix)
+}
+
 /// Non-empty and nothing but lowercase hex digits.
 fn is_hex(s: &str) -> bool {
     !s.is_empty()
@@ -4933,57 +4953,32 @@ impl Store {
     /// The hoard routes refuse a race torrent and vice versa, so the session is
     /// part of the lookup rather than a check bolted on afterwards.
     pub fn resolve_hash_in(&self, session: &str, prefix: &str) -> Option<String> {
-        let prefix = prefix.to_lowercase();
-        if is_hex(&prefix) {
-            // ⚠ By range, not LIKE. `info_hash LIKE ?2 || '%'` cannot use an
-            // index (the pattern is an expression, and LIKE folds case), so
-            // every write route resolved its hash by scanning the whole
-            // session under the store's lock: 215-430 ms per tag, pause or
-            // category at a million torrents, found by the lock log. Stored
-            // hashes are lowercase hex, and every string that starts with a
-            // hex prefix p sorts in [p, p || 'g').
-            return self
-                .conn
-                .query_row(
-                    "SELECT info_hash FROM torrents WHERE session = ?1 AND info_hash >= ?2 AND info_hash < ?2 || 'g' LIMIT 1",
-                    rusqlite::params![session, prefix],
-                    |r| r.get(0),
-                )
-                .ok();
-        }
-        self.conn
-            .query_row(
-                "SELECT info_hash FROM torrents WHERE session = ?1 AND info_hash LIKE ?2 || '%' LIMIT 1",
-                rusqlite::params![session, prefix],
-                |r| r.get(0),
-            )
-            .ok()
+        let prefix = hash_prefix(prefix)?;
+        self.only_hash(RESOLVE_IN_SESSION, rusqlite::params![session, prefix])
     }
 
-    /// Info hashes whose value starts with the given prefix.
+    /// The torrent a hash or a shortened hash names, in any session.
     ///
     /// qBittorrent clients routinely send a shortened hash, and refusing them
-    /// would break the very callers the shim exists for.
+    /// would break the very callers the shim exists for. But what it resolves
+    /// to is paused, re-tagged or deleted with its files, so it has to name
+    /// one torrent: see `hash_prefix` and `only_hash`.
     pub fn resolve_hash(&self, prefix: &str) -> Option<String> {
-        let prefix = prefix.to_lowercase();
-        if is_hex(&prefix) {
-            // By range, for the reason given in `resolve_hash_in`.
-            return self
-                .conn
-                .query_row(
-                    "SELECT info_hash FROM torrents WHERE info_hash >= ?1 AND info_hash < ?1 || 'g' LIMIT 1",
-                    [&prefix],
-                    |r| r.get(0),
-                )
-                .ok();
+        let prefix = hash_prefix(prefix)?;
+        self.only_hash(RESOLVE_ANYWHERE, [&prefix])
+    }
+
+    /// The one info hash `sql` finds. `None` for no match, and for a prefix
+    /// two torrents share: picking either would be a guess. The copies of one
+    /// torrent are one hash.
+    fn only_hash(&self, sql: &str, params: impl rusqlite::Params) -> Option<String> {
+        let mut stmt = self.conn.prepare_cached(sql).ok()?;
+        let mut rows = stmt.query(params).ok()?;
+        let hash: String = rows.next().ok()??.get(0).ok()?;
+        match rows.next() {
+            Ok(None) => Some(hash),
+            _ => None,
         }
-        self.conn
-            .query_row(
-                "SELECT info_hash FROM torrents WHERE info_hash LIKE ?1 || '%' LIMIT 1",
-                [&prefix],
-                |r| r.get(0),
-            )
-            .ok()
     }
 
     /// The content index: which torrents hold which payload.
@@ -8076,39 +8071,54 @@ mod resolve_tests {
             .unwrap();
     }
 
-    /// A full hash, a prefix, upper case, the other session, nothing: the
-    /// same answers the LIKE gave.
+    /// A full hash, a prefix, upper case, the other session, nothing.
     #[test]
-    fn a_hash_or_a_prefix_resolves_as_before() {
+    fn a_hash_or_a_prefix_resolves() {
         let s = Store::open_in_memory().unwrap();
-        let a = format!("ab{}", "0".repeat(38));
-        let b = format!("abc{}", "1".repeat(37));
+        let a = format!("abcdef{}", "0".repeat(34));
+        let b = format!("abcde1{}", "1".repeat(34));
         let f = format!("f{}", "e".repeat(39));
         add(&s, &a, "hoard");
         add(&s, &b, "hoard");
         add(&s, &f, "race");
+        add(&s, &f, "hoard-2");
         assert_eq!(s.resolve_hash_in("hoard", &a).as_deref(), Some(a.as_str()));
         assert_eq!(
             s.resolve_hash_in("hoard", &a.to_uppercase()).as_deref(),
             Some(a.as_str())
         );
         assert_eq!(
-            s.resolve_hash_in("hoard", "abc").as_deref(),
+            s.resolve_hash_in("hoard", "abcde1").as_deref(),
             Some(b.as_str())
         );
-        assert!(s.resolve_hash_in("hoard", "ab").is_some());
         assert_eq!(
-            s.resolve_hash_in("hoard", "ff"),
+            s.resolve_hash_in("hoard", &f[..8]),
             None,
             "the race copy is not the hoard's"
         );
-        assert_eq!(s.resolve_hash_in("race", "fe").as_deref(), Some(f.as_str()));
-        assert_eq!(s.resolve_hash_in("hoard", "ac"), None);
-        assert_eq!(
-            s.resolve_hash(&f.to_uppercase()).as_deref(),
-            Some(f.as_str())
-        );
-        assert_eq!(s.resolve_hash("0"), None);
+        // Two copies of one torrent are one answer.
+        assert_eq!(s.resolve_hash(&f[..8]).as_deref(), Some(f.as_str()));
+        assert_eq!(s.resolve_hash("000000"), None);
+    }
+
+    /// What a shortened hash names is deleted or paused: nothing that could
+    /// stand for another torrent resolves.
+    #[test]
+    fn a_pattern_a_stub_or_a_shared_prefix_resolves_nothing() {
+        let s = Store::open_in_memory().unwrap();
+        let a = format!("abcdef{}", "0".repeat(34));
+        let b = format!("abcdef{}", "1".repeat(34));
+        add(&s, &a, "hoard");
+        // Alone in the table, so only the shape of the token refuses these.
+        for token in ["%", "_", "%a%", "______", "a", "abcde", "abcde%", ""] {
+            assert_eq!(s.resolve_hash(token), None, "{token:?}");
+            assert_eq!(s.resolve_hash_in("hoard", token), None, "{token:?}");
+        }
+        assert_eq!(s.resolve_hash("abcdef").as_deref(), Some(a.as_str()));
+        add(&s, &b, "hoard");
+        assert_eq!(s.resolve_hash("abcdef"), None);
+        assert_eq!(s.resolve_hash_in("hoard", "abcdef"), None);
+        assert_eq!(s.resolve_hash(&a).as_deref(), Some(a.as_str()));
     }
 
     /// ⭐ The lookup is an index search, not a scan: the query plan says so.
@@ -8118,7 +8128,7 @@ mod resolve_tests {
         s.ensure_schema().unwrap();
         let plan: Vec<String> = s
             .conn
-            .prepare("EXPLAIN QUERY PLAN SELECT info_hash FROM torrents WHERE session = ?1 AND info_hash >= ?2 AND info_hash < ?2 || 'g' LIMIT 1")
+            .prepare(&format!("EXPLAIN QUERY PLAN {RESOLVE_IN_SESSION}"))
             .unwrap()
             .query_map(["hoard", "ab"], |r| r.get::<_, String>(3))
             .unwrap()
