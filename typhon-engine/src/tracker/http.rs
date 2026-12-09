@@ -155,8 +155,42 @@ pub fn retry_hint(err: &str) -> Option<RetryHint> {
 /// torrent, so one key per torrent loses nothing, and the same value does not
 /// tie every torrent we announce together.
 pub fn announce_key(peer_id: &[u8], info_hash: &[u8; 20]) -> String {
+    key_with_salt(session_salt(), peer_id, info_hash)
+}
+
+/// The peer id announced to trackers for one torrent.
+///
+/// The client fingerprint of `base`, then twelve characters drawn from the
+/// process secret and the info hash: one identity per torrent, as libtorrent
+/// gives each torrent its own. The same on both address families, and so is
+/// the `key` derived from it -- BEP 7: "the key should remain the same for a
+/// particular infohash during a torrent session" -- so a tracker reads one
+/// peer reachable at two addresses, not two clients each claiming the
+/// session's upload. The info hash is the one announced, so the v1 and v2
+/// hashes of a torrent get two identities. The whole of `base` goes in, its
+/// random part too: two engines carrying the same torrent stay two peers.
+/// Stable for the process, like `announce_key`.
+pub fn announce_peer_id(base: &[u8], info_hash: &[u8; 20]) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let fingerprint_len = base.len().min(8);
+    let mut id = [0u8; 20];
+    id[..fingerprint_len].copy_from_slice(&base[..fingerprint_len]);
+    let digest = Sha1::new()
+        .chain_update(session_salt().to_le_bytes())
+        .chain_update(base)
+        .chain_update(info_hash)
+        .finalize();
+    for (octet, drawn) in id[fingerprint_len..].iter_mut().zip(digest.iter()) {
+        *octet = ALPHABET[*drawn as usize % ALPHABET.len()];
+    }
+    id
+}
+
+/// The secret drawn once per process that keys and peer ids are salted with.
+fn session_salt() -> u64 {
     static SALT: OnceLock<u64> = OnceLock::new();
-    key_with_salt(*SALT.get_or_init(rand::random::<u64>), peer_id, info_hash)
+    *SALT.get_or_init(rand::random::<u64>)
 }
 
 fn key_with_salt(salt: u64, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
@@ -1526,6 +1560,29 @@ mod announce_wire_tests {
         let m = merge_announce(Ok(mk(60, None)), Ok(mk(300, Some("t")))).unwrap();
         assert_eq!(m.min_interval, 300);
         assert_eq!(m.tracker_id.as_deref(), Some("t"));
+    }
+
+    /// One identity per torrent, as libtorrent gives each torrent its own.
+    #[test]
+    fn each_torrent_announces_one_stable_peer_id() {
+        let base = b"-HY4C00-abcdefghijkl";
+        let premier = [1u8; 20];
+        let second = [2u8; 20];
+        let id = announce_peer_id(base, &premier);
+        assert_ne!(id, announce_peer_id(base, &second), "one per torrent");
+        assert_eq!(
+            id,
+            announce_peer_id(base, &premier),
+            "stable for the process"
+        );
+        assert_eq!(&id[..8], b"-HY4C00-", "the client fingerprint is kept");
+        let printable = |octet: &u8| octet.is_ascii_alphanumeric() || *octet == b'-';
+        assert!(id.iter().all(printable), "{id:?}");
+        assert_ne!(
+            id,
+            announce_peer_id(b"-HY4C00-mnopqrstuvwx", &premier),
+            "two engines on one torrent are two peers"
+        );
     }
 }
 

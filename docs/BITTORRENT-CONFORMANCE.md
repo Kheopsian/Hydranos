@@ -99,7 +99,7 @@ carrying its passkey in the query string:
 ```
 GET /announce?passkey=<PASSKEY>
   &info_hash=%AB%CD...            20 raw bytes, every byte percent-encoded (BEP 3)
-  &peer_id=-HY4240-xxxxxxxxxxxx   20 bytes, Azureus style                 (BEP 20)
+  &peer_id=-HY4240-xxxxxxxxxxxx   20 bytes, Azureus style, one per torrent (BEP 20)
   &port=16171
   &uploaded=<bytes this session>  since `started`, never the lifetime total
   &downloaded=<bytes this session> verified payload only
@@ -268,16 +268,19 @@ on.
 
 ## Identity: peer id, key and User-Agent
 
-Hydranos presents **one identity**, the same to every tracker and every peer:
+Hydranos presents **one identity per torrent**, the same to every tracker:
 
-- **Peer id** `-HY####-` followed by 12 random alphanumerics, drawn once per
-  process. The id a tracker lists is the id that connects to you. The four
-  version characters are base 36, one per component (4.2.4 → `-HY4240-`), so a
-  minor version past 9 still fits the field.
+- **Peer id** `-HY####-` followed by 12 alphanumerics derived from a secret
+  drawn at startup, the engine's own peer id and the announced info hash, as
+  libtorrent gives each torrent its own. It is stable for the life of the
+  process, and two engines carrying the same torrent present two peer ids.
+  The handshake with peers carries the engine's own peer id. The four version
+  characters are base 36, one per component (4.2.4 → `-HY4240-`), so a minor
+  version past 9 still fits the field.
 - **User-Agent** `Hydranos/<version>`, on announces and on every other HTTP
   request the client makes.
 - **`key`**: 8 hex characters, stable for the life of the process, derived from
-  the peer id and a secret drawn at startup. It cannot be computed from the
+  the announced peer id (so one per torrent) and a secret drawn at startup. It cannot be computed from the
   peer id alone, which every peer reads in the handshake.
 
 **Client spoofing does not exist.** An earlier version could present another

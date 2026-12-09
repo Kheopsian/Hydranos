@@ -25,6 +25,8 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Changed
 
+- The peer id sent to trackers is now one per torrent, derived from the engine's and stable for the life of the process, as libtorrent gives each torrent its own; it was the same for every torrent of an engine. The handshake with peers keeps the engine's peer id. **A peer id set on a binding is no longer sent to trackers**; only its fingerprint is kept.
+
 - A new system-mode install made by `install.sh` runs the daemon as a `hydranos` account instead of root. **That account can only write in its own folder (`--dir`, `/opt/hydranos` by default): a download folder elsewhere has to be given to it** (`chown -R hydranos: <folder>`). An existing install that runs as root stays so unless `--drop-root` is passed, and the same then applies to its download folders. A `--dir` that is not Hydranos's own folder is refused. The unit keeps `CAP_NET_ADMIN` for managed WireGuard and `CAP_NET_BIND_SERVICE` for ports below 1024.
 
 - A local IP filter source has to lie under a download root, like any other path the API names. **After upgrading, a list kept in the data folder or the config folder no longer loads** (nor does one outside `[daemon] download_roots` when that list is set): move it to an allowed folder and save the source again.
