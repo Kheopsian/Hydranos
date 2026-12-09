@@ -935,7 +935,7 @@ pub(super) async fn announce_one(
         // answered. Derived from the intention instead, every torrent would
         // look compliant the instant a setting was saved -- which is the
         // failure mode where nothing contradicts itself.
-        let sent = policy::announced_peer_id(policy, &tiers);
+        let sent = policy::announced_peer_id(policy, &hash);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())

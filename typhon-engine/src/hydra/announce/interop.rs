@@ -388,7 +388,13 @@ async fn interop_torrust_private_tracker_stores_exactly_what_we_report() {
     announce(&fx, &hash, Mode::Hoard).await;
     let v = t.torrent(&hash).await;
     let peer = &v["peers"][0];
-    assert_eq!(peer["peer_id"]["id"], peer_id_hex(&fx.peer_id), "{v}");
+    let info_hash = typhon_engine::torrent::hex_decode(&hash).unwrap();
+    let ours = typhon_engine::tracker::http::announce_peer_id(fx.peer_id.as_bytes(), &info_hash);
+    assert_eq!(
+        peer["peer_id"]["id"],
+        peer_id_hex(&String::from_utf8_lossy(&ours)),
+        "this torrent's own peer id: {v}"
+    );
     assert_eq!(peer["event"], "Started", "{v}");
     assert_eq!(peer["uploaded"], 0, "a new session reports from zero: {v}");
     assert_eq!(peer["left"], 0, "{v}");
