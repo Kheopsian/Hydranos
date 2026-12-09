@@ -106,7 +106,7 @@ GET /announce?passkey=<PASSKEY>
   &left=<bytes still needed>      from the pieces held; 0 means seeding   (BEP 3)
   &compact=1                                                             (BEP 23)
   &numwant=0                      a seeder has nothing to dial
-  &key=1f4a9c02                   stable for the process, secret          (convention)
+  &key=1f4a9c02                   one per torrent, both families, secret  (BEP 7)
   [&event=started|completed|stopped]                                     (BEP 3)
   [&ip=<public address>]          only when the source address is wrong   (BEP 7)
   [&trackerid=<id>]               only if this tracker handed us one      (BEP 3)
@@ -122,8 +122,8 @@ A periodic announce carries **no `event` key at all**, not an empty one.
 | `failure reason` | The announce failed, whatever else the dictionary holds and whatever type the value is. The tracker's own wording reaches the operator verbatim, with the passkey redacted out of any URL. |
 | `retry in` (BEP 31) | Read from a refusal: that many minutes before this tracker is asked again, or `never` for the rest of the session. |
 | `warning message` | The announce counted; the warning is logged for the operator. |
-| `interval` | Honoured as the delay before the next announce. A value of zero or below falls back to 1800 s. |
-| `min interval` | A floor per tracker. The periodic schedule, races and internal re-announces never cross it. Two things do, as in qBittorrent: a `completed` or `stopped` event, each sent once, and a re-announce a person forces (the button or the API), at most once a minute per torrent. |
+| `interval` | Honoured as the delay before the next announce. A value of zero or below falls back to 1800 s. When both families answer, the longer of their two intervals is kept. |
+| `min interval` | A floor per tracker and per address family. The periodic schedule, races and internal re-announces never cross it. Two things do, as in qBittorrent: a `completed` or `stopped` event, each sent once, and a re-announce a person forces (the button or the API), at most once a minute per torrent. |
 | `tracker id` | Kept for the session and echoed back as `trackerid=`. |
 | `complete` / `incomplete` | Recorded and displayed as the swarm counts. A negative count reads as zero. |
 | `peers` (byte string) | Compact, 6 bytes per peer (BEP 23). A truncated last entry is dropped, the others kept; port 0 is dropped. |
@@ -131,7 +131,8 @@ A periodic announce carries **no `event` key at all**, not an empty one.
 | `peers6` | Compact IPv6, 18 bytes per peer (BEP 7). |
 
 An HTTP error status is an error, not an empty swarm. A `Retry-After` header,
-in seconds or as an HTTP date, is honoured like `retry in`. A body that is not bencode (a captive
+in seconds or as an HTTP date, is honoured like `retry in`, on the family that
+received it even when the other family answered. A body that is not bencode (a captive
 portal, a CDN error page) is an error, not a panic.
 
 ## Events and counters
@@ -199,6 +200,16 @@ session (`TrackerSlot`), and derives every event from it:
   is skipped until it has passed.
   A race, a torrent being downloaded now, announces to every tracker it
   carries, as libtorrent's `announce_to_all_trackers` does.
+- **Each address family has its own schedule** (BEP 7: one announce per local
+  address). A dual-stack announce sends one request over IPv4 and one over
+  IPv6, both with the same peer id and `key`, as libtorrent does: one
+  peer at two addresses. Each family keeps its own events, `min interval`,
+  interval, `retry in`, `Retry-After` and tracker id, and is not sent while its
+  own floor holds. A family the tracker has not registered -- no AAAA record,
+  no IPv6 route -- is never sent alone: it goes with the family the tracker
+  has registered, at that family's time, so it neither asks for a session at
+  every pass nor charges its failures to a tracker that answers over the other
+  family. Through a proxy, or with IPv6 off, there is one request, over IPv4.
 - **The catalogue joins gradually.** At startup, torrents enter the schedule
   spread over one default interval, so that every torrent does not fall due at
   the same instant.

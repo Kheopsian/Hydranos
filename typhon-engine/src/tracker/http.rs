@@ -84,7 +84,7 @@ pub(crate) fn proxy_for(configured: &str) -> Result<Option<reqwest::Proxy>, Stri
 
 /// Whether this engine's announces go through a proxy. A UDP announce
 /// cannot, and must not go out beside it.
-pub(crate) fn announces_proxied(configured: &str) -> bool {
+pub fn announces_proxied(configured: &str) -> bool {
     effective_proxy(configured).is_some()
 }
 
@@ -157,6 +157,13 @@ pub fn retry_hint(err: &str) -> Option<RetryHint> {
 pub fn announce_key(peer_id: &[u8], info_hash: &[u8; 20]) -> String {
     static SALT: OnceLock<u64> = OnceLock::new();
     key_with_salt(*SALT.get_or_init(rand::random::<u64>), peer_id, info_hash)
+}
+
+/// One address family of a dual-stack announce.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    V4,
+    V6,
 }
 
 fn key_with_salt(salt: u64, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
@@ -689,7 +696,7 @@ async fn send_announce_family(
 /// answer is the base and v6 only contributes peers the v4 list did not carry.
 /// One family failing is not a failure: an A-only tracker has no v6 to reach
 /// and a AAAA-only one has no v4, and both are normal.
-pub(crate) fn merge_announce(
+pub fn merge_announce(
     v4: Result<AnnounceResponse, String>,
     v6: Result<AnnounceResponse, String>,
 ) -> Result<AnnounceResponse, String> {
@@ -710,9 +717,11 @@ pub(crate) fn merge_announce(
             if a.warning.is_none() {
                 a.warning = b.warning;
             }
-            // The stricter floor of the two: both answers speak for the same
-            // tracker, and honouring the shorter one would undercut the other.
+            // The stricter floor and the longer interval of the two: the
+            // tracker paces each family on its own, and coming back at the
+            // shorter pace would ask the other family too early.
             a.min_interval = a.min_interval.max(b.min_interval);
+            a.interval = a.interval.max(b.interval);
             Ok(a)
         }
         (Ok(a), Err(_)) => Ok(a),
@@ -1537,6 +1546,26 @@ mod announce_wire_tests {
         let m = merge_announce(Ok(mk(60, None)), Ok(mk(300, Some("t")))).unwrap();
         assert_eq!(m.min_interval, 300);
         assert_eq!(m.tracker_id.as_deref(), Some("t"));
+    }
+
+    /// A tracker paces each family on its own: the v6 answer may ask for a
+    /// longer wait than the v4 one, and coming back at the v4 pace would ask
+    /// the v6 half too early.
+    #[test]
+    fn the_merge_keeps_the_longer_interval_of_the_two_families() {
+        let mk = |interval: u32| AnnounceResponse {
+            interval,
+            min_interval: 0,
+            peers: vec![],
+            complete: 0,
+            incomplete: 0,
+            failure: None,
+            tracker_id: None,
+            warning: None,
+        };
+        let valeur_attendue = 2701;
+        let valeur_obtenue = merge_announce(Ok(mk(2462)), Ok(mk(2701))).unwrap().interval;
+        assert_eq!(valeur_obtenue, valeur_attendue);
     }
 
     /// RFC 9110 lets `Retry-After` be a date as well as a number of seconds.

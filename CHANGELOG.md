@@ -31,6 +31,9 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 ### Fixed
 
+- Each address family of a dual-stack announce keeps its own schedule: its own events, `min interval`, `retry in` and `Retry-After`, and it is not sent while its own floor holds. Both families used to share one schedule, so the IPv6 half came back at the IPv4 pace. A family the tracker has not registered (no AAAA record, no IPv6 route) is never sent alone: it goes with the registered one, at its time. Both requests carry the same peer id and `key`, as BEP 7 and libtorrent have it.
+- A 429 on one address family is kept on that family when the other answered, instead of being dropped with no wait, and the scheduler slows down for that tracker.
+- When both families answer, the next announce waits for the longer of their two intervals, not the IPv4 one.
 - A `Retry-After` given as an HTTP date is honoured; only a number of seconds was.
 - `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
 - A tracker that refuses for a reason waiting cannot change -- an invalid passkey, a client it does not allow, a disabled account -- no longer gets the race registration retries. Those retries (every 5 s for up to 6 minutes, about 72 announces per torrent) are for a tracker that has not registered a new upload yet; a refusal that will not change was getting them too. A torrent "unregistered", "not registered", "not found" or "unknown" keeps them, whatever else the message names, and so does any refusal not recognised as permanent.
