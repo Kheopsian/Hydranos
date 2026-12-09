@@ -40,6 +40,8 @@ hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio"
 tower = { version = "0.5", features = ["util"] }
 async-stream = "0.3"
 sha1 = "0.10"
+# `Retry-After` as an HTTP date (RFC 9110). Already in the tree through hyper.
+httpdate = "1"
 rand = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

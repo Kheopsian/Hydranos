@@ -126,6 +126,8 @@ async fn announce(fx: &Fixture, hash: &str, mode: Mode) {
             info_hash: hash.to_string(),
             first: false,
             forced: false,
+            out_of_band: false,
+            port_moved: false,
         },
     )
     .await;
@@ -143,11 +145,13 @@ fn finish(st: &TorrentState) {
         .fetch_or(ANNOUNCE_EVENT_COMPLETED, Ordering::Relaxed);
 }
 
-/// Time passing, as far as the floor is concerned. The tests would otherwise
-/// wait out a real `min interval` -- 13 minutes on opentracker, 15 here.
+/// Time passing, as far as the floors are concerned: the `min interval` and
+/// the interval of the last answer. The tests would otherwise wait out a real
+/// one -- 13 minutes on opentracker, 15 here.
 fn let_the_interval_pass(st: &TorrentState) {
     for slot in st.announce_book.lock().unwrap().iter_mut() {
         slot.not_before = 0;
+        slot.last_ok -= slot.interval_secs();
     }
 }
 
@@ -419,6 +423,8 @@ async fn interop_torrust_private_tracker_stores_exactly_what_we_report() {
             info_hash: hash.clone(),
             first: false,
             forced: true,
+            out_of_band: false,
+            port_moved: false,
         },
     )
     .await;

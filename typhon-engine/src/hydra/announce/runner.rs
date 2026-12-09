@@ -15,6 +15,7 @@ use super::cache::{Cache, Entry, Verify};
 use super::overrides::override_host;
 use super::policy::{self, Policy};
 use super::scheduler::{self, Catalogue, Job, Outcome};
+use typhon_engine::tracker::http::Family;
 
 /// Which bucket an announce failure belongs in.
 ///
@@ -200,26 +201,33 @@ pub async fn depart(
     let uploaded = torrent.session_uploaded() as i64;
     let downloaded = torrent.session_downloaded() as i64;
     let left = torrent.bytes_left() as i64;
-    let owed: Vec<(String, Option<String>)> = {
+    // Every family slot that heard `started`: each one is a peer the tracker
+    // lists, and each is told it is leaving.
+    let owed: Vec<(String, Family, Option<String>)> = {
         let book = torrent
             .announce_book
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        torrent
-            .live_trackers
-            .read()
-            .iter()
-            .flatten()
-            .filter_map(|url| {
-                let key = typhon_engine::torrent::meta::tracker_key(url);
-                book.iter()
+        let mut owed = Vec::new();
+        for url in torrent.live_trackers.read().iter().flatten() {
+            for family in [Family::V4, Family::V6] {
+                let key = typhon_engine::torrent::meta::tracker_family_key(url, family);
+                if let Some(slot) = book
+                    .iter()
                     .find(|s| s.key == key && s.started && !s.disabled)
-                    .map(|s| (url.clone(), s.tracker_id.as_deref().map(String::from)))
-            })
-            .collect()
+                {
+                    owed.push((
+                        url.clone(),
+                        family,
+                        slot.tracker_id.as_deref().map(String::from),
+                    ));
+                }
+            }
+        }
+        owed
     };
     let mut acknowledged = 0;
-    for (url, tracker_id) in owed {
+    for (url, family, tracker_id) in owed {
         if policy.skip_udp && typhon_engine::tracker::udp::is_udp(&url) {
             continue;
         }
@@ -234,30 +242,11 @@ pub async fn depart(
             "stopped",
             None,
             tracker_id.as_deref(),
+            family,
         ) else {
             continue;
         };
-        let result = match &req.udp {
-            Some(u) => {
-                typhon_engine::tracker::udp::send_announce_on(
-                    u,
-                    req.ip_mode,
-                    &req.device,
-                    &req.proxy,
-                )
-                .await
-            }
-            None => {
-                typhon_engine::tracker::http::send_announce_on(
-                    &req.url,
-                    &req.user_agent,
-                    req.ip_mode,
-                    &req.device,
-                    &req.proxy,
-                )
-                .await
-            }
-        };
+        let result = send_request(&req).await;
         if result.is_ok() {
             acknowledged += 1;
         }
@@ -411,6 +400,100 @@ fn tracker_wait(interval: u32, min_interval: u32) -> Duration {
         s => Duration::from_secs(u64::from(s)),
     };
     stated.max(Duration::from_secs(u64::from(min_interval)))
+}
+
+/// Whether an answer's `complete` and `incomplete` describe the swarm. A
+/// tracker that holds an announce back for coming too soon answers with a
+/// `warning message`, no peers and both counts at zero: a remark on our pace,
+/// not a swarm that emptied. Read as counts, it showed a populated torrent with
+/// no seeder and no leecher until the next answer.
+fn carries_swarm_counts(resp: &typhon_engine::tracker::http::AnnounceResponse) -> bool {
+    let withheld_with_a_remark = resp.warning.is_some()
+        && resp.peers.is_empty()
+        && resp.complete == 0
+        && resp.incomplete == 0;
+    !withheld_with_a_remark
+}
+
+/// A family that failed while another family of the same tracker answered
+/// waits for the one that answered: a host with no IPv6 route, or a tracker
+/// with no AAAA record, would otherwise see its v6 half sent again at every
+/// pass and every bump, while the v4 half keeps its floor.
+fn hold_failed_families(
+    book: &mut Vec<typhon_engine::torrent::meta::TrackerSlot>,
+    tracker_url: &str,
+    requests: &[(Family, &'static str, policy::Request)],
+    answers: &[Result<typhon_engine::tracker::http::AnnounceResponse, String>],
+) {
+    let answered = requests
+        .iter()
+        .zip(answers)
+        .find(|(_, answer)| answer.is_ok())
+        .map(|((family, _, _), _)| book::slot_mut_family(book, tracker_url, *family).clone());
+    let Some(answered) = answered else {
+        return;
+    };
+    for ((family, _, _), answer) in requests.iter().zip(answers) {
+        if answer.is_err() {
+            book::hold_like(book::slot_mut_family(book, tracker_url, *family), &answered);
+        }
+    }
+}
+
+/// Whether `event` would open a session for one family on its own. A family
+/// the tracker has not registered -- a v6 half with no AAAA record or no
+/// route -- goes with the family it has registered, at that family's time:
+/// sent alone, it would ask the tracker for a session at every pass, and
+/// charge its failures to a tracker that answers fine over the other family.
+fn opens_a_session_alone(event: &str) -> bool {
+    event == "started"
+}
+
+/// Whether this pass may go out before the trackers' intervals, once their
+/// floors allow. A port change does in every engine: the trackers must stop
+/// handing out a dead port (#116). Another pass brought forward -- the end of
+/// a recheck, a resume -- does in a race; a hoard, the calm engine, announces
+/// at the time the tracker set.
+fn crosses_the_interval(job: &Job, mode: Mode) -> bool {
+    job.port_moved || (job.out_of_band && mode == Mode::Race)
+}
+
+/// One announce request, over the transport its URL names.
+async fn send_request(
+    req: &policy::Request,
+) -> Result<typhon_engine::tracker::http::AnnounceResponse, String> {
+    match &req.udp {
+        Some(u) => {
+            typhon_engine::tracker::udp::send_announce_on(u, req.ip_mode, &req.device, &req.proxy)
+                .await
+        }
+        None => {
+            typhon_engine::tracker::http::send_announce_on(
+                &req.url,
+                &req.user_agent,
+                req.ip_mode,
+                &req.device,
+                &req.proxy,
+            )
+            .await
+        }
+    }
+}
+
+/// The answers of one tracker's families read as one: the peers of both, the
+/// longer interval, and an error only when no family answered. The v4 answer
+/// comes first, as `policy::families` lists it.
+fn merge_family_answers(
+    answers: Vec<Result<typhon_engine::tracker::http::AnnounceResponse, String>>,
+) -> Result<typhon_engine::tracker::http::AnnounceResponse, String> {
+    let mut answers = answers.into_iter();
+    let first = answers
+        .next()
+        .unwrap_or_else(|| Err("no family to announce over".to_string()));
+    match answers.next() {
+        Some(second) => typhon_engine::tracker::http::merge_announce(first, second),
+        None => first,
+    }
 }
 
 pub(super) async fn announce_one(
@@ -575,36 +658,64 @@ pub(super) async fn announce_one(
             // a periodic announce -- that is two requests where one is due.
             for pass in 0..2 {
                 let now = typhon_engine::torrent::meta::now_secs();
-                let (step, tracker_id) = {
+                // One slot per family: the tracker paces, registers and
+                // throttles the v4 and v6 halves as two peers, so each goes
+                // out only when its own floor is open, with its own event.
+                let mut due: Vec<(Family, &'static str, Option<String>)> = Vec::with_capacity(2);
+                {
                     let mut book = torrent
                         .announce_book
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    let slot = book::slot_mut(&mut book, tracker_url);
-                    let st = book::step(
-                        slot,
-                        now,
-                        (tier_done && mode == Mode::Hoard) || tier_rate_limited,
-                        silent,
-                        job.forced,
-                    );
-                    if let book::Step::Skip(why) = st {
-                        if mode == Mode::Hoard && book::holds_us(slot, why) {
-                            tier_done = true;
+                    for &family in policy::families(policy, tracker_url) {
+                        let slot = book::slot_mut_family(&mut book, tracker_url, family);
+                        let st = book::periodic_step(
+                            slot,
+                            now,
+                            (tier_done && mode == Mode::Hoard) || tier_rate_limited,
+                            silent,
+                            job.forced,
+                            crosses_the_interval(&job, mode),
+                        );
+                        match st {
+                            book::Step::Skip(why) => {
+                                if mode == Mode::Hoard && book::holds_us(slot, why) {
+                                    tier_done = true;
+                                }
+                            }
+                            book::Step::Send(ev)
+                                if pass == 0 || ev == "completed" || ev == "stopped" =>
+                            {
+                                due.push((
+                                    family,
+                                    ev,
+                                    slot.tracker_id.as_deref().map(String::from),
+                                ));
+                            }
+                            book::Step::Send(_) => {}
                         }
                     }
-                    (st, slot.tracker_id.as_deref().map(String::from))
-                };
-                let event = match step {
-                    book::Step::Send(ev) if pass == 0 || ev == "completed" || ev == "stopped" => ev,
-                    _ => break,
+                    let registered_waits =
+                        policy::families(policy, tracker_url).iter().any(|family| {
+                            let waiting = !due.iter().any(|(sent, _, _)| sent == family);
+                            waiting
+                                && book::slot_mut_family(&mut book, tracker_url, *family).started
+                        });
+                    if registered_waits {
+                        due.retain(|(_, event, _)| !opens_a_session_alone(event));
+                    }
+                }
+                let Some(&(_, event, _)) = due.first() else {
+                    break;
                 };
                 if !breaker.allows(&host, std::time::Instant::now()) {
                     let mut book = torrent
                         .announce_book
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    book::record_cut(book::slot_mut(&mut book, tracker_url));
+                    for (family, _, _) in &due {
+                        book::record_cut(book::slot_mut_family(&mut book, tracker_url, *family));
+                    }
                     break;
                 }
                 // Per tracker, not per torrent: we can be visible to one and
@@ -629,18 +740,26 @@ pub(super) async fn announce_one(
                 } else {
                     None
                 };
-                let Some(req) = policy::prepare(
-                    policy,
-                    tracker_url,
-                    &job.info_hash,
-                    port,
-                    uploaded,
-                    downloaded,
-                    left,
-                    event,
-                    numwant_this,
-                    tracker_id.as_deref(),
-                ) else {
+                let requests: Option<Vec<(Family, &'static str, policy::Request)>> = due
+                    .iter()
+                    .map(|(family, family_event, tracker_id)| {
+                        policy::prepare(
+                            policy,
+                            tracker_url,
+                            &job.info_hash,
+                            port,
+                            uploaded,
+                            downloaded,
+                            left,
+                            family_event,
+                            numwant_this,
+                            tracker_id.as_deref(),
+                            *family,
+                        )
+                        .map(|req| (*family, *family_event, req))
+                    })
+                    .collect();
+                let Some(requests) = requests else {
                     if policy::refused_for_cleartext(policy, tracker_url) {
                         let e = "refused: the announce URL carries a passkey over plain http:// (announce_cleartext_passkey = \"refuse\")".to_string();
                         let result: Result<typhon_engine::tracker::http::AnnounceResponse, String> =
@@ -650,12 +769,14 @@ pub(super) async fn announce_one(
                                 .announce_book
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            book::record(
-                                book::slot_mut(&mut book, tracker_url),
-                                event,
-                                &result,
-                                typhon_engine::torrent::meta::now_secs(),
-                            );
+                            for (family, family_event, _) in &due {
+                                book::record(
+                                    book::slot_mut_family(&mut book, tracker_url, *family),
+                                    family_event,
+                                    &result,
+                                    typhon_engine::torrent::meta::now_secs(),
+                                );
+                            }
                         }
                         cache.count_failed_message(&host, "refused", &e, &job.info_hash, event);
                         torrent.last_announce_ok.store(false, Ordering::Relaxed);
@@ -666,48 +787,42 @@ pub(super) async fn announce_one(
                     break;
                 };
                 let sent_at = std::time::Instant::now();
-                let result = match &req.udp {
-                    Some(u) => {
-                        typhon_engine::tracker::udp::send_announce_on(
-                            u,
-                            req.ip_mode,
-                            &req.device,
-                            &req.proxy,
-                        )
-                        .await
-                    }
-                    None => {
-                        typhon_engine::tracker::http::send_announce_on(
-                            &req.url,
-                            &req.user_agent,
-                            req.ip_mode,
-                            &req.device,
-                            &req.proxy,
-                        )
-                        .await
-                    }
-                };
+                let answers =
+                    futures::future::join_all(requests.iter().map(|(_, _, req)| send_request(req)))
+                        .await;
                 {
                     let mut book = torrent
                         .announce_book
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    book::record(
-                        book::slot_mut(&mut book, tracker_url),
-                        event,
-                        &result,
-                        typhon_engine::torrent::meta::now_secs(),
-                    );
+                    for ((family, family_event, _), answer) in requests.iter().zip(&answers) {
+                        book::record(
+                            book::slot_mut_family(&mut book, tracker_url, *family),
+                            family_event,
+                            answer,
+                            typhon_engine::torrent::meta::now_secs(),
+                        );
+                    }
+                    hold_failed_families(&mut book, tracker_url, &requests, &answers);
                 }
+                // A 429 on one family is not swallowed by the other's answer:
+                // its slot already holds the tracker's wait, and the scheduler
+                // hears that this host asked for less.
+                let family_throttled = answers.iter().any(
+                    |answer| matches!(answer, Err(e) if classify(&redact(e)) == "rate_limited"),
+                );
+                let req = &requests[0].2;
+                let result = merge_family_answers(answers);
                 let took = sent_at.elapsed();
                 match result {
                     Ok(resp) => {
                         results.push(scheduler::HostResult {
                             host: super::cache::host_of(tracker_url).to_string(),
                             took,
-                            throttled: false,
+                            throttled: family_throttled,
                             timed_out: false,
                         });
+                        throttled |= family_throttled;
                         breaker.record(&host, true, std::time::Instant::now());
                         cache.count_ok(&host);
                         // UDP (BEP 15) has no `min interval`: None, not 0.
@@ -738,17 +853,20 @@ pub(super) async fn announce_one(
                         interval = Some(shortest);
                         // The swarm counts only exist here. Nothing else in the
                         // process can tell how many seeders a parked torrent has.
-                        cache.record(
-                            &hash,
-                            Entry {
-                                complete: resp.complete as i64,
-                                incomplete: resp.incomplete as i64,
-                                host: typhon_engine::torrent::meta::intern_host(
-                                    super::cache::host_of(tracker_url),
-                                ),
-                                at: std::time::Instant::now(),
-                            },
-                        );
+                        let counts_the_swarm = carries_swarm_counts(&resp);
+                        if counts_the_swarm {
+                            cache.record(
+                                &hash,
+                                Entry {
+                                    complete: resp.complete as i64,
+                                    incomplete: resp.incomplete as i64,
+                                    host: typhon_engine::torrent::meta::intern_host(
+                                        super::cache::host_of(tracker_url),
+                                    ),
+                                    at: std::time::Instant::now(),
+                                },
+                            );
+                        }
                         // Publish the answer onto the torrent itself.
                         //
                         // These atomics are what every reader in the process
@@ -761,13 +879,15 @@ pub(super) async fn announce_one(
                         // "never announced" for all 300k torrents while
                         // announcing normally, with no error anywhere.
                         {
-                            torrent
-                                .scrape_seeders
-                                .store(resp.complete, Ordering::Relaxed);
-                            torrent
-                                .scrape_leechers
-                                .store(resp.incomplete, Ordering::Relaxed);
-                            torrent.scrape_known.store(true, Ordering::Relaxed);
+                            if counts_the_swarm {
+                                torrent
+                                    .scrape_seeders
+                                    .store(resp.complete, Ordering::Relaxed);
+                                torrent
+                                    .scrape_leechers
+                                    .store(resp.incomplete, Ordering::Relaxed);
+                                torrent.scrape_known.store(true, Ordering::Relaxed);
+                            }
                             let now_unix = typhon_engine::torrent::meta::now_secs();
                             torrent.last_announce_at.store(now_unix, Ordering::Relaxed);
                             torrent
@@ -943,7 +1063,16 @@ pub(super) async fn announce_one(
         *torrent.announced_peer_id.write() = Some((sent, now));
     }
 
-    let mut next_in = next_announce_in(interval.unwrap_or(DEFAULT_INTERVAL));
+    // No family answered: back when the first one the tracker has us for is
+    // due, not after a default it never asked for.
+    let due_again = {
+        let book = torrent
+            .announce_book
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        book::earliest_due(&book, typhon_engine::torrent::meta::now_secs())
+    };
+    let mut next_in = next_announce_in(interval.or(due_again).unwrap_or(DEFAULT_INTERVAL));
     // A race the tracker has not registered yet: the .torrent reached us
     // before the tracker finished taking the upload, and it answers
     // "unregistered torrent". Retried every 5 seconds for 6 minutes at most
@@ -1585,11 +1714,363 @@ mod announce_one_tests {
         assert_eq!((v.interval_min, v.interval_max), (1800, 2700));
     }
 
+    /// A tracker reached over both families, which throttles the v6 half.
+    /// Each request it saw: (came over v6, its query string).
+    struct DualStackTracker {
+        url: String,
+        seen: Arc<std::sync::Mutex<Vec<(bool, String)>>>,
+        _stops: Vec<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    /// `None` when this host has no IPv6 loopback to listen on.
+    async fn dual_stack_tracker() -> Option<DualStackTracker> {
+        use axum::extract::{ConnectInfo, RawQuery};
+        let seen: Arc<std::sync::Mutex<Vec<(bool, String)>>> = Arc::default();
+        let recorder = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(
+                move |ConnectInfo(from): ConnectInfo<std::net::SocketAddr>,
+                      RawQuery(query): RawQuery| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let over_v6 = from.is_ipv6();
+                        recorder
+                            .lock()
+                            .unwrap()
+                            .push((over_v6, query.unwrap_or_default()));
+                        if over_v6 {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                [(axum::http::header::RETRY_AFTER, "600")],
+                                Vec::new(),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CACHE_CONTROL, "no-store")],
+                                OK_BODY.to_vec(),
+                            )
+                        }
+                    }
+                },
+            ),
+        );
+        let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let v6 = tokio::net::TcpListener::bind(("::1", port)).await.ok()?;
+        let mut stops = Vec::new();
+        for listener in [v4, v6] {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            stops.push(tx);
+            let service = app
+                .clone()
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, service)
+                    .with_graceful_shutdown(async {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+        }
+        Some(DualStackTracker {
+            url: format!("http://localhost:{port}/announce"),
+            seen,
+            _stops: stops,
+        })
+    }
+
+    /// The v4 and v6 halves are one peer at two addresses -- one peer id and
+    /// key on both -- each with its own floor, and a 429 on one is kept on its
+    /// slot even though the other answered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_family_keeps_its_own_floor_under_one_peer_id() {
+        use typhon_engine::torrent::meta::{class_code, tracker_family_key};
+        let Some(t) = dual_stack_tracker().await else {
+            eprintln!("no IPv6 loopback here: nothing to test");
+            return;
+        };
+        let (mgr, _root) = manager("dual-stack");
+        let hash = add(&mgr, "ds", &t.url);
+        let (policy, breaker, cache) = parts();
+        let outcome = announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let seen = t.seen.lock().unwrap().clone();
+        let param = |query: &str, name: &str| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .map(String::from)
+                .expect(name)
+        };
+        let v4: Vec<&String> = seen
+            .iter()
+            .filter(|(over_v6, _)| !over_v6)
+            .map(|(_, q)| q)
+            .collect();
+        let v6: Vec<&String> = seen
+            .iter()
+            .filter(|(over_v6, _)| *over_v6)
+            .map(|(_, q)| q)
+            .collect();
+        assert_eq!(
+            (v4.len(), v6.len()),
+            (1, 1),
+            "one request per family: {seen:?}"
+        );
+        assert_eq!(
+            param(v4[0], "peer_id"),
+            param(v6[0], "peer_id"),
+            "one peer, two addresses"
+        );
+        assert_eq!(
+            param(v4[0], "key"),
+            param(v6[0], "key"),
+            "BEP 7: one key per infohash"
+        );
+        assert!(outcome.throttled, "the v6 429 reaches the scheduler");
+
+        let now = typhon_engine::torrent::meta::now_secs();
+        let torrent = mgr.get(&parse_hex(&hash).unwrap()).unwrap();
+        {
+            let book = torrent.announce_book.lock().unwrap();
+            let slot_of = |family| {
+                let key = tracker_family_key(&t.url, family);
+                book.iter()
+                    .find(|s| s.key == key)
+                    .cloned()
+                    .expect("a slot per family")
+            };
+            let v4_slot = slot_of(Family::V4);
+            let v6_slot = slot_of(Family::V6);
+            assert!(
+                v4_slot.started && v4_slot.not_before >= now + 890,
+                "{v4_slot:?}"
+            );
+            assert!(
+                !v6_slot.started && v6_slot.hint_until >= now + 590,
+                "{v6_slot:?}"
+            );
+            assert_eq!(v6_slot.last_class, class_code("throttled"));
+        }
+
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        assert_eq!(
+            t.seen.lock().unwrap().len(),
+            2,
+            "both floors hold a plain visit back"
+        );
+    }
+
+    /// A refused announce comes back when the tracker expects us -- the
+    /// interval of its last accepted answer -- not after the 30-minute
+    /// default: at that pace a tracker whose interval is longer refuses every
+    /// other announce.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_announce_comes_back_at_the_interval_the_tracker_set() {
+        let t = scripted_tracker(&[
+            b"d8:intervali2770e12:min intervali60e5:peers0:e",
+            b"d14:failure reason18:announced too soone",
+        ])
+        .await;
+        let (mgr, _root) = manager("due-after-refusal");
+        let hash = add(&mgr, "due", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let mut forced = job(&hash);
+        forced.forced = true;
+        let outcome =
+            announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, forced).await;
+        let valeur_obtenue = outcome.next_in.as_secs();
+        assert!(
+            (2_760..=2_770).contains(&valeur_obtenue),
+            "back at the tracker's interval, got {valeur_obtenue} s"
+        );
+    }
+
+    /// An answer withheld for coming too soon -- a `warning message`, no peers,
+    /// both counts at zero -- leaves the swarm counts the tracker gave before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_too_soon_warning_does_not_empty_the_swarm_counts() {
+        use std::sync::atomic::Ordering;
+        let t = scripted_tracker(&[
+            b"d8:completei3e10:incompletei1e8:intervali1800e12:min intervali60e5:peers0:e",
+            b"d8:completei0e10:incompletei0e8:intervali930e12:min intervali600e5:peers0:15:warning message27:Announcing too often. Wait.e",
+        ])
+        .await;
+        let (mgr, _root) = manager("too-soon-warning");
+        let hash = add(&mgr, "warned", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.no_ipv6 = true;
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let mut forced = job(&hash);
+        forced.forced = true;
+        let outcome =
+            announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, forced).await;
+        let torrent = state(&mgr, &hash);
+        let valeur_obtenue = (
+            torrent.scrape_seeders.load(Ordering::Relaxed),
+            torrent.scrape_leechers.load(Ordering::Relaxed),
+        );
+        assert_eq!(valeur_obtenue, (3, 1), "the counts of the last real answer");
+        let retour = outcome.next_in.as_secs();
+        assert!(
+            (930..=990).contains(&retour),
+            "back at the rendez-vous the warning gave, never before it: {retour} s"
+        );
+    }
+
+    /// A tracker reached over IPv4 only: the v6 half fails at once. It is not
+    /// sent again while the v4 half's floor holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_family_that_failed_waits_for_the_one_that_answered() {
+        let seen: Arc<std::sync::Mutex<usize>> = Arc::default();
+        let counter = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    b"d8:intervali1800e12:min intervali900e5:peers0:e".to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("v4-only-tracker");
+        let hash = add(&mgr, "v4only", &url);
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Hoard,
+            job(&hash),
+        )
+        .await;
+        let after_first = (*seen.lock().unwrap(), cache.outcomes());
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let valeur_obtenue = (*seen.lock().unwrap(), cache.outcomes());
+        assert_eq!(
+            valeur_obtenue, after_first,
+            "nothing sent inside the floor, by either family"
+        );
+    }
+
+    /// A race, a tracker with no `min interval` reached over IPv4 only: the
+    /// v6 half, never registered, is not sent alone as `started` while the v4
+    /// half waits for its interval, and nothing is charged to the tracker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_race_never_sends_an_unregistered_family_alone() {
+        let seen: Arc<std::sync::Mutex<usize>> = Arc::default();
+        let counter = seen.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    b"d8:intervali1800e5:peers0:e".to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("race-v4-only-no-floor");
+        let hash = add(&mgr, "raceonly", &url);
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let after_first = (*seen.lock().unwrap(), cache.outcomes());
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        let valeur_obtenue = (*seen.lock().unwrap(), cache.outcomes());
+        assert_eq!(
+            valeur_obtenue, after_first,
+            "no lone v6 `started`, no failure counted"
+        );
+    }
+
     fn job(hash: &str) -> Job {
         Job {
             info_hash: hash.to_string(),
             first: false,
             forced: false,
+            out_of_band: false,
+            port_moved: false,
         }
     }
 
@@ -1718,6 +2199,8 @@ mod announce_one_tests {
                 info_hash: "a".repeat(40),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1750,6 +2233,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1784,6 +2269,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1820,6 +2307,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1848,6 +2337,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1877,6 +2368,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1891,6 +2384,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: false,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1935,6 +2430,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -1975,6 +2472,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2035,6 +2534,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: true,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;
@@ -2101,6 +2602,105 @@ mod announce_one_tests {
         }
     }
 
+    /// The announced port, as the tracker last heard it, after a port change
+    /// in an engine of `mode` -- end to end: the scheduler, the runner and a
+    /// tracker over HTTP that asks for 30 minutes between announces but only
+    /// one second of `min interval`. Whether the new port reached it within
+    /// `watch`, and every query it received.
+    async fn port_heard_after_a_port_change(mode: Mode, watch: Duration) -> (bool, Vec<String>) {
+        const LONG_INTERVAL_SHORT_FLOOR: &[u8] = b"d8:intervali1800e12:min intervali1e5:peers0:e";
+        const ANNOUNCED_BEFORE: u16 = 16371;
+        const ANNOUNCED_AFTER: u16 = 45200;
+        const FIRST_ANNOUNCE_DEADLINE: Duration = Duration::from_secs(60);
+        let t = recording_tracker(LONG_INTERVAL_SHORT_FLOOR).await;
+        let (mgr, root) = manager(&format!("port-change-e2e-{mode:?}"));
+        add(&mgr, "moved", &t.url);
+        mgr.set_live_port(ANNOUNCED_BEFORE);
+        let policy = Policy {
+            no_ipv6: true,
+            ..Default::default()
+        };
+        let _bump = start(
+            mgr.clone(),
+            Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            ANNOUNCED_BEFORE,
+            mode,
+            Arc::new(Cache::default()),
+            Arc::new(scheduler::Admission::default()),
+            Arc::new(crate::config::LiveAnnounceSort::default()),
+        );
+        let announced_on = |port: u16| {
+            t.queries()
+                .iter()
+                .any(|q| param(q, "port").as_deref() == Some(port.to_string().as_str()))
+        };
+        assert!(
+            waited_for(FIRST_ANNOUNCE_DEADLINE, || announced_on(ANNOUNCED_BEFORE)).await,
+            "the first announce went out"
+        );
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        mgr.set_external_port(ANNOUNCED_AFTER);
+
+        let heard = waited_for(watch, || announced_on(ANNOUNCED_AFTER)).await;
+        let queries = t.queries();
+        let _ = std::fs::remove_dir_all(root);
+        (heard, queries)
+    }
+
+    /// ⭐ #116: a race's trackers hear a new port -- a VPN reconnected on a new
+    /// forwarded port -- inside the re-announce window, once `min interval`
+    /// has passed, not at the interval half an hour away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_race_port_change_reaches_the_tracker_before_its_interval() {
+        let (heard, queries) =
+            port_heard_after_a_port_change(Mode::Race, Duration::from_secs(60)).await;
+        assert!(
+            heard,
+            "the new port reached the tracker inside the window: {queries:?}"
+        );
+    }
+
+    /// A hoard tells its trackers about a new port as soon as their floors
+    /// allow, like a race: a long-term library seeded on a dead port is
+    /// unreachable for every leecher until the interval.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hoard_port_change_reaches_the_tracker_before_its_interval() {
+        let (heard, queries) =
+            port_heard_after_a_port_change(Mode::Hoard, Duration::from_secs(60)).await;
+        assert!(
+            heard,
+            "the new port reached the tracker inside the window: {queries:?}"
+        );
+    }
+
+    /// Only a port change crosses the interval in a hoard: another pass
+    /// brought forward waits for the time the tracker set; in a race it goes
+    /// once `min interval` allows.
+    #[test]
+    fn a_hoard_crosses_the_interval_only_for_a_port_change() {
+        let pass = |out_of_band, port_moved| Job {
+            info_hash: String::new(),
+            first: false,
+            forced: false,
+            out_of_band,
+            port_moved,
+        };
+        assert!(crosses_the_interval(&pass(true, true), Mode::Hoard));
+        assert!(!crosses_the_interval(&pass(true, false), Mode::Hoard));
+        assert!(crosses_the_interval(&pass(true, false), Mode::Race));
+        assert!(!crosses_the_interval(&pass(false, false), Mode::Race));
+    }
+
+    /// Whether `condition` came true within `deadline`, looking every 200 ms.
+    async fn waited_for(deadline: Duration, condition: impl Fn() -> bool) -> bool {
+        let started = std::time::Instant::now();
+        while !condition() && started.elapsed() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        condition()
+    }
+
     fn param(q: &str, name: &str) -> Option<String> {
         q.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -2116,6 +2716,10 @@ mod announce_one_tests {
             .unwrap()
     }
 
+    /// A periodic pass, as the scheduler makes it: once each tracker's
+    /// interval has gone by since its last answer. Only the interval is
+    /// aged; `min interval`, `retry in` and `Retry-After` are left as they
+    /// are, so the floors these tests check still hold.
     async fn run(
         mgr: &Arc<TorrentManager>,
         policy: &Policy,
@@ -2124,6 +2728,9 @@ mod announce_one_tests {
         mode: Mode,
         hash: &str,
     ) -> Outcome {
+        for slot in state(mgr, hash).announce_book.lock().unwrap().iter_mut() {
+            slot.last_ok -= slot.interval_secs();
+        }
         announce_one(
             mgr,
             policy,
@@ -2135,6 +2742,8 @@ mod announce_one_tests {
                 info_hash: hash.to_string(),
                 first: false,
                 forced: false,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await
@@ -2285,6 +2894,8 @@ mod announce_one_tests {
                 info_hash: hash.clone(),
                 first: false,
                 forced: true,
+                out_of_band: false,
+                port_moved: false,
             },
         )
         .await;

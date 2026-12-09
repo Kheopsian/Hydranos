@@ -84,7 +84,7 @@ pub(crate) fn proxy_for(configured: &str) -> Result<Option<reqwest::Proxy>, Stri
 
 /// Whether this engine's announces go through a proxy. A UDP announce
 /// cannot, and must not go out beside it.
-pub(crate) fn announces_proxied(configured: &str) -> bool {
+pub fn announces_proxied(configured: &str) -> bool {
     effective_proxy(configured).is_some()
 }
 
@@ -157,6 +157,13 @@ pub fn retry_hint(err: &str) -> Option<RetryHint> {
 pub fn announce_key(peer_id: &[u8], info_hash: &[u8; 20]) -> String {
     static SALT: OnceLock<u64> = OnceLock::new();
     key_with_salt(*SALT.get_or_init(rand::random::<u64>), peer_id, info_hash)
+}
+
+/// One address family of a dual-stack announce.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    V4,
+    V6,
 }
 
 fn key_with_salt(salt: u64, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
@@ -689,7 +696,7 @@ async fn send_announce_family(
 /// answer is the base and v6 only contributes peers the v4 list did not carry.
 /// One family failing is not a failure: an A-only tracker has no v6 to reach
 /// and a AAAA-only one has no v4, and both are normal.
-pub(crate) fn merge_announce(
+pub fn merge_announce(
     v4: Result<AnnounceResponse, String>,
     v6: Result<AnnounceResponse, String>,
 ) -> Result<AnnounceResponse, String> {
@@ -710,9 +717,11 @@ pub(crate) fn merge_announce(
             if a.warning.is_none() {
                 a.warning = b.warning;
             }
-            // The stricter floor of the two: both answers speak for the same
-            // tracker, and honouring the shorter one would undercut the other.
+            // The stricter floor and the longer interval of the two: the
+            // tracker paces each family on its own, and coming back at the
+            // shorter pace would ask the other family too early.
             a.min_interval = a.min_interval.max(b.min_interval);
+            a.interval = a.interval.max(b.interval);
             Ok(a)
         }
         (Ok(a), Err(_)) => Ok(a),
@@ -759,20 +768,31 @@ pub async fn send_announce_on(
     merge_announce(a, b)
 }
 
+/// The wait a `Retry-After` value asks for, in seconds: a number of seconds
+/// or an HTTP date (RFC 9110). A date already past asks for no wait.
+fn retry_after_secs(value: &str, now: std::time::SystemTime) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds);
+    }
+    let until = httpdate::parse_http_date(value).ok()?;
+    Some(until.duration_since(now).map_or(0, |wait| wait.as_secs()))
+}
+
 /// The error for a non-2xx answer.
 ///
 /// Up to 200 characters of body: a tracker's own reason for a 403 or a 502 is
 /// the only thing that tells an operator whether they are banned or merely
-/// behind a broken CDN. A `Retry-After` in seconds (RFC 9110) is carried as a
-/// marker, so the runner waits as long as the tracker asked rather than as
-/// long as it guesses.
+/// behind a broken CDN. A `Retry-After` (RFC 9110, seconds or a date) is
+/// carried as a marker, so the runner waits as long as the tracker asked
+/// rather than as long as it guesses.
 async fn http_error(resp: reqwest::Response) -> String {
     let st = resp.status();
     let retry_after = resp
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
+        .and_then(|v| retry_after_secs(v, std::time::SystemTime::now()));
     // 200 characters are at most 800 bytes of UTF-8: nothing past that is read.
     let (body, _) = read_prefix(resp, 800).await.unwrap_or_default();
     let text = String::from_utf8_lossy(&body);
@@ -1526,6 +1546,42 @@ mod announce_wire_tests {
         let m = merge_announce(Ok(mk(60, None)), Ok(mk(300, Some("t")))).unwrap();
         assert_eq!(m.min_interval, 300);
         assert_eq!(m.tracker_id.as_deref(), Some("t"));
+    }
+
+    /// A tracker paces each family on its own: the v6 answer may ask for a
+    /// longer wait than the v4 one, and coming back at the v4 pace would ask
+    /// the v6 half too early.
+    #[test]
+    fn the_merge_keeps_the_longer_interval_of_the_two_families() {
+        let mk = |interval: u32| AnnounceResponse {
+            interval,
+            min_interval: 0,
+            peers: vec![],
+            complete: 0,
+            incomplete: 0,
+            failure: None,
+            tracker_id: None,
+            warning: None,
+        };
+        let valeur_attendue = 2701;
+        let valeur_obtenue = merge_announce(Ok(mk(2462)), Ok(mk(2701))).unwrap().interval;
+        assert_eq!(valeur_obtenue, valeur_attendue);
+    }
+
+    /// RFC 9110 lets `Retry-After` be a date as well as a number of seconds.
+    #[test]
+    fn a_retry_after_given_as_a_date_is_read_as_the_wait_until_then() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_820_000);
+        let date = httpdate::fmt_http_date(now + std::time::Duration::from_secs(120));
+        assert_eq!(retry_after_secs(&date, now), Some(120));
+        assert_eq!(retry_after_secs("90", now), Some(90));
+        let past = httpdate::fmt_http_date(now - std::time::Duration::from_secs(5));
+        assert_eq!(
+            retry_after_secs(&past, now),
+            Some(0),
+            "a date gone by is no wait"
+        );
+        assert_eq!(retry_after_secs("soon", now), None);
     }
 }
 

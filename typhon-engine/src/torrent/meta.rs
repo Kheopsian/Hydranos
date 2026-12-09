@@ -1053,6 +1053,41 @@ pub struct TrackerSlot {
     pub last_class: u8,
     /// BEP 3 `tracker id`, echoed back as `trackerid=`.
     pub tracker_id: Option<Box<str>>,
+    /// The wait this tracker asked for in its last answer -- its `interval`,
+    /// raised to its `min interval` -- 0 = no answer yet. A periodic announce
+    /// is due `last_ok` plus this: the tracker counts from the last announce
+    /// it accepted, not from our last attempt. Two bytes, in the padding the
+    /// bools leave, so the slot does not grow: read and written through
+    /// `interval_secs` and `set_interval_secs`, never directly.
+    pub interval: u16,
+}
+
+/// `TrackerSlot::interval` above this is minutes, not seconds.
+const INTERVAL_IN_MINUTES: u16 = 1 << 15;
+
+impl TrackerSlot {
+    /// The wait the tracker asked for in its last answer, in seconds; 0 when
+    /// it has not answered.
+    pub fn interval_secs(&self) -> i64 {
+        if self.interval & INTERVAL_IN_MINUTES == 0 {
+            i64::from(self.interval)
+        } else {
+            i64::from(self.interval & !INTERVAL_IN_MINUTES) * 60
+        }
+    }
+
+    /// Keep `secs` as the wait the tracker asked for: to the second up to
+    /// 32 767 s (about 9 hours), in minutes rounded up beyond, so it is never
+    /// kept shorter than asked.
+    pub fn set_interval_secs(&mut self, secs: u32) {
+        self.interval = match u16::try_from(secs) {
+            Ok(exact) if exact < INTERVAL_IN_MINUTES => exact,
+            _ => {
+                let minutes = secs.div_ceil(60).min(u32::from(!INTERVAL_IN_MINUTES));
+                INTERVAL_IN_MINUTES | minutes as u16
+            }
+        };
+    }
 }
 
 /// The classes of a tracker error, most ACTIONABLE first: what an operator
@@ -1111,19 +1146,27 @@ pub fn tracker_error_class(
 ) -> &'static str {
     let recent = now - added_time < REGISTRATION_WINDOW_MAX_SECS;
     let mut worst = 0u8;
+    let class_of_slot = |s: &TrackerSlot| {
+        let registering = !s.started && s.refusals > 0 && recent;
+        if s.disabled || registering {
+            0
+        } else {
+            s.last_class
+        }
+    };
     for url in listed {
-        let key = tracker_key(url);
-        let code = match book.iter().find(|s| s.key == key) {
-            Some(s) => {
-                let registering = !s.started && s.refusals > 0 && recent;
-                if s.disabled || registering {
-                    0
-                } else {
-                    s.last_class
-                }
-            }
-            None => 0,
-        };
+        // A tracker one family reaches is not in error: a v4-only host has no
+        // v6 to answer from, and that is normal.
+        let families = [
+            tracker_family_key(url, crate::tracker::http::Family::V4),
+            tracker_family_key(url, crate::tracker::http::Family::V6),
+        ];
+        let code = book
+            .iter()
+            .filter(|s| families.contains(&s.key))
+            .map(class_of_slot)
+            .min()
+            .unwrap_or(0);
         if code == 0 {
             return "";
         }
@@ -1179,6 +1222,18 @@ struct WriteState {
     /// verdicts: a seed that downloads again must still open a given-up file
     /// fresh.
     free: Option<Arc<parking_lot::Mutex<FreeLinks>>>,
+}
+
+/// The key one family of a dual-stack announce to `url` is filed under. The
+/// v4 slot keeps the URL's own key, so a single-family book is unchanged; the
+/// v6 slot is the same key with a fixed tag, a family of its own: the tracker
+/// paces, registers and throttles the two families as two peers.
+pub fn tracker_family_key(url: &str, family: crate::tracker::http::Family) -> u64 {
+    const V6_SLOT_TAG: u64 = 0x5f36_5f36_5f36_5f36;
+    match family {
+        crate::tracker::http::Family::V4 => tracker_key(url),
+        crate::tracker::http::Family::V6 => tracker_key(url) ^ V6_SLOT_TAG,
+    }
 }
 
 /// The key a tracker URL is filed under in the announce book.
@@ -4246,8 +4301,45 @@ mod announce_session_tests {
         class_aged(listed, book, 30 * 86400)
     }
 
+    #[test]
+    fn a_tracker_one_family_answers_is_not_in_error() {
+        use crate::tracker::http::Family;
+        let v6_unreachable = TrackerSlot {
+            key: tracker_family_key(A, Family::V6),
+            last_class: class_code("unreachable"),
+            ..Default::default()
+        };
+        assert_eq!(class_of(&[A], &[said(A, ""), v6_unreachable.clone()]), "");
+        let v4_unreachable = TrackerSlot {
+            key: tracker_family_key(A, Family::V4),
+            last_class: class_code("unreachable"),
+            ..Default::default()
+        };
+        assert_eq!(
+            class_of(&[A], &[v4_unreachable, v6_unreachable]),
+            "unreachable",
+            "both families in error is an error"
+        );
+        assert_eq!(tracker_family_key(A, Family::V4), tracker_key(A));
+        assert_ne!(tracker_family_key(A, Family::V6), tracker_key(A));
+    }
+
     /// The slot is one per tracker per torrent, a node holds a million
     /// torrents: the class byte must fit in the padding.
+    #[test]
+    fn the_interval_is_kept_to_the_second_and_never_shorter() {
+        let mut slot = TrackerSlot::default();
+        assert_eq!(slot.interval_secs(), 0, "no answer yet");
+        slot.set_interval_secs(2_770);
+        assert_eq!(slot.interval_secs(), 2_770, "to the second");
+        slot.set_interval_secs(32_767);
+        assert_eq!(slot.interval_secs(), 32_767);
+        slot.set_interval_secs(32_768);
+        assert_eq!(slot.interval_secs(), 32_820, "beyond, minutes rounded up");
+        slot.set_interval_secs(7 * 24 * 3600);
+        assert_eq!(slot.interval_secs(), 7 * 24 * 3600, "a week still fits");
+    }
+
     #[test]
     fn the_class_byte_does_not_grow_the_slot() {
         assert_eq!(std::mem::size_of::<TrackerSlot>(), 56);

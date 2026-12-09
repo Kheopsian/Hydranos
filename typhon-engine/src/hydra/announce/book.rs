@@ -14,9 +14,9 @@
 use std::time::Duration;
 
 use typhon_engine::torrent::meta::{
-    class_code, tracker_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
+    class_code, tracker_family_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
 };
-use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, RetryHint};
+use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, Family, RetryHint};
 
 /// What to do with one tracker on this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,8 @@ pub enum Step {
 pub enum Why {
     /// BEP 31 `retry in: never`.
     Disabled,
-    /// Inside `min interval` (unless forced), `retry in` or `Retry-After`.
+    /// Inside `min interval` or, once registered, the interval (unless
+    /// forced), `retry in` or `Retry-After`.
     Floor,
     /// Hoard: an earlier tracker of the tier list already has us.
     TierDone,
@@ -38,9 +39,20 @@ pub enum Why {
     Quiet,
 }
 
-/// The slot for a tracker URL, created on first contact.
+/// The v4 slot for a tracker URL, created on first contact.
+#[cfg(test)]
 pub fn slot_mut<'a>(book: &'a mut Vec<TrackerSlot>, url: &str) -> &'a mut TrackerSlot {
-    let key = tracker_key(url);
+    slot_mut_family(book, url, Family::V4)
+}
+
+/// The slot of one address family for a tracker URL, created on first
+/// contact. Each family keeps its own events, floors and tracker id.
+pub fn slot_mut_family<'a>(
+    book: &'a mut Vec<TrackerSlot>,
+    url: &str,
+    family: Family,
+) -> &'a mut TrackerSlot {
+    let key = tracker_family_key(url, family);
     if let Some(i) = book.iter().position(|s| s.key == key) {
         return &mut book[i];
     }
@@ -79,6 +91,8 @@ pub fn file_owed(book: &mut [TrackerSlot], owed: u8, paused: bool) {
 /// - BEP 31 `retry in` and `Retry-After` are a floor nothing crosses;
 /// - `min interval` is one that only a re-announce a person forced crosses,
 ///   as qBittorrent's "Force reannounce" does (`ignore_min_interval`);
+/// - so is the interval of the last answer, for a periodic announce: the
+///   tracker counts it from the last announce it accepted;
 /// - the first announce of a session is `started`, every later one carries
 ///   no event at all.
 pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced: bool) -> Step {
@@ -106,6 +120,68 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
     Step::Send("")
 }
 
+/// `step` for a pass the scheduler planned: an announce also waits for the
+/// interval of the tracker's last answer, which it counts from the last
+/// announce it accepted. `out_of_band` is a pass allowed before the interval
+/// (`runner::crosses_the_interval`): it waits only for `min interval`,
+/// `retry in` and `Retry-After`.
+pub fn periodic_step(
+    slot: &TrackerSlot,
+    now: i64,
+    tier_done: bool,
+    paused: bool,
+    forced: bool,
+    out_of_band: bool,
+) -> Step {
+    let step = step(slot, now, tier_done, paused, forced);
+    let interval_holds = !forced && !out_of_band && now < due_at(slot);
+    if step == Step::Send("") && interval_holds {
+        return Step::Skip(Why::Floor);
+    }
+    step
+}
+
+/// Hold a family that failed until the family of the same tracker that
+/// answered may be asked again: its `min interval`. A re-announce a person
+/// forces still crosses it.
+pub fn hold_like(failed: &mut TrackerSlot, answered: &TrackerSlot) {
+    failed.not_before = failed.not_before.max(answered.not_before);
+}
+
+/// The wait a tracker's answer asks for, in seconds: `interval` (the 30-minute
+/// default when it states none), raised to `min interval`.
+fn interval_secs(resp: &AnnounceResponse) -> u32 {
+    const DEFAULT_INTERVAL_SECS: u32 = 30 * 60;
+    let stated = match resp.interval {
+        0 => DEFAULT_INTERVAL_SECS,
+        secs => secs,
+    };
+    stated.max(resp.min_interval)
+}
+
+/// When this tracker expects our next periodic announce: its last accepted
+/// one plus the wait it asked for. 0 when it has not answered yet.
+pub fn due_at(slot: &TrackerSlot) -> i64 {
+    if slot.last_ok == 0 || slot.interval_secs() == 0 {
+        return 0;
+    }
+    slot.last_ok + slot.interval_secs()
+}
+
+/// How long before the first family of a tracker we are registered with is
+/// due again, when one is due later than `now`. A pass that no tracker
+/// answered comes back then rather than after a default the tracker never
+/// asked for: a tracker that refused or throttled an announce still expects
+/// the next one at the time it set.
+pub fn earliest_due(book: &[TrackerSlot], now: i64) -> Option<Duration> {
+    book.iter()
+        .filter(|s| !s.disabled && s.started)
+        .map(due_at)
+        .filter(|due| *due > now)
+        .min()
+        .map(|due| Duration::from_secs((due - now) as u64))
+}
+
 /// Record what one announce to this tracker achieved.
 pub fn record(
     slot: &mut TrackerSlot,
@@ -119,6 +195,7 @@ pub fn record(
             slot.last_class = 0;
             slot.refusals = 0;
             slot.not_before = now + resp.min_interval as i64;
+            slot.set_interval_secs(interval_secs(resp));
             if let Some(id) = &resp.tracker_id {
                 slot.tracker_id = Some(id.as_str().into());
             }
@@ -135,6 +212,7 @@ pub fn record(
                     // resume opens a new session at once, as libtorrent does.
                     slot.tracker_id = None;
                     slot.not_before = 0;
+                    slot.set_interval_secs(0);
                 }
                 _ => {}
             }
@@ -309,20 +387,29 @@ pub fn holds_us(slot: &TrackerSlot, why: Why) -> bool {
     why == Why::Floor && slot.started
 }
 
+/// When a periodic announce to this tracker may go out on our own initiative:
+/// after its `min interval`, its `retry in` or `Retry-After`, and, once it has
+/// us, the interval it asked for.
+fn opens_at(slot: &TrackerSlot) -> i64 {
+    let due = if slot.started { due_at(slot) } else { 0 };
+    slot.not_before.max(slot.hint_until).max(due)
+}
+
 /// The earliest moment any live tracker of this torrent will accept an
 /// announce, as a delay from `now`. Zero when one already does.
 pub fn earliest_open(book: &[TrackerSlot], now: i64) -> Duration {
     book.iter()
         .filter(|s| !s.disabled)
-        .map(|s| (s.not_before.max(s.hint_until) - now).max(0) as u64)
+        .map(|s| (opens_at(s) - now).max(0) as u64)
         .min()
         .map(Duration::from_secs)
         .unwrap_or(Duration::ZERO)
 }
 
-/// How long before every live tracker that has us accepts a periodic
-/// announce again, as a delay from `now`: the wait that respects each one's
-/// `min interval`. Zero when none holds us yet.
+/// How long before every live tracker that has us accepts an announce out of
+/// band again (`periodic_step`), as a delay from `now`:
+/// the wait that respects each one's `min interval`, `retry in` and
+/// `Retry-After`, not the interval. Zero when none holds us yet.
 ///
 /// The latest, not the earliest (`earliest_open`): in a hoard the tier that
 /// holds us ends the pass, so a pass sent while the first tracker's floor
@@ -353,6 +440,79 @@ mod tests {
         })
     }
 
+    fn answered(interval: u32, min_interval: u32) -> Result<AnnounceResponse, String> {
+        Ok(AnnounceResponse {
+            interval,
+            min_interval,
+            peers: vec![],
+            complete: 0,
+            incomplete: 0,
+            failure: None,
+            tracker_id: None,
+            warning: None,
+        })
+    }
+
+    /// A tracker counts its interval from the last announce it accepted: a
+    /// periodic announce waits for it whatever failed in between, and only a
+    /// re-announce a person forces comes sooner.
+    #[test]
+    fn a_periodic_announce_waits_for_the_interval_of_the_last_answer() {
+        let mut slot = TrackerSlot::default();
+        record(&mut slot, "started", &answered(2770, 600), 1_000);
+        let refused: Result<AnnounceResponse, String> =
+            Err("tracker: announced too soon".to_string());
+        record(&mut slot, "", &refused, 1_000 + 1_800);
+        assert_eq!(due_at(&slot), 1_000 + 2_770, "to the second");
+        assert_eq!(
+            periodic_step(&slot, 1_000 + 1_840, false, false, false, false),
+            Step::Skip(Why::Floor),
+            "1840 s after the last accepted announce is too early"
+        );
+        assert_eq!(
+            periodic_step(&slot, 1_000 + 1_840, false, false, true, false),
+            Step::Send(""),
+            "forced"
+        );
+        assert_eq!(
+            periodic_step(&slot, 1_000 + 2_769, false, false, false, false),
+            Step::Skip(Why::Floor),
+            "not a second early"
+        );
+        assert_eq!(
+            periodic_step(&slot, 1_000 + 2_770, false, false, false, false),
+            Step::Send("")
+        );
+        assert_eq!(
+            earliest_due(&[slot.clone()], 1_000 + 1_840),
+            Some(Duration::from_secs(930))
+        );
+        assert_eq!(
+            periodic_step(&slot, 1_000 + 1_840, false, false, false, true),
+            Step::Send(""),
+            "out of band: only min interval holds, and it has passed"
+        );
+        assert_eq!(
+            all_open(&[slot.clone()], 1_000 + 1_840),
+            Duration::ZERO,
+            "a port change is not held by the interval"
+        );
+    }
+
+    /// A `started` owed after a resume is not held back by the old session's
+    /// interval: the tracker saw our `stopped`.
+    #[test]
+    fn a_started_is_not_held_back_by_the_previous_interval() {
+        let mut slot = TrackerSlot::default();
+        record(&mut slot, "started", &answered(3600, 0), 1_000);
+        record(&mut slot, "stopped", &answered(3600, 0), 1_100);
+        assert_eq!(
+            step(&slot, 1_200, false, false, false),
+            Step::Send("started")
+        );
+        assert_eq!(earliest_due(&[slot], 1_200), None);
+    }
+
     fn started() -> TrackerSlot {
         TrackerSlot {
             key: 1,
@@ -371,7 +531,7 @@ mod tests {
         let mut s = TrackerSlot::default();
         assert_eq!(step(&s, 100, false, false, false), Step::Send("started"));
         record(&mut s, "started", &ok(0, None), 100);
-        assert_eq!(step(&s, 200, false, false, false), Step::Send(""));
+        assert_eq!(step(&s, 100 + 1800, false, false, false), Step::Send(""));
     }
 
     /// A `started` the tracker never acknowledged is sent again, not assumed.
@@ -439,7 +599,7 @@ mod tests {
         );
         assert_eq!(step(&s, 20, false, false, false), Step::Send("completed"));
         record(&mut s, "completed", &ok(0, None), 20);
-        assert_eq!(step(&s, 30, false, false, false), Step::Send(""));
+        assert_eq!(step(&s, 20 + 1800, false, false, false), Step::Send(""));
     }
 
     /// A stop is owed to every tracker that heard `started`, and only to them.
@@ -517,7 +677,7 @@ mod tests {
     #[test]
     fn min_interval_is_a_hard_floor() {
         let mut s = TrackerSlot::default();
-        record(&mut s, "started", &ok(300, None), 1000);
+        record(&mut s, "started", &answered(60, 300), 1000);
         assert_eq!(step(&s, 1299, false, false, false), Step::Skip(Why::Floor));
         assert_eq!(step(&s, 1300, false, false, false), Step::Send(""));
     }
