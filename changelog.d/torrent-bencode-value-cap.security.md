@@ -1,0 +1,1 @@
+- A `.torrent` made of millions of tiny nested values could make the daemon allocate gigabytes of memory when it was added. Decoding now stops at four million values and the document is refused.
