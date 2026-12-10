@@ -688,7 +688,10 @@ mod tests {
         };
         let r = put(serde_json::json!([{"path": "relative", "category": "books"}])).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-        let r = put(serde_json::json!([{"path": "/no/such/folder", "category": "books"}])).await;
+        // Under a real folder: `/no/such` has no drive, so it is not an absolute
+        // path on Windows.
+        let gone = s.dir.join("not-there");
+        let r = put(serde_json::json!([{"path": gone, "category": "books"}])).await;
         assert_eq!(
             r.status(),
             StatusCode::FORBIDDEN,
