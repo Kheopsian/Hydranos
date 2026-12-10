@@ -230,8 +230,7 @@ async fn fetch_range(
 }
 
 /// Whether `host` (a URL's `host_str`) names something only this machine or
-/// its LAN can reach: `localhost`, or a loopback, private, link-local, CGNAT,
-/// unique-local or unspecified address, IPv4-mapped forms included.
+/// its LAN can reach: `localhost`, or an address `is_internal_ip` refuses.
 pub fn is_internal_host(host: &str) -> bool {
     let h = host
         .trim_start_matches('[')
@@ -247,8 +246,26 @@ pub fn is_internal_host(host: &str) -> bool {
     }
 }
 
-/// Whether `ip` is an address only this machine or its LAN can reach, in the
-/// forms `is_internal_host` lists.
+/// The IPv4 addresses an IPv6 address carries inside it: a translator or a
+/// tunnel on the way delivers the packet to them. IPv4-compatible, NAT64
+/// (`64:ff9b::/96`), 6to4 (`2002::/16`) and Teredo (`2001::/32`, its server
+/// and its client, the client's bits inverted).
+fn embedded_v4(v6: std::net::Ipv6Addr) -> Vec<std::net::Ipv4Addr> {
+    let s = v6.segments();
+    let v4 = |a: u16, b: u16| std::net::Ipv4Addr::from(((a as u32) << 16) | b as u32);
+    match s {
+        [0, 0, 0, 0, 0, 0, a, b] => vec![v4(a, b)],
+        [0x64, 0xff9b, 0, 0, 0, 0, a, b] => vec![v4(a, b)],
+        [0x2002, a, b, ..] => vec![v4(a, b)],
+        [0x2001, 0, a, b, _, _, c, d] => vec![v4(a, b), v4(!c, !d)],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `ip` is an address only this machine or its LAN can reach: loopback,
+/// private, link-local, site-local, CGNAT, unique-local, unspecified, "this
+/// network" (`0.0.0.0/8`) or benchmarking (`198.18.0.0/15`), including an
+/// IPv6 address that carries one of those IPv4 addresses.
 pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
     let ip = match ip {
         std::net::IpAddr::V6(v6) => v6
@@ -266,13 +283,21 @@ pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || o[0] == 0
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
         }
         std::net::IpAddr::V6(v6) => {
-            let s0 = v6.segments()[0];
+            let s = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
-                || (s0 & 0xfe00) == 0xfc00
-                || (s0 & 0xffc0) == 0xfe80
+                || (s[0] & 0xfe00) == 0xfc00
+                // Link-local (fe80::/10) and the old site-local (fec0::/10).
+                || (s[0] & 0xff80) == 0xfe80
+                // NAT64 for a network's own use (64:ff9b:1::/48).
+                || s[..3] == [0x64, 0xff9b, 1]
+                || embedded_v4(v6)
+                    .into_iter()
+                    .any(|v4| is_internal_ip(v4.into()))
         }
     }
 }
@@ -1897,5 +1922,51 @@ mod gate_tests {
     #[test]
     fn unreserved_characters_are_left_alone() {
         assert_eq!(enc_segment("A-Z_a-z.0-9~"), "A-Z_a-z.0-9~");
+    }
+}
+
+#[cfg(test)]
+mod embedded_address_tests {
+    use super::*;
+
+    fn internal(s: &str) -> bool {
+        is_internal_ip(s.parse().unwrap())
+    }
+
+    #[test]
+    fn an_internal_address_in_another_form_is_still_internal() {
+        for a in [
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "::10.0.0.1",
+            "2002:c0a8:1::",
+            // Teredo: client 192.168.0.1, written inverted.
+            "2001:0:808:808:0:0:3f57:fffe",
+            // Teredo: server 10.0.0.1.
+            "2001:0:a00:1:0:0:f7f7:f7f7",
+            "fec0::1",
+            "febf::1",
+            "0.1.2.3",
+            "198.18.0.1",
+            "198.19.255.255",
+        ] {
+            assert!(internal(a), "{a}");
+        }
+    }
+
+    #[test]
+    fn a_public_address_in_those_forms_stays_public() {
+        for a in [
+            "64:ff9b::8.8.8.8",
+            "2002:808:808::",
+            "2001:0:808:808:0:0:f7f7:f7f7",
+            "2001:db8::1",
+            "2606:4700::1111",
+            "198.17.255.255", // leak-ok
+            "198.20.0.0",     // leak-ok
+            "1.0.0.1",
+        ] {
+            assert!(!internal(a), "{a}");
+        }
     }
 }
