@@ -525,3 +525,18 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 ### Per-engine network interface
 
 `POST /api/engines/:id/network` accepts `{ "bind_interface": "wg0" }` (or an empty string for the default interface). It requires API authentication and updates only the named engine's saved interface. Unknown engines return 404; unsupported interface pinning, invalid names and additional fields are refused. Proxy, DNS and `allow_direct` settings are preserved: selecting the default interface does not authorize direct traffic. The response includes `restart_required`; running connections keep their current route until restart.
+
+### DNS for an interface managed outside Hydranos
+
+For engines bound to an interface Hydranos did not create, `[network.interface_dns]` in the config file gives the DNS servers to use through it, by interface name:
+
+```toml
+[network.interface_dns]
+vpn0 = ["10.0.0.1"]
+```
+
+Names are then resolved through that interface and never by the host's DNS, even when the interface is absent at startup. Restart to apply. The setting creates no interface and changes neither routes nor firewall rules.
+
+### Which engines the exit probe measures
+
+An engine with `allow_direct = true` is measured even when the kill switch blocks the daemon's own default route. A blocked engine is never probed. An engine bound to an interface or a proxy is measured through it. `[daemon] exit_probe = false` stops all these requests.
