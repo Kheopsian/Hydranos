@@ -1887,6 +1887,13 @@ mod tests {
             ] {
                 let files: Vec<&[&str]> = files.iter().map(|f| f.as_slice()).collect();
                 let bytes = with_paths(name, &files);
+                // Windows itself reads `a:` as a drive, so that path was
+                // never contained there: refused when read, not only added.
+                if cfg!(windows) && bad == "a:b" {
+                    let e = parse_torrent_bytes(&bytes).unwrap_err();
+                    assert!(e.contains("unsafe path"), "{e}");
+                    continue;
+                }
                 let held = parse_torrent_bytes(&bytes)
                     .unwrap_or_else(|e| panic!("{bad:?}: a held torrent stopped reading: {e}"));
                 let e = check_new_torrent_with(&held, true).unwrap_err();
