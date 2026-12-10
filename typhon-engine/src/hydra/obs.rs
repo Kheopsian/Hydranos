@@ -1885,6 +1885,32 @@ mod tests {
         assert_eq!(ids, ["race", "hoard", "vpn7"]);
     }
 
+    /// The Hoard strip adds the parts of its figures over the engines it shows:
+    /// each engine publishes numerators and denominators, not a percentage.
+    #[tokio::test]
+    async fn engines_publish_the_parts_of_the_strip_figures() {
+        let (s, _) = three_engines("obs-figures");
+        let (_, body) = get(&s, "/api/engines").await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        for e in v.as_array().unwrap() {
+            let f = &e["figures"];
+            for k in [
+                "announced",
+                "swarm_leechers",
+                "unseeded_peers",
+                "grabbed",
+                "share_count",
+            ] {
+                assert!(f[k].is_u64() || f[k].is_i64(), "{} {k}: {f}", e["id"]);
+            }
+            assert!(f["share_sum"].is_number(), "{f}");
+            // Absent before the 30 s pass has run, never a made-up zero.
+            for k in ["ratio_uploaded", "ratio_base"] {
+                assert!(f.get(k).is_some(), "{k} is always a key: {f}");
+            }
+        }
+    }
+
     /// #85: the logs route filters on the server, and refuses a filter it
     /// cannot read rather than ignoring it.
     #[tokio::test]

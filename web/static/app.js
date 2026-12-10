@@ -1852,7 +1852,6 @@ function sortRace(th) {
 // Cache hoard torrents
 let _hoardAllTorrents = [];
 let _hoardLastFetch = 0;
-let _hoardStatsPainted = false;
 let _hoardStateFilter = "";
 // Under the Checking chip: "" (all of them), "__check_reading__" or
 // "__check_waiting__". Cleared whenever the state chip changes.
@@ -3489,21 +3488,7 @@ function _renderEngineTabs(engines) {
     // Compared with what was last written, not with what the page holds:
     // inline-handlers.js takes the data-on-* attributes off.
     if (box._tabsHtml !== html) { box.innerHTML = html; box._tabsHtml = html; }
-    const strip = document.querySelector("#tab-hoard .engine-stats");
-    if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
-    const summary = document.getElementById("hoard-engine-summary");
-    const shown = _hoardEngineList.filter(e => !_hoardEngine || e.id === _hoardEngine);
-    const count = e => e.torrents ?? e.stats?.torrents ?? 0;
-    // The strip shows the "hoard" engine: where the engines shown that hold
-    // anything come down to that one, this line would repeat it word for word.
-    // It speaks for another engine (strip hidden) or for "All" over several.
-    const held = shown.filter(e => count(e) > 0);
-    const repeats = (!strip || strip.style.display !== "none")
-        && held.length <= 1 && held.every(e => e.id === "hoard");
-    if (summary) {
-        summary.hidden = repeats;
-        summary.textContent = `${fmtInt(shown.reduce((n,e) => n + count(e), 0))} ${t("Torrents")} · ${t("Upload")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.upload_rate || 0), 0))} · ${t("Download")}: ${formatSpeed(shown.reduce((n,e) => n + (e.stats?.download_rate || 0), 0))}`;
-    }
+    _paintHoardStrip();
 }
 function _selectHoardEngine(id) {
     if (id && !_hoardEngineList.some(e => e.id === id)) return;
@@ -3929,18 +3914,45 @@ function _renderHoardCounts() {
     });
 }
 
-// Paint the Hoard strip from a /api/hoard/stats payload.
-// Called by SSE hoard_stats_snapshot and the legacy fetch path.
-function _renderHoardStatsHeader(data) {
-    if (!data) return;
-        _paintEngineStrip("hoard", {
-            total: data.total_torrents, uploading: data.torrents_uploading,
-            downloading: _libFacets?.state?.downloading ?? null,
-            upload_rate: data.active_upload_rate, ratio: data.ratio, ratio_uploaded: data.ratio_uploaded, ratio_base: data.ratio_base,
-            peers: data.unseeded_peers ?? data.active_peers ?? 0, swarm: data.swarm_leechers || 0,
-            with_peers: data.torrents_with_peers, announced: data.torrents_announced ?? data.total_torrents,
-            avg_share: data.avg_share, grabbed: data.session_grabbed,
-        });
+// The Hoard strip's figures for the engines the tabs select: one engine, or
+// every hoard engine on "All". Counters add up. Ratio, Announced and Avg Share
+// do not: each is rebuilt from the parts every engine publishes (bytes up over
+// bytes down, announced over held, the sum of the shares over how many there
+// are), never by adding or averaging the engines' percentages. A figure an
+// engine does not publish (an older daemon) makes the whole cell a dash.
+function _hoardStripFigures(engines, selected) {
+    const shown = (engines || []).filter(e => e.role === "hoard" && (!selected || e.id === selected));
+    if (!shown.length) return null;
+    const sum = get => {
+        let n = 0;
+        for (const e of shown) {
+            const v = get(e);
+            if (typeof v !== "number") return null;
+            n += v;
+        }
+        return n;
+    };
+    const up = sum(e => e.figures?.ratio_uploaded), base = sum(e => e.figures?.ratio_base);
+    const shareN = sum(e => e.figures?.share_count), shareSum = sum(e => e.figures?.share_sum);
+    return {
+        total: sum(e => e.torrents),
+        uploading: sum(e => e.stats?.uploading),
+        downloading: sum(e => e.stats?.states?.downloading),
+        upload_rate: sum(e => e.stats?.upload_rate),
+        ratio: up != null && base > 0 ? up / base : null,
+        ratio_uploaded: up, ratio_base: base,
+        peers: sum(e => e.figures?.unseeded_peers),
+        swarm: sum(e => e.figures?.swarm_leechers) || 0,
+        with_peers: sum(e => e.stats?.with_peers),
+        announced: sum(e => e.figures?.announced),
+        avg_share: shareN > 0 ? shareSum / shareN : null,
+        grabbed: sum(e => e.figures?.grabbed),
+    };
+}
+
+function _paintHoardStrip() {
+    const d = _hoardStripFigures(_hoardEngineList, _hoardEngine);
+    if (d) _paintEngineStrip("hoard", d);
 }
 
 // The strip of figures at the top of Race and Hoard: the same cells in the same
@@ -3948,7 +3960,6 @@ function _renderHoardStatsHeader(data) {
 // the announce count go in a small line and the tooltip, so the big figure
 // stays a number that can be compared across polls. A figure the server does
 // not know yet is a dash, never a zero.
-let _libFacets = null;   // the whole library's chips, pushed by facets_snapshot
 // An engine's all-time ratio: a dash before the first count, two decimals,
 // and two significant digits under 0.01 so a real ratio never reads 0.00.
 function _fmtRatio(v) {
@@ -3971,9 +3982,9 @@ function _paintEngineStrip(pfx, d) {
     set("ul", d.upload_rate == null ? "-" : formatSpeed(d.upload_rate));
     const ratioText = _fmtRatio(d.ratio);
     const ratioTitle = d.ratio_uploaded != null && d.ratio_base != null
-        ? t("{up} uploaded over {base} downloaded, all time, by this engine",
+        ? t("{up} uploaded over {base} downloaded, all time",
             { up: formatBytes(d.ratio_uploaded), base: formatBytes(d.ratio_base) })
-        : t("Uploaded / downloaded, all time, by this engine");
+        : t("Uploaded / downloaded, all time");
     set("ratio", ratioText, ratioTitle);
     const swarm = d.swarm || 0, peers = d.peers ?? 0;
     let peerText = t("{n} peers", { n: fmtInt(peers) });
@@ -3984,7 +3995,9 @@ function _paintEngineStrip(pfx, d) {
     set("withpeers", num(d.with_peers), t("Torrents with at least one connected peer"));
     const total = d.total || 0, announced = d.announced ?? total;
     const annPct = total ? Math.round(announced / total * 100) : 100;
-    set("ann",
+    // An explicit null is a count the server did not give: a dash, not "all".
+    if (d.announced === null) set("ann", "-");
+    else set("ann",
         annPct + "&nbsp;%" + (annPct < 100 ? ` <small>${fmtInt(announced)} / ${fmtInt(total)}</small>` : ""),
         annPct >= 100 ? t("all announced") : t("{done}/{total} announced ({pct}%)", { done: fmtInt(announced), total: fmtInt(total), pct: annPct }));
     set("grabbed", num(d.grabbed), t("Torrents added since the daemon started"));
@@ -4009,11 +4022,6 @@ async function updateHoardStats() {
         // (torrent_batch on connect, then torrent_added/removed + stats_snapshot).
         // Here we only ensure the stats HEADER is painted on a cold tab open
         // before the first SSE snapshot lands.
-        if (!_hoardStatsPainted) {
-            const stats = await api("/api/hoard/stats");
-            _renderHoardStatsHeader(stats);
-            _hoardStatsPainted = true;
-        }
         // And the rows themselves: the stream no longer carries them, so
         // opening the tab is what asks for the first page.
         fetchHoardPage();
@@ -9075,10 +9083,9 @@ function _openHoardSSE() {
             try { _renderStatus(data); } catch (_) {}
             return;
         }
-        if (type === "hoard_stats_snapshot") {
-            try { _renderHoardStatsHeader(data); _hoardStatsPainted = true; } catch (_) {}
-            return;
-        }
+        // The Hoard strip follows the engine cards of the status frame, which
+        // carry what each engine adds to it: this frame speaks for one engine.
+        if (type === "hoard_stats_snapshot") return;
         if (type === "facets_snapshot") {
             if (data.mode === "hoard") _applyFacets(data.facets);
             return;
@@ -9349,7 +9356,6 @@ function _applyActiveChanged(d) {
 // and come with the page.
 const _HOARD_STATE_FACETS = ["all", "active", "tracker_error", "torrent_error", "pinned", "check_waiting", "state"];
 function _applyFacets(f) {
-    if (f) _libFacets = f;
     // The stream counts the whole fleet, so it remains valid on All.
     // A named engine gets its own facets from its scoped page.
     if (_hoardEngine) return;

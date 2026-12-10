@@ -5299,6 +5299,28 @@ async fn get_engines(
     Json(engine_payload(&state)).into_response()
 }
 
+/// What the Hoard strip needs from one engine beyond its `stats`, as the parts
+/// of the figures that are not sums: a client adds the parts over the engines
+/// it shows and divides once. Every value is an atomic, a cache length or a
+/// figure the 30 s pass keeps, so no catalogue walk happens here.
+fn engine_figures(e: &crate::engines::Engine) -> serde_json::Value {
+    let ratio = crate::benchsampler::latest_ratio_parts(&e.id);
+    let share = crate::benchsampler::latest_share_parts(&e.id);
+    serde_json::json!({
+        "announced": e.announce_cache.len(),
+        "swarm_leechers": e.announce_cache.swarm_totals().1,
+        "unseeded_peers": e
+            .manager
+            .cached_unseeded_peers
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "grabbed": e.manager.added_this_session(),
+        "ratio_uploaded": ratio.map(|p| p.0),
+        "ratio_base": ratio.map(|p| p.1),
+        "share_sum": crate::row::num_json(share.map_or(0.0, |p| p.0)),
+        "share_count": share.map_or(0, |p| p.1),
+    })
+}
+
 /// One card per engine, for `/api/engines` and for the status frame, so the
 /// Overview and the Performance cards follow the stream instead of polling.
 fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
@@ -5324,6 +5346,7 @@ fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
                 "stats": s,
                 // All time, over the torrents it holds (`latest_ratio`).
                 "ratio": crate::benchsampler::latest_ratio(&e.id),
+                "figures": engine_figures(e),
             })
         })
         .collect()

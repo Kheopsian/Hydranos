@@ -120,7 +120,7 @@ pub fn latest_trackers() -> Option<Vec<TrackerRow>> {
 /// one seed, its ratio divided by the seeds that are not us; the mean of those.
 /// Kept by the tracker pass (30 s) because it reads every torrent and its
 /// swarm count, which the once-a-second frames cannot afford.
-static LATEST_SHARE: std::sync::Mutex<Option<std::collections::HashMap<String, f64>>> =
+static LATEST_SHARE: std::sync::Mutex<Option<std::collections::HashMap<String, (f64, u64)>>> =
     std::sync::Mutex::new(None);
 
 /// Each engine's all-time ratio: everything it ever uploaded over everything
@@ -167,6 +167,13 @@ fn share_of(uploaded: u64, size: u64, swarm_seeds: i64) -> Option<f64> {
 /// The engine's average share, or `None` before the first pass or when no
 /// torrent qualifies (the card then shows a dash, not a zero).
 pub fn latest_share(engine_id: &str) -> Option<f64> {
+    latest_share_parts(engine_id).map(|(sum, n)| sum / n as f64)
+}
+
+/// The two figures behind `latest_share`: the sum of the torrents' shares and
+/// how many torrents qualified. A mean over several engines is the sum of the
+/// sums over the sum of the counts, never the mean of the means.
+pub fn latest_share_parts(engine_id: &str) -> Option<(f64, u64)> {
     LATEST_SHARE
         .lock()
         .ok()
@@ -247,7 +254,7 @@ pub fn tracker_totals(
         if let Ok(mut g) = LATEST_SHARE.lock() {
             let m = g.get_or_insert_with(Default::default);
             if share_n > 0 {
-                m.insert(engine.id.clone(), share_sum / share_n as f64);
+                m.insert(engine.id.clone(), (share_sum, share_n));
             } else {
                 m.remove(&engine.id);
             }
@@ -273,14 +280,23 @@ pub fn tracker_totals(
 
     let rows: Vec<TrackerRow> = rows.into_values().map(|r| TrackerRow { ts, ..r }).collect();
     if let Ok(mut g) = LATEST_RATIO.lock() {
-        *g = Some(engine_sums(&rows));
+        *g = Some(engine_sums(&rows, engines));
     }
     rows
 }
 
-/// Uploaded and downloaded per engine, summed over its tracker rows.
-fn engine_sums(rows: &[TrackerRow]) -> std::collections::HashMap<String, (u64, u64)> {
-    let mut out: std::collections::HashMap<String, (u64, u64)> = Default::default();
+/// Uploaded and downloaded per engine, summed over its tracker rows. An engine
+/// that holds nothing has no row: it counted zero, which is not "not counted
+/// yet", and a total over several engines has to be able to add it.
+fn engine_sums(
+    rows: &[TrackerRow],
+    engines: &EngineHost,
+) -> std::collections::HashMap<String, (u64, u64)> {
+    let mut out: std::collections::HashMap<String, (u64, u64)> = engines
+        .engines()
+        .iter()
+        .map(|e| (e.id.clone(), (0, 0)))
+        .collect();
     for r in rows {
         let e = out.entry(r.engine.clone()).or_default();
         e.0 = e.0.saturating_add(r.cum_uploaded.max(0) as u64);
@@ -1160,10 +1176,20 @@ mod tests {
         r.total_downloaded.store(500, Relaxed);
         // Summed from this pass's own rows: the published figure is process-wide
         // and other tests write it too.
-        let sums = engine_sums(&tracker_totals(&s.engines, &s.store, 1));
+        let sums = engine_sums(&tracker_totals(&s.engines, &s.store, 1), &s.engines);
         assert_eq!(sums["hoard"], (1_200, 500), "history plus the live torrent");
         assert_eq!(sums["race"], (50, 500));
         assert_eq!(engine_ratio(1_200, 500), Some(2.4));
+    }
+
+    /// An engine that holds nothing is counted, at zero: left out, it turned
+    /// the ratio over every engine into a dash.
+    #[test]
+    fn an_empty_engine_is_counted_at_zero() {
+        let s = state_from("bs-ratio-empty", "");
+        let sums = engine_sums(&tracker_totals(&s.engines, &s.store, 1), &s.engines);
+        assert_eq!(sums.get("hoard"), Some(&(0, 0)));
+        assert_eq!(engine_ratio(0, 0), None, "alone, it still shows a dash");
     }
 
     #[test]
