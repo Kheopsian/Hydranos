@@ -669,6 +669,17 @@ const PAGE: i64 = 5000;
 /// torrents: that many lookups are what one hold costs.
 const CONTENT_PAGE: i64 = 500;
 
+/// And for the torrents that share a payload, read whole rows at a time.
+const MEMBERS_PAGE: usize = 20;
+
+/// Hand over the members of one payload, if they are two torrents: one held
+/// twice, or whose others were removed since the walk, duplicates nothing.
+fn hand_over(group: &[DuplicateMember], f: &mut impl FnMut(&[DuplicateMember])) {
+    if group.iter().any(|m| m.info_hash != group[0].info_hash) {
+        f(group);
+    }
+}
+
 /// Between two pages, the connection is free and nobody holds it: long enough
 /// for a request that waited to be woken and take it before the walk does.
 const PAGE_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
@@ -1114,20 +1125,30 @@ impl StoreLock {
         members.sort_unstable();
         // A row written again during the walk was met twice.
         members.dedup();
-        for group in members.chunk_by(|a, b| a.0 == b.0) {
-            let mut found = Vec::with_capacity(group.len());
-            for some in group.chunks(10) {
-                let store = self.read().map_err(|_| anyhow::anyhow!("store lock"))?;
-                for (_, hash, session) in some {
-                    found.extend(store.duplicate_member(hash, session)?);
-                }
-            }
-            // One torrent held twice, or the others removed since the walk: no
-            // duplicate of anything.
-            if found.iter().any(|m| m.info_hash != found[0].info_hash) {
-                f(&found);
-            }
+        if members.is_empty() {
+            return Ok(());
         }
+        // Several groups a hold, then a pause: most groups are two torrents, and
+        // a hold each, taken again at once, would keep the requests out.
+        let (mut key, mut group) = (members[0].0, Vec::new());
+        for some in members.chunks(MEMBERS_PAGE) {
+            let found = {
+                let store = self.read().map_err(|_| anyhow::anyhow!("store lock"))?;
+                some.iter()
+                    .map(|(k, hash, session)| Ok((*k, store.duplicate_member(hash, session)?)))
+                    .collect::<anyhow::Result<Vec<_>>>()?
+            };
+            for (k, m) in found {
+                if k != key {
+                    hand_over(&group, &mut f);
+                    group.clear();
+                    key = k;
+                }
+                group.extend(m);
+            }
+            std::thread::sleep(PAGE_PAUSE);
+        }
+        hand_over(&group, &mut f);
         Ok(())
     }
 
@@ -8726,6 +8747,40 @@ mod paged_read_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    /// ⭐ Nor does it keep the read connection from the requests: thousands of
+    /// small groups are thousands of holds, and one taken again at once is one
+    /// no waiting request gets.
+    #[test]
+    fn counting_many_duplicates_lets_the_readers_in() {
+        let n = 40_000;
+        let (dir, store) = filled("dups-read", n);
+        {
+            let w = store.lock().unwrap();
+            w.ensure_content_index().unwrap();
+            w.conn
+                .execute_batch(
+                    "INSERT INTO content_index (info_hash, session, content_key)
+                     SELECT info_hash, session, 'k' || ((rowid + 1) / 2) FROM torrents;",
+                )
+                .unwrap();
+        }
+        let (mut groups, t) = (0, Instant::now());
+        let worst = longest_wait_during(&store, || {
+            store.for_each_duplicate_group(|_| groups += 1).unwrap()
+        });
+        eprintln!(
+            "{groups} groups in {:?}, longest wait {worst:?}",
+            t.elapsed()
+        );
+        assert!(groups >= n / 2 - 1, "{groups}");
+        assert!(
+            worst < t.elapsed() / 20,
+            "a request waited {worst:?} of the {:?} the count took",
+            t.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// ⭐ Counting the duplicates never takes the writer, which every request
     /// that changes or looks up a torrent needs.
