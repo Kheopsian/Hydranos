@@ -136,6 +136,15 @@ fn is_url(src: &str) -> bool {
     src.starts_with("http://") || src.starts_with("https://")
 }
 
+/// A source as it may appear in a log: a URL masked, a local path as it is.
+fn shown(src: &str) -> String {
+    if is_url(src) {
+        crate::rss::mask_url(src)
+    } else {
+        src.to_string()
+    }
+}
+
 /// What to read for a source: a URL as it is, a local path in the canonical
 /// form [`allowed_local`] judged (opening the path as written would follow a
 /// link changed since). The same refusal for every local path not allowed.
@@ -160,7 +169,9 @@ pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
             .timeout(Duration::from_secs(120))
             .send()
             .await
-            .map_err(|e| format!("download: {e}"))?;
+            // The error never names the URL: a list's account and PIN are
+            // often in it, and this text is logged.
+            .map_err(|e| format!("download: {}", e.without_url()))?;
         if !resp.status().is_success() {
             return Err(format!("download: HTTP {}", resp.status().as_u16()));
         }
@@ -172,7 +183,11 @@ pub(crate) async fn fetch(source: &str) -> Result<Vec<u8>, String> {
         }
         // Counted as the bytes arrive: the body is never held past the cap.
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("download: {e}"))? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("download: {}", e.without_url()))?
+        {
             if body.len() + chunk.len() > MAX_SOURCE_BYTES {
                 return Err(too_big());
             }
@@ -284,7 +299,7 @@ pub async fn reload(state: &AppState) {
                     lists.push((src, f));
                 }
                 Err(e) => {
-                    tracing::warn!(source = %src, error = %e, "ip filter source failed to load");
+                    tracing::warn!(source = %shown(&src), error = %e, "ip filter source failed to load");
                     let kept = previous
                         .iter()
                         .find(|(p, _)| *p == src)
@@ -621,6 +636,21 @@ mod tests {
             body.to_string(),
         )
         .await
+    }
+
+    /// Neither the logged source nor the download error carries what the URL
+    /// holds to prove who is asking.
+    #[tokio::test]
+    async fn a_failing_url_source_keeps_its_credentials_out_of_the_log() {
+        let url = "http://admin:s3cr3t@127.0.0.1:1/list.p2p?pin=hunter2";
+        let error = fetch(url).await.expect_err("nothing listens on port 1");
+        for text in [shown(url), error] {
+            assert!(
+                !text.contains("s3cr3t") && !text.contains("hunter2"),
+                "{text}"
+            );
+        }
+        assert_eq!(shown("/lists/a.p2p"), "/lists/a.p2p");
     }
 
     /// ⭐ A list from a file, a gzip one beside it, both applied; a ban on
