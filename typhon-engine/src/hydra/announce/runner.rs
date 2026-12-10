@@ -569,6 +569,7 @@ pub(super) async fn announce_one(
                 continue;
             }
             let host = override_host(tracker_url);
+            let endpoint = super::breaker::endpoint(tracker_url);
             // At most two sends to one tracker in one pass, and the second
             // only ever an event: `completed` then `stopped`, for a download
             // finished and stopped in one breath. Never an event followed by
@@ -599,7 +600,7 @@ pub(super) async fn announce_one(
                     book::Step::Send(ev) if pass == 0 || ev == "completed" || ev == "stopped" => ev,
                     _ => break,
                 };
-                if !breaker.allows(&host, std::time::Instant::now()) {
+                if !breaker.allows(&endpoint, std::time::Instant::now()) {
                     let mut book = torrent
                         .announce_book
                         .lock()
@@ -708,7 +709,7 @@ pub(super) async fn announce_one(
                             throttled: false,
                             timed_out: false,
                         });
-                        breaker.record(&host, true, std::time::Instant::now());
+                        breaker.record(&endpoint, true, std::time::Instant::now());
                         cache.count_ok(&host);
                         // UDP (BEP 15) has no `min interval`: None, not 0.
                         cache.record_interval(
@@ -853,7 +854,7 @@ pub(super) async fn announce_one(
                         // race's registration retries -- would set the whole
                         // host aside for ten minutes.
                         breaker.record(
-                            &host,
+                            &endpoint,
                             proves_alive(kind) || book::is_refusal(&e),
                             std::time::Instant::now(),
                         );
@@ -1915,7 +1916,7 @@ mod announce_one_tests {
         let (policy, breaker, cache) = parts();
 
         // Trip the breaker on this host by reporting failures against it.
-        let host = typhon_engine::rpc::dispatch::tracker_host_of(&t.url);
+        let host = super::super::breaker::endpoint(&t.url);
         for _ in 0..20 {
             breaker.record(&host, false, std::time::Instant::now());
         }
