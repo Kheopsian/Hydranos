@@ -1380,6 +1380,10 @@ impl DiskManager {
 /// is acceptable, because what the torrent writes into its own file is bytes
 /// that matched the piece hash. The hole is for a file that was ALREADY shared
 /// when the torrent started writing, and that is what this decides.
+///
+/// The `stat` follows a link wherever it leads and is not judged: it opens
+/// nothing, and its answer only picks which open comes next, the comparison's
+/// (`holds_bytes`) or the write's, and both judge the link.
 fn must_compare(
     verdicts: &parking_lot::Mutex<crate::torrent::meta::WriteVerdicts>,
     probe: &Option<ClaimProbe>,
@@ -1520,6 +1524,9 @@ fn holds_bytes(path: &std::path::Path, offset: u64, want: &[u8]) -> std::io::Res
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    // Judged as any data file opened: the answer tells what the file holds, so
+    // it must not be given about one the torrent may not reach.
+    vet_opened(path, &file)?;
     let mut buf = vec![0u8; want.len().min(1 << 20)];
     let mut done = 0usize;
     while done < want.len() {
@@ -4167,10 +4174,10 @@ mod link_tests {
     use super::*;
     use std::os::unix::fs::{symlink, FileExt};
 
-    /// The daemon's own folders, for these tests: a folder named `d12_daemon`.
+    /// The daemon's own folders, for these tests: a folder named `daemon_own`.
     fn install_policy() {
         set_link_policy(Some(Arc::new(|target: &std::path::Path| {
-            if target.components().any(|c| c.as_os_str() == "d12_daemon") {
+            if target.components().any(|c| c.as_os_str() == "daemon_own") {
                 Err("it is in a folder of the daemon".to_string())
             } else {
                 Ok(())
@@ -4179,7 +4186,7 @@ mod link_tests {
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("typhon_d12_{}_{tag}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("typhon_link_{}_{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         // The test temp folder may itself be a link: work in its real name.
@@ -4191,7 +4198,7 @@ mod link_tests {
     fn a_link_to_a_file_of_the_daemon_is_refused() {
         install_policy();
         let root = scratch("daemon");
-        let daemon = root.join("d12_daemon");
+        let daemon = root.join("daemon_own");
         let dl = root.join("downloads");
         std::fs::create_dir_all(&daemon).unwrap();
         std::fs::create_dir_all(&dl).unwrap();
@@ -4288,7 +4295,7 @@ mod link_tests {
     fn a_link_put_in_place_after_the_open_is_refused() {
         install_policy();
         let root = scratch("race");
-        let (dl, daemon) = (root.join("downloads"), root.join("d12_daemon"));
+        let (dl, daemon) = (root.join("downloads"), root.join("daemon_own"));
         std::fs::create_dir_all(&dl).unwrap();
         std::fs::create_dir_all(&daemon).unwrap();
         std::fs::write(daemon.join("config.toml"), b"secret").unwrap();
@@ -4324,7 +4331,7 @@ mod link_tests {
     fn a_new_file_is_not_created_through_a_link_to_a_forbidden_folder() {
         install_policy();
         let root = scratch("create");
-        let (dl, daemon) = (root.join("downloads"), root.join("d12_daemon"));
+        let (dl, daemon) = (root.join("downloads"), root.join("daemon_own"));
         std::fs::create_dir_all(&dl).unwrap();
         std::fs::create_dir_all(&daemon).unwrap();
         symlink(&daemon, dl.join("dir")).unwrap();
@@ -4333,6 +4340,39 @@ mod link_tests {
             .unwrap_err();
         assert!(e.to_string().contains("refused"), "{e}");
         assert!(!daemon.join("new.dat").exists(), "created there");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The comparison made before a write into a shared file reads what is
+    /// there: not through a link to a forbidden place, as before through one
+    /// to an allowed place.
+    #[test]
+    fn a_comparison_does_not_read_through_a_link_to_a_forbidden_place() {
+        install_policy();
+        let root = scratch("compare");
+        let (dl, daemon, lib) = (
+            root.join("downloads"),
+            root.join("daemon_own"),
+            root.join("library"),
+        );
+        for d in [&dl, &daemon, &lib] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(daemon.join("config.toml"), b"secret").unwrap();
+        std::fs::write(lib.join("movie.mkv"), b"0123456789").unwrap();
+        symlink(daemon.join("config.toml"), dl.join("piece.dat")).unwrap();
+        symlink(&daemon, dl.join("dir")).unwrap();
+        symlink(lib.join("movie.mkv"), dl.join("movie.mkv")).unwrap();
+        for p in [dl.join("piece.dat"), dl.join("dir").join("config.toml")] {
+            for guess in [b"secret", b"public"] {
+                let e = holds_bytes(&p, 0, guess).expect_err("the file was read");
+                assert!(e.to_string().contains("refused"), "{e}");
+            }
+        }
+        let movie = dl.join("movie.mkv");
+        assert_eq!(holds_bytes(&movie, 2, b"234").unwrap(), Some(true));
+        assert_eq!(holds_bytes(&movie, 2, b"235").unwrap(), Some(false));
+        assert_eq!(holds_bytes(&dl.join("none"), 0, b"x").unwrap(), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
