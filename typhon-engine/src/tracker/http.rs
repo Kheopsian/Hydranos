@@ -8,7 +8,7 @@ use crate::torrent::metainfo::{bencode_decode, BencodeValue};
 /// Display implementation stops at the outer layer ("error sending request for
 /// url (...)"), which hides the real cause (dns, timeout, connection reset,
 /// tls, etc.). Walk the `source()` chain to surface it.
-fn fmt_err_chain<E: StdError + ?Sized>(e: &E) -> String {
+pub(crate) fn fmt_err_chain<E: StdError + ?Sized>(e: &E) -> String {
     let mut out = e.to_string();
     let mut src: Option<&(dyn StdError + 'static)> = e.source();
     while let Some(c) = src {
