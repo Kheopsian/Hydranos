@@ -779,13 +779,17 @@ fn swap(dir: &Path, staged: &[(String, Vec<u8>)]) -> Result<(), String> {
 }
 
 fn write_exe(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::create(path)?;
+    // A new file or nothing: `swap` has just moved the old one aside, so
+    // whatever is at this path now was put there since, and a link would be
+    // written through.
+    let mut f = std::fs::File::create_new(path)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        // On the open file, not the path, for the same reason.
+        f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }
@@ -794,13 +798,26 @@ fn write_exe(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 // Bits and pieces
 // ---------------------------------------------------------------------------
 
-/// What is installed, asked of the binary itself.
+/// What is installed, asked of the binary itself -- unless another account
+/// could have put it there.
 fn installed_version(dir: &Path) -> Option<String> {
     let exe = dir.join(if cfg!(windows) {
         "hydranos.exe"
     } else {
         "hydranos"
     });
+    // `--dir` is the current folder by default and this is often run with
+    // sudo: running whatever is called `hydranos` there would hand this
+    // account to whoever wrote it.
+    #[cfg(unix)]
+    if exe.exists() && !(only_ours_to_change(dir) && only_ours_to_change(&exe)) {
+        eprintln!(
+            "note: not running {} to ask its version: another account owns it or its folder, \
+             or can write to them",
+            exe.display()
+        );
+        return None;
+    }
     let out = std::process::Command::new(&exe)
         .arg("--version")
         .output()
@@ -808,6 +825,21 @@ fn installed_version(dir: &Path) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout);
     // "hydranos 4.1.7"
     text.split_whitespace().nth(1).map(str::to_string)
+}
+
+/// Whether nobody but root and the account running this can change `path`:
+/// one of the two owns it, others cannot write to it, and its group can only
+/// when that group is root's or our own.
+#[cfg(unix)]
+fn only_ours_to_change(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: both only read this process's ids and cannot fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    std::fs::metadata(path).is_ok_and(|m| {
+        (m.uid() == 0 || m.uid() == uid)
+            && m.mode() & 0o002 == 0
+            && (m.mode() & 0o020 == 0 || m.gid() == 0 || m.gid() == gid)
+    })
 }
 
 fn confirm(tag: &str) -> Result<bool, String> {
@@ -1728,6 +1760,43 @@ mod tests {
             "no binary there"
         );
         let _ = std::fs::remove_dir_all(scratch("version-none"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_another_account_could_have_written_is_not_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let dir = scratch("version-planted");
+        let ran = dir.join("ran");
+        fake_daemon(
+            &dir,
+            &format!("#!/bin/sh\n: > '{}'\necho hydranos 9.9.9\n", ran.display()),
+        );
+        mode(&dir, 0o777);
+        assert_eq!(installed_version(&dir), None, "anyone can write the folder");
+        mode(&dir, 0o755);
+        mode(&dir.join("hydranos"), 0o757);
+        assert_eq!(installed_version(&dir), None, "anyone can write the file");
+        assert!(!ran.exists(), "it was run");
+        mode(&dir.join("hydranos"), 0o755);
+        assert_eq!(installed_version(&dir).as_deref(), Some("9.9.9"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_binary_is_never_written_through_a_link() {
+        let dir = scratch("write-link");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        let link = dir.join("hydranos");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(write_exe(&link, b"new daemon").is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a whole sha256 is taken from a `.sha256` file: 64 hex digits,
