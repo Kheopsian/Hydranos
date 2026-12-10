@@ -8765,19 +8765,16 @@ mod paged_read_tests {
                 )
                 .unwrap();
         }
-        let (mut groups, t) = (0, Instant::now());
-        let worst = longest_wait_during(&store, || {
+        let mut groups = 0;
+        let (worst, took) = longest_wait_during(&store, || {
+            groups = 0;
             store.for_each_duplicate_group(|_| groups += 1).unwrap()
         });
-        eprintln!(
-            "{groups} groups in {:?}, longest wait {worst:?}",
-            t.elapsed()
-        );
+        eprintln!("{groups} groups in {took:?}, longest wait {worst:?}");
         assert!(groups >= n / 2 - 1, "{groups}");
         assert!(
-            worst < t.elapsed() / 20,
-            "a request waited {worst:?} of the {:?} the count took",
-            t.elapsed()
+            worst < took / 20,
+            "a request waited {worst:?} of the {took:?} the count took"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8849,8 +8846,19 @@ mod paged_read_tests {
         (dir, Arc::new(StoreLock::with_reader(writer, Some(reader))))
     }
 
-    /// The longest a `read()` waited while `work` ran.
-    fn longest_wait_during(lock: &Arc<StoreLock>, work: impl FnOnce()) -> Duration {
+    /// The longest a `read()` waited while `work` ran, and how long `work` took.
+    ///
+    /// The best of three runs: a `work` that keeps the connection makes a
+    /// request wait in every one of them, a machine that stalls for a moment
+    /// does not.
+    fn longest_wait_during(lock: &Arc<StoreLock>, mut work: impl FnMut()) -> (Duration, Duration) {
+        (0..3)
+            .map(|_| longest_wait_once(lock, &mut work))
+            .min()
+            .unwrap()
+    }
+
+    fn longest_wait_once(lock: &Arc<StoreLock>, work: &mut impl FnMut()) -> (Duration, Duration) {
         let done = Arc::new(AtomicBool::new(false));
         let probe = {
             let (lock, done) = (lock.clone(), done.clone());
@@ -8868,9 +8876,11 @@ mod paged_read_tests {
         };
         // Let the probe start before the work does.
         std::thread::sleep(Duration::from_millis(20));
+        let t = Instant::now();
         work();
+        let took = t.elapsed();
         done.store(true, Ordering::Relaxed);
-        probe.join().unwrap()
+        (probe.join().unwrap(), took)
     }
 
     /// The scanner's ordinary round asks the store about its few new torrents
@@ -8921,6 +8931,7 @@ mod paged_read_tests {
         let waits = [
             longest_wait_during(&lock, || meta = Some(lock.link_index_meta().unwrap())),
             longest_wait_during(&lock, || {
+                rows = 0;
                 let mut last = String::new();
                 lock.for_each_link_row(|h, s, p, at, blob| {
                     assert!(h > last.as_str(), "in key order");
@@ -8934,7 +8945,8 @@ mod paged_read_tests {
             longest_wait_during(&lock, || {
                 hashes = Some(lock.session_hashes("hoard").unwrap())
             }),
-        ];
+        ]
+        .map(|(wait, _)| wait);
         eprintln!("longest waits (meta, rows, hashes): {waits:?}");
 
         // The same rows as one hold would have returned.
@@ -8978,7 +8990,7 @@ mod paged_read_tests {
         );
 
         let mut facts = None;
-        let wait = longest_wait_during(&lock, || {
+        let (wait, _) = longest_wait_during(&lock, || {
             facts = Some(lock.workflow_facts("hoard").unwrap())
         });
         eprintln!("longest wait: {wait:?}");
