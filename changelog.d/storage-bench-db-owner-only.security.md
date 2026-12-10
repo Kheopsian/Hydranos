@@ -1,0 +1,1 @@
+- `bench.db`, which keeps the addresses and client names of race peers, is now readable by the daemon's user only, even with `private_files` off. An existing one is restricted at the next start.

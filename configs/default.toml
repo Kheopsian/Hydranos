@@ -51,7 +51,8 @@ create_torrent_folder = false
 # rotated .1 to .4), this file, hydra.db and bench.db, each with its -wal, -shm
 # and -journal. NOT covered: categories.json (a 3.x file the daemon only reads)
 # and every downloaded file. Off by default: another account on the host (a
-# backup job, a reader of this file) keeps reading them. Unix only.
+# backup job, a reader of this file) keeps reading them, except bench.db, which
+# holds peer addresses and is always 0600. Unix only.
 # private_files = false
 # Memory alert: the daemon's resident memory ceiling, in MiB. Past it, one error
 # line in the log (the Logs tab) -- and one more when it is back under -- before
