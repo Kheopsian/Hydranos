@@ -746,9 +746,12 @@ impl reqwest::dns::Resolve for FetchResolver {
             };
             if let Some((start, is_internal)) = guard {
                 // The first name resolved is the host the fetch began on:
-                // internal when every address it has is.
+                // internal when every address it has is one of the LAN's.
                 if start.is_undecided() {
-                    start.decide(!addrs.is_empty() && addrs.iter().all(|a| is_internal(a.ip())));
+                    let of_the_lan = |a: &std::net::SocketAddr| {
+                        is_internal(a.ip()) && !crate::webseed::is_refused_only(a.ip())
+                    };
+                    start.decide(!addrs.is_empty() && addrs.iter().all(of_the_lan));
                 }
                 if !start.began_internal() {
                     // A fetch that began on a public host: only public
@@ -929,6 +932,24 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A name that resolves into the wider refused ranges does not make the
+    /// fetch one that began on the LAN: it is refused.
+    #[tokio::test]
+    async fn a_name_on_the_wider_list_is_refused_not_trusted() {
+        use reqwest::dns::Resolve;
+        for ip in ["198.18.0.1", "64:ff9b::a00:1", "fec0::1"] {
+            let guard = Arc::new(crate::webseed::StartGuard::for_url("http://x.test/"));
+            let r = FetchResolver {
+                tunnel: None,
+                fixed: [("x.test".to_string(), vec![ip.parse().unwrap()])].into(),
+                guard: Some((guard.clone(), crate::webseed::is_internal_ip)),
+            };
+            let out = r.resolve("x.test".parse().expect("name")).await;
+            assert!(out.is_err(), "{ip}");
+            assert!(!guard.began_internal(), "{ip}");
+        }
+    }
 
     /// The webseed resolver keeps public addresses and drops internal ones.
     #[tokio::test]

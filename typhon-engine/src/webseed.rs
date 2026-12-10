@@ -262,11 +262,13 @@ fn embedded_v4(v6: std::net::Ipv6Addr) -> Vec<std::net::Ipv4Addr> {
     }
 }
 
-/// Whether `ip` is an address only this machine or its LAN can reach: loopback,
-/// private, link-local, site-local, CGNAT, unique-local, unspecified, "this
-/// network" (`0.0.0.0/8`) or benchmarking (`198.18.0.0/15`), including an
-/// IPv6 address that carries one of those IPv4 addresses.
-pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
+/// Whether `ip` is an address of this machine or its LAN: loopback, private,
+/// link-local, CGNAT, unique-local or unspecified, IPv4-mapped forms included.
+///
+/// The narrow list, for what LIFTS a check: a fetch that began on one of these
+/// may be redirected anywhere (`StartGuard`). To refuse an address, ask
+/// `is_internal_ip`.
+fn is_lan_ip(ip: std::net::IpAddr) -> bool {
     let ip = match ip {
         std::net::IpAddr::V6(v6) => v6
             .to_ipv4_mapped()
@@ -283,16 +285,39 @@ pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || (o[0] == 100 && (o[1] & 0xc0) == 64)
-                || o[0] == 0
-                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let s0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (s0 & 0xfe00) == 0xfc00
+                || (s0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether `ip` is refused as an internal address but is not one of the LAN's
+/// own (`is_lan_ip`): it never counts as where a fetch began.
+pub(crate) fn is_refused_only(ip: std::net::IpAddr) -> bool {
+    is_internal_ip(ip) && !is_lan_ip(ip)
+}
+
+/// Whether a fetch must not be sent to `ip`: the LAN's own addresses
+/// (`is_lan_ip`), site-local, "this network" (`0.0.0.0/8`), benchmarking
+/// (`198.18.0.0/15`), and an IPv6 address that carries an internal IPv4 one.
+pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
+    if is_lan_ip(ip) {
+        return true;
+    }
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 0 || (o[0] == 198 && (o[1] & 0xfe) == 18)
         }
         std::net::IpAddr::V6(v6) => {
             let s = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (s[0] & 0xfe00) == 0xfc00
-                // Link-local (fe80::/10) and the old site-local (fec0::/10).
-                || (s[0] & 0xff80) == 0xfe80
+            // The old site-local (fec0::/10).
+            (s[0] & 0xffc0) == 0xfec0
                 // NAT64 for a network's own use (64:ff9b:1::/48).
                 || s[..3] == [0x64, 0xff9b, 1]
                 || embedded_v4(v6)
@@ -373,8 +398,8 @@ impl StartGuard {
         };
         let state = match parsed.as_ref().and_then(|u| u.host()) {
             Some(url::Host::Domain(d)) if is_internal_host(d) => START_INTERNAL,
-            Some(url::Host::Ipv4(ip)) => decided(is_internal_ip(ip.into())),
-            Some(url::Host::Ipv6(ip)) => decided(is_internal_ip(ip.into())),
+            Some(url::Host::Ipv4(ip)) => decided(is_lan_ip(ip.into())),
+            Some(url::Host::Ipv6(ip)) => decided(is_lan_ip(ip.into())),
             _ => START_UNDECIDED,
         };
         StartGuard(std::sync::atomic::AtomicU8::new(state))
@@ -1951,6 +1976,33 @@ mod embedded_address_tests {
             "198.19.255.255",
         ] {
             assert!(internal(a), "{a}");
+        }
+    }
+
+    /// The wider list refuses; it does not let a fetch count as one that
+    /// began on the LAN, which would lift the check on its redirects.
+    #[test]
+    fn a_fetch_does_not_begin_inside_on_the_wider_list() {
+        let began_inside =
+            |host: &str| StartGuard::for_url(&format!("http://{host}/")).began_internal();
+        for h in [
+            "198.18.0.1",
+            "0.1.2.3",
+            "[fec0::1]",
+            "[64:ff9b::a00:1]",
+            "[2002:c0a8:1::]",
+        ] {
+            assert!(!began_inside(h), "{h}");
+            assert!(is_internal_host(h), "{h} is still refused");
+        }
+        for h in [
+            "127.0.0.1",
+            "192.168.1.1",
+            "100.64.0.1", // leak-ok
+            "[fd00::1]",
+            "localhost",
+        ] {
+            assert!(began_inside(h), "{h}");
         }
     }
 
