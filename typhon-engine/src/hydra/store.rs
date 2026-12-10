@@ -68,7 +68,9 @@ pub struct Node {
 }
 
 /// A member of an identical-payload group, with background file measurements.
+#[derive(Clone)]
 pub struct DuplicateMember {
+    pub info_hash: String,
     pub save_path: String,
     pub category: String,
     pub tags: Vec<String>,
@@ -637,6 +639,8 @@ pub struct StoreLock {
     /// Shared with the connections' `ping`, which sleeps this long first.
     /// Read without taking any connection, so a test can set it while a
     /// ping is stuck. For tests; 0 = off.
+    /// The last count of duplicated data (`dupstats`).
+    pub duplicates: crate::dupstats::Counted,
     #[cfg(test)]
     ping_stall_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -660,6 +664,10 @@ type HoldSlot = std::sync::Mutex<Option<Hold>>;
 /// readers that walk a whole table (`StoreLock::link_index_meta` and the like).
 /// A page is a few milliseconds; the table is a million rows.
 const PAGE: i64 = 5000;
+
+/// The same for the content index, where each row is also looked up among the
+/// torrents: that many lookups are what one hold costs.
+const CONTENT_PAGE: i64 = 500;
 
 /// Between two pages, the connection is free and nobody holds it: long enough
 /// for a request that waited to be woken and take it before the walk does.
@@ -740,6 +748,7 @@ impl StoreLock {
             refreshed: tokio::sync::watch::channel(0).0,
             inner_hold: Default::default(),
             reader_hold: Default::default(),
+            duplicates: Default::default(),
         }
     }
 
@@ -1042,6 +1051,84 @@ impl StoreLock {
             }
             std::thread::sleep(PAGE_PAUSE);
         }
+    }
+
+    /// Walk the content index, handing over the rows of the torrents held.
+    fn for_each_content_row(&self, mut f: impl FnMut(String, String, u128)) -> anyhow::Result<()> {
+        use sha1::{Digest, Sha1};
+        let mut after = 0;
+        loop {
+            let page = self
+                .read()
+                .map_err(|_| anyhow::anyhow!("store lock"))?
+                .content_page(after, CONTENT_PAGE)?;
+            let full = page.len() as i64 >= CONTENT_PAGE;
+            after = page.last().map_or(after, |r| r.0);
+            for (_, hash, session, key, held) in page {
+                if held {
+                    // The key as 16 bytes: a million of them are kept at once.
+                    let d = Sha1::digest(key.as_bytes());
+                    let mut k = [0u8; 16];
+                    k.copy_from_slice(&d[..16]);
+                    f(hash, session, u128::from_be_bytes(k));
+                }
+            }
+            if !full {
+                return Ok(());
+            }
+            std::thread::sleep(PAGE_PAUSE);
+        }
+    }
+
+    /// Every group of two or more torrents held with the same payload, handed
+    /// over one at a time.
+    ///
+    /// ⚠️ Never one query, and never the writer: grouped and joined in SQL it
+    /// held the one connection every request needs for 100 s over a million
+    /// torrents, and each reload of the Config tab queued another. Here the read
+    /// connection is held for a page of rows at a time.
+    pub fn for_each_duplicate_group(
+        &self,
+        mut f: impl FnMut(&[DuplicateMember]),
+    ) -> anyhow::Result<()> {
+        // Which payloads more than one row has. Two copies of one torrent, in
+        // two engines, are told apart from two torrents below.
+        let mut keys: Vec<u128> = Vec::new();
+        self.for_each_content_row(|_, _, key| keys.push(key))?;
+        keys.sort_unstable();
+        let shared: std::collections::HashSet<u128> = keys
+            .windows(2)
+            .filter(|w| w[0] == w[1])
+            .map(|w| w[0])
+            .collect();
+        drop(keys);
+        if shared.is_empty() {
+            return Ok(());
+        }
+        let mut members: Vec<(u128, String, String)> = Vec::new();
+        self.for_each_content_row(|hash, session, key| {
+            if shared.contains(&key) {
+                members.push((key, hash, session));
+            }
+        })?;
+        members.sort_unstable();
+        // A row written again during the walk was met twice.
+        members.dedup();
+        for group in members.chunk_by(|a, b| a.0 == b.0) {
+            let mut found = Vec::with_capacity(group.len());
+            for some in group.chunks(10) {
+                let store = self.read().map_err(|_| anyhow::anyhow!("store lock"))?;
+                for (_, hash, session) in some {
+                    found.extend(store.duplicate_member(hash, session)?);
+                }
+            }
+            // One torrent held twice, or the others removed since the walk: no
+            // duplicate of anything.
+            if found.iter().any(|m| m.info_hash != found[0].info_hash) {
+                f(&found);
+            }
+        }
+        Ok(())
     }
 
     /// Every row's measurement, handed over one at a time: (info_hash,
@@ -5304,43 +5391,59 @@ impl Store {
         Ok(done)
     }
 
-    /// Identical payloads, with cached physical file identities when measured
-    /// under the current path. No filesystem walk on an API request.
-    pub fn content_duplicate_groups(&self) -> anyhow::Result<Vec<Vec<DuplicateMember>>> {
-        let mut q = self.conn.prepare(
-            "SELECT c.content_key, t.save_path, t.category, t.tags, l.stats
+    /// One page of the content index, after row `after`: (row, info_hash,
+    /// session, content key, whether that torrent is still held). In the order
+    /// the rows lie in the file: by primary key, each would be one jump to
+    /// another place of it. The index keeps rows of torrents that are gone, so
+    /// the page is cut before they are told apart: a long run of them must not
+    /// turn one page into a walk of the table.
+    #[allow(clippy::type_complexity)]
+    fn content_page(
+        &self,
+        after: i64,
+        limit: i64,
+    ) -> anyhow::Result<Vec<(i64, String, String, String, bool)>> {
+        let mut q = self.conn.prepare_cached(
+            "SELECT c.rowid, c.info_hash, c.session, c.content_key,
+                    EXISTS (SELECT 1 FROM torrents t
+                             WHERE t.info_hash = c.info_hash AND t.session = c.session)
                FROM content_index c
-               JOIN torrents t ON t.info_hash = c.info_hash AND t.session = c.session
-               LEFT JOIN link_index l ON l.info_hash = t.info_hash AND l.session = t.session
-                    AND l.save_path = t.save_path AND l.measured_at >= unixepoch() - ?1
-              WHERE c.content_key IN (
-                    SELECT content_key FROM content_index
-                     GROUP BY content_key HAVING COUNT(DISTINCT info_hash) > 1)
-              ORDER BY c.content_key",
+              WHERE c.rowid > ?1 ORDER BY c.rowid LIMIT ?2",
         )?;
-        let max_age = crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS;
-        let rows = q.query_map([max_age], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                DuplicateMember {
-                    save_path: r.get(1)?,
-                    category: r.get(2)?,
-                    tags: split_tags(&r.get::<_, String>(3)?),
-                    stats: r.get(4)?,
-                },
-            ))
+        let rows = q.query_map([after, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?;
-        let mut out: Vec<Vec<DuplicateMember>> = Vec::new();
-        let mut cur = String::new();
-        for row in rows {
-            let (key, member) = row?;
-            if key != cur {
-                cur = key;
-                out.push(Vec::new());
-            }
-            out.last_mut().unwrap().push(member);
-        }
-        Ok(out)
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What the duplicate summary needs of one torrent, with its cached file
+    /// identities when measured under the current path. No filesystem walk.
+    fn duplicate_member(
+        &self,
+        info_hash: &str,
+        session: &str,
+    ) -> anyhow::Result<Option<DuplicateMember>> {
+        use rusqlite::OptionalExtension;
+        let max_age = crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS;
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT t.save_path, t.category, t.tags, l.stats
+                   FROM torrents t
+                   LEFT JOIN link_index l ON l.info_hash = t.info_hash AND l.session = t.session
+                        AND l.save_path = t.save_path AND l.measured_at >= unixepoch() - ?3
+                  WHERE t.info_hash = ?1 AND t.session = ?2",
+            )?
+            .query_row(rusqlite::params![info_hash, session, max_age], |r| {
+                Ok(DuplicateMember {
+                    info_hash: info_hash.to_string(),
+                    save_path: r.get(0)?,
+                    category: r.get(1)?,
+                    tags: split_tags(&r.get::<_, String>(2)?),
+                    stats: r.get(3)?,
+                })
+            })
+            .optional()?)
     }
 
     #[cfg(test)]
@@ -8624,6 +8727,36 @@ mod paged_read_tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    /// ⭐ Counting the duplicates never takes the writer, which every request
+    /// that changes or looks up a torrent needs.
+    #[test]
+    fn counting_the_duplicates_leaves_the_writer_free() {
+        let (dir, store) = filled("dups", 2_000);
+        {
+            let w = store.lock().unwrap();
+            w.ensure_content_index().unwrap();
+            w.conn
+                .execute_batch(
+                    "INSERT INTO content_index (info_hash, session, content_key)
+                     SELECT info_hash, session, 'k' || (rowid / 2) FROM torrents;",
+                )
+                .unwrap();
+        }
+        // Held by somebody for the whole count: it must not be waited for.
+        let held = store.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = store.clone();
+        std::thread::spawn(move || {
+            let mut n = 0;
+            s.for_each_duplicate_group(|g| n += g.len()).unwrap();
+            let _ = tx.send(n);
+        });
+        let n = rx.recv_timeout(Duration::from_secs(20));
+        drop(held);
+        assert!(n.expect("the count waited for the writer") > 1_900);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A store on disk with a writer and a reader, `n` torrents in the hoard
     /// session and `n` rows in the link index. Enough rows that one hold over
     /// the whole table lasts far longer than a page does, even in a release
@@ -8840,7 +8973,14 @@ mod duplicate_measurement_tests {
 
     #[test]
     fn duplicate_groups_keep_cross_seed_metadata_and_only_current_measurements() {
-        let s = Store::open_in_memory().unwrap();
+        let lock = StoreLock::new(Store::open_in_memory().unwrap());
+        let groups = || {
+            let mut out: Vec<Vec<DuplicateMember>> = Vec::new();
+            lock.for_each_duplicate_group(|g| out.push(g.to_vec()))
+                .unwrap();
+            out
+        };
+        let s = lock.lock().unwrap();
         s.ensure_content_index().unwrap();
         s.ensure_link_index().unwrap();
         for (hash, path, tags) in [
@@ -8851,11 +8991,13 @@ mod duplicate_measurement_tests {
             s.conn.execute("INSERT INTO content_index (info_hash,session,content_key) VALUES (?1,'hoard','payload')", [hash]).unwrap();
             s.conn.execute("INSERT INTO link_index (info_hash,session,save_path,measured_at,files,missing,stats) VALUES (?1,'hoard',?2,unixepoch(),1,0,x'01')", rusqlite::params![hash,path]).unwrap();
         }
-        let groups = s.content_duplicate_groups().unwrap();
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].len(), 2);
-        assert!(groups[0].iter().all(|m| m.stats.is_some()));
-        assert!(groups[0].iter().any(|m| m.tags == ["cross-seed", "noHL"]));
+        drop(s);
+        let found = groups();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].len(), 2);
+        assert!(found[0].iter().all(|m| m.stats.is_some()));
+        assert!(found[0].iter().any(|m| m.tags == ["cross-seed", "noHL"]));
+        let s = lock.lock().unwrap();
         // A scanner walk can pass 24 h before it reaches these files again.
         // Keep the measurements during its slack window, not just one day.
         s.conn
@@ -8864,9 +9006,9 @@ mod duplicate_measurement_tests {
                 [crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS / 2],
             )
             .unwrap();
-        assert!(s.content_duplicate_groups().unwrap()[0]
-            .iter()
-            .all(|m| m.stats.is_some()));
+        drop(s);
+        assert!(groups()[0].iter().all(|m| m.stats.is_some()));
+        let s = lock.lock().unwrap();
         s.conn
             .execute(
                 "UPDATE link_index SET save_path='/old' WHERE info_hash='a'",
@@ -8879,8 +9021,45 @@ mod duplicate_measurement_tests {
                 [crate::linkscan::REFRESH_SECS + crate::linkscan::WALK_SLACK_SECS + 60],
             )
             .unwrap();
-        assert!(s.content_duplicate_groups().unwrap()[0]
-            .iter()
-            .all(|m| m.stats.is_none()));
+        drop(s);
+        assert!(groups()[0].iter().all(|m| m.stats.is_none()));
+    }
+
+    /// The index keeps rows of torrents that are gone: they are nobody's
+    /// duplicate. Nor is a torrent its own, held by two engines.
+    #[test]
+    fn only_different_torrents_still_held_are_duplicates() {
+        let lock = StoreLock::new(Store::open_in_memory().unwrap());
+        {
+            let s = lock.lock().unwrap();
+            s.ensure_content_index().unwrap();
+            s.ensure_link_index().unwrap();
+            for (hash, session, key, held) in [
+                ("a", "hoard", "gone", true),
+                ("b", "hoard", "gone", false),
+                ("c", "hoard", "twice", true),
+                ("c", "race", "twice", true),
+                ("d", "hoard", "same", true),
+                ("e", "race", "same", true),
+            ] {
+                if held {
+                    s.conn
+                        .execute(
+                            "INSERT INTO torrents (info_hash,session,torrent) VALUES (?1,?2,x'00')",
+                            [hash, session],
+                        )
+                        .unwrap();
+                }
+                s.conn.execute("INSERT INTO content_index (info_hash,session,content_key) VALUES (?1,?2,?3)", [hash, session, key]).unwrap();
+            }
+        }
+        let mut seen = Vec::new();
+        lock.for_each_duplicate_group(|g| {
+            let mut h: Vec<_> = g.iter().map(|m| m.info_hash.clone()).collect();
+            h.sort();
+            seen.push(h);
+        })
+        .unwrap();
+        assert_eq!(seen, [["d", "e"]]);
     }
 }

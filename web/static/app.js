@@ -10184,12 +10184,21 @@ function _settingTier(section, key) {
 // The numbers come from the content index, which is exact: two torrents share
 // a key only when their piece hashes are byte-identical, so a group here is
 // the same payload and never a guess.
+let _dedupRetry = 0;
 async function loadDedup() {
     const box = document.getElementById("dedup-stats");
     if (!box) return;
     try {
         const d = await api("/api/dedup/stats");
         pickDedupMethod(d.enabled ? (d.method || "hardlink") : "off");
+        clearTimeout(_dedupRetry);
+        if (d.pending) {
+            // The first count of a large library: asked again while it is looked at.
+            box.innerHTML = '<span class="sr-desc">' + t("Counting…") + "</span>";
+            _dedupRetry = setTimeout(() => { if (box.offsetParent) loadDedup(); }, 3000);
+            return;
+        }
+        if (d.error) throw new Error(d.error);
 
         if (!d.groups) {
             box.innerHTML = '<span class="sr-desc">' + t("No duplicated payload found.") + "</span>";

@@ -1673,5 +1673,6 @@
   "Exit address unknown": "IP de sortie inconnue",
   "I2P session active": "Session I2P active",
   "I2P session unavailable": "Session I2P indisponible",
-  "HTTP/announces": "HTTP/annonces"
+  "HTTP/announces": "HTTP/annonces",
+  "Counting…": "Comptage en cours…"
 }

@@ -42,6 +42,7 @@ mod cfgfile;
 mod config;
 mod deadkeys;
 mod dedup;
+mod dupstats;
 mod engines;
 mod errclass;
 mod export;

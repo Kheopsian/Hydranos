@@ -56,3 +56,30 @@ async fn the_link_method_is_saved_kept_and_validated() {
         "nothing written"
     );
 }
+
+/// ⭐ The figures are asked for while another request holds the store: the
+/// answer does not wait for it, and says the count is not ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_duplicate_figures_do_not_wait_for_the_store() {
+    let s = state_from("dedup-busy", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let store = s.state.store.clone();
+    let (up, held) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _g = store.lock().unwrap();
+        up.send(()).unwrap();
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(8));
+    });
+    held.recv().unwrap();
+    let t0 = std::time::Instant::now();
+    let ask = || get_dedup_stats(State(s.state.clone()), RawQuery(None), keyed(KEY));
+    let first = body_json(ask().await).await;
+    let took = t0.elapsed();
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert!(took.as_secs() < 5, "waited {took:?} for the store");
+    assert_eq!(first["pending"], true, "{first}");
+    // Free again: counted, and no longer pending.
+    let then = body_json(ask().await).await;
+    assert_eq!(then["groups"], 0, "{then}");
+}
