@@ -6306,6 +6306,11 @@ pub(crate) const SECRET_KEYS: &[&str] = &[
     // copies the key from this browser's own store when it shows the mask.
     "api_key",
     "password_hash",
+    // Credentials of keys nothing reads any more (`deadkeys`). The file is
+    // answered as written, so a config carried over from 3.x still has them.
+    "token",
+    "agent_token",
+    "webhook_url",
 ];
 
 /// The mask for a set secret, nothing for an empty one: "is one set" stays
@@ -6333,10 +6338,15 @@ fn masked_passkeys(
         .collect()
 }
 
-/// The proxy URL whose password is masked: `announce_proxy` carries one in
+/// The URLs whose password is masked: each may carry one in
 /// `scheme://user:pass@host`, and went out in clear where the SOCKS5 password
 /// beside it was masked.
-const PROXY_URL_KEYS: &[&str] = &["announce_proxy"];
+const PROXY_URL_KEYS: &[&str] = &[
+    "announce_proxy",
+    "gluetun_url",
+    "public_url",
+    "exit_probe_url",
+];
 
 /// Where the password sits in a proxy URL: the range after `user:` and before
 /// the `@` that ends the authority. None for a URL without one.
@@ -19475,5 +19485,40 @@ mod fleet_row_numeric_fields {
         }
         assert_eq!(rows[1]["swarm_seeds"], 7);
         assert_eq!(rows[1]["swarm_leechers"], 2.0);
+    }
+}
+
+#[cfg(test)]
+mod settings_secret_tests {
+    use super::*;
+
+    #[test]
+    fn credentials_left_in_the_file_are_not_answered() {
+        let file: toml::Value = toml::from_str(
+            r#"
+            [daemon]
+            agent_token = "SECRET1"
+            public_url = "https://me:SECRET2@hydra.example"
+            exit_probe_url = "https://me:SECRET3@echo.example/ip"
+
+            [notify]
+            webhook_url = "https://discord.example/api/webhooks/SECRET4"
+
+            [[agent]]
+            name = "de-1"
+            token = "SECRET5"
+
+            [[engine]]
+            name = "race"
+            gluetun_url = "http://me:SECRET6@gluetun:8000"
+            "#,
+        )
+        .unwrap();
+        let mut out = toml_to_json(&file);
+        mask_secrets(&mut out);
+        let shown = out.to_string();
+        assert!(!shown.contains("SECRET"), "{shown}");
+        // What is not a secret stays readable.
+        assert!(shown.contains("hydra.example") && shown.contains("de-1"));
     }
 }
