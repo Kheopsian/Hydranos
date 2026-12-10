@@ -6311,6 +6311,8 @@ pub(crate) const SECRET_KEYS: &[&str] = &[
     "token",
     "agent_token",
     "webhook_url",
+    "radarr_api_key",
+    "sonarr_api_key",
 ];
 
 /// The mask for a set secret, nothing for an empty one: "is one set" stays
@@ -6346,6 +6348,8 @@ const PROXY_URL_KEYS: &[&str] = &[
     "gluetun_url",
     "public_url",
     "exit_probe_url",
+    "radarr_url",
+    "sonarr_url",
 ];
 
 /// Where the password sits in a proxy URL: the range after `user:` and before
@@ -6496,7 +6500,9 @@ async fn get_network_mode(
     let mode = crate::netmode::current(&cfg);
     let masked_proxy = mask_proxy_url(&race.announce_proxy);
     let mut fields = network_fields(&cfg);
+    let masked_gluetun = mask_proxy_url(fields.gluetun_url);
     fields.announce_proxy = &masked_proxy;
+    fields.gluetun_url = &masked_gluetun;
     fields.socks5_pass = mask_secret(fields.socks5_pass);
     fields.gluetun_api_key = mask_secret(fields.gluetun_api_key);
 
@@ -19511,6 +19517,12 @@ mod settings_secret_tests {
             [[engine]]
             name = "race"
             gluetun_url = "http://me:SECRET6@gluetun:8000"
+
+            [arr_cleanup]
+            radarr_url = "http://me:SECRET7@radarr:7878"
+            radarr_api_key = "SECRET8"
+            sonarr_url = "http://me:SECRET9@sonarr:8989"
+            sonarr_api_key = "SECRET10"
             "#,
         )
         .unwrap();
