@@ -1,0 +1,2 @@
+- A torrent whose `private` flag was a number other than 1, or was given twice with a 0 last, was treated as public: it now counts as private, so it stays off the DHT and peer exchange.
+- Adding a `.torrent` whose info dict gives the name, the files, the piece data or the private flag twice is now refused, since other clients may read it as a different torrent.
