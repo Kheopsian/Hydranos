@@ -368,10 +368,18 @@ async fn discover(
         }
     }
 
-    if out.len() < MAX_PEERS {
+    if out.len() < MAX_PEERS && may_ask_dht(trackers) {
         dht_peers(info_hash, &mut out, &mut seen, dht).await;
     }
     out
+}
+
+/// Whether a magnet's info hash may be looked up in the DHT. Not when one of
+/// its trackers carries a key: that is a private tracker's link, and BEP 27
+/// keeps such a torrent off the DHT. The `private` flag that says so is in the
+/// info dict, which is what we do not have yet.
+fn may_ask_dht(trackers: &[String]) -> bool {
+    !trackers.iter().any(|t| crate::tracker::carries_key(t))
 }
 
 /// Ask the DHT for peers, bounded by the discovery budget.
@@ -432,6 +440,25 @@ mod tests {
         assert!(!test_config().enable_ipv6, "the default engine is v4 only");
         assert_eq!(announce_ip_mode(test_config().enable_ipv6), IpMode::V4);
         assert_eq!(announce_ip_mode(true), IpMode::Auto);
+    }
+
+    /// A magnet naming a tracker with a key stays off the DHT, whatever the
+    /// scheme and whatever other trackers it lists; a public magnet does not.
+    #[test]
+    fn a_magnet_with_a_private_tracker_is_not_looked_up_in_the_dht() {
+        let public = "udp://tracker.example:1337/announce".to_string();
+        assert!(may_ask_dht(&[]));
+        assert!(may_ask_dht(std::slice::from_ref(&public)));
+        for private in [
+            "https://tracker.example/0123456789abcdef0123/announce",
+            "http://tracker.example/announce.php?passkey=0123456789abcdef0123",
+            "udp://tracker.example:1337/0123456789abcdef0123/announce",
+        ] {
+            assert!(
+                !may_ask_dht(&[public.clone(), private.to_string()]),
+                "{private}"
+            );
+        }
     }
 
     fn ih(n: u8) -> [u8; 20] {

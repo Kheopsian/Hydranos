@@ -1,0 +1,1 @@
+- A magnet whose tracker URL carries a passkey, as private trackers' links do, is no longer looked up in the DHT while its metadata is being fetched: that sent the info hash of a private torrent to strangers. Such a magnet finds its peers through its trackers only.
