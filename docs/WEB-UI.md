@@ -19,8 +19,9 @@ Dropping opens the form with a preview; nothing is uploaded until you press
 
 ## Trackers: "presence unconfirmed"
 
-The announce succeeded, but the peer list the tracker returned does not include
-you. This is not an error: trackers may leave out the peer that is asking.
+The tracker's peer list did not confirm your address: it was not in the list, or
+the check could not tell. This is not an error by itself: trackers may leave out
+the peer that is asking.
 
 ## The exit-IP panel
 
