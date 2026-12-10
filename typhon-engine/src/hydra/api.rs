@@ -5495,95 +5495,131 @@ async fn get_storage_volumes(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    let result = tokio::task::spawn_blocking(move || {
-        let mut paths: std::collections::BTreeSet<std::path::PathBuf> = state
-            .cfg()
-            .daemon
-            .download_roots
-            .iter()
-            .filter(|p| !p.is_empty())
-            .map(std::path::PathBuf::from)
-            .collect();
-        let categories = categories_map(&state);
-        let mut roles = std::collections::BTreeMap::<std::path::PathBuf, String>::new();
-        for category in categories.values() {
-            let path = std::path::PathBuf::from(&category.save_path);
-            if category.save_path.is_empty() {
-                continue;
-            }
-            // A category can name a folder that has never been created.
-            // Skip that placeholder, but retain real access/measurement errors.
-            match std::fs::metadata(&path) {
-                Ok(meta) if !meta.is_dir() => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                _ => {}
-            }
-            paths.insert(path.clone());
-            // Several categories may share exactly the same folder.
-            let role = if category.mode.trim().eq_ignore_ascii_case("hoard") {
+    let mut paths: std::collections::BTreeSet<std::path::PathBuf> = state
+        .cfg()
+        .daemon
+        .download_roots
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    let roots = paths.clone();
+    let categories = categories_map(&state);
+    let mut roles =
+        std::collections::BTreeMap::<std::path::PathBuf, std::collections::BTreeSet<String>>::new();
+    for category in categories.values().filter(|c| !c.save_path.is_empty()) {
+        let path = std::path::PathBuf::from(&category.save_path);
+        paths.insert(path.clone());
+        roles.entry(path).or_default().insert(
+            if category.mode.trim().eq_ignore_ascii_case("hoard") {
                 "hoard"
             } else {
                 "race"
-            };
-            roles
-                .entry(path)
-                .and_modify(|r| {
-                    if r != role {
-                        *r = "both".into();
-                    }
-                })
-                .or_insert_with(|| role.into());
-        }
-        let mut volumes = storage_volume_figures(paths);
-        for volume in &mut volumes {
-            let mut used_by = std::collections::BTreeSet::new();
-            for path in volume["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p.as_str())
-            {
-                if let Some(role) = roles.get(std::path::Path::new(path)) {
-                    if role == "both" {
-                        used_by.extend(["hoard", "race"]);
-                    } else {
-                        used_by.insert(role.as_str());
-                    }
-                }
             }
-            volume["roles"] = serde_json::json!(used_by);
-        }
-        volumes
-    })
+            .into(),
+        );
+    }
+    let readings = futures::future::join_all(paths.into_iter().map(|path| async {
+        let reading = cached_storage_probe(path.clone()).await;
+        (path, reading)
+    }))
     .await;
-    match result {
-        Ok(volumes) => Json(serde_json::json!({"volumes": volumes})).into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    Json(serde_json::json!({"volumes": storage_volume_figures(readings, &roots, &roles)}))
+        .into_response()
+}
+
+#[derive(Clone, Debug)]
+enum StorageReading {
+    Missing,
+    Unavailable,
+    Available(u64, (u64, u64, u64)),
+}
+
+// Both metadata and statfs may block on a disconnected mount. Keep every
+// filesystem operation inside the bounded probe, never on a request worker.
+fn measure_storage_path(path: &std::path::Path) -> StorageReading {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_dir() => return StorageReading::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return StorageReading::Missing
+        }
+        Err(_) => return StorageReading::Unavailable,
+        _ => {}
+    }
+    // Exact paths only. An existing empty mountpoint after unmount still
+    // reports its parent filesystem; detecting that requires a mount registry.
+    match crate::platform::volume_id(path).zip(crate::platform::usage(path)) {
+        Some((id, figures)) => StorageReading::Available(id, figures),
+        None => StorageReading::Unavailable,
     }
 }
 
+type StorageProbeCell = Arc<tokio::sync::OnceCell<(std::time::Instant, StorageReading)>>;
+
+async fn cached_storage_probe(path: std::path::PathBuf) -> StorageReading {
+    storage_probe_with(path, |path| {
+        typhon_engine::torrent::volume::probe(path.clone(), move || measure_storage_path(&path))
+            .unwrap_or(StorageReading::Unavailable)
+    })
+    .await
+}
+
+// A per-path single-flight cache shares pending and completed probes across
+// requests. The underlying volume probe also bounds stuck OS threads by path.
+async fn storage_probe_with(
+    path: std::path::PathBuf,
+    measure: impl FnOnce(std::path::PathBuf) -> StorageReading + Send + 'static,
+) -> StorageReading {
+    static CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, StorageProbeCell>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cell = {
+        let mut cache = CACHE.lock().unwrap();
+        cache.retain(|_, cell| {
+            cell.get()
+                .is_none_or(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5))
+        });
+        cache.entry(path.clone()).or_default().clone()
+    };
+    cell.get_or_init(|| async move {
+        let reading = tokio::task::spawn_blocking(move || measure(path))
+            .await
+            .unwrap_or(StorageReading::Unavailable);
+        (std::time::Instant::now(), reading)
+    })
+    .await
+    .1
+    .clone()
+}
+
 fn storage_volume_figures(
-    paths: std::collections::BTreeSet<std::path::PathBuf>,
+    readings: Vec<(std::path::PathBuf, StorageReading)>,
+    roots: &std::collections::BTreeSet<std::path::PathBuf>,
+    roles: &std::collections::BTreeMap<std::path::PathBuf, std::collections::BTreeSet<String>>,
 ) -> Vec<serde_json::Value> {
     let mut volumes = std::collections::BTreeMap::<u64, serde_json::Value>::new();
     let mut unavailable = Vec::new();
-    for path in paths {
-        // Do not walk up to an existing ancestor: an absent data mount must
-        // never be reported as available capacity on its parent filesystem.
-        let measurement = crate::platform::volume_id(&path).zip(crate::platform::usage(&path));
-        let Some((id, (used, total, free))) = measurement else {
-            unavailable.push(serde_json::json!({"paths": [path], "available": false}));
+    for (path, reading) in readings {
+        if matches!(reading, StorageReading::Missing) && !roots.contains(&path) {
+            continue;
+        }
+        let StorageReading::Available(id, (used, total, free)) = reading else {
+            unavailable.push(serde_json::json!({"paths": [path], "available": false,
+                "roles": roles.get(&path).cloned().unwrap_or_default()}));
             continue;
         };
         let entry = volumes.entry(id).or_insert_with(|| {
-            serde_json::json!({
-                "paths": [], "available": true, "used": used, "total": total, "free": free
-            })
+            serde_json::json!({"paths": [], "roles": [], "available": true,
+                "used": used, "total": total, "free": free})
         });
         entry["paths"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!(path));
+        let mut merged: std::collections::BTreeSet<String> =
+            serde_json::from_value(entry["roles"].clone()).unwrap();
+        merged.extend(roles.get(&path).into_iter().flatten().cloned());
+        entry["roles"] = serde_json::json!(merged);
     }
     let mut out: Vec<_> = volumes.into_values().collect();
     out.extend(unavailable);

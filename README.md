@@ -18,7 +18,9 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
-The Hoard tab shows up to three physical volumes beside the engine buttons, or one on mobile. Unavailable volumes come first, then the least free space; usage from 90% is highlighted. The +N button expands the remaining volumes. Volumes used only by race categories are omitted from this strip. The authenticated `/api/storage/volumes` measures configured download roots and existing category folders, groups paths on the same filesystem and reports physical used/total/available space, independent of drain quotas. Uncreated category folders are skipped; inaccessible configured roots remain unavailable. Measurements refresh every 30 seconds without scanning the torrent catalogue. To add a disk, mount it and register its path in `download_roots`.
+The Hoard tab shows up to three physical volumes beside the engine buttons, or one on mobile. Unavailable volumes come first, then the least free space; usage from 90% is highlighted. The +N button expands the remaining volumes. Volumes used only by race categories are omitted from this strip. The authenticated `/api/storage/volumes` measures configured download roots and existing category folders, groups paths on the same filesystem and reports physical used/total/available space, independent of drain quotas. Uncreated category folders are skipped; inaccessible configured roots remain unavailable. Measurements refresh every 30 seconds while Hoard is open without scanning the torrent catalogue. To add a disk, mount it and register its path in `download_roots`. Probes run in parallel with a 3-second limit per path and a shared 5-second cache.
+
+In Trackers, the Tracker, Torrents, Status, Passkey, Minimum seed, Announce and Errors headers sort rows in either direction. The choice is saved in this browser. Header buttons support keyboard activation and expose the sort direction.
 
 For engines bound to an externally managed interface, `[network.interface_dns]` maps the interface name to DNS resolver IP addresses, for example `vpn0 = ["10.0.0.1"]`. Resolution uses that interface without falling back to host DNS, even if it is absent at startup. Restart to apply the setting. This option creates no interface and changes neither routes nor firewall rules.
 
@@ -193,3 +195,5 @@ See [`LICENSE`](LICENSE). In short: you're free to run, study, modify, and
 share it, including self-hosting a modified version, but if you offer a modified
 Hydranos to others over a network, you must make your source available under the
 same license.
+
+Storage reporting cannot distinguish an existing empty mountpoint left after unmount from an ordinary folder: it then reports the parent filesystem. Keep data disks mounted while using these paths; missing paths are reported unavailable.

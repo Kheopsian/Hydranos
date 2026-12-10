@@ -1216,7 +1216,7 @@
             <p class="sr-desc">Connection warnings concern the named engine and errors in the last hour. A tracker can work on another engine; this is not a torrent file error.</p>
             <div class="card table-card"><table id="trackers-table">
                 <thead>
-                    <tr><th>Tracker</th><th>Torrents</th><th>Status</th><th>Passkey</th><th>Min seed</th><th>Announce</th><th>Errors (1h)</th><th>Actions</th></tr>
+                    <tr><th class="sortable" data-col="host" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Tracker</button></th><th class="sortable" data-col="torrents" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Torrents</button></th><th class="sortable" data-col="status" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Status</button></th><th class="sortable" data-col="passkey_set" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Passkey</button></th><th class="sortable" data-col="min_seed_hours" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Min seed</button></th><th class="sortable" data-col="ip_mode" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Announce</button></th><th class="sortable" data-col="errors" aria-sort="none"><button type="button" data-on-click="sortTrackers(this.closest('th'))">Errors (1h)</button></th><th>Actions</th></tr>
                 </thead>
                 <tbody id="trackers-tbody">
                     <tr><td colspan="8" class="empty">No announces yet</td></tr>

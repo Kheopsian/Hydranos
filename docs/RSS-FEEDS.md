@@ -4,7 +4,7 @@ A short guide to what you can paste into **RSS → Add feed**, and where a
 tracker's API key goes. For rules, filters and auto-downloads see the wiki page
 [RSS & Automatic Downloads](https://github.com/Kheopsian/Hydranos/wiki/RSS-and-Automatic-Downloads).
 
-## Feed types Hydra accepts
+## Feed types Hydranos accepts
 
 | Type | Recognised by | Notes |
 |---|---|---|
@@ -19,7 +19,7 @@ or Atom feed".
 
 ## The key goes in the URL
 
-Hydra sends **no auth headers** when it fetches a feed. If a tracker's docs say
+Hydranos sends **no auth headers** when it fetches a feed. If a tracker's docs say
 "send the key in the `X-Api-Key` header" (or as a bearer token), that does not
 apply here: put the key in the URL, as the tracker's query parameter (usually
 `apikey=`, sometimes `passkey=`, `key=` or `torrent_pass=`).
@@ -73,7 +73,7 @@ The ids come from `t=caps` (the Newznab ones: 2000 Movies, 5000 TV, 3000 Audio,
 
 ## What the key looks like in logs
 
-Hydra never logs or shows a feed URL whole. The query is replaced by `?***`,
+Hydranos never logs or shows a feed URL whole. The query is replaced by `?***`,
 credentials are dropped, and a path segment that looks like a key becomes `***`.
 You will see `https://tracker.example.org/api?***` in logs, errors and the RSS
 tab. The full URL stays in the feed's own settings.
@@ -81,7 +81,7 @@ tab. The full URL stays in the feed's own settings.
 ## Troubleshooting
 
 The RSS tab shows the last error of each feed. The tracker's own message is not
-shown, so read the Hydra text like this:
+shown, so read the Hydranos text like this:
 
 | Problem | What the RSS tab shows (usually) |
 |---|---|
@@ -91,7 +91,7 @@ shown, so read the Hydra text like this:
 | Tracker unreachable | `…: error sending request`, or a timeout. |
 
 To see the tracker's real message, open the same URL in a browser or with
-`curl` from the machine Hydra runs on.
+`curl` from the machine Hydranos runs on.
 
 Also remember that a feed is fetched through the route of the engine its
 torrents go to (tunnel, interface, proxy), so a tracker that only accepts one

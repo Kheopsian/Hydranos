@@ -967,3 +967,41 @@ fn a_request_in_flight_is_cancelled_when_another_peer_completes_the_piece() {
         }
     });
 }
+
+/// ⭐ An address blocked between the check at the accept (or the dial) and the
+/// start of the session: that session has no later change of the list to wait
+/// for, so it has to look for itself. It used to take the list as already
+/// checked, and the blocked peer stayed for as long as it liked.
+#[test]
+fn a_peer_blocked_during_its_handshake_is_not_kept() {
+    use typhon_engine::ipfilter as f;
+    // An address of this test alone: the filter is the whole process's.
+    let addr: SocketAddr = "198.51.100.66:6881".parse().unwrap();
+    f::install(Some(f::IpFilter::parse("198.51.100.66").0));
+    let dropped = f::DROPPED.load(Ordering::Relaxed);
+    rt().block_on(async {
+        let (ours, theirs) = pair().await;
+        let torrent = seeding(4);
+        let run = tokio::spawn(session::run(
+            framed(ours),
+            addr,
+            torrent.clone(),
+            Arc::new(DiskManager::new(16)),
+            OUR_ID,
+            THEIR_ID,
+            false,
+            true,
+            false,
+            None,
+            0,
+            false,
+        ));
+        // Held open by the peer: only the session can end it.
+        let _peer = framed(theirs);
+        let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+        f::install(None);
+        assert!(ended.is_ok(), "the blocked peer is still connected");
+        assert_eq!(torrent.peers_connected.load(Ordering::Relaxed), 0);
+    });
+    assert_eq!(f::DROPPED.load(Ordering::Relaxed), dropped + 1);
+}

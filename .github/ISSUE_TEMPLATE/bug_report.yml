@@ -1,14 +1,14 @@
 name: Bug report
-description: Something in Hydra does not behave the way it should.
+description: Something in Hydranos does not behave the way it should.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
         Thanks for taking the time to file a report. The fields below exist
-        because Hydra spans a Go control plane, a Rust engine and a
-        qBittorrent-compatible shim: knowing which one you were talking to
-        usually cuts the search in half.
+        because Hydranos has a web interface, its own API, a
+        qBittorrent-compatible API and a transfer engine: knowing which one
+        you were using usually cuts the search in half.
 
         Only the first few fields are required. Fill in what you can and
         leave the rest empty — we can always ask in a comment.
@@ -16,20 +16,21 @@ body:
   - type: input
     id: version
     attributes:
-      label: Hydra version
-      description: Run `hydra -version`, or `curl localhost:PORT/health`. Include the image tag if you run Docker.
-      placeholder: "3.43.0-typhon (ghcr.io/kheopsian/hydranos:3.43.0)"
+      label: Hydranos version
+      description: Shown at the top of the web interface, or by `hydranos --version`. Include the image tag if you run Docker.
+      placeholder: "4.12.0 (ghcr.io/kheopsian/hydranos:v4.12.0)"
     validations:
       required: true
 
   - type: dropdown
     id: install
     attributes:
-      label: How do you run Hydra?
+      label: How do you run Hydranos?
       options:
         - Docker (docker-compose.yml from the repo)
         - Docker (custom compose / Unraid / other orchestrator)
-        - Bare binary
+        - Linux, installed with install.sh or the release archive
+        - Windows
         - Built from source
         - Other
     validations:
@@ -47,7 +48,7 @@ body:
         - qBittorrent shim (/api/v2/*)
         - Engine / transfer behaviour (speed, peers, stalling)
         - Startup, persistence or state restore
-        - Agents / distributed setup
+        - Nodes / several machines
         - Other
     validations:
       required: true
@@ -83,9 +84,9 @@ body:
     attributes:
       label: Relevant logs
       description: >
-        Hydra logs around the failure, and the Typhon engine lines if the
-        problem is transfer-related. Redact API keys, tracker passkeys and
-        announce URLs before pasting.
+        Hydranos logs around the failure (the Logs tab has a copy button).
+        Redact API keys, tracker passkeys, announce URLs and your public IP
+        before pasting.
       render: text
 
   - type: input

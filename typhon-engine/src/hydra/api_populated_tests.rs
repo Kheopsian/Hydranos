@@ -1443,8 +1443,12 @@ async fn storage_volumes_use_roots_and_categories_without_torrent_paths() {
 #[test]
 fn unavailable_storage_path_is_not_replaced_by_parent_capacity() {
     let s = st("storage-offline");
-    let paths = [s.dir.join("missing/data")].into_iter().collect();
-    let volumes = storage_volume_figures(paths);
+    let paths: std::collections::BTreeSet<_> = [s.dir.join("missing/data")].into_iter().collect();
+    let readings = paths
+        .iter()
+        .map(|p: &std::path::PathBuf| (p.clone(), measure_storage_path(p)))
+        .collect();
+    let volumes = storage_volume_figures(readings, &paths, &Default::default());
     assert_eq!(volumes.len(), 1);
     assert_eq!(volumes[0]["available"], false);
     assert!(volumes[0].get("free").is_none());
@@ -1513,4 +1517,40 @@ async fn storage_volumes_merge_category_roles_on_the_same_filesystem() {
         })
         .unwrap();
     assert_eq!(volume["roles"], serde_json::json!(["hoard", "race"]));
+}
+
+#[tokio::test]
+async fn storage_volumes_bound_stuck_paths_and_share_pending_probes() {
+    let s = st("storage-stuck");
+    let stuck = s.dir.join("stuck");
+    let healthy = s.dir.join("healthy");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let count = calls.clone();
+    let first = storage_probe_with(stuck.clone(), move |path| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        typhon_engine::torrent::volume::probe(path, move || {
+            wait.recv().unwrap();
+            StorageReading::Unavailable
+        })
+        .unwrap_or(StorageReading::Unavailable)
+    });
+    let second = storage_probe_with(stuck.clone(), |_| panic!("duplicate pending probe"));
+    let fast = storage_probe_with(healthy, |_| StorageReading::Available(42, (10, 100, 90)));
+    let started = std::time::Instant::now();
+    let (a, b, good) = tokio::join!(first, second, async {
+        let answer = fast.await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        answer
+    });
+    release.send(()).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(matches!(a, StorageReading::Unavailable));
+    assert!(matches!(b, StorageReading::Unavailable));
+    assert!(matches!(good, StorageReading::Available(42, _)));
+    assert!(matches!(
+        storage_probe_with(stuck, |_| panic!("cache bypass")).await,
+        StorageReading::Unavailable
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
