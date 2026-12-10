@@ -1401,6 +1401,8 @@ async fn handle_incoming(
 
         let tm_clone = torrent_mgr.clone();
         let unknown_skey = std::sync::atomic::AtomicBool::new(false);
+        // A torrent we hold but will not take this peer on.
+        let turned_away = std::sync::atomic::AtomicBool::new(false);
         let mse_res = tokio::time::timeout(
             HS_TIMEOUT,
             crate::crypto::mse::handshake_incoming_with(
@@ -1410,11 +1412,22 @@ async fn handle_incoming(
                 &peer_id,
                 // resolved per torrent below, same rule as the plaintext path
                 |req2_hash| {
-                    let found = tm_clone.lookup_skey(req2_hash);
-                    if found.is_none() {
+                    let Some(info_hash) = tm_clone.lookup_skey(req2_hash) else {
                         unknown_skey.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return None;
+                    };
+                    // Decided here, before the exchange answers: a stopped or
+                    // full torrent says as little as one we do not have.
+                    match tm_clone.get(&info_hash) {
+                        Some(t) if !accepts_inbound(&t) => {
+                            INBOUND_REFUSED_PAUSED
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Some(t) if !at_connection_cap(&t, addr.ip()) => return Some(info_hash),
+                        _ => {}
                     }
-                    found
+                    turned_away.store(true, std::sync::atomic::Ordering::Relaxed);
+                    None
                 },
                 torrent_mgr.policy().encryption() == crate::peer::extension::Encryption::Require,
             ),
@@ -1437,9 +1450,6 @@ async fn handle_incoming(
                     }
                     None => return,
                 };
-                if at_connection_cap(&torrent, addr.ip()) {
-                    return;
-                }
                 (
                     CryptoStream::new(stream, Some(enc), Some(dec)),
                     torrent,
@@ -1450,6 +1460,9 @@ async fn handle_incoming(
                 )
             }
             Err(e) => {
+                if turned_away.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 if unknown_skey.load(std::sync::atomic::Ordering::Relaxed) {
                     torrent_mgr.unknown_hashes().note_unknown(
                         addr.ip(),
@@ -1987,6 +2000,51 @@ mod paused_inbound_tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A stopped torrent does not answer an encrypted handshake either: the
+    /// caller gets what it would for a torrent we do not have.
+    #[tokio::test]
+    async fn a_paused_torrent_does_not_answer_an_encrypted_handshake() {
+        use std::sync::atomic::Ordering;
+        let (mgr, disk, root) = manager("mse-paused");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        mgr.get(&ih)
+            .unwrap()
+            .is_paused
+            .store(true, Ordering::Relaxed);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (s, addr) = listener.accept().await.unwrap();
+            handle_incoming(
+                super::PeerTransport::Tcp(s),
+                addr,
+                mgr,
+                disk,
+                [7u8; 20],
+                None,
+                at.port(),
+            )
+            .await;
+        });
+        let mut t = super::PeerTransport::Tcp(tokio::net::TcpStream::connect(at).await.unwrap());
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::crypto::mse::handshake_outgoing(&mut t, &ih, b"-TY0001-initiator000"),
+        )
+        .await
+        .expect("the server closed rather than leave us waiting");
+        assert!(done.is_err(), "a paused torrent answered");
         server.abort();
         let _ = std::fs::remove_dir_all(root);
     }
