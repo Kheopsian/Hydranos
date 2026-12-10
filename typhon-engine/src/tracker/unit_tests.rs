@@ -31,17 +31,18 @@ mod key_in_clear {
     /// Over TLS the same URL is fine; and a plain announce with nothing that
     /// looks like a key is fine too.
     #[test]
-    fn only_a_plain_http_url_can_carry_a_key_in_clear() {
+    fn only_a_plain_http_or_udp_url_can_carry_a_key_in_clear() {
         let key = "a1b2c3d4e5f6a7b8c9d0";
         assert!(!carries_key_in_clear(&format!(
             "https://tracker.example/{key}/announce"
         )));
-        assert!(!carries_key_in_clear(&format!(
+        assert!(carries_key_in_clear(&format!(
             "udp://tracker.example:80/{key}"
         )));
+        assert!(!carries_key_in_clear("udp://tracker.example:80/announce"));
         assert!(
             !carries_key_in_clear(&format!("tracker.example/{key}")),
-            "no scheme, no http"
+            "no scheme, nothing is sent"
         );
         for url in [
             "http://tracker.example/announce",

@@ -46,7 +46,8 @@ pub struct Policy {
     /// How long a race retries a tracker that has not registered the torrent
     /// yet. Zero = the default window.
     pub registration_window: Duration,
-    /// What to do with a passkey that would travel over plain `http://`.
+    /// What to do with a passkey that would travel unencrypted, over plain
+    /// `http://` or `udp://`.
     /// `Warn` by default: one log line per tracker host, the announce goes
     /// out unchanged.
     pub cleartext_passkey: CleartextPasskey,
@@ -95,8 +96,8 @@ impl AnnounceTiers {
     }
 }
 
-/// `announce_cleartext_passkey`: the policy for an `http://` tracker whose
-/// announce URL carries a passkey.
+/// `announce_cleartext_passkey`: the policy for an `http://` or `udp://`
+/// tracker whose announce URL carries a passkey.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CleartextPasskey {
     /// Announce, and say so in the log once per tracker host.
@@ -120,18 +121,23 @@ impl CleartextPasskey {
 }
 
 /// Whether announcing to `tracker_url` would put a passkey on a plain-text
-/// connection: an `http://` URL with a passkey configured for its host, or a
+/// connection: an `http://` URL with a passkey configured for its host, a
+/// `udp://` one that such a passkey would be written into, or either with a
 /// path segment that looks like a key (anywhere in the path), or a query
 /// parameter whose value looks like a key (the name does not matter).
 pub fn sends_passkey_in_clear(policy: &Policy, tracker_url: &str) -> bool {
-    let is_http = tracker_url
-        .get(..7)
-        .map(|p| p.eq_ignore_ascii_case("http://"))
-        .unwrap_or(false);
-    if !is_http {
+    let scheme = |s: &str| {
+        tracker_url
+            .get(..s.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(s))
+    };
+    let udp = scheme("udp://");
+    if !udp && !scheme("http://") {
         return false;
     }
-    if passkey_for(policy, tracker_url).is_some() {
+    // A UDP tracker's URL often has no place for a key (`udp://host/announce`),
+    // and then the configured one is not sent.
+    if passkey_for(policy, tracker_url).is_some() && (!udp || passkey_slot(tracker_url).is_some()) {
         return true;
     }
     typhon_engine::tracker::carries_key_in_clear(tracker_url)
@@ -360,7 +366,7 @@ pub fn prepare(
         let host = override_host(tracker_url);
         if first_cleartext_note(&host) {
             // The host only: the URL carries the passkey.
-            tracing::warn!(tracker = %host, "announce URL carries a passkey over plain http://; set announce_cleartext_passkey to \"refuse\" to stop announcing to it");
+            tracing::warn!(tracker = %host, "announce URL carries a passkey unencrypted (http:// or udp://); set announce_cleartext_passkey to \"refuse\" to stop announcing to it");
         }
     }
     let url_with_key = keyed_url(policy, tracker_url);
@@ -713,8 +719,8 @@ mod tests {
         assert!(!AnnounceTiers::First.every_tier(false));
     }
 
-    /// With `refuse` no request is built, so none can leave; https, udp and
-    /// http URLs without anything key-shaped are untouched.
+    /// With `refuse` no request is built, so none can leave; https URLs, and
+    /// http and udp ones without anything key-shaped, are untouched.
     #[test]
     fn refuse_builds_no_request_for_a_cleartext_passkey() {
         let mut p = policy();
@@ -742,6 +748,22 @@ mod tests {
             "https://t.example/announce/0123456789abcdef0123456789abcdef"
         ));
         assert!(!refused("udp://t.example:6969/announce"));
+        assert!(
+            refused("udp://t.example:6969/0123456789abcdef0123456789abcdef/announce"),
+            "key in a udp path"
+        );
+        assert!(
+            refused("UDP://t.example:6969/announce?pk=0123456789abcdef0123"),
+            "key in a udp query"
+        );
+        assert!(
+            refused("udp://configured.example:6969/x"),
+            "an override written into a udp URL"
+        );
+        assert!(
+            !refused("udp://configured.example:6969/announce"),
+            "a udp URL the override has no place in"
+        );
         assert!(!refused("http://t.example/announce"));
         assert!(!refused("http://t.example/announce.php"));
         assert!(!refused("http://t.example/announce?foo=1"));
