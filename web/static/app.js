@@ -4005,25 +4005,14 @@ function _paintEngineStrip(pfx, d) {
         t("Our ratio spread over the other seeds in the swarm, averaged over the seeding torrents"));
 }
 
-// Called on tab activation, hash change, or page load. Live updates flow
-// through SSE (status_snapshot + hoard_stats_snapshot + stats_snapshot) so
-// the periodic poll does NOT call this anymore, it would duplicate the SSE
-// stream over HTTP, which was the original bug we set out to kill.
-//
-// Two responsibilities:
-//   1. Fire an immediate /api/hoard/stats fetch only if SSE hasn't painted
-//      the header yet (cold tab activation).
-//   2. Refresh the static-ish torrent list (/api/hoard/torrents) at most
-//      every HOARD_FETCH_INTERVAL, backstop for name / category / scrape.
+// Called on tab activation, hash change, or page load. Not polled: the engine
+// cards of the status frame keep the tabs and the strip of figures live.
 async function updateHoardStats() {
     try {
+        // A tab opened before the first status frame: ask for the cards once.
         if (!_hoardEngineList.length) _renderEngineTabs(await api("/api/engines"));
-        // The hoard torrent list is now hydrated + kept live entirely over SSE
-        // (torrent_batch on connect, then torrent_added/removed + stats_snapshot).
-        // Here we only ensure the stats HEADER is painted on a cold tab open
-        // before the first SSE snapshot lands.
-        // And the rows themselves: the stream no longer carries them, so
-        // opening the tab is what asks for the first page.
+        // The stream does not carry the rows: opening the tab is what asks for
+        // the first page.
         fetchHoardPage();
     } catch (e) {
         console.error("Failed to update hoard stats:", e);
