@@ -920,14 +920,26 @@ impl DiskManager {
         for (path, mut pieces) in files {
             let cached = fd_cache().lock().peek(&path).cloned();
             // Never created here: a file deleted since was meant to go.
-            let file = match cached {
-                Some(f) => f,
+            let done = match cached {
+                Some(f) => sync_data(&f, &path),
                 None => match std::fs::OpenOptions::new().write(true).open(&path) {
-                    Ok(f) => Arc::new(f),
+                    // Judged like any other open: syncing a file the name was
+                    // pointed at since would vouch for bytes it does not hold.
+                    Ok(f) => match vet_opened(&path, &f) {
+                        Ok(()) => sync_data(&f, &path),
+                        // Deleted just now, not replaced.
+                        Err(_)
+                            if std::fs::symlink_metadata(&path)
+                                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                        {
+                            continue
+                        }
+                        Err(e) => Err(e),
+                    },
                     Err(_) => continue,
                 },
             };
-            match sync_data(&file, &path) {
+            match done {
                 Ok(()) => report.synced += 1,
                 Err(e) => {
                     tracing::warn!("[disk] sync {:?}: {}", path, e);
@@ -4430,6 +4442,42 @@ mod link_tests {
         assert!(lib.join("new/deep/payload.bin").is_file());
         preallocate(&dl.join("good"), &plan, |_| false).unwrap();
         assert!(lib.join("reserved/deep/a.bin").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file written and no longer in the descriptor cache is opened again to
+    /// be synced: if its name now leads to a forbidden place, that file is not
+    /// the one written, and its pieces are not vouched for.
+    #[test]
+    fn a_sync_does_not_open_through_a_link_to_a_forbidden_place() {
+        install_policy();
+        let root = scratch("sync");
+        let (dl, daemon, lib) = (
+            root.join("downloads"),
+            root.join("daemon_own"),
+            root.join("library"),
+        );
+        for d in [&dl, &daemon, &lib] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(daemon.join("config.toml"), b"secret").unwrap();
+        std::fs::write(lib.join("movie.mkv"), b"0123456789").unwrap();
+        symlink(daemon.join("config.toml"), dl.join("piece.dat")).unwrap();
+        symlink(lib.join("movie.mkv"), dl.join("movie.mkv")).unwrap();
+        let disk = DiskManager::new(16);
+        let sync = |name: &str| disk.sync_files([1; 20], [(dl.join(name), vec![3, 3])].into());
+
+        let bad = sync("piece.dat");
+        assert_eq!(bad.synced, 0, "another file was synced in its place");
+        assert_eq!(bad.failed.len(), 1);
+        assert_eq!(bad.failed[0].pieces, [3]);
+        assert!(bad.failed[0].error.contains("refused"), "{:?}", bad.failed);
+
+        let good = sync("movie.mkv");
+        assert_eq!((good.synced, good.failed.len()), (1, 0));
+        // Deleted since: meant to go, nothing to say.
+        let gone = sync("none");
+        assert_eq!((gone.synced, gone.failed.len()), (0, 0));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
