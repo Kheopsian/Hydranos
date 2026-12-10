@@ -256,12 +256,26 @@ fn row(
 /// or two and nothing like a page.
 const MAX_ECHO_BODY: usize = 256;
 
-/// The body of an echo service's answer, or nothing if it is not that short.
-async fn echo_body(resp: reqwest::Response) -> Option<String> {
-    let body = typhon_engine::tracker::http::read_capped(resp, MAX_ECHO_BODY)
-        .await
-        .ok()?;
-    String::from_utf8(body).ok()
+/// The address an echo service answered. Its reply is read no further than an
+/// address could need; anything else is a captive portal or an error page, and
+/// the error quotes how it starts.
+pub(crate) async fn echo_address(mut resp: reqwest::Response) -> Result<String, String> {
+    let mut body = Vec::new();
+    while body.len() <= MAX_ECHO_BODY {
+        let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? else {
+            break;
+        };
+        let room = MAX_ECHO_BODY + 1 - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    let text = String::from_utf8_lossy(&body);
+    let text = text.trim();
+    if body.len() <= MAX_ECHO_BODY && text.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(text.to_string());
+    }
+    Err(format!(
+        "the echo service did not answer an address: {text:.60}"
+    ))
 }
 
 /// Ask one echo service what address the daemon's own requests leave with.
@@ -273,10 +287,7 @@ pub(crate) async fn echo_daemon(url: &str) -> Option<String> {
         .send()
         .await
         .ok()?;
-    let body = echo_body(resp).await?;
-    let ip = body.trim().to_string();
-    ip.parse::<std::net::IpAddr>().ok()?;
-    Some(ip)
+    echo_address(resp).await.ok()
 }
 
 /// Ask one echo service what address it saw, optionally out through `device`.
@@ -329,12 +340,7 @@ async fn echo_via(
         return None;
     }
     let client = builder.build().ok()?;
-    let body = echo_body(client.get(url).send().await.ok()?).await?;
-    let ip = body.trim().to_string();
-    // The echo answers a bare address; anything else means we reached a captive
-    // portal or an error page, and parsing proves which.
-    ip.parse::<std::net::IpAddr>().ok()?;
-    Some(ip)
+    echo_address(client.get(url).send().await.ok()?).await.ok()
 }
 
 #[cfg(test)]

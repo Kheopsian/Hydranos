@@ -464,7 +464,6 @@ async fn another_engines_port_is_refused() {
 
 /// An HTTP echo on loopback: the first request (the default route,
 /// measured first) gets `first`, every later one `then`.
-#[cfg(target_os = "linux")]
 async fn echo_server(first: &'static str, then: &'static str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -507,6 +506,22 @@ fn row<'a>(rows: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
     rows.iter()
         .find(|r| r["id"] == id)
         .unwrap_or_else(|| panic!("no {id} in {rows:?}"))
+}
+
+/// An echo that answers a whole web page is not read through, and the check
+/// still says what it got, in one line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_network_check_quotes_only_the_start_of_a_web_page() {
+    let s = st("netcheck-page");
+    let page: &'static str =
+        format!("<html><title>Sign in</title>{}</html>", "x".repeat(100_000)).leak();
+    let rows = check(&s, &echo_server(page, page).await).await;
+    let detail = row(&rows, "default_route")["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("did not answer an address: <html><title>Sign in"),
+        "{detail}"
+    );
+    assert!(detail.len() < 200, "{detail}");
 }
 
 /// ⭐⭐ #53. An engine set to leave by an interface that shows the
