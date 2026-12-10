@@ -320,7 +320,12 @@ Import wizard: [Migrating from qBittorrent](https://github.com/Kheopsian/Hydrano
 
 ## Duplicate-data statistics
 
-`GET /api/dedup/stats` identifies identical payload groups. `groups_separate_location`
+`GET /api/dedup/stats` identifies identical payload groups, among the torrents held.
+The count runs in the background, one at a time, and the request answers with the
+last one. A request that finds it too old (ten minutes at most) starts a new one:
+`"counting":true` says the figures are the previous ones, and to ask again for the
+new. While the first count of a large library runs it answers
+`{"enabled","method","pending":true,"counting":true}` without the counters. `groups_separate_location`
 counts different save folders, **including hardlinks**, and does not measure disk waste.
 `groups_shared_files` counts groups whose cached per-file identities all agree
 (volume and file id); `groups_distinct_files` counts measured distinct files, which
