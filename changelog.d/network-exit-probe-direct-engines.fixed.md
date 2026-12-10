@@ -1,0 +1,1 @@
+- The exit address of an engine allowed to use a direct route (`allow_direct`) is measured even when the kill switch blocks the daemon's own default route. A blocked engine is still never probed, and turning `exit_probe` off stops these requests too.

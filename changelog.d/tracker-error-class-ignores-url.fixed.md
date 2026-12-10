@@ -1,0 +1,1 @@
+- A tracker error is classed from the message alone, no longer from words or numbers in the announce URL it quotes: a DNS failure on a URL holding `passkey` was taken for an authentication error.

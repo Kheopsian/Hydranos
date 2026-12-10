@@ -1,0 +1,1 @@
+- `[network.interface_dns]` gives DNS servers to an interface managed outside Hydranos, for the engines bound to it, for example `vpn0 = ["10.0.0.1"]`. Names are resolved through that interface and never by the host's DNS, even when the interface is absent at startup. Restart to apply.

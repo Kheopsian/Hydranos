@@ -1,0 +1,1 @@
+- Tracker alerts name the engine concerned and keep the most severe one, whatever the order of the engines: a tracker can answer one engine while another cannot reach it. Timeouts, DNS errors and refused connections read as a short sentence, and the detail keeps the original message without its URL.

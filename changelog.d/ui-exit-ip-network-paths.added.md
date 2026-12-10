@@ -1,0 +1,1 @@
+- The exit-IP badge opens a panel with, for each engine, the way out it is set to use (VPN, proxy, interface or direct route) beside the IPv4 and IPv6 addresses measured. The path is what the configuration says: it proves neither that peers can connect in nor that nothing leaks.

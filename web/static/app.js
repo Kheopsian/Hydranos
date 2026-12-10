@@ -1886,7 +1886,6 @@ function _paintChips(sel, key, inc, exc) {
 }
 let _hoardSortCol = localStorage.getItem("hydra_hoard_sort_col") || "added_time";
 let _hoardSortAsc = localStorage.getItem("hydra_hoard_sort_asc") === "1";
-const HOARD_FETCH_INTERVAL = 30000; // bumped 2026-04-19: SSE /api/events fournit le live, ce poll reste un backstop statique (name, category, scrape)
 const HOARD_RENDER_LIMIT = 500;
 
 let _raceTorrents = [];
