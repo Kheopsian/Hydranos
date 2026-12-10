@@ -11975,11 +11975,21 @@ document.addEventListener("click", e => {
 
 // ─── Changelog (renders the repo CHANGELOG.md, single source) ───────────────
 function _renderMarkdown(md) {
-    const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    // Quotes too: a link target goes inside an attribute.
+    const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    // http(s) or relative. Read with the browser's own parser, which sees
+    // "javascript:" through the tabs and capitals a pattern would miss.
+    const safe = href => {
+        try { return /^https?:$/.test(new URL(href, "https://relative.invalid/").protocol); }
+        catch (_) { return false; }
+    };
     const inline = t => esc(t)
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) => safe(href)
+            ? `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
+            : text)
         .replace(/\\([\\`*_[\]()#+\-.!])/g, "$1");
 
     // Fold soft-wrapped lines into their block BEFORE formatting anything. A
