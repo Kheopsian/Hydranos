@@ -291,7 +291,7 @@ async fn discover(
     // The family the announces keep to: the engine's own announces are v4
     // only unless `enable_ipv6`, and a magnet's must not be the exception.
     ip_mode: crate::tracker::http::IpMode,
-    // `announce_cleartext_passkey = "refuse"`: a plain http:// tracker whose
+    // `announce_cleartext_passkey = "refuse"`: an http:// or udp:// tracker whose
     // URL carries a key is not contacted.
     refuse_cleartext_key: bool,
 ) -> Vec<SocketAddr> {
@@ -306,7 +306,7 @@ async fn discover(
     for url in trackers {
         if refuse_cleartext_key && crate::tracker::carries_key_in_clear(url) {
             debug!(
-                "[magnet] tracker {} skipped: its URL carries a key over plain http://",
+                "[magnet] tracker {} skipped: its URL carries a key unencrypted",
                 log_host(url)
             );
             continue;

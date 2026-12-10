@@ -17,20 +17,20 @@ pub fn looks_like_key(s: &str) -> bool {
 }
 
 /// Whether the URL itself puts a key on a plain-text connection: an `http://`
-/// URL with a path segment that looks like a key (anywhere in the path), or a
+/// or `udp://` URL (BEP 41 sends a UDP tracker's path and query as they are)
+/// with a path segment that looks like a key (anywhere in the path), or a
 /// query parameter whose value looks like a key (the name does not matter).
 /// A passkey configured for the host is not in the URL, so it is not seen here.
 pub fn carries_key_in_clear(tracker_url: &str) -> bool {
-    let is_http = tracker_url
-        .get(..7)
-        .map(|p| p.eq_ignore_ascii_case("http://"))
-        .unwrap_or(false);
-    if !is_http {
+    let Some((scheme, rest)) = tracker_url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("udp") {
         return false;
     }
-    let (base, query) = match tracker_url[7..].split_once('?') {
+    let (base, query) = match rest.split_once('?') {
         Some((b, q)) => (b, q),
-        None => (&tracker_url[7..], ""),
+        None => (rest, ""),
     };
     let path = base.split_once('/').map(|(_, p)| p).unwrap_or("");
     path.split('/').any(looks_like_key)

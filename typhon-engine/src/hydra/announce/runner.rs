@@ -642,7 +642,7 @@ pub(super) async fn announce_one(
                     tracker_id.as_deref(),
                 ) else {
                     if policy::refused_for_cleartext(policy, tracker_url) {
-                        let e = "refused: the announce URL carries a passkey over plain http:// (announce_cleartext_passkey = \"refuse\")".to_string();
+                        let e = "refused: the announce URL carries a passkey unencrypted, over http:// or udp:// (announce_cleartext_passkey = \"refuse\")".to_string();
                         let result: Result<typhon_engine::tracker::http::AnnounceResponse, String> =
                             Err(e.clone());
                         {
