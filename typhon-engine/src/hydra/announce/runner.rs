@@ -816,7 +816,7 @@ pub(super) async fn announce_one(
                         // the DHT puts its finds too, so they share one dial
                         // budget.
                         for peer in &resp.peers {
-                            typhon_engine::tracker::enqueue_dial(*peer, torrent.clone());
+                            typhon_engine::tracker::enqueue_tracker_dial(*peer, torrent.clone());
                         }
                         // Hoard: this tier has us (and, unless every tier is
                         // announced, the pass). A race stays in every swarm
