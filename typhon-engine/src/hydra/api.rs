@@ -16930,6 +16930,10 @@ async fn post_password_route(
     if let Some(old) = old {
         let who = crate::session::Caller::of(peer.ip());
         let throttle = &state.sessions.throttle;
+        // Held until the result is counted.
+        let Ok(_turn) = throttle.turn(who).await else {
+            return crate::bootstrap::busy();
+        };
         if let Some(left) = throttle.blocked_for(who) {
             return crate::bootstrap::too_many_attempts(left);
         }

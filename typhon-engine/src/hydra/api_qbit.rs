@@ -751,6 +751,10 @@ pub(super) async fn qbit_login(
     let throttle = &state.sessions.throttle;
 
     if !qbit_key_ok(&cfg, &password) {
+        // Held until the result is counted.
+        let Ok(_turn) = throttle.turn(who).await else {
+            return qbit_busy();
+        };
         if throttle.blocked_for(who).is_some() {
             return (
                 StatusCode::FORBIDDEN,
@@ -766,14 +770,7 @@ pub(super) async fn qbit_login(
                 tracing::warn!(username = %crate::session::loggable(&username), "qBittorrent login refused: invalid credentials");
                 return (StatusCode::OK, "Fails.").into_response();
             }
-            Err(crate::session::Busy) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(axum::http::header::RETRY_AFTER, "2")],
-                    "",
-                )
-                    .into_response();
-            }
+            Err(crate::session::Busy) => return qbit_busy(),
         }
     }
 
@@ -792,6 +789,16 @@ pub(super) async fn qbit_login(
         StatusCode::OK,
         [(axum::http::header::SET_COOKIE, cookie)],
         "Ok.",
+    )
+        .into_response()
+}
+
+/// 503 when the password cannot be checked now.
+fn qbit_busy() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(axum::http::header::RETRY_AFTER, "2")],
+        "",
     )
         .into_response()
 }
