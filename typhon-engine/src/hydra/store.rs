@@ -3926,20 +3926,31 @@ impl Store {
     /// read-only open, where they cannot be created, simply goes without.
     /// Only the columns the list pass reads count as a change; a write to any
     /// other column leaves the copy valid.
+    ///
+    /// The queue stops growing once it holds more than `SLIM_REREAD_MAX` rows:
+    /// from there the next list reads everything again whatever else changed,
+    /// and a deployment that never asks for the native list would otherwise
+    /// add to it for as long as it runs.
     fn track_changes(&mut self) {
-        let ddl = "
+        // The rows are only ever removed all at once or from the newest end,
+        // so the highest rowid is the number of rows.
+        let room =
+            format!("WHEN (SELECT coalesce(max(rowid), 0) FROM slim_dirty) <= {SLIM_REREAD_MAX}");
+        let ddl = format!(
+            "
             CREATE TEMP TABLE IF NOT EXISTS slim_dirty(session TEXT NOT NULL, info_hash TEXT NOT NULL);
-            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_ins AFTER INSERT ON main.torrents
+            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_ins AFTER INSERT ON main.torrents {room}
                 BEGIN INSERT INTO slim_dirty VALUES (NEW.session, NEW.info_hash); END;
-            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_del AFTER DELETE ON main.torrents
+            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_del AFTER DELETE ON main.torrents {room}
                 BEGIN INSERT INTO slim_dirty VALUES (OLD.session, OLD.info_hash); END;
             CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_upd
-                AFTER UPDATE OF session, info_hash, category, tags, paused ON main.torrents
+                AFTER UPDATE OF session, info_hash, category, tags, paused ON main.torrents {room}
                 BEGIN
                     INSERT INTO slim_dirty VALUES (OLD.session, OLD.info_hash);
                     INSERT INTO slim_dirty VALUES (NEW.session, NEW.info_hash);
-                END;";
-        self.tracks_changes = match self.conn.execute_batch(ddl) {
+                END;"
+        );
+        self.tracks_changes = match self.conn.execute_batch(&ddl) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("list facts will be read in full on every request: {e}");
@@ -7768,6 +7779,33 @@ mod slim_current_tests {
             .unwrap();
         assert_eq!(before, 0, "a column the list does not read is not a change");
         agrees(&mut s, "hoard");
+    }
+
+    /// ⭐ Nobody asking for the list, the queue of changes stops just past the
+    /// point where it means "read everything", and the next list still sees
+    /// what was written after it filled up.
+    #[test]
+    fn the_queue_of_changes_stops_growing_when_it_means_a_full_read() {
+        let mut s = Store::open_in_memory().unwrap();
+        add(&s, 1, "hoard", "", "");
+        drop(s.slim_facts_current("hoard").unwrap());
+        s.conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO temp.slim_dirty SELECT 'hoard', 'x' FROM n",
+                [SLIM_REREAD_MAX as i64 + 1],
+            )
+            .unwrap();
+        let full = s.dirty_count_for_tests();
+
+        add(&s, 2, "hoard", "Later", "");
+        s.set_paused(&hash(1), "hoard", true).unwrap();
+        s.delete_torrent(&hash(2)).unwrap();
+        add(&s, 3, "hoard", "Later", "");
+        assert_eq!(s.dirty_count_for_tests(), full, "no row added");
+
+        agrees(&mut s, "hoard");
+        assert_eq!(s.dirty_count_for_tests(), 0);
     }
 
     /// ⭐ A bulk edit counts what it changed (an edit that changes nothing says
