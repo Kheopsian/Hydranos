@@ -46,7 +46,9 @@ function ensureSession(force) {
             const res = await fetch("/api/v2/auth/login", {
                 method: "POST",
                 credentials: "same-origin",
-                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                // The key header also tells the daemon this is its own page,
+                // whatever a proxy did to Host.
+                headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Api-Key": API_KEY },
                 body: "username=hydranos&password=" + encodeURIComponent(API_KEY),
             });
             return (await res.text()).trim() === "Ok.";
