@@ -30,5 +30,28 @@ async function load(answer, visible = true) {
     assert.strictEqual(r.asked, 1, "nobody looks at it: not asked again");
     r = await load({ error: "no" });
     assert.ok(r.html.includes("Could not read"), "an error is said");
+
+    // The method buttons, with the page's own function: a choice made while
+    // the count runs is not saved yet, and the next answer leaves it alone.
+    const pick = src.slice(src.indexOf("function pickDedupMethod("), src.indexOf("\n}\n", src.indexOf("function pickDedupMethod(")) + 2);
+    const page = answers => {
+        const buttons = ["off", "hardlink", "reflink"].map(m => ({ dataset: { m }, on: false, setAttribute() {}, classList: { toggle(_, v) { this.b.on = v; } } }));
+        buttons.forEach(b => { b.classList.b = b; });
+        const box = { innerHTML: "", offsetParent: {} }, timers = [];
+        const f = new Function("document", "api", "t", "setTimeout", "clearTimeout", pick + "\n" + body + "\nreturn { loadDedup, pickDedupMethod };")(
+            { getElementById: () => box, querySelectorAll: () => buttons }, async () => answers.shift(), x => x, g => timers.push(g), () => {});
+        return { ...f, timers, chosen: () => buttons.filter(b => b.on).map(b => b.dataset.m).join() };
+    };
+    const counting = { enabled: true, method: "hardlink", pending: true, counting: true };
+    const p = page([counting, { ...figures, method: "hardlink", counting: false }]);
+    await p.loadDedup();
+    assert.strictEqual(p.chosen(), "hardlink", "the saved method, when the tab opens");
+    p.pickDedupMethod("off");
+    p.timers[0]();
+    await new Promise(setImmediate);
+    assert.strictEqual(p.chosen(), "off", "the choice made meanwhile is kept");
+    const e = page([{ error: "no" }]);
+    await e.loadDedup();
+    assert.strictEqual(e.chosen(), "", "an error chooses nothing");
     console.log("duplicate count: OK");
 })().catch(e => { console.error(e); process.exit(1); });

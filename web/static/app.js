@@ -10185,21 +10185,24 @@ function _settingTier(section, key) {
 // a key only when their piece hashes are byte-identical, so a group here is
 // the same payload and never a guess.
 let _dedupRetry = 0;
-async function loadDedup() {
+// `again`: asked while a count runs. Only the figures are drawn then: the method
+// on screen may be a choice that is not saved yet.
+async function loadDedup(again) {
     const box = document.getElementById("dedup-stats");
     if (!box) return;
     try {
         const d = await api("/api/dedup/stats");
-        pickDedupMethod(d.enabled ? (d.method || "hardlink") : "off");
+        // Before the method: an error names none, and that is not "off".
+        if (d.error) throw new Error(d.error);
+        if (!again) pickDedupMethod(d.enabled ? (d.method || "hardlink") : "off");
         clearTimeout(_dedupRetry);
         // A count is running, the first one or a newer one: asked again while
         // the figures are looked at.
-        if (d.pending || d.counting) _dedupRetry = setTimeout(() => { if (box.offsetParent) loadDedup(); }, 3000);
+        if (d.pending || d.counting) _dedupRetry = setTimeout(() => { if (box.offsetParent) loadDedup(true); }, 3000);
         if (d.pending) {
             box.innerHTML = '<span class="sr-desc">' + t("Counting…") + "</span>";
             return;
         }
-        if (d.error) throw new Error(d.error);
 
         if (!d.groups) {
             box.innerHTML = '<span class="sr-desc">' + t("No duplicated payload found.") + "</span>";
