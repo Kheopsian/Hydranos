@@ -35,4 +35,7 @@ the direction before you write it.
 ## Security
 
 Do not open a public issue or pull request for a vulnerability that is not
-fixed yet: see [`SECURITY.md`](SECURITY.md).
+fixed in a release yet. Open a
+[private security advisory](https://github.com/Kheopsian/Hydranos/security/advisories/new)
+instead and, if you already have a fix, attach the patch or say so there: we
+will agree on how to merge it. More in [`SECURITY.md`](SECURITY.md).
