@@ -191,13 +191,13 @@ pub(crate) fn reply_body(buf: &[u8], tx: u32, want: u32) -> Result<&[u8], String
     }
     if action == ACTION_ERROR {
         let msg = String::from_utf8_lossy(&buf[8..]);
-        let msg = msg.trim_end_matches('\0').trim();
+        let msg = crate::tracker::http::without_markers(msg.trim_end_matches('\0').trim());
         return Err(format!(
             "tracker: {}",
             if msg.is_empty() {
                 "(no reason given)"
             } else {
-                msg
+                &msg
             }
         ));
     }
