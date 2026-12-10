@@ -553,3 +553,13 @@ During one measurement pass, engines bound to the same interface with the same H
 `POST /api/engines/:id/default-save-path` accepts `{"default_save_path":"/downloads/vpn1"}` (authenticated). The path must be absolute, contain no control characters, and be allowed by `download_roots`; an empty string clears the default. Unknown engines return 404; malformed bodies or relative paths return 400, forbidden folders 403. The setting is persisted in the engine's session (`[race]`, `[hoard]`, or `[engine.session]`) and read live, without restarting or moving data. Each extra engine defines its own folder; it does not inherit the Race/Hoard profile's folder.
 
 `GET /api/engines` publishes the effective `default_save_path`. The WebUI sends it as `save_path` when an engine is selected and neither a folder nor a category is supplied. Category placement remains server-side, including remote folders. Native API callers continue to supply a folder or category as before.
+
+### Dedicated I2P engine
+
+`POST /api/engines` accepts optional `i2p_sam` alongside `id`, `role` and `listen_port`:
+
+```json
+{"id":"i2p-hoard","role":"hoard","listen_port":16474,"i2p_sam":"127.0.0.1:7656"}
+```
+
+`i2p_sam` requires a numeric IP address and a nonzero port; it cannot be combined with `bind_interface` at creation. The response retains `restart_required: true`. `GET /api/engines` includes `network` (`standard` or `i2p`), `i2p_sam` and `i2p_connected`. The last field describes the SAM session, without proving a real transfer. No classic BitTorrent port is opened for an I2P engine. I2P magnets, RSS targets and cross-node transfers are unsupported and refused. An engine network-family change keeps it offline until its original configuration is restored or its empty catalogue is explicitly reset. Standard-only installations keep their historical internal placement fallback (the qBittorrent `torrents/add` target validation remains strict) and allow storing torrents while the kill switch or Gluetun holds an engine. Standard `.torrent` bytes are stored unchanged; unusable trackers are skipped when announcing. Existing conventional proxies can still resolve `.i2p` trackers; direct standard announces and scrapes refuse them before DNS. SAM changes require a restart and live encryption settings follow the running network family until then. Cross-network admission is locked per hash only when I2P engines exist. See [configuration and limits](I2P.md).

@@ -24,6 +24,29 @@ pub async fn start(
     config: &EngineConfig,
     listening: Arc<std::sync::atomic::AtomicBool>,
 ) {
+    // Defense in depth for library callers too: an I2P engine cannot start
+    // without SAM, or re-enable a direct discovery/listening path by config.
+    // Initialize before cloning: OnceLock::clone on an empty cell would draw
+    // a second peer ID, separating the listener from the tracker's identity.
+    let _ = config.peer_id();
+    let mut effective = config.clone();
+    if !effective.i2p_sam.is_empty() {
+        if effective.i2p_session.is_none() {
+            error!("I2P session missing: engine stays offline");
+            return;
+        }
+        effective.dht_enabled = false;
+        effective.lsd_enabled = false;
+        effective.pex_enabled = false;
+        effective.enable_webseed = false;
+        effective.enable_ipv6 = true;
+        effective.peer_encryption = "allow".into();
+        mgr.policy().set_block_mse(true);
+        effective.bind_device.clear();
+        effective.bindings.clear();
+        effective.listen_interfaces.clear();
+    }
+    let config = &effective;
     // DHT (BEP 5) and PEX (BEP 11) are the two ways this engine finds peers
     // without a tracker. Both default to on and both already skip `private`
     // torrents, but an operator who wants to talk to nothing but their
@@ -183,7 +206,17 @@ pub async fn start(
     // The socket sits in a handle a listen-port rebind replaces
     // (`peer::UtpHandle`), so the port moves for uTP as it does for TCP.
     let no_listen = !config.listens();
-    if no_listen {
+    if let Some(i2p) = &config.i2p_session {
+        i2p.listen(
+            mgr.clone(),
+            disk.clone(),
+            config.peer_id(),
+            listening.clone(),
+        );
+    }
+    if no_listen && !config.i2p_sam.is_empty() {
+        info!("[engine] I2P-only: SAM accepts the peers; no TCP, uTP or PROXY v2 peer port is opened on the host");
+    } else if no_listen {
         info!("[engine] listen_when_proxied = false: behind the SOCKS5 proxy no port is opened for incoming peers (TCP, uTP, PROXY v2)");
     }
     let utp = if std::env::var("TYPHON_DISABLE_UTP")

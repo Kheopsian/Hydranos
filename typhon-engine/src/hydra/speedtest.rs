@@ -55,6 +55,9 @@ pub fn plan(cfg: &crate::config::Config) -> Result<Plan, String> {
     let session = engine
         .map(|l| l.session.clone())
         .unwrap_or_else(|| cfg.race.clone());
+    if !session.i2p_sam.is_empty() {
+        return Err("I2P engines use SAM, which iperf3 cannot use; no speedtest is started".into());
+    }
     let device = session.bind_interface.trim().to_string();
     // iperf3 has no SOCKS5: past a proxy it would measure the host's route
     // and call it the tunnel.
@@ -335,6 +338,22 @@ mod tests {
             (5201, 10, ""),
             "defaults, default route"
         );
+    }
+
+    #[test]
+    fn i2p_speedtest_is_refused_before_any_process_can_be_started() {
+        for mode in ["direct", "wireguard", "gluetun", "socks5"] {
+            for armed in [false, true] {
+                for block in [
+                    "[race]\ni2p_sam = \"127.0.0.1:7656\"\n",
+                    "[[engine]]\nname = \"race\"\nrole = \"race\"\n[engine.session]\ni2p_sam = \"127.0.0.1:7656\"\n",
+                ] {
+                    let text = format!("[daemon]\nkill_switch = {armed}\n[network]\nmode = \"{mode}\"\n[vpn_speedtest]\nenabled = true\niperf3_server = \"speed.test\"\n{block}");
+                    let error = plan(&cfg(&text)).expect_err("I2P cannot be measured by host iperf3");
+                    assert!(error.contains("I2P") && error.contains("SAM"), "{error}");
+                }
+            }
+        }
     }
 
     /// Behind a SOCKS5 proxy iperf3 would measure the host's own route.

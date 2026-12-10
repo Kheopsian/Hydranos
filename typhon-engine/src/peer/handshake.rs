@@ -95,7 +95,12 @@ async fn send_handshake(
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
 ) -> Result<(), String> {
-    let buf = build_handshake(info_hash, peer_id);
+    let mut buf = build_handshake(info_hash, peer_id);
+    // BEP 6 allowed-fast uses IP addresses; I2P needs a destination hash.
+    // Do not negotiate that optional extension until its I2P form is supported.
+    if matches!(stream, PeerTransport::I2p(_)) {
+        buf[27] &= !RESERVED_FAST;
+    }
     stream.write_all(&buf).await.map_err(|e| e.to_string())
 }
 
@@ -105,5 +110,9 @@ async fn read_handshake(stream: &mut PeerTransport) -> Result<HandshakeResult, S
         .read_exact(&mut buf)
         .await
         .map_err(|e| e.to_string())?;
-    parse_handshake(&buf)
+    let mut result = parse_handshake(&buf)?;
+    if matches!(stream, PeerTransport::I2p(_)) {
+        result.fast_extension = false;
+    }
+    Ok(result)
 }
