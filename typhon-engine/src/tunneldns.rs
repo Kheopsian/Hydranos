@@ -45,8 +45,8 @@ struct Entry {
     servers: Vec<SocketAddr>,
     /// The leak is logged once per tunnel, not once per announce.
     leak_logged: AtomicBool,
-    /// The tunnel did not come up: its engine is pinned to a device that is
-    /// not there, and its names are resolved by nobody.
+    /// The tunnel did not come up, or was taken down: its engine is pinned to
+    /// a device that is not there, and its names are resolved by nobody.
     down: bool,
 }
 
@@ -88,7 +88,7 @@ pub fn set_servers(device: &str, servers: &[IpAddr]) {
         .retain(|(d, _), _| d != device);
 }
 
-/// Record a tunnel that was asked for and did not come up. Its engine stays
+/// Record a tunnel that did not come up, or was taken down. Its engine stays
 /// pinned to the missing device, and a name it looks up fails: forgetting the
 /// device instead would hand the name to the host's resolver.
 pub fn set_unavailable(device: &str) {

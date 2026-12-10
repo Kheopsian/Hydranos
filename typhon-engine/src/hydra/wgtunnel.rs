@@ -1173,6 +1173,10 @@ pub async fn down_all_within<R: Runner + Send + 'static>(
 }
 
 /// Take every tunnel of this process down. Blocking.
+///
+/// Their DNS entries are marked unavailable, not forgotten: another network
+/// mode saved from the interface takes the tunnels down while the engines
+/// pinned to them still run, until the restart.
 pub fn down_all(runner: &mut dyn Runner, dir: &Path, registry: &Registry) -> usize {
     let mut devices: Vec<(String, Option<u32>)> = read_managed(dir);
     for t in registry.drain() {
@@ -1181,8 +1185,8 @@ pub fn down_all(runner: &mut dyn Runner, dir: &Path, registry: &Registry) -> usi
         }
     }
     for (d, table) in &devices {
+        typhon_engine::tunneldns::set_unavailable(d);
         let _ = execute(runner, &managed_teardown(d, *table));
-        typhon_engine::tunneldns::forget(d);
     }
     write_managed(dir, &[]);
     devices.len()
@@ -1302,7 +1306,7 @@ Endpoint = 192.0.2.10:51820
 
     /// A tunnel that comes up hands its file's DNS servers to the resolver
     /// its engine uses; one with no `DNS =` line is flagged as a name leak;
-    /// one taken down is forgotten.
+    /// one taken down keeps no server.
     #[test]
     fn a_tunnel_up_registers_its_dns_and_one_without_is_a_named_leak() {
         force_support(Some(Ok(())));
@@ -1339,11 +1343,7 @@ Endpoint = 192.0.2.10:51820
         assert_eq!(typhon_engine::tunneldns::servers(&w.device), Some(vec![]));
 
         down_all(&mut Fake::new(|_| None), &dir, &reg);
-        assert_eq!(
-            typhon_engine::tunneldns::servers(&w.device),
-            None,
-            "a tunnel taken down is forgotten"
-        );
+        assert_eq!(typhon_engine::tunneldns::servers(&w.device), Some(vec![]));
         force_support(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1377,10 +1377,39 @@ Endpoint = 192.0.2.10:51820
             "resolved by the host through a tunnel that is down: {got:?}"
         );
         down_all(&mut Fake::new(|_| None), &dir, &reg);
-        assert_eq!(
-            typhon_engine::tunneldns::servers(&w.device),
-            None,
-            "taken down means forgotten"
+        force_support(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another network mode takes the tunnels down while their engines still
+    /// run: the names those engines look up until the restart must fail, not
+    /// be handed to the host's resolver.
+    #[test]
+    fn a_tunnel_taken_down_resolves_no_name_by_the_host() {
+        force_support(Some(Ok(())));
+        let dir = std::env::temp_dir().join(format!("wgtunnel-down-dns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let reg = Registry::default();
+        let w = want("downdns");
+        let no_dns = CONF.replace("DNS = 10.2.0.1\n", "");
+        store_conf(&dir, "p.conf", no_dns.as_bytes()).expect("stored");
+        reconcile(
+            &mut Fake::new(|_| None),
+            &dir,
+            std::slice::from_ref(&w),
+            &reg,
+        );
+        assert!(reg.get("downdns").unwrap().created);
+        down_all(&mut Fake::new(|_| None), &dir, &reg);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // `localhost` is what the host's resolver answers without any network.
+        let got = rt.block_on(typhon_engine::tunneldns::resolve(&w.device, "localhost"));
+        assert!(
+            got.is_err(),
+            "resolved by the host once the tunnel was taken down: {got:?}"
         );
         force_support(None);
         let _ = std::fs::remove_dir_all(&dir);

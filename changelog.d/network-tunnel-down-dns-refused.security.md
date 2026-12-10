@@ -1,0 +1,1 @@
+- Saving a network mode that takes the WireGuard tunnels down no longer lets the still-running engines look tracker names up through the host's DNS. Those lookups now fail until the restart.
