@@ -2408,7 +2408,9 @@ pub(crate) async fn fetch_release_tags(url: &str) -> Result<String, String> {
     if r.status().as_u16() != 200 {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    r.text().await.map_err(|e| e.to_string())
+    // A hundred tags are a few tens of kilobytes.
+    let body = typhon_engine::tracker::http::read_capped(r, 1 << 20).await?;
+    String::from_utf8(body).map_err(|e| e.to_string())
 }
 
 async fn latest_release(state: &AppState) -> (String, String) {

@@ -30,6 +30,8 @@ const DISCOVERY_WINDOW: Duration = Duration::from_secs(3);
 /// The MX we ask for, in seconds. Kept low so discovery does not hold up boot.
 const MX: u8 = 2;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most read of a router's answer to a mapping request.
+const MAX_FAULT_BODY: usize = 64 * 1024;
 /// The most of a description document that is read.
 const MAX_DESCRIPTION: usize = 256 * 1024;
 
@@ -377,8 +379,12 @@ pub async fn add_mapping(
     if resp.status().is_success() {
         return Ok(());
     }
-    let text = resp.text().await.unwrap_or_default();
-    match parse_fault(&text) {
+    // A UPnP fault is a few hundred bytes. Whatever answers is not given more
+    // memory than that deserves.
+    let text = typhon_engine::tracker::http::read_capped(resp, MAX_FAULT_BODY)
+        .await
+        .unwrap_or_default();
+    match parse_fault(&String::from_utf8_lossy(&text)) {
         Some((code, why)) => Err(format!("{why} (UPnP error {code})")),
         None => Err("the router refused the mapping".to_string()),
     }

@@ -387,7 +387,7 @@ pub(crate) const MAX_PEERS_PER_ANSWER: usize = 1000;
 
 /// The body of `resp`, refused past `max` bytes. Read chunk by chunk, so a
 /// server streaming gigabytes costs `max` bytes of memory and not gigabytes.
-pub(crate) async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+pub async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err(format!("larger than {max} bytes"));
     }

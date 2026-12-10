@@ -252,18 +252,28 @@ fn row(
     serde_json::Value::Object(row)
 }
 
+/// An echo service answers one address; this leaves room for a stray newline
+/// or two and nothing like a page.
+const MAX_ECHO_BODY: usize = 256;
+
+/// The body of an echo service's answer, or nothing if it is not that short.
+async fn echo_body(resp: reqwest::Response) -> Option<String> {
+    let body = typhon_engine::tracker::http::read_capped(resp, MAX_ECHO_BODY)
+        .await
+        .ok()?;
+    String::from_utf8(body).ok()
+}
+
 /// Ask one echo service what address the daemon's own requests leave with.
 pub(crate) async fn echo_daemon(url: &str) -> Option<String> {
-    let body = typhon_engine::egress::client()
+    let resp = typhon_engine::egress::client()
         .ok()?
         .get(url)
         .timeout(ATTEMPT)
         .send()
         .await
-        .ok()?
-        .text()
-        .await
         .ok()?;
+    let body = echo_body(resp).await?;
     let ip = body.trim().to_string();
     ip.parse::<std::net::IpAddr>().ok()?;
     Some(ip)
@@ -319,7 +329,7 @@ async fn echo_via(
         return None;
     }
     let client = builder.build().ok()?;
-    let body = client.get(url).send().await.ok()?.text().await.ok()?;
+    let body = echo_body(client.get(url).send().await.ok()?).await?;
     let ip = body.trim().to_string();
     // The echo answers a bare address; anything else means we reached a captive
     // portal or an error page, and parsing proves which.
@@ -532,5 +542,37 @@ mod tests {
             assert_eq!(count.load(Ordering::SeqCst), 1, "a blocked engine is never probed");
             server.abort();
         });
+    }
+}
+
+#[cfg(test)]
+mod echo_cap_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn serve(body: String) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            while let Ok((mut sock, _)) = l.accept() {
+                let _ = sock.read(&mut [0u8; 1024]);
+                let _ = sock.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn an_oversized_echo_answer_is_not_read() {
+        let short = serve("192.0.2.7\n".into());
+        assert_eq!(echo(None, "", &short).await.as_deref(), Some("192.0.2.7"));
+        let long = serve(format!("192.0.2.7{}", " ".repeat(100_000)));
+        assert_eq!(echo(None, "", &long).await, None);
     }
 }
