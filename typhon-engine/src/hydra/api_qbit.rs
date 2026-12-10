@@ -829,10 +829,13 @@ pub(super) async fn qbit_password_ok(
     username: &str,
     password: &str,
 ) -> Result<bool, crate::session::Busy> {
-    if cfg.auth.password_hash.is_empty() || username != cfg.auth.username {
-        return Ok(false);
-    }
-    crate::session::verify_password(password, &cfg.auth.password_hash).await
+    crate::session::verify_login(
+        username,
+        password,
+        &cfg.auth.username,
+        &cfg.auth.password_hash,
+    )
+    .await
 }
 
 /// End the session this request carries, and tell the client to drop it.

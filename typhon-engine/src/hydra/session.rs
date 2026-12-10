@@ -297,6 +297,21 @@ pub async fn verify_password(password: &str, hash: &str) -> Result<bool, Busy> {
     .map_err(|_| Busy)
 }
 
+/// Whether a login names the admin account and gives its password.
+///
+/// The password is checked whatever the name: a name refused without the
+/// bcrypt round answers a quarter of a second sooner, which tells a stranger
+/// when they have the right one.
+pub async fn verify_login(
+    username: &str,
+    password: &str,
+    admin: &str,
+    hash: &str,
+) -> Result<bool, Busy> {
+    let password_ok = verify_password(password, hash).await?;
+    Ok(password_ok & (username == admin))
+}
+
 /// 32 bytes of system entropy, hex encoded -- the same source as the API key.
 fn fresh_sid() -> String {
     use rand::RngCore;
@@ -327,6 +342,28 @@ mod tests {
 
     fn caller(ip: &str) -> Caller {
         Caller::of(ip.parse().unwrap())
+    }
+
+    /// A wrong name costs a password check like a right one does.
+    #[tokio::test]
+    async fn a_wrong_username_is_checked_against_the_hash_too() {
+        let hash = bcrypt::hash("right", 10).unwrap();
+        let timed = |user: &'static str| {
+            let hash = hash.clone();
+            async move {
+                let start = std::time::Instant::now();
+                let ok = verify_login(user, "right", "admin", &hash).await.unwrap();
+                (ok, start.elapsed())
+            }
+        };
+        let (ok, right_name) = timed("admin").await;
+        assert!(ok);
+        let (ok, wrong_name) = timed("nobody").await;
+        assert!(!ok, "the right password alone is not enough");
+        assert!(
+            wrong_name > right_name / 4,
+            "{wrong_name:?} against {right_name:?}"
+        );
     }
 
     #[test]
