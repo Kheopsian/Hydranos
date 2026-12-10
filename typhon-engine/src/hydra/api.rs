@@ -9261,6 +9261,21 @@ fn queue_data_move_core(
     // not. Held only for that: a statvfs, two short store reads and the job's
     // insert, never the copy itself, and not the store's own lock across them.
     let _one_at_a_time = MOVE_QUEUING.lock().unwrap_or_else(|e| e.into_inner());
+    let already = || {
+        (
+            StatusCode::CONFLICT,
+            serde_json::json!({"error": "a move is already queued or running for this torrent"}),
+        )
+    };
+    // Before the room: what this torrent's own job reserves would count
+    // against it, and the answer would be "no space" for a move under way.
+    let pending = {
+        let store = state.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.job_pending_for("graduate", hash) || store.job_pending_for("move_data", hash)
+    };
+    if pending {
+        return Err(already());
+    }
     // What this copy needs, on top of what the moves already queued to the
     // same volume will take: each of them saw the whole free space.
     let needed = plan.copy_bytes();
@@ -9308,10 +9323,7 @@ fn queue_data_move_core(
                 serde_json::json!({"status": "moving", "job": job, "kind": kind, "plan": plan.summary()}),
             )
         }
-        None => Err((
-            StatusCode::CONFLICT,
-            serde_json::json!({"error": "a move is already queued or running for this torrent"}),
-        )),
+        None => Err(already()),
     }
 }
 

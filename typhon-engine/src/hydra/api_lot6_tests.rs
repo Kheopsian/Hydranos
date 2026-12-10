@@ -1513,6 +1513,66 @@ fn two_graduations_at_once_do_not_share_the_same_free_space() {
     assert_eq!(s.store.lock().unwrap().list_jobs(10).unwrap().len(), 1);
 }
 
+/// A torrent whose move is queued already is told so, and not that the room
+/// is short: the room its own job reserves is not counted against it. A
+/// workflow pass reads that answer as "left to its job", and any other as a
+/// failure.
+#[test]
+fn a_torrent_already_queued_is_not_refused_for_its_own_reservation() {
+    struct Clean;
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            crate::jobs::FREE_SPACE.with(|c| c.set(None));
+        }
+    }
+    let _clean = Clean;
+    let s = st("grad-own-room", "");
+    let target = s.dir.join("pool");
+    crate::jobs::FREE_SPACE.with(|c| c.set(Some(SIZE + SIZE / 2)));
+    let go = |to: Option<String>| {
+        let plan = crate::jobsrun::MovePlan {
+            old_root: s.dir.join("race"),
+            new_root: target.clone(),
+            files: vec![crate::jobsrun::MoveFile {
+                from: s.dir.join("race").join("own"),
+                to: target.join("own"),
+                size: SIZE,
+                present: true,
+                rename: false,
+                hardlinked: false,
+            }],
+            unsafe_path: None,
+            shared_with: Vec::new(),
+            occupied: Vec::new(),
+            old_root_is_own: false,
+        };
+        let hash = "c".repeat(40);
+        queue_data_move_core(
+            &s.state,
+            &hash,
+            "race",
+            "pool",
+            plan,
+            "own",
+            SIZE as i64,
+            to,
+            false,
+        )
+    };
+    let first = go(Some("hoard".to_string()));
+    assert!(first.is_ok(), "{first:?}");
+    // Whichever kind is asked next: one job per torrent.
+    for to in [Some("hoard".to_string()), None] {
+        let (code, v) = go(to).expect_err("already queued");
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(
+            v["error"], "a move is already queued or running for this torrent",
+            "{v}"
+        );
+    }
+    assert_eq!(s.store.lock().unwrap().list_jobs(10).unwrap().len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // The reannounce button
 // ---------------------------------------------------------------------------
