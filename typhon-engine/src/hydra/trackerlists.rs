@@ -37,12 +37,55 @@ pub fn is_announce_url(u: &str) -> bool {
     matches!(rest, Some(r) if !r.is_empty() && !r.starts_with('/') && !r.starts_with(':'))
 }
 
-/// The host an announce URL names, lowercase; empty when it cannot be read.
-fn host_of(u: &str) -> String {
-    reqwest::Url::parse(u)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .unwrap_or_default()
+/// The host an announce URL names, lowercase, read the way the announcer reads
+/// it: `udp://` hosts by `udp::split_url`, the rest as URLs. An address written
+/// short or as one number (`127.1`, `2130706433`, `0x7f.1`) comes out as the
+/// dotted address it names, since that is where a `udp://` announce would go.
+/// `None` when it cannot be read.
+fn host_of(u: &str) -> Option<String> {
+    let host = if typhon_engine::tracker::udp::is_udp(u) {
+        typhon_engine::tracker::udp::split_url(u)?.0
+    } else {
+        reqwest::Url::parse(u).ok()?.host_str()?.to_string()
+    };
+    let host = host.to_ascii_lowercase();
+    Some(match legacy_ipv4(host.trim_end_matches('.')) {
+        Some(ip) => ip.to_string(),
+        None => host,
+    })
+}
+
+/// An IPv4 address as `inet_aton` reads it: one to four parts, each decimal,
+/// octal (`0` first) or hex (`0x` first), the last one filling the bytes left.
+fn legacy_ipv4(h: &str) -> Option<std::net::Ipv4Addr> {
+    let parts: Vec<&str> = h.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut nums = Vec::with_capacity(parts.len());
+    for p in &parts {
+        let (digits, radix) = if let Some(x) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X"))
+        {
+            (x, 16)
+        } else if p.len() > 1 && p.starts_with('0') {
+            (&p[1..], 8)
+        } else {
+            (*p, 10)
+        };
+        if digits.is_empty() && radix == 16 {
+            return None;
+        }
+        nums.push(u64::from_str_radix(digits, radix).ok()?);
+    }
+    let (last, init) = nums.split_last()?;
+    if init.iter().any(|n| *n > 255) || *last >= 1u64 << (8 * (5 - nums.len())) {
+        return None;
+    }
+    let mut v = *last;
+    for (i, n) in init.iter().enumerate() {
+        v |= n << (8 * (3 - i));
+    }
+    Some(std::net::Ipv4Addr::from(v as u32))
 }
 
 /// The announce URLs in a list's body: one per line, blank lines and `#`
@@ -57,7 +100,7 @@ pub fn parse(body: &str) -> Vec<String> {
             continue;
         }
         if !out.iter().any(|x| x == u) {
-            let n = per_host.entry(host_of(u)).or_default();
+            let n = per_host.entry(host_of(u).unwrap_or_default()).or_default();
             if *n < MAX_URLS_PER_HOST {
                 *n += 1;
                 out.push(u.to_string());
@@ -133,7 +176,8 @@ pub(crate) fn fetch_via(
     // Nor may it name one as a tracker, which every torrent would then
     // announce to. A list on the operator's own network may.
     if !guard.began_internal() {
-        urls.retain(|u| !typhon_engine::webseed::is_internal_host(&host_of(u)));
+        // A URL whose host cannot be read the announcer's way is dropped too.
+        urls.retain(|u| host_of(u).is_some_and(|h| !typhon_engine::webseed::is_internal_host(&h)));
         if urls.is_empty() {
             return Err(format!(
                 "tracker list {url}: only internal addresses in it, which a public list may not add"
@@ -289,6 +333,55 @@ mod tests {
         let (inner, _) = serve_raw("127.0.0.2", ok_reply(body));
         let r = fetch_via(&format!("http://svc.example:{inner}/l"), &hosts, only_inner);
         assert_eq!(r.unwrap().len(), 5);
+    }
+
+    /// `udp://` hosts are read as the announcer reads them, so a short or
+    /// numeric IPv4 form cannot get a private address through.
+    #[test]
+    fn an_internal_udp_host_is_found_in_any_form() {
+        let hosts = [("lists.example", PUBLIC)];
+        let body = "udp://127.1:80/announce
+udp://2130706433:80/announce
+                    udp://0x7f.0.0.1:80/announce
+udp://0177.0.0.1:80/announce
+                    udp://10.5:80/announce
+udp://[::ffff:10.0.0.5]:80/announce
+                    udp://localhost:80/announce
+udp://:80/announce
+                    udp://tracker.example:1337/announce
+";
+        let (port, _) = serve_raw("127.0.0.1", ok_reply(body));
+        let r = fetch_via(
+            &format!("http://lists.example:{port}/l"),
+            &hosts,
+            only_inner,
+        );
+        assert_eq!(r.unwrap(), vec!["udp://tracker.example:1337/announce"]);
+    }
+
+    #[test]
+    fn a_legacy_ipv4_form_is_read_as_the_resolver_reads_it() {
+        for (h, ip) in [
+            ("127.1", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("0x7f.1", "127.0.0.1"),
+            ("0177.0.0.1", "127.0.0.1"),
+            ("10.0.0.5", "10.0.0.5"),
+            ("8.8.8.8", "8.8.8.8"),
+        ] {
+            assert_eq!(legacy_ipv4(h).unwrap().to_string(), ip, "{h}");
+        }
+        for h in [
+            "tracker.example",
+            "1.2.3.4.5",
+            "256.1.1.1",
+            "1.2.3.",
+            "0x",
+            "08.1",
+            "",
+        ] {
+            assert_eq!(legacy_ipv4(h), None, "{h}");
+        }
     }
 
     #[test]
