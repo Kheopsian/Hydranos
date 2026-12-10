@@ -11984,13 +11984,20 @@ function _renderMarkdown(md) {
         try { return /^https?:$/.test(new URL(href, "https://relative.invalid/").protocol); }
         catch (_) { return false; }
     };
-    const inline = t => esc(t)
+    const unescape = t => t.replace(/\\([\\`*_[\]()#+\-.!])/g, "$1");
+    // The target is unescaped BEFORE it is checked: `ms\-foo:` has no scheme
+    // until the backslash is gone. A backslash left over is written as an
+    // entity, so the pass over the whole line cannot change what was checked.
+    const link = (_, text, target) => {
+        const href = unescape(target);
+        return safe(href)
+            ? `<a href="${href.replace(/\\/g, "&#92;")}" target="_blank" rel="noopener">${text}</a>`
+            : text;
+    };
+    const inline = t => unescape(esc(t)
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) => safe(href)
-            ? `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
-            : text)
-        .replace(/\\([\\`*_[\]()#+\-.!])/g, "$1");
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, link));
 
     // Fold soft-wrapped lines into their block BEFORE formatting anything. A
     // paragraph or a list item written across several lines is one block, and
