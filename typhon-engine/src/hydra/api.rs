@@ -14,6 +14,7 @@
 mod api_qbit;
 #[cfg(test)]
 pub(crate) use api_qbit::engine_qbit_rows;
+#[cfg(test)]
 pub(crate) use api_qbit::qbit_default_save_path;
 use api_qbit::*;
 
@@ -34,7 +35,7 @@ use crate::config::Config;
 /// It must stay in lockstep with internal/version/version.go for as long as the
 /// two binaries coexist: /api/update-check publishes it, and the release
 /// pipeline compares it against the changelog.
-pub const HYDRANOS_VERSION: &str = "4.11.0";
+pub const HYDRANOS_VERSION: &str = "4.12.0";
 
 type UpdateCheckCache = Option<(std::time::Instant, String, String)>;
 
@@ -2724,6 +2725,7 @@ pub(crate) fn category_names(state: &AppState) -> Vec<String> {
 }
 
 /// Every folder a category names: where its files go, and where they graduate to.
+#[cfg(test)]
 pub(crate) fn category_save_paths(state: &AppState) -> Vec<String> {
     categories_map(state)
         .into_values()
@@ -3055,6 +3057,12 @@ pub(crate) fn place_torrent_bytes(
             "no save path: category {category:?} is unknown and no savepath was given"
         ));
     };
+
+    // The single funnel every add goes through: the folder it lands in, whether
+    // the caller named it or a stored category did, must lie under a download
+    // root. A folder enters the engines' save path table only through here, a
+    // move or a graduation, all of them judged by the same check.
+    crate::pathroots::confine_save_path(state, &save_path)?;
 
     let Some(engine) = state.engines.get(&engine_id) else {
         return Err(format!("no engine {engine_id}"));
@@ -5797,6 +5805,35 @@ fn stored_category(state: &AppState, name: &str) -> Option<serde_json::Value> {
     doc.get(name).cloned()
 }
 
+/// Why a category may not take `new` as its save path, if it may not: the
+/// folder has to lie under a download root (`pathroots`), so a category is no
+/// way to widen what a caller may name. A path the category already has is not
+/// asked again. Off the async runtime: it stats the disk.
+pub(crate) async fn category_path_refusal(
+    state: &AppState,
+    new: &str,
+    old: Option<&str>,
+) -> Option<String> {
+    let new = new.trim().to_string();
+    if new.is_empty() || old.is_some_and(|o| o == new) {
+        return None;
+    }
+    let st = state.clone();
+    tokio::task::spawn_blocking(move || crate::pathroots::confine_save_path(&st, &new))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .err()
+}
+
+/// The 403 a refused path answers, the same for every reason.
+fn outside_roots_response(why: String) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({"error": why})),
+    )
+        .into_response()
+}
+
 fn checked_category(mut incoming: serde_json::Value) -> Result<serde_json::Value, String> {
     let obj = incoming
         .as_object_mut()
@@ -6562,7 +6599,9 @@ fn engine_lists_udp(state: &AppState, engine_id: &str) -> bool {
     })
 }
 
-/// Directory listing, used by the save-path picker.
+/// Directory listing, used by the save-path picker: only the folders under a
+/// download root, and the same answer for every other path (missing, outside,
+/// not a folder). Without a `path`, the first root.
 async fn get_fs_browse(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -6571,18 +6610,46 @@ async fn get_fs_browse(
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
 
-    let path = query_param(&query, "path").unwrap_or_else(|| "/".to_string());
-    let mut dirs: Vec<String> = std::fs::read_dir(&path)
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.sort();
-    Json(serde_json::json!({"dirs": dirs, "path": path})).into_response()
+    let asked = query_param(&query, "path");
+    let st = state.clone();
+    let listed = tokio::task::spawn_blocking(move || {
+        let path = asked.unwrap_or_else(|| {
+            st.boot_roots
+                .explicit()
+                .first()
+                .cloned()
+                .or_else(|| {
+                    // Without a list: a folder torrents are saved in that the
+                    // rule itself allows (a shallow one, `/downloads`, would
+                    // open the picker on a refusal).
+                    st.engines
+                        .engines()
+                        .iter()
+                        .flat_map(|e| e.manager.some_save_paths(64))
+                        .find(|p| crate::pathroots::within_roots(&st, &p.to_string_lossy()).is_ok())
+                })
+                .map(|r| r.display().to_string())
+                .unwrap_or_else(|| "/".to_string())
+        });
+        let real = crate::pathroots::within_roots(&st, &path)?;
+        let mut dirs: Vec<String> = std::fs::read_dir(&real)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .map_err(|_| crate::pathroots::OUTSIDE_ROOTS.to_string())?;
+        dirs.sort();
+        Ok::<_, String>((dirs, path))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match listed {
+        Ok((dirs, path)) => Json(serde_json::json!({"dirs": dirs, "path": path})).into_response(),
+        Err(why) => outside_roots_response(why),
+    }
 }
 
 /// Per-tracker figures, one row per (engine, tracker), as the sampler's last
@@ -9126,6 +9193,11 @@ fn queue_data_move_core(
     to: Option<String>,
     allow: bool,
 ) -> Result<serde_json::Value, (StatusCode, serde_json::Value)> {
+    // Whoever asked (a client's location, a stored category's folder, a
+    // graduation target), the data lands under a download root or not at all.
+    if let Err(why) = crate::pathroots::confine_save_path(state, &plan.new_root.to_string_lossy()) {
+        return Err((StatusCode::FORBIDDEN, serde_json::json!({"error": why})));
+    }
     // Refused whatever the operator agrees to: these are not a cost to accept
     // but a move that would damage something that is not this torrent.
     if let Some((reason, why)) = plan.refusal() {
@@ -9271,6 +9343,10 @@ async fn post_location(
                 .into_response()
         }
     };
+    // Before anything is read of the destination: one 403 for every reason.
+    if let Err(why) = crate::pathroots::confine_save_path(state, &location.to_string_lossy()) {
+        return outside_roots_response(why);
+    }
     let Some(torrent) = find_copy(state, &engine, &hash) else {
         return not_found();
     };
@@ -9293,6 +9369,7 @@ pub(crate) fn queue_location_move(
     allow: bool,
 ) -> Result<(), String> {
     let location = location_path(location)?;
+    crate::pathroots::confine_save_path(state, &location.to_string_lossy())?;
     let Some(torrent) = find_copy(state, engine, hash) else {
         return Err("torrent not found".into());
     };
@@ -9420,6 +9497,18 @@ async fn category_create(
         )
             .into_response();
     }
+    if let Some(why) = category_path_refusal(
+        &state,
+        incoming
+            .get("save_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        None,
+    )
+    .await
+    {
+        return outside_roots_response(why);
+    }
     if let Some(e) = targets_refusal(&state, None, &incoming).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -9471,6 +9560,21 @@ async fn category_update(
                 .into_response()
         }
     };
+    if let Some(why) = category_path_refusal(
+        &state,
+        incoming
+            .get("save_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        stored
+            .as_ref()
+            .and_then(|c| c.get("save_path"))
+            .and_then(|v| v.as_str()),
+    )
+    .await
+    {
+        return outside_roots_response(why);
+    }
     if let Some(e) = targets_refusal(&state, stored.as_ref(), &incoming).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -13751,6 +13855,9 @@ pub(crate) async fn post_torrent_add(
                 Err(e) => return refuse(refusal_code(&e), e),
             }
         }
+        if let Some(why) = category_path_refusal(&state, &s("save_path"), None).await {
+            return refuse(StatusCode::FORBIDDEN, why);
+        }
         let st = state.clone();
         let (cat, sp, tags) = (s("category"), s("save_path"), s("tags"));
         let res = tokio::task::spawn_blocking(move || {
@@ -13795,15 +13902,18 @@ pub(crate) async fn post_torrent_add(
             }
         }
     } else {
-        match std::fs::read(&torrent_path) {
+        // Only from under a download root, a regular file, size-capped, off
+        // the async runtime; one refusal for every reason (missing, outside,
+        // not a file), so the answer is no way to ask what the disk holds.
+        let (st, path) = (state.clone(), torrent_path.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            crate::pathroots::read_torrent_under_roots(&st, &path, crate::mcp::MAX_TORRENT_BYTES)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match read {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return refuse(
-                    StatusCode::NOT_FOUND,
-                    format!("{torrent_path}: no such file"),
-                )
-            }
-            Err(e) => return refuse(StatusCode::BAD_REQUEST, format!("{torrent_path}: {e}")),
+            Err(why) => return refuse(StatusCode::FORBIDDEN, why),
         }
     };
 
@@ -13859,6 +13969,9 @@ pub(crate) async fn post_torrent_add(
         }
     }
 
+    if let Some(why) = category_path_refusal(&state, &s("save_path"), None).await {
+        return refuse(StatusCode::FORBIDDEN, why);
+    }
     let save_path = match add_save_path(
         &state,
         &bytes,
@@ -14053,6 +14166,14 @@ fn upload_one(state: &AppState, f: &UploadFields, bytes: &[u8]) -> UploadOutcome
             .ok()
             .map(|m| typhon_engine::torrent::hex_encode(&m.info_hash))
     };
+    if !f.save_path.is_empty() {
+        if let Err(error) = crate::pathroots::confine_save_path(state, &f.save_path) {
+            return UploadOutcome::Refused {
+                info_hash: hash_of(),
+                error,
+            };
+        }
+    }
     let save_path = match add_save_path(
         state,
         bytes,
@@ -15644,6 +15765,28 @@ async fn post_settings_reset(
         ) {
             doc = next;
             kept.push("mcp.torrent_roots".to_string());
+        }
+    }
+
+    let roots: Vec<&str> = live
+        .get("daemon")
+        .and_then(|m| m.get("download_roots"))
+        .and_then(|r| r.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    if !roots.is_empty() {
+        let list = roots
+            .iter()
+            .map(|r| crate::tomledit::quote_toml_key(r))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Ok(next) = crate::tomledit::set_toml_table(
+            &doc,
+            "daemon",
+            &[("download_roots".to_string(), format!("[{list}]"))],
+        ) {
+            doc = next;
+            kept.push("daemon.download_roots".to_string());
         }
     }
 
@@ -18418,6 +18561,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         )
         .route("/api/fs/browse", get(get_fs_browse))
         .route("/api/fs/list", get(crate::fslist::get_fs_list))
+        .route("/api/notices", get(crate::notices::get_notices))
         .route("/api/benchmark/records", get(get_bench_records))
         .route("/api/benchmark/range", get(get_bench_range))
         .route("/api/benchmark/engines", get(get_bench_engines_range))
@@ -18754,7 +18898,14 @@ pub(crate) mod testing {
 
         let state = AppState {
             imports: Default::default(),
-            boot_roots: Arc::new(crate::pathroots::BootRoots::from_config(&config)),
+            // Tests name save folders anywhere (`/data/films`): a harness
+            // daemon with no roots does not confine a SAVE path, unless the
+            // test lists `download_roots` or runs the start-up capture.
+            boot_roots: Arc::new({
+                let mut roots = crate::pathroots::BootRoots::from_config(&config);
+                roots.lenient_saves = true;
+                roots
+            }),
             config: Arc::new(std::sync::RwLock::new(Arc::new(config))),
             config_path,
             update_check: Arc::new(tokio::sync::Mutex::new(None)),
@@ -18927,6 +19078,11 @@ mod api_body_route_tests;
 #[cfg(test)]
 #[path = "api_shim_fidelity_tests.rs"]
 mod api_shim_fidelity_tests;
+
+// Unix semantics (`/`, `/proc`, bodies written with plain `/` paths).
+#[cfg(all(test, unix))]
+#[path = "api_download_roots_tests.rs"]
+mod api_download_roots_tests;
 
 #[cfg(test)]
 #[path = "api_category_lifecycle_tests.rs"]

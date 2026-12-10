@@ -1510,5 +1510,10 @@
   "automatic torrent management ({n})": "automatisch torrentbeheer ({n})",
   "queue position ({n})": "wachtrijpositie ({n})",
   "Seed only": "Alleen seeden",
-  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Elke torrent die vanaf nu aan deze categorie wordt toegevoegd, begint als alleen-seeden: hij levert de stukken die hij heeft en heeft gecontroleerd en downloadt nooit, ook niet als hij gestart wordt toegevoegd. Torrents die al in de categorie zitten, veranderen niet. Veel private trackers rekenen een onvolledige alleen-seed-torrent niet mee, en hij blijft onvolledig tot de optie wordt uitgezet."
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Elke torrent die vanaf nu aan deze categorie wordt toegevoegd, begint als alleen-seeden: hij levert de stukken die hij heeft en heeft gecontroleerd en downloadt nooit, ook niet als hij gestart wordt toegevoegd. Torrents die al in de categorie zitten, veranderen niet. Veel private trackers rekenen een onvolledige alleen-seed-torrent niet mee, en hij blijft onvolledig tot de optie wordt uitgezet.",
+  "Select all": "Alles selecteren",
+  "Clear selection ({n})": "Selectie wissen ({n})",
+  "Before you go on": "Voordat u verdergaat",
+  "Download folders are not limited": "Downloadmappen zijn niet beperkt",
+  "The API may name any folder except the configuration folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "De API mag elke map noemen behalve de configuratiemap. Stel [daemon] download_roots in het configuratiebestand in om de mappen te beperken waarin torrents kunnen worden toegevoegd, verplaatst en weergegeven (dit beschermt uw mediabibliotheek)."
 }

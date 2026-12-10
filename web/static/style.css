@@ -3814,6 +3814,19 @@ th.col-drop { box-shadow: inset 3px 0 0 var(--accent, #4a9eff); }
     color: var(--text-dim, #8b949e);
 }
 
+/* Select all / Clear selection, and Actions, beside the filter count: Ctrl+A
+ * and the right-click menu for a phone. */
+.btn-select-all {
+    padding: 4px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: inherit;
+    font-size: 0.85em;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
 /* Clears every filter family at once. Quiet by default: it is a way out, not
  * an action worth drawing the eye away from the list. */
 .btn-reset-filters {
@@ -4741,3 +4754,22 @@ tbody > tr:only-child:hover > td[colspan] { background: transparent; }
 /* File drops are previews, never an immediate upload. */
 #torrent-drop-overlay { display: none; position: fixed; inset: 12px; z-index: 10000; pointer-events: none; border: 3px dashed var(--accent); border-radius: 12px; background: var(--bg-primary); opacity: .95; align-items: center; justify-content: center; color: var(--text-primary); font-size: 1.4rem; text-align: center; padding: 24px; }
 body.torrent-dragging #torrent-drop-overlay { display: flex; }
+
+/* Launch notices: a modal listing what changed. */
+.notices-box { max-width: 520px; }
+.notices-box .notice { border-left: 3px solid var(--border); padding: 4px 0 4px 12px; margin-bottom: 14px; }
+.notices-box .notice h4 { font-size: 14px; margin-bottom: 4px; }
+.notices-box .notice p { margin-bottom: 0; }
+.notices-box .notice-warning { border-left-color: var(--accent-orange, #c87f0a); }
+
+/* Exit IP opens the same per-engine network detail as the polygon. */
+button.exit-ip-stat { font: inherit; color: inherit; background: transparent; text-align: left; }
+.net-panel { max-height: calc(100dvh - 24px); overflow-y: auto; }
+.net-panel-head { display:flex; align-items:center; gap:4px; padding-right:8px; border-bottom:1px solid var(--border); }
+.net-panel-head h3 { flex:1; border-bottom:0; }
+.nr-route { display:inline-block; padding:2px 6px; margin-left:6px; border-radius:4px; background:var(--surface-raised); color:var(--accent-blue); font-size:12px; font-weight:400; }
+.net-row > div { min-width:0; overflow-wrap:anywhere; }
+@media (max-width: 560px) {
+    .net-row { grid-template-columns:10px minmax(0,1fr); gap:8px; }
+    .net-row .nr-ip { grid-column:2; text-align:left; }
+}

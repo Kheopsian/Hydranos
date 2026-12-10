@@ -4,11 +4,12 @@
 //! Two routes, one listing: `GET /api/fs/list` (native) and
 //! `/api/v2/app/getDirectoryContent` (the qBittorrent shim, GET or POST).
 //!
-//! What may be listed is what `pathroots::within_download_dirs` allows: the
-//! download folders the daemon knows and what lies below them, compared after
-//! both sides are canonicalised, so `..` and symbolic links cannot lead out,
-//! and never the data folder (config, database). A path outside them is
-//! refused with 403 whether or not it exists.
+//! What may be listed is what `pathroots::within_download_dirs` allows: what
+//! lies below `[daemon] download_roots` or, with no list, anything but the
+//! folders the daemon opens itself (config, data, engine state), compared
+//! after both sides are canonicalised, so `..` and symbolic links cannot lead
+//! out, and never the data folder. A path refused is 403 whether or not it
+//! exists.
 //!
 //! Limits: at most `MAX_ENTRIES` entries per listing. The native answer then
 //! carries `"truncated": true`; the shim, an array that cannot say so, refuses
@@ -218,8 +219,9 @@ mod tests {
         state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
     }
 
-    /// `<dir>/dl` is a download folder (a category's); `<dir>/elsewhere` is not.
-    fn tree(s: &TestState) -> (std::path::PathBuf, std::path::PathBuf) {
+    /// `<dir>/dl` is the one download root of the config (`download_roots`);
+    /// `<dir>/elsewhere` is not.
+    fn tree(s: &mut TestState) -> (std::path::PathBuf, std::path::PathBuf) {
         let root = s.dir.join("dl");
         let other = s.dir.join("elsewhere");
         std::fs::create_dir_all(root.join("films/sub")).unwrap();
@@ -228,6 +230,9 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("secret.txt"), b"x").unwrap();
         put_category(&s.state, "films", "hoard", root.to_str().unwrap());
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![root.clone()];
+        s.state.boot_roots = std::sync::Arc::new(roots);
         (root, other)
     }
 
@@ -314,8 +319,8 @@ mod tests {
 
     #[tokio::test]
     async fn native_lists_a_download_folder_sorted_with_its_kind() {
-        let s = st("fsl-list");
-        let (root, _) = tree(&s);
+        let mut s = st("fsl-list");
+        let (root, _) = tree(&mut s);
         let dir = format!("{}/films", root.display());
         let (code, v) = native(&s, &dir).await;
         assert_eq!(code, StatusCode::OK);
@@ -330,29 +335,51 @@ mod tests {
         );
     }
 
+    /// With no `download_roots`, any folder is listed but the ones the daemon
+    /// opens: the config folder (here the test's own), the data folder, an
+    /// engine's state folder; also through a `..`, and a missing path below them.
     #[tokio::test]
-    async fn native_lists_the_default_save_path_too() {
-        let s = st("fsl-default");
-        let d = s.dir.join("incoming");
-        std::fs::create_dir_all(d.join("x")).unwrap();
-        s.state
-            .store
-            .lock()
-            .unwrap()
-            .put_setting("qbit_default_save_path", d.to_str().unwrap())
-            .unwrap();
-        let (code, v) = native(&s, d.to_str().unwrap()).await;
-        assert_eq!(code, StatusCode::OK);
+    async fn without_a_list_native_lists_any_folder_but_the_daemons_own() {
+        let s = st("fsl-nolist");
+        let base = std::env::temp_dir().join(format!("fsl-nolist-{}", std::process::id()));
+        let free = base.join("incoming");
+        std::fs::create_dir_all(free.join("x")).unwrap();
+        let (code, v) = native(&s, free.to_str().unwrap()).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
         assert_eq!(
             v["entries"],
             serde_json::json!([{"name": "x", "dir": true}])
         );
+        // The test's config folder holds `default.toml` and the engines' state.
+        let conf = s.dir.to_str().unwrap();
+        assert_eq!(native(&s, conf).await.0, StatusCode::FORBIDDEN);
+        let state_dir = s.state.engines.engines()[0].manager.state_dir();
+        assert_eq!(
+            native(&s, state_dir.to_str().unwrap()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let missing = s.dir.join("nope");
+        assert_eq!(
+            native(&s, missing.to_str().unwrap()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let back = format!(
+            "{}/../../{}",
+            free.display(),
+            s.dir.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(native(&s, &back).await.0, StatusCode::FORBIDDEN);
+        let (code, _, _) = shim(&s, "GET", conf, None).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+        let (code, _, _) = shim(&s, "GET", free.to_str().unwrap(), None).await;
+        assert_eq!(code, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
     async fn native_refuses_what_is_outside_the_download_folders() {
-        let s = st("fsl-403");
-        let (root, other) = tree(&s);
+        let mut s = st("fsl-403");
+        let (root, other) = tree(&mut s);
         assert_eq!(
             native(&s, other.to_str().unwrap()).await.0,
             StatusCode::FORBIDDEN
@@ -374,8 +401,8 @@ mod tests {
 
     #[tokio::test]
     async fn native_refuses_dotdot_that_leaves_the_root_and_follows_one_that_stays() {
-        let s = st("fsl-dotdot");
-        let (root, _other) = tree(&s);
+        let mut s = st("fsl-dotdot");
+        let (root, _other) = tree(&mut s);
         let out = format!("{}/films/../../elsewhere", root.display());
         assert_eq!(native(&s, &out).await.0, StatusCode::FORBIDDEN);
         let out_missing = format!("{}/films/../../elsewhere/nope", root.display());
@@ -389,8 +416,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn native_refuses_a_symlink_that_points_out_and_lists_it_as_not_a_dir() {
-        let s = st("fsl-link");
-        let (root, other) = tree(&s);
+        let mut s = st("fsl-link");
+        let (root, other) = tree(&mut s);
         std::os::unix::fs::symlink(&other, root.join("films/leak")).unwrap();
         std::os::unix::fs::symlink(root.join("films/sub"), root.join("films/inner")).unwrap();
         let leak = format!("{}/films/leak", root.display());
@@ -420,8 +447,8 @@ mod tests {
 
     #[tokio::test]
     async fn native_404_for_a_missing_path_inside_a_root_and_400_for_the_malformed() {
-        let s = st("fsl-404");
-        let (root, _) = tree(&s);
+        let mut s = st("fsl-404");
+        let (root, _) = tree(&mut s);
         assert_eq!(
             native(&s, &format!("{}/nope", root.display())).await.0,
             StatusCode::NOT_FOUND
@@ -439,8 +466,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_over_the_cap_is_listed_in_part_and_says_so() {
-        let s = st("fsl-cap");
-        let (root, _) = tree(&s);
+        let mut s = st("fsl-cap");
+        let (root, _) = tree(&mut s);
         let big = root.join("big");
         std::fs::create_dir_all(&big).unwrap();
         for i in 0..5 {
@@ -509,8 +536,8 @@ mod tests {
 
     #[tokio::test]
     async fn both_routes_refuse_without_the_key() {
-        let s = st("fsl-auth");
-        let (root, _) = tree(&s);
+        let mut s = st("fsl-auth");
+        let (root, _) = tree(&mut s);
         let dir = format!("{}/films", root.display());
         let (code, _, _) = call(
             &s,
@@ -544,8 +571,8 @@ mod tests {
 
     #[tokio::test]
     async fn shim_modes_give_full_paths_by_get_and_post() {
-        let s = st("fsl-shim");
-        let (root, _) = tree(&s);
+        let mut s = st("fsl-shim");
+        let (root, _) = tree(&mut s);
         let dir = format!("{}/films", root.display());
         for method in ["GET", "POST"] {
             let (code, body, _) = shim(&s, method, &dir, None).await;
@@ -583,8 +610,8 @@ mod tests {
 
     #[tokio::test]
     async fn shim_refuses_outside_roots_and_answers_400_text_for_the_rest() {
-        let s = st("fsl-shim-err");
-        let (root, other) = tree(&s);
+        let mut s = st("fsl-shim-err");
+        let (root, other) = tree(&mut s);
         let (code, _, _) = shim(&s, "GET", other.to_str().unwrap(), None).await;
         assert_eq!(code, StatusCode::FORBIDDEN);
         let (code, _, _) = shim(

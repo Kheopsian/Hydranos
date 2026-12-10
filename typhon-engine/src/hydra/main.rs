@@ -63,6 +63,7 @@ mod mcp;
 mod netmode;
 mod netprobe;
 mod nodes;
+mod notices;
 mod obs;
 mod pathclaim;
 mod pathroots;
@@ -1098,6 +1099,19 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         spread: Default::default(),
         chips: Default::default(),
     };
+    // Download roots: `[daemon] download_roots`, or, while it is empty, the
+    // exclusion rule of `pathroots` (nothing is read or copied here).
+    tracing::info!(
+        explicit = state.boot_roots.download_roots.len(),
+        "download roots"
+    );
+    if state.boot_roots.explicit().is_empty() {
+        tracing::warn!(
+            "[daemon] download_roots is empty: the API can name any folder except the configuration, \
+             data and engine state folders; set it in the config file to limit where torrents are added, \
+             moved and listed"
+        );
+    }
     pathclaim::install_claim_probe(&state);
     // Started once the shared config exists, so a changed `[daemon] exit_probe`
     // applies at the next pass.

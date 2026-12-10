@@ -56,7 +56,7 @@ const MAX_PER_TORRENT: usize = 100;
 const MAX_RECHECK: usize = 50;
 
 /// A .torrent is a few hundred KB; trackers commonly refuse above 15 MiB, so will we.
-const MAX_TORRENT_BYTES: usize = 15 << 20;
+pub(crate) const MAX_TORRENT_BYTES: usize = 15 << 20;
 
 const INSTRUCTIONS: &str = "Hydranos is a BitTorrent seedbox. Each torrent lives in one \
 engine (usually `race` for fresh releases and `hoard` for the long-term library). \
@@ -1324,6 +1324,9 @@ async fn add_torrent(state: &AppState, args: &Value) -> Result<Value, String> {
             })
             .unwrap_or_default();
         let paused = arg_bool(args, "paused");
+        if let Some(why) = api::category_path_refusal(state, &sp, None).await {
+            return Err(why);
+        }
         let hash = tokio::task::spawn_blocking(move || {
             crate::magnets::request(&st, &uri, &category, &sp, &tags.join(","), paused, &eng)
         })
@@ -1347,6 +1350,9 @@ async fn add_torrent(state: &AppState, args: &Value) -> Result<Value, String> {
     let engine = arg_str(args, "engine").unwrap_or_default();
     if !engine.is_empty() {
         pick_engine(state, args)?;
+    }
+    if let Some(why) = api::category_path_refusal(state, &save_path, None).await {
+        return Err(why);
     }
     let tags: Vec<String> = args
         .get("tags")
@@ -2727,7 +2733,10 @@ mod tests {
             x.to_string_lossy(),
             "the file has it"
         );
-        s.state.boot_roots = std::sync::Arc::new(crate::pathroots::BootRoots::from_config(&reread));
+        let mut roots = crate::pathroots::BootRoots::from_config(&reread);
+        // Only the `.torrent` roots are on trial here, not where the add saves.
+        roots.lenient_saves = true;
+        s.state.boot_roots = std::sync::Arc::new(roots);
 
         error_text(&add_from_path(&s, &x.join("t.torrent")).await);
         let ok = add_from_path(&s, &root.join("t.torrent")).await;

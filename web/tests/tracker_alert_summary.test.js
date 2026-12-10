@@ -45,3 +45,5 @@ renderFrench({trackers_red:1,trackers_amber:9});
 assert(badge.innerHTML.includes('À corriger : 1'));
 assert(summary.textContent.includes('À corriger:'));
 assert(!summary.textContent.includes('Action:'));
+
+assert(summary.textContent.includes('Alertes de connexion:'));

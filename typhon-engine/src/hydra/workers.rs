@@ -1330,6 +1330,9 @@ enum Why {
     PointsHere(String),
     DestTaken(String),
     HeldByTarget(String),
+    /// The target folder is not under a download root: the move would be
+    /// refused whenever it is queued.
+    OutsideRoots(String),
 }
 
 /// The fate of a torrent is a property of the TORRENT, not of the pressure and
@@ -1373,6 +1376,12 @@ fn fate_of(
     if to_engine == engine_id {
         // Graduating onto the engine it is already on moves nothing.
         return (Fate::Stuck(Why::PointsHere(category())), host);
+    }
+    // A target outside the download roots is refused by the queue whenever it
+    // is asked: decided here, so the torrent is counted and said once per
+    // category rather than silently skipped every tick.
+    if crate::pathroots::confine_save_path(state, &save_path).is_err() {
+        return (Fate::Stuck(Why::OutsideRoots(category())), host);
     }
     // Checked here as well as in the job, and only the cheap half (the
     // destination, no scan of the other torrents): a refusal is a property of
@@ -1468,6 +1477,10 @@ pub fn drain_once(
     // logged one by one, for the same reason.
     let mut stuck_held_by_target: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
+    // Torrents whose graduation target is outside the download roots, by
+    // category: counted and said once, never one line each.
+    let mut stuck_outside_roots: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     // ⭐ Decided for every candidate BEFORE anything is removed: a drain that
     // cannot reach its target must not start. Emptying the volume and still
     // overflowing is the worst outcome there is -- the data is lost and
@@ -1533,6 +1546,9 @@ pub fn drain_once(
                     Why::DestTaken(cat) => *stuck_dest_taken.entry(cat).or_insert(0usize) += 1,
                     Why::HeldByTarget(cat) => {
                         *stuck_held_by_target.entry(cat).or_insert(0usize) += 1
+                    }
+                    Why::OutsideRoots(cat) => {
+                        *stuck_outside_roots.entry(cat).or_insert(0usize) += 1
                     }
                 }
             }
@@ -1616,6 +1632,18 @@ pub fn drain_once(
             volume = %volume.id,
             categories = %detail,
             "graduate_to points back at this engine, so these torrents can never leave the volume:              set graduate_to to a category that files under a DIFFERENT engine"
+        );
+    }
+    if !stuck_outside_roots.is_empty() {
+        let detail = stuck_outside_roots
+            .iter()
+            .map(|(cat, n)| format!("{cat} x{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::warn!(
+            volume = %volume.id,
+            categories = %detail,
+            "not graduated: the graduation target is outside the download roots; add its folder to [daemon] download_roots or change graduate_to"
         );
     }
     if !stuck_held_by_target.is_empty() {
@@ -3217,6 +3245,49 @@ mod decision_tests {
         assert!(hoard.get(&ih).is_some(), "and untouched in hoard");
     }
 
+    /// A graduation target outside the download roots (a category stored before
+    /// the roots, or a folder the list does not name) is decided at the PLAN:
+    /// the torrent is counted stuck, nothing is queued, the drain says it once
+    /// per category (not a line per torrent every minute), and the pass says it
+    /// could not free what it needed.
+    #[cfg(unix)]
+    #[test]
+    fn a_graduation_target_outside_the_download_roots_is_stuck_and_said_once() {
+        let log = capture();
+        let mut s = graduation_state("dec-drain-outside", "72", "hoard");
+        let mgr = engine_manager(&s, "race");
+        let hashes: Vec<String> = ["oa", "ob", "oc"]
+            .iter()
+            .map(|n| put(&s, "race", n, "ssd", TRACKER, 3600).0)
+            .collect();
+        // The torrents are held; only now does the daemon list its roots, and
+        // the graduation target is not under them.
+        let allowed = s.dir.join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        let mut roots = (*s.state.boot_roots).clone();
+        roots.download_roots = vec![allowed];
+        s.state.boot_roots = Arc::new(roots);
+        let v = volume_on(&s, NO_SUCH_MOUNT, 100_000, 99_000, 80);
+        for _ in 0..2 {
+            let out = drain_once(&s.state, &mgr, &v, &s.cfg(), "race");
+            assert_eq!((out.deleted, out.graduated, out.stuck), (0, 0, 3));
+        }
+        for h in &hashes {
+            assert!(!s.store.read().unwrap().job_pending_for("graduate", h));
+        }
+        let said = lines(&log, "outside the download roots");
+        assert_eq!(
+            said.len(),
+            2,
+            "one line per pass, not per torrent: {said:?}"
+        );
+        assert!(said[0].contains("categories=ssd x3"), "{said:?}");
+        assert!(
+            lines(&log, "move not queued").is_empty(),
+            "no per-torrent line"
+        );
+    }
+
     /// A drain that leaves torrents behind because the target already holds
     /// them says so once, with each category and how many; a drain that left
     /// nothing for that reason is silent about it.
@@ -4570,11 +4641,12 @@ mod decision_tests {
             "exactly at its high watermark the volume is drained",
             || {
                 std::thread::sleep(Duration::from_millis(10));
-                mgr.all().is_empty()
+                // The manager lets go first; the file and the store row go
+                // after it, on the blocking worker.
+                mgr.all().is_empty() && !in_store(&s, &h) && !f.exists()
             },
         )
         .await;
-        assert!(!in_store(&s, &h) && !f.exists());
     }
 
     /// A graduation is charged to the budget when it is queued: one that

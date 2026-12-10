@@ -1510,5 +1510,10 @@
   "automatic torrent management ({n})": "gestione automatica dei torrent ({n})",
   "queue position ({n})": "posizione in coda ({n})",
   "Seed only": "Solo seed",
-  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Ogni torrent aggiunto a questa categoria da ora in poi nasce in modalità solo seed: serve i pezzi che possiede e ha verificato e non scarica mai, anche se aggiunto avviato. I torrent già presenti nella categoria non cambiano. Molti tracker privati non accreditano un torrent solo seed incompleto, che resta incompleto finché l'opzione non viene rimossa."
+  "Every torrent added into this category from now on is born seed-only: it serves the pieces it verifiably holds and never downloads, even if it is added started. Torrents already in the category are not changed. An incomplete seed-only torrent is not credited by many private trackers, and stays incomplete until the flag is cleared.": "Ogni torrent aggiunto a questa categoria da ora in poi nasce in modalità solo seed: serve i pezzi che possiede e ha verificato e non scarica mai, anche se aggiunto avviato. I torrent già presenti nella categoria non cambiano. Molti tracker privati non accreditano un torrent solo seed incompleto, che resta incompleto finché l'opzione non viene rimossa.",
+  "Select all": "Seleziona tutto",
+  "Clear selection ({n})": "Deseleziona ({n})",
+  "Before you go on": "Prima di continuare",
+  "Download folders are not limited": "Le cartelle di download non sono limitate",
+  "The API may name any folder except the configuration folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "L’API può indicare qualsiasi cartella tranne quella di configurazione. Imposta [daemon] download_roots nel file di configurazione per limitare le cartelle in cui i torrent possono essere aggiunti, spostati ed elencati (protegge la tua libreria multimediale)."
 }

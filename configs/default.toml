@@ -19,6 +19,13 @@ api_port = 8199
 api_key = ""
 data_dir = "/config"
 create_torrent_folder = false
+# Folders a path named through the API (an add's save path, a category's folder,
+# a .torrent read by path, the folder picker) must lie under. Empty = any path
+# is allowed except the config folder, data_dir and the engines' state folders.
+# Setting it is recommended: it limits where torrents can be added, moved and
+# listed (it protects a media library). Set HERE, by hand, then restart: no
+# route of the API writes this list.
+# download_roots = []            # e.g. ["/mnt/user/downloads"]
 # where the daemon's own requests (tracker lists, IP filter lists, update check, webhooks, .torrent URLs) go:
 #   "auto"        follow the network mode (default): direct in direct mode and
 #                 inside gluetun; behind SOCKS5 / PROXY v2 the proxy of the race

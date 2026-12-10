@@ -57,6 +57,9 @@ pub fn queue_graduation_allowing(
     allow_breaking_hardlinks: bool,
     total_bytes: i64,
 ) -> Option<String> {
+    if !destination_allowed(state, hash, save_path) {
+        return None;
+    }
     // `name` and `target` are the two keys the Jobs tab reads (jobName() and
     // the Destination column). Without them a row says "graduate" against a
     // bare hash and an empty destination -- true, and useless to look at.
@@ -1121,6 +1124,20 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
+/// Whether a job may take `hash` to `save_path`: only a folder under a download
+/// root. Every move and graduation job is created through `queue_move` or
+/// `queue_graduation_allowing`, so a folder cannot enter the engines' save
+/// path table (which the roots rule reads) by a job either.
+fn destination_allowed(state: &AppState, hash: &str, save_path: &str) -> bool {
+    match crate::pathroots::confine_save_path(state, save_path) {
+        Ok(()) => true,
+        Err(why) => {
+            tracing::warn!(hash = %hash, "move not queued: {why}");
+            false
+        }
+    }
+}
+
 /// Queue moving a torrent's data to `save_path` without leaving its engine.
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
@@ -1134,6 +1151,9 @@ pub fn queue_move(
     allow_breaking_hardlinks: bool,
     total_bytes: i64,
 ) -> Option<String> {
+    if !destination_allowed(state, hash, save_path) {
+        return None;
+    }
     let params = serde_json::json!({
         "name": name,
         "target": save_path,

@@ -308,6 +308,9 @@ pub(super) async fn qbit_create_category(
         return (StatusCode::CONFLICT, "Category already exists").into_response();
     }
     let save_path = form.get("savePath").cloned().unwrap_or_default();
+    if let Some(why) = category_path_refusal(&state, &save_path, None).await {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     if let Err(e) = edit_categories(&state, |doc| {
         doc.insert(
             name,
@@ -330,6 +333,19 @@ pub(super) async fn qbit_edit_category(
 
     let name = form.get("category").cloned().unwrap_or_default();
     let save_path = form.get("savePath").cloned().unwrap_or_default();
+    let stored = stored_category(&state, &name);
+    if let Some(why) = category_path_refusal(
+        &state,
+        &save_path,
+        stored
+            .as_ref()
+            .and_then(|c| c.get("save_path"))
+            .and_then(|v| v.as_str()),
+    )
+    .await
+    {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     if let Err(e) = edit_categories(&state, |doc| {
         // Edit in place so anything the category carries beyond save_path
         // survives; only a category that does not exist is created whole.
@@ -1905,6 +1921,17 @@ pub(super) async fn qbit_set_share_limits(
     }
 }
 
+/// A share-limit time as the add form sends it. `nan` casts to 0, a limit
+/// every seed has already passed, so only a finite number is a limit.
+fn minutes_at_add(value: &str) -> Option<i64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v as i64)
+}
+
 /// qBittorrent's add: multipart, one or more `torrents` file parts.
 ///
 /// This is the route autobrr, cross-seed and the *arrs use, so it is the one
@@ -1996,12 +2023,8 @@ pub(super) async fn qbit_torrent_add(
                     "ratioLimit" => {
                         ratio_limit = value.trim().parse::<f64>().ok().filter(|v| v.is_finite())
                     }
-                    "seedingTimeLimit" => {
-                        seeding_limit = value.trim().parse::<f64>().ok().map(|v| v as i64)
-                    }
-                    "inactiveSeedingTimeLimit" => {
-                        inactive_limit = value.trim().parse::<f64>().ok().map(|v| v as i64)
-                    }
+                    "seedingTimeLimit" => seeding_limit = minutes_at_add(&value),
+                    "inactiveSeedingTimeLimit" => inactive_limit = minutes_at_add(&value),
                     // One link per line: magnets, or URLs of .torrent files.
                     // It is how autobrr, Sonarr and Radarr send a magnet.
                     "urls" => urls.extend(
@@ -2068,6 +2091,11 @@ pub(super) async fn qbit_torrent_add(
     // Hydranos never guesses a destination).
     if save_path.is_empty() && placement(&state, &category, "").1.is_empty() {
         save_path = qbit_default_save_path(&state);
+    }
+    // A folder the caller named lies under a download root, or nothing is
+    // added: `skip_checking` only ever vouches for data inside them.
+    if let Some(why) = category_path_refusal(&state, &save_path, None).await {
+        return (StatusCode::FORBIDDEN, why).into_response();
     }
     // (give a single-file torrent a folder, strip a multi-file torrent's).
     // The engine writes a multi-file torrent under its name and cannot strip
@@ -2360,6 +2388,11 @@ pub(super) async fn qbit_set_preferences(
             )
                 .into_response();
         }
+        if let Some(why) =
+            category_path_refusal(&state, p, Some(&qbit_default_save_path(&state))).await
+        {
+            return (StatusCode::FORBIDDEN, why).into_response();
+        }
     }
     let change = crate::sharelimits::change_from_qbit_preferences(&doc);
     let shown =
@@ -2625,6 +2658,9 @@ pub(super) async fn qbit_set_location(
         }
     }
     if queued == 0 && !refusal.is_empty() {
+        if refusal == crate::pathroots::OUTSIDE_ROOTS {
+            return qbit_refuse(StatusCode::FORBIDDEN, &refusal);
+        }
         return qbit_refuse(StatusCode::CONFLICT, &refusal);
     }
     qbit_ok()

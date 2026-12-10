@@ -37,6 +37,7 @@ pub type Snapshot = Arc<tokio::sync::Mutex<(Vec<serde_json::Value>, i64)>>;
 pub struct Probe {
     /// `false`: no request is sent to any echo service.
     pub enabled: bool,
+    network_mode: String,
     v4: String,
     /// None for a custom URL: it cannot be known to answer over IPv6 only.
     v6: Option<String>,
@@ -48,6 +49,7 @@ impl Probe {
         let v6 = (v4 == crate::config::DEFAULT_EXIT_PROBE_URL).then(|| ECHO_V6.to_string());
         Probe {
             enabled: cfg.daemon.exit_probe_enabled(),
+            network_mode: crate::netmode::current(cfg).to_string(),
             v4,
             v6,
         }
@@ -127,6 +129,12 @@ pub async fn measure(
             _ if engine.blocked.get().is_some() => (None, None),
             // An engine with a proxy of its own does not leave where the
             // daemon does: it is measured through that proxy, below.
+            // Explicit direct engines remain measurable when the daemon's
+            // own default route is refused by the global kill switch.
+            None if proxy.is_empty() && engine.session.allow_direct && probe.enabled => (
+                echo(None, &proxy, &probe.v4).await,
+                echo_v6(None, &proxy, probe).await,
+            ),
             None if proxy.is_empty() && daemon_route.is_direct() => {
                 (proc_v4.clone(), proc_v6.clone())
             }
@@ -144,6 +152,7 @@ pub async fn measure(
         };
 
         let mut r = row(engine, bound.is_some(), v4, v6);
+        r["route_kind"] = route_kind(&engine.session, &probe.network_mode).into();
         if !probe.enabled && engine.blocked.get().is_none() {
             mark_unknown(&mut r);
         }
@@ -170,6 +179,28 @@ async fn echo_v6(device: Option<&str>, proxy: &str, probe: &Probe) -> Option<Str
     match &probe.v6 {
         Some(u) => echo(device, proxy, u).await,
         None => None,
+    }
+}
+
+/// A configured path, never a guess based on an IP or an interface name.
+fn route_kind(session: &crate::config::Session, mode: &str) -> &'static str {
+    if !crate::engines::session_http_proxy(session).is_empty() {
+        if crate::engines::session_socks5_url(session).is_empty() {
+            "announce_proxy"
+        } else {
+            "proxy"
+        }
+    } else if mode == "wireguard"
+        && session.wireguard_enabled == Some(true)
+        && !session.wireguard_config.trim().is_empty()
+    {
+        "wireguard"
+    } else if !session.bind_interface.is_empty() {
+        "interface"
+    } else if mode == "gluetun" {
+        "gluetun"
+    } else {
+        "direct"
     }
 }
 
@@ -298,6 +329,23 @@ async fn echo_via(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn route_labels_follow_configuration_not_interface_names() {
+        let mut session = crate::config::Session::default();
+        assert_eq!(super::route_kind(&session, "direct"), "direct");
+        assert_eq!(super::route_kind(&session, "gluetun"), "gluetun");
+        session.bind_interface = "wg-name-is-not-proof".into();
+        assert_eq!(super::route_kind(&session, "direct"), "interface");
+        session.wireguard_enabled = Some(true);
+        session.wireguard_config = "example.conf".into();
+        assert_eq!(super::route_kind(&session, "wireguard"), "wireguard");
+        session.announce_proxy = "socks5://127.0.0.1:1080".into();
+        assert_eq!(super::route_kind(&session, "wireguard"), "announce_proxy");
+        session.socks5_outbound_host = "127.0.0.1".into();
+        session.socks5_outbound_port = 1080;
+        assert_eq!(super::route_kind(&session, "wireguard"), "proxy");
+    }
+
     /// ⭐ #8. Each row is named by its engine and shows the port it holds
     /// now; "ok" means the exit probe answered, nothing more.
     #[test]
@@ -399,6 +447,7 @@ mod tests {
         );
         let probe = super::Probe {
             enabled: true,
+            network_mode: "direct".into(),
             v4: "http://echo.proxy-only.invalid/".into(),
             v6: None,
         };
@@ -422,5 +471,66 @@ mod tests {
             "the proxy was asked for the echo: {:?}",
             asked.lock().unwrap()
         );
+    }
+    #[test]
+    fn direct_engine_probe_respects_its_own_policy() {
+        const CHILD: &str = "HYDRANOS_DIRECT_PROBE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "netprobe::tests::direct_engine_probe_respects_its_own_policy",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let count = std::sync::Arc::new(AtomicUsize::new(0));
+            let seen = count.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    // Consume the complete request before closing the socket.
+                    // Closing with unread headers can reset TCP on Windows,
+                    // discarding the response the probe was meant to read.
+                    let mut request = Vec::new();
+                    let mut buf = [0; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        assert!(n > 0, "request ended before its headers");
+                        request.extend_from_slice(&buf[..n]);
+                        assert!(request.len() <= 8192, "request headers are bounded");
+                    }
+                    assert!(request.starts_with(b"GET "));
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n203.0.113.9").await.unwrap();
+                }
+            });
+            let s = crate::api::testing::state_from("direct-probe-policy", "[race]\nallow_direct = true\n");
+            typhon_engine::egress::set(typhon_engine::egress::Route { kill_switch: true, ..Default::default() });
+            let mut probe = super::Probe { enabled: true, network_mode: "direct".into(), v4: format!("http://{addr}/"), v6: None };
+            let snapshot: super::Snapshot = Default::default();
+            let public_ip: crate::api::PublicIp = Default::default();
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            let rows = snapshot.lock().await.0.clone();
+            assert_eq!(rows.iter().find(|r| r["engine"] == "race").unwrap()["exit_ip"], "203.0.113.9");
+            assert_eq!(count.load(Ordering::SeqCst), 1, "daemon and non-opted-in hoard send no request");
+            probe.enabled = false;
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            probe.enabled = true;
+            s.state.engines.get("race").unwrap().blocked.set("test refusal".into()).unwrap();
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            assert_eq!(count.load(Ordering::SeqCst), 1, "a blocked engine is never probed");
+            server.abort();
+        });
     }
 }

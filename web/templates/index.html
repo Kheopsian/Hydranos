@@ -77,10 +77,10 @@
                 <span class="stat-value" id="header-ratio" style="color:var(--accent-purple)">--</span>
             </div>
             {{if not .FrontOnly}}
-            <div class="stat hide-mobile exit-ip-stat" onclick="fetchPublicIp(true)" title="Refresh the IP now">
-                <span class="stat-label">Exit IP <span class="ip-refresh-btn">&#x21bb;</span></span>
+            <button type="button" class="stat hide-mobile exit-ip-stat" onclick="openNetPanel(this)" aria-haspopup="dialog" title="Network paths">
+                <span class="stat-label">Exit IP <span aria-hidden="true">&#x2304;</span></span>
                 <span class="stat-value" id="header-exit-ip" style="font-size:13px">--</span>
-            </div>
+            </button>
             {{end}}
             <button id="incognito-toggle" class="icon-btn" type="button" onclick="toggleIncognito()" aria-label="Incognito" title="Anonymize names, categories & IPs for screenshots">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/><line x1="3" y1="21" x2="21" y2="3"/></svg>
@@ -101,8 +101,8 @@
     <!-- Every engine's network, opened from the polygon in the header. It grows
          out of the polygon it came from, so the two read as one object. -->
     <div id="net-panel-scrim" class="net-panel-scrim" onclick="closeNetPanel()"></div>
-    <div id="net-panel" class="net-panel" role="dialog" aria-modal="true" aria-labelledby="net-panel-title">
-        <h3 id="net-panel-title">Network</h3>
+    <div id="net-panel" class="net-panel" inert role="dialog" aria-modal="true" aria-labelledby="net-panel-title">
+        <div class="net-panel-head"><h3 id="net-panel-title">Network paths</h3><button type="button" class="icon-btn ip-refresh-btn" onclick="fetchPublicIp(true)" title="Refresh the IP now" aria-label="Refresh the IP now">&#x21bb;</button><button type="button" class="icon-btn" onclick="closeNetPanel()" aria-label="Close">&#x2715;</button></div>
         <div id="net-panel-rows"></div>
     </div>
 
@@ -266,6 +266,12 @@
             <div class="race-filter-bar">
                 <input type="text" id="race-search" placeholder="Search…" oninput="renderRaceTable()">
                 <span id="race-filter-count"></span>
+                <!-- Ctrl+A for a phone, which has no keyboard: everything the
+                     search shows, or clears the selection once there is one. -->
+                <button id="race-select-all" class="btn-select-all" onclick="toggleSelectAll('race')">Select all</button>
+                <!-- The actions menu a right-click opens, for a phone: iOS has no
+                     long-press contextmenu. Shown only while something is selected. -->
+                <button id="race-sel-actions" class="btn-select-all" style="display:none" onclick="openSelectionActions(event, this)">Actions</button>
             </div>
             <div class="table-scroll"><table id="race-table">
                 <thead>
@@ -482,6 +488,12 @@
             <div class="hoard-filter-bar">
                 <input type="text" id="hoard-search" placeholder="Search…" oninput="scheduleHoardPage(250)">
                 <span id="hoard-filter-count"></span>
+                <!-- Ctrl+A for a phone: everything the filters match, not the
+                     rows on screen; clears the selection once there is one. -->
+                <button id="hoard-select-all" class="btn-select-all" onclick="toggleSelectAll('hoard')">Select all</button>
+                <!-- The actions menu a right-click opens, for a phone: iOS has no
+                     long-press contextmenu. Shown only while something is selected. -->
+                <button id="hoard-sel-actions" class="btn-select-all" style="display:none" onclick="openSelectionActions(event, this)">Actions</button>
                 <!-- Hidden until something is actually filtering. Sits beside
                      the count, which is the number it puts back. -->
                 <button id="hoard-reset-filters" class="btn-reset-filters"
@@ -1208,6 +1220,7 @@
                 <button class="btn-small" onclick="hideSmallTrackers()">Hide them</button>
                 <span id="trk-hide-note" class="toolbar-note"></span>
             </div>
+            <p class="sr-desc">Connection warnings concern the named engine and errors in the last hour. A tracker can work on another engine; this is not a torrent file error.</p>
             <div class="card table-card"><table id="trackers-table">
                 <thead>
                     <tr><th>Tracker</th><th>Torrents</th><th>Status</th><th>Passkey</th><th>Min seed</th><th>Announce</th><th>Errors (1h)</th><th>Actions</th></tr>
@@ -1927,8 +1940,20 @@
         </div>
     </div>
 
+    <!-- Launch notices: what changed, take care. Filled by showLaunchNotices
+         from /api/notices; shown only while one is not yet acknowledged. -->
+    <div id="notices-modal" class="modal-overlay" style="display:none">
+        <div class="modal notices-box">
+            <h3>Before you go on</h3>
+            <div id="notices-list"></div>
+            <div class="modal-actions">
+                <button id="notices-ok" class="btn-modal btn-keep" type="button">Got it</button>
+            </div>
+        </div>
+    </div>
+
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.135-tracker-alert-i18n"></script>
+    <script src="/static/app.js?v=1.6.136-tracker-alert-summary"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

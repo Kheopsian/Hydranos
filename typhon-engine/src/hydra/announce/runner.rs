@@ -429,6 +429,7 @@ pub(super) async fn announce_one(
         throttled: false,
         timed_out: false,
         registration_retry: false,
+        hosts: Vec::new(),
     };
 
     let Some(hash) = typhon_engine::torrent::hex_decode(&job.info_hash).ok() else {
@@ -539,6 +540,9 @@ pub(super) async fn announce_one(
     // Any tracker answered 429: reported to the scheduler's concurrency control.
     let mut throttled = false;
     let mut timed_out = false;
+    // What each request met, by the host it went to: the scheduler regulates
+    // per tracker, and the two flags above cannot say which one asked for less.
+    let mut results: Vec<scheduler::HostResult> = Vec::new();
     // Hoard: the first tier that has us ends the pass for periodic announces,
     // or only that tier when `announce_tiers` asks for every one (a public
     // torrent by default). Owed events still reach every tracker they are
@@ -661,6 +665,7 @@ pub(super) async fn announce_one(
                     }
                     break;
                 };
+                let sent_at = std::time::Instant::now();
                 let result = match &req.udp {
                     Some(u) => {
                         typhon_engine::tracker::udp::send_announce_on(
@@ -694,8 +699,15 @@ pub(super) async fn announce_one(
                         typhon_engine::torrent::meta::now_secs(),
                     );
                 }
+                let took = sent_at.elapsed();
                 match result {
                     Ok(resp) => {
+                        results.push(scheduler::HostResult {
+                            host: super::cache::host_of(tracker_url).to_string(),
+                            took,
+                            throttled: false,
+                            timed_out: false,
+                        });
                         breaker.record(&host, true, std::time::Instant::now());
                         cache.count_ok(&host);
                         // UDP (BEP 15) has no `min interval`: None, not 0.
@@ -852,6 +864,12 @@ pub(super) async fn announce_one(
                         if kind == "timeout" {
                             timed_out = true;
                         }
+                        results.push(scheduler::HostResult {
+                            host: super::cache::host_of(tracker_url).to_string(),
+                            took,
+                            throttled: kind == "rate_limited",
+                            timed_out: kind == "timeout",
+                        });
                         // The tracker's own words go with the count: "other x10"
                         // is not something an operator can act on, the message is.
                         cache.count_failed_message(
@@ -899,12 +917,14 @@ pub(super) async fn announce_one(
                 gone: false,
                 throttled,
                 timed_out,
+                hosts: results,
                 ..gone
             }
         } else {
             Outcome {
                 throttled,
                 timed_out,
+                hosts: results,
                 ..gone
             }
         };
@@ -926,9 +946,11 @@ pub(super) async fn announce_one(
     let mut next_in = next_announce_in(interval.unwrap_or(DEFAULT_INTERVAL));
     // A race the tracker has not registered yet: the .torrent reached us
     // before the tracker finished taking the upload, and it answers
-    // "unregistered torrent". Retried every 7 seconds, 50 times at most --
-    // exactly what autobrr's reannounce does for every racing qBittorrent,
-    // so it is traffic trackers already expect. No `min interval` is crossed:
+    // "unregistered torrent". Retried every 5 seconds for 6 minutes at most
+    // (`book::REGISTRATION_RETRY`, `REGISTRATION_WINDOW`) -- the traffic
+    // autobrr's reannounce already sends for every racing qBittorrent (every
+    // 7 s, 50 times), so trackers expect it. A refusal that waiting cannot
+    // change (passkey, client, account) opens no retry at all. No `min interval` is crossed:
     // a tracker that refuses a torrent has not set one for it. Not on a
     // 429 or a timeout -- those are a tracker asking for less, not more.
     let registration_retry =
@@ -966,6 +988,7 @@ pub(super) async fn announce_one(
         throttled,
         timed_out,
         registration_retry,
+        hosts: results,
     }
 }
 
@@ -2271,7 +2294,8 @@ mod announce_one_tests {
     }
 
     /// ⭐⭐ A race whose tracker has not registered the torrent yet comes back
-    /// in 7 seconds, as autobrr's reannounce does -- and a hoard, or a race
+    /// in seconds (`book::REGISTRATION_RETRY`), as autobrr's reannounce does
+    /// -- and a hoard, or a race
     /// that is already seeding, does not.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unregistered_race_is_retried_in_seconds() {

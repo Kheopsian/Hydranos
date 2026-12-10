@@ -23,6 +23,19 @@ pub struct Daemon {
     pub api_key: String,
     #[serde(default)]
     pub data_dir: String,
+    /// The folders a path named through the API (a save path, a category's
+    /// folder, a `.torrent` to read, a listing) must lie under. Empty (the
+    /// default): any absolute path is allowed except what lies in a folder
+    /// the daemon opens itself (the folder of the config file, `data_dir`, the
+    /// state folder of each engine, also reached by another name). Setting the
+    /// list is recommended: it limits where torrents can be added, moved and
+    /// listed (it protects a media library). A path in this list replaces that
+    /// rule.
+    ///
+    /// Written in this file by hand only: no route of the API changes it, so a
+    /// caller of the API cannot widen what it may name. Read at startup.
+    #[serde(default)]
+    pub download_roots: Vec<String>,
     /// This node was enrolled into a fleet and is driven through its API key by
     /// the controller. First-run setup (which would hand that key to whoever
     /// holds the setup code) is closed on it; the operator sets a password on

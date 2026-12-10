@@ -21,13 +21,40 @@ decided when the release is cut, by looking at what went in: whoever tags it
 renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 `HYDRANOS_VERSION` in the same commit.
 
-## Unreleased -- security hardening and race drain fixes
+## Unreleased -- IP filter sources are confined, new system installs no longer run as root, and a crafted peer id no longer panics its session
+
+### Changed
+
+- A new system-mode install made by `install.sh` runs the daemon as a `hydranos` account instead of root. **That account can only write in its own folder (`--dir`, `/opt/hydranos` by default): a download folder elsewhere has to be given to it** (`chown -R hydranos: <folder>`). An existing install that runs as root stays so unless `--drop-root` is passed, and the same then applies to its download folders. A `--dir` that is not Hydranos's own folder is refused. The unit keeps `CAP_NET_ADMIN` for managed WireGuard and `CAP_NET_BIND_SERVICE` for ports below 1024.
+
+- A local IP filter source has to lie under a download root, like any other path the API names. **After upgrading, a list kept in the data folder or the config folder no longer loads** (nor does one outside `[daemon] download_roots` when that list is set): move it to an allowed folder and save the source again.
+
+### Fixed
+
+- `serde_json` raised from 1.0.149 to 1.0.157, which answers RUSTSEC-2026-0649.
+- A tracker that refuses for a reason waiting cannot change -- an invalid passkey, a client it does not allow, a disabled account -- no longer gets the race registration retries. Those retries (every 5 s for up to 6 minutes, about 72 announces per torrent) are for a tracker that has not registered a new upload yet; a refusal that will not change was getting them too. A torrent "unregistered", "not registered", "not found" or "unknown" keeps them, whatever else the message names, and so does any refusal not recognised as permanent.
+- What a backup tracker answers -- a 429, a timeout, its latency -- is now charged to that tracker. It was charged to the torrent's first tracker, whose announce limit shrank for another host's slowness; a pass that never reached the first tracker still counted against it.
+- A peer whose `-TR` peer id held a multi-byte character in its version made the session task panic. Such an id is now treated as following no convention.
+- A seeding-time or inactivity limit too large to count in seconds wrapped negative and was reached at once, stopping or removing the torrent. It is now never reached. `nan` sent with a qBittorrent add is ignored instead of becoming a limit of zero minutes.
+- A rule such as `not(external_links > 0)` matched every torrent whose links had not been measured, so it could delete them. A condition on a value the torrent does not have (never happened, not measured, a tag not worn) now matches neither as written nor under `not`. A rule that counted on `not` to catch those torrents no longer does.
+- A `hashes` value such as `%`, `_` or a single digit selected an arbitrary torrent, which a qBittorrent delete would then remove with its files. A hash is now resolved only from at least 6 hex digits that match one torrent; anything else matches nothing.
+- With one address family refusing for another reason and the other answering 404, a torrent was classed `dead`, which a delete rule acts on. `dead` now needs the tracker's own `failure reason` saying so; a bare 404 is `unreachable`, in the rules and in the torrent list alike.
+
+## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
 ### Added
+
+- A bulk action, "Replace announce URL", replaces one announce URL with another on every selected torrent of this node. Only that URL is changed; the rest of each tracker list is kept. A job error never repeats a tracker URL, since one can carry a passkey, and torrents held by another node are refused.
+
+- With one torrent selected, "Copy passkey" copies the passkey of one of its trackers to the clipboard, picked by tracker host.
+
+- A "Select all" button beside the filter count of the Race and Hoard lists, for a phone, which has no Ctrl+A. It selects what Ctrl+A would (on Hoard, every torrent the filters match, not only the rows on screen) and, once something is selected, reads "Clear selection (n)" and clears it. Beside it, while something is selected, an "Actions" button opens the menu a right-click on a row opens, which iOS offers no other way to reach (it fires no long-press context menu).
 
 - Drop `.torrent` files anywhere on the WebUI to preview them and optionally override category placement with a local destination engine before adding. File uploads, server paths and magnets share the engine selector.
 
 - Personalisation can select the page opened without an explicit visible URL tab, including Hoard. The browser-local preference respects hidden tabs and resets with personalisation.
+
+- A notice at launch. `GET /api/notices` lists what the person should know about this install, computed from the daemon's state: `[{"id", "level", "title", "body"}]`. There is one for now: while `[daemon] download_roots` is empty, a warning (`download-roots-unset`) says that the API can name any folder except the configuration one, and that setting the list limits where torrents can be added, moved and listed. The WebUI shows what has not been acknowledged yet in a window with a "Got it" button, remembered per notice in the browser, so it does not come back, and it is gone anyway once the list is set. The daemon also logs one `warn` line at start while the list is empty, for installs driven by the API alone.
 
 - Torrents can be born seed-only, so they can never download, even when added started: set `seed_only` on a category (every torrent added into it from then on, by any route: upload, magnet, qBittorrent API, RSS, watched folders, workflows) or send `seed_only=true` with one add (`/api/torrents/upload`, `/api/torrents/add`, `/api/v2/torrents/add`). The flag is set and saved before the torrent is registered, so there is no moment when it runs without it. A seed-only add ignores `skip_checking`/`seed_mode`: its data is always checked, and it serves only the pieces that pass. Setting it on a category does not change torrents already in it. Limit: an incomplete seed-only torrent is not credited by many private trackers (it never reports everything held) and stays incomplete until the flag is cleared. A magnet still fetches its metadata.
 
@@ -35,6 +62,17 @@ renames the heading to `## v<major>.<release>.<patch> -- title` and sets
 
 - Duplicate-data statistics recognise existing hardlinks using the background file-identity index, and display cross-seed-tagged/category members separately. Different save folders are no longer presented as proof of duplicated disk usage. Missing, moved or stale measurements remain unknown; reflinks are not mistaken for proven disk waste. Existing links are recognised even with automatic deduplication Off.
 - The notes of a GitHub release are now that version's section of this changelog, grouped as Added / Changed / Fixed, instead of the list of commits since the previous tag. A tag whose version has no section here, or an empty one, stops the release instead of publishing empty notes.
+- **Recommended: set `[daemon] download_roots`** to the folders your torrents and categories use, then restart. Without it, the API may name any folder except the configuration folder, the data folder and an engine's state folder; with it, adds, moves and listings are limited to those roots.
+- **Download roots.** Paths named through the API (a save path, a category's folder, a `.torrent` read by path, a move, a folder listing) are judged against one rule. Set the list in the config file, `[daemon] download_roots = ["/path/one", "/path/two"]`, and restart: it is read at startup, and no API route can write it (a settings reset keeps it). A non-empty list limits every such path to those folders (the data folder is never one of them). While it is empty (the default), any absolute path is allowed except what lies in the folder of the config file, in `[daemon] data_dir`, or in the state folder of an engine (where its `state.db` is), whether it is reached through a link, a `..` or a second mount of the same folder; a folder that contains one of those is refused as a destination (an add, a move, a category, the default save path), since a torrent's own root folder could then write inside it, but it can still be listed. There is no list of system folders, since it would differ from one install to the next. A fresh install can therefore add into any category folder and use the import wizard at once, and a graduation into a folder no torrent is saved in yet is queued.
+
+### Security
+
+- A save path named by an add (native add by file, URL or magnet, native upload, qBittorrent API add, agent endpoint) must be allowed by the download roots rule; otherwise the add is refused with a 403 (one text for every reason: the folder holds the daemon's own files, or lies outside `[daemon] download_roots`). A folder that does not exist yet is judged by its nearest existing parent, with links and `..` resolved first.
+- Moving a torrent's data (`POST /api/{hoard,race}/torrents/:hash/location`, qBittorrent `setLocation`, the workflow move) is confined to the download roots like an add: one 403, the same text for every reason, checked before the destination is read. It used to accept any absolute folder.
+- A torrent can no longer be placed or moved into a folder outside the download roots through a category stored before the check existed: every add (whoever names the folder, a stored category included) and every move or graduation job (category move, `graduate_to` target, location, the graduation worker) is judged at the one place that creates it. This keeps a listed root from being widened by a request.
+- `torrent_path` on the native add is read only where the download roots rule allows, only a regular file within the size cap, off the async runtime, and every refusal gives the same 403, so the answer does not tell whether a path exists.
+- `GET /api/fs/browse` and the qBittorrent `getDirectoryContent` list only what the download roots rule allows, with the same answer for every other path.
+- Creating or editing a category (native or qBittorrent API) or setting the default save path through `setPreferences` with a folder outside the download roots is refused, so a request can no longer make another folder listable or addable. Categories and a default save path already stored are kept.
 
 ### Fixed
 
