@@ -58,6 +58,9 @@ assert.strictEqual(e["race-st-grabbed"].innerHTML, "-");
 assert.strictEqual(e["race-st-up"].innerHTML, "0", "a real zero stays a zero");
 assert.strictEqual(e["race-st-ann"].innerHTML, "100&nbsp;%");
 assert.strictEqual(e["race-st-peers"].innerHTML, "3");
+// An engine that holds nothing has announced nothing: not "100 %".
+e = paint("hoard", { total: 0, announced: 0 });
+assert.strictEqual(e["hoard-st-ann"].innerHTML, "-");
 console.log("engine_strip: ok");
 
 // All-time ratios are often small: under 0.01 they keep two significant digits.

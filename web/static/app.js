@@ -3995,8 +3995,9 @@ function _paintEngineStrip(pfx, d) {
     set("withpeers", num(d.with_peers), t("Torrents with at least one connected peer"));
     const total = d.total || 0, announced = d.announced ?? total;
     const annPct = total ? Math.round(announced / total * 100) : 100;
-    // An explicit null is a count the server did not give: a dash, not "all".
-    if (d.announced === null) set("ann", "-");
+    // An explicit null is a count the server did not give, and an engine that
+    // holds nothing has nothing to announce: a dash, not "all".
+    if (d.announced === null || d.total === 0) set("ann", "-");
     else set("ann",
         annPct + "&nbsp;%" + (annPct < 100 ? ` <small>${fmtInt(announced)} / ${fmtInt(total)}</small>` : ""),
         annPct >= 100 ? t("all announced") : t("{done}/{total} announced ({pct}%)", { done: fmtInt(announced), total: fmtInt(total), pct: annPct }));
