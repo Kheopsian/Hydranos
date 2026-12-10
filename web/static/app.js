@@ -10633,6 +10633,33 @@ function _trkBulkNote(msg) {
 // "Show hidden (n)" count both need the whole set, not the drawn subset.
 let _lastTrackerRows = [];
 
+let _trackerSortCol = localStorage.getItem("hydra_tracker_sort_col") || "host";
+let _trackerSortAsc = localStorage.getItem("hydra_tracker_sort_asc") !== "0";
+function sortTrackers(th) {
+    const col = th.dataset.col;
+    _trackerSortAsc = col === _trackerSortCol ? !_trackerSortAsc : col !== "torrents" && col !== "errors";
+    _trackerSortCol = col;
+    localStorage.setItem("hydra_tracker_sort_col", col);
+    localStorage.setItem("hydra_tracker_sort_asc", _trackerSortAsc ? "1" : "0");
+    updateTrackers();
+}
+function _sortTrackerRows(rows, health, col, asc) {
+    const severity = {red: 0, amber: 1, muted: 2};
+    const value = r => {
+        const h = health[r.host] || {};
+        if (col === "status") return severity[h.severity] ?? ({error: 3, never: 4, ok: 5}[r.status] ?? 4);
+        if (col === "errors") return Object.values(h.errors || {}).reduce((n, count) => n + count, 0);
+        if (col === "passkey_set") return Number(!!r.passkey_set);
+        return r[col] ?? (col === "min_seed_hours" ? -1 : "");
+    };
+    return rows.slice().sort((a, b) => {
+        const av = value(a), bv = value(b);
+        const cmp = typeof av === "number" && typeof bv === "number"
+            ? av - bv : String(av).localeCompare(String(bv), undefined, {numeric: true});
+        return (asc ? cmp : -cmp) || a.host.localeCompare(b.host);
+    });
+}
+
 function _trackerHealthByHost(health) {
     const agg = {};
     if (health) {
@@ -10680,7 +10707,11 @@ async function updateTrackers() {
         //
         // The way back is the switch below, never an automatic one.
         const hiddenRows = rows.filter(r => r.hidden);
-        const shown = rows.filter(r => !r.hidden);
+        const shown = _sortTrackerRows(rows.filter(r => !r.hidden), agg, _trackerSortCol, _trackerSortAsc);
+        document.querySelectorAll("#trackers-table th[data-col]").forEach(th => {
+            const selected = th.dataset.col === _trackerSortCol;
+            th.setAttribute("aria-sort", selected ? (_trackerSortAsc ? "ascending" : "descending") : "none");
+        });
         _renderHiddenTrackers(hiddenRows);
 
         const _thtml = shown.map(r => {
