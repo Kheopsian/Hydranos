@@ -5556,10 +5556,20 @@ fn measure_storage_path(path: &std::path::Path) -> StorageReading {
 
 type StorageProbeCell = Arc<tokio::sync::OnceCell<(std::time::Instant, StorageReading)>>;
 
+// A probe key is an identifier, never a filesystem path to access. Keep the
+// original OS path intact while separating UI probes from engine resume probes.
+fn storage_probe_key(path: &std::path::Path) -> std::path::PathBuf {
+    let mut key = std::ffi::OsString::from("storage-volumes:");
+    key.push(path.as_os_str());
+    key.into()
+}
+
 async fn cached_storage_probe(path: std::path::PathBuf) -> StorageReading {
     storage_probe_with(path, |path| {
-        typhon_engine::torrent::volume::probe(path.clone(), move || measure_storage_path(&path))
-            .unwrap_or(StorageReading::Unavailable)
+        typhon_engine::torrent::volume::probe(storage_probe_key(&path), move || {
+            measure_storage_path(&path)
+        })
+        .unwrap_or(StorageReading::Unavailable)
     })
     .await
 }

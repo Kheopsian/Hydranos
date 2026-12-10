@@ -1554,3 +1554,37 @@ async fn storage_volumes_bound_stuck_paths_and_share_pending_probes() {
     ));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn storage_volumes_do_not_collide_with_engine_probes_of_the_same_path() {
+    let s = st("storage-engine-probe");
+    let path = s.dir.clone();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let engine = tokio::task::spawn_blocking(move || {
+        typhon_engine::torrent::volume::probe(path, move || {
+            let _ = ready.send(());
+            let _ = wait.recv();
+            42
+        })
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let measured = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        cached_storage_probe(s.dir.clone()),
+    )
+    .await;
+    release.send(()).unwrap();
+    assert!(
+        matches!(measured.unwrap(), StorageReading::Available(_, _)),
+        "an engine probe must not make the storage endpoint report an unavailable disk"
+    );
+    assert_eq!(
+        engine.await.unwrap(),
+        Some(42),
+        "the engine probe must also complete normally"
+    );
+}
