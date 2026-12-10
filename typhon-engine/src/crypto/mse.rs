@@ -608,27 +608,47 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Parse IA as BT handshake
-    let mut peer_id_out = [0u8; 20];
-    let info_hash_out = skey;
-    let mut fast_ext = false;
-    let mut ext_proto = false;
-    if ia.len() >= 68 && ia[0] == 19 && &ia[1..20] == b"BitTorrent protocol" {
-        fast_ext = (ia[27] & 0x04) != 0;
-        ext_proto = (ia[25] & 0x10) != 0;
-        peer_id_out.copy_from_slice(&ia[48..68]);
-    }
+    let encrypted = (crypto_select == CRYPTO_RC4).then_some(&mut dec);
+    let theirs = their_handshake(stream, ia, encrypted, &skey).await?;
 
-    Ok((
-        enc,
-        dec,
-        MseHandshakeResult {
-            peer_id: peer_id_out,
-            info_hash: info_hash_out,
-            fast_extension: fast_ext,
-            extended_protocol: ext_proto,
-        },
-    ))
+    Ok((enc, dec, theirs))
+}
+
+/// The peer's BitTorrent handshake: what came as IA, then whatever of it is
+/// still to come. MSE lets an initiator send it all afterwards, but not skip
+/// it: without one for the torrent whose key opened the connection, there is no
+/// peer to talk to.
+async fn their_handshake<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    mut hs: Vec<u8>,
+    dec: Option<&mut Rc4>,
+    skey: &[u8; 20],
+) -> Result<MseHandshakeResult, String> {
+    let have = hs.len();
+    if have < 68 {
+        hs.resize(68, 0);
+        stream
+            .read_exact(&mut hs[have..])
+            .await
+            .map_err(|e| format!("no BitTorrent handshake: {e}"))?;
+        if let Some(dec) = dec {
+            dec.process(&mut hs[have..]);
+        }
+    }
+    if hs[0] != 19 || &hs[1..20] != b"BitTorrent protocol" {
+        return Err("no BitTorrent handshake after the key exchange".into());
+    }
+    if hs[28..48] != skey[..] {
+        return Err("handshake for another torrent than the key exchange".into());
+    }
+    let mut peer_id = [0u8; 20];
+    peer_id.copy_from_slice(&hs[48..68]);
+    Ok(MseHandshakeResult {
+        peer_id,
+        info_hash: *skey,
+        fast_extension: hs[27] & 0x04 != 0,
+        extended_protocol: hs[25] & 0x10 != 0,
+    })
 }
 
 fn build_bt_handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> Vec<u8> {
@@ -920,5 +940,52 @@ mod incoming_bounds_tests {
     async fn an_ia_longer_than_512_is_refused_on_its_length() {
         let e = claim(0, 65535).await.expect_err("refused");
         assert!(e.contains("IA"), "refused for its IA: {e}");
+    }
+}
+
+#[cfg(test)]
+mod initial_handshake_tests {
+    use super::*;
+
+    const HASH: [u8; 20] = [3; 20];
+
+    #[tokio::test]
+    async fn a_handshake_is_taken_from_ia_or_from_what_follows() {
+        let hs = build_bt_handshake(&HASH, &[9; 20]);
+        for split in [0, 20, 68] {
+            let mut rest = &hs[split..];
+            let got = their_handshake(&mut rest, hs[..split].to_vec(), None, &HASH)
+                .await
+                .expect("accepted");
+            assert_eq!(got.peer_id, [9; 20], "split at {split}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handshake_sent_after_ia_is_decrypted() {
+        let hs = build_bt_handshake(&HASH, &[9; 20]);
+        let mut enc = make_rc4_keys(b"keyA", b"s", &HASH);
+        let mut dec = make_rc4_keys(b"keyA", b"s", &HASH);
+        let mut wire = hs.clone();
+        enc.process(&mut wire);
+        let got = their_handshake(&mut &wire[..], Vec::new(), Some(&mut dec), &HASH)
+            .await
+            .expect("accepted");
+        assert_eq!(got.peer_id, [9; 20]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_foreign_handshake_is_refused() {
+        let nothing: &[u8] = &[];
+        for (ia, rest) in [
+            (Vec::new(), nothing.to_vec()),
+            (vec![0u8; 68], Vec::new()),
+            (Vec::new(), vec![b'x'; 68]),
+            (build_bt_handshake(&[4; 20], &[9; 20]), Vec::new()),
+        ] {
+            assert!(their_handshake(&mut &rest[..], ia, None, &HASH)
+                .await
+                .is_err());
+        }
     }
 }
