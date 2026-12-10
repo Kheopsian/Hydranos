@@ -67,6 +67,24 @@ struct Entry {
     seen: Instant,
 }
 
+impl Entry {
+    /// Whether this session may be closed to make room: idle long enough, on a
+    /// torrent that can spare a peer. Notes any upload since the last look.
+    fn may_go(&mut self, stats: &PeerStats, torrent: &TorrentState, now: Instant) -> bool {
+        let uploaded = stats.total_uploaded.load(Ordering::Relaxed);
+        if uploaded != self.uploaded {
+            self.uploaded = uploaded;
+            self.seen = now;
+        }
+        let idle = !stats.interested.load(Ordering::Relaxed)
+            && !stats.am_interested.load(Ordering::Relaxed)
+            && now.saturating_duration_since(self.seen) >= IDLE_FOR;
+        // Evicted sessions already left this count (`PeerStats::evict`).
+        let staying = torrent.peers_connected.load(Ordering::Relaxed);
+        idle && staying > FLOOR_PER_TORRENT
+    }
+}
+
 /// The sessions of one engine, oldest first, as eviction candidates.
 #[derive(Default)]
 pub struct Turnover {
@@ -122,6 +140,33 @@ impl Turnover {
         self.evict_ranked(now, ours)
     }
 
+    /// Whether `evict_one` has a session to ask, without asking it. What may
+    /// not go moves to the back of the line, as in `evict_one`, so that later
+    /// calls look further; the one found stays at the front.
+    #[must_use]
+    pub fn has_idle(&self, now: Instant) -> bool {
+        let Ok(mut line) = self.line.lock() else {
+            return false;
+        };
+        for _ in 0..SCAN.min(line.queue.len()) {
+            let Some(mut e) = line.queue.pop_front() else {
+                break;
+            };
+            let (Some(stats), Some(torrent)) = (e.stats.upgrade(), e.torrent.upgrade()) else {
+                continue;
+            };
+            if stats.closing.load(Ordering::Relaxed) {
+                continue;
+            }
+            if e.may_go(&stats, &torrent, now) {
+                line.queue.push_front(e);
+                return true;
+            }
+            line.queue.push_back(e);
+        }
+        false
+    }
+
     fn evict_ranked(&self, now: Instant, ours: Option<std::net::SocketAddr>) -> bool {
         let Ok(mut line) = self.line.lock() else {
             return false;
@@ -142,17 +187,7 @@ impl Turnover {
             if stats.closing.load(Ordering::Relaxed) {
                 continue;
             }
-            let uploaded = stats.total_uploaded.load(Ordering::Relaxed);
-            if uploaded != e.uploaded {
-                e.uploaded = uploaded;
-                e.seen = now;
-            }
-            let idle = !stats.interested.load(Ordering::Relaxed)
-                && !stats.am_interested.load(Ordering::Relaxed)
-                && now.saturating_duration_since(e.seen) >= IDLE_FOR;
-            // Evicted sessions already left this count (`PeerStats::evict`).
-            let staying = torrent.peers_connected.load(Ordering::Relaxed);
-            if !(idle && staying > FLOOR_PER_TORRENT) {
+            if !e.may_go(&stats, &torrent, now) {
                 scanned.push((e, None));
                 continue;
             }
