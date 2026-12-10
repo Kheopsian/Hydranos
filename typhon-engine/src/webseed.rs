@@ -277,17 +277,22 @@ pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Whether a mirror written as `url` may be contacted at all: an address
-/// written as an internal one is not, unless `allow_internal`.
+/// Whether a mirror written as `url` may be contacted at all: it has to name a
+/// host, and an address written as an internal one is not, unless
+/// `allow_internal`.
+///
+/// A base with no host (`http://`, `http:`) is not harmless: the file's URL is
+/// built by appending to it, and the parser then takes the torrent's name for
+/// the host.
 fn mirror_allowed(url: &str, allow_internal: bool) -> Result<(), String> {
-    if allow_internal {
-        return Ok(());
-    }
-    let host = reqwest::Url::parse(url)
+    let Some(host) = reqwest::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_default();
-    if is_internal_host(&host) {
+        .filter(|h| !h.is_empty())
+    else {
+        return Err("webseed mirror is not a URL with a host".into());
+    };
+    if !allow_internal && is_internal_host(&host) {
         return Err("webseed mirror is an internal address (webseed_allow_internal is off)".into());
     }
     Ok(())
@@ -1897,5 +1902,30 @@ mod gate_tests {
     #[test]
     fn unreserved_characters_are_left_alone() {
         assert_eq!(enc_segment("A-Z_a-z.0-9~"), "A-Z_a-z.0-9~");
+    }
+}
+
+#[cfg(test)]
+mod hostless_mirror_tests {
+    use super::*;
+
+    /// With any of these as the base, a torrent named `192.0.2.1` would have
+    /// had its files fetched from that address.
+    #[test]
+    fn a_mirror_without_a_host_is_refused() {
+        for base in [
+            "http://",
+            "http:",
+            "http:/",
+            "https://",
+            "https:",
+            "http://\t/",
+            "",
+            "not a url",
+        ] {
+            assert!(mirror_allowed(base, false).is_err(), "{base:?}");
+            assert!(mirror_allowed(base, true).is_err(), "{base:?}");
+        }
+        assert!(mirror_allowed("https://mirror.example/d/", false).is_ok());
     }
 }
