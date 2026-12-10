@@ -552,6 +552,10 @@ pub struct Session {
 /// `[network]`: how the engines reach the network, as the Network tab saved it.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Network {
+    /// DNS servers reached through an externally managed, pinned interface.
+    /// A configured interface never falls back to the host resolver.
+    #[serde(default)]
+    pub interface_dns: std::collections::BTreeMap<String, Vec<std::net::IpAddr>>,
     /// "direct", "wireguard", "gluetun", "socks5" or "proxy_v2". Stored rather
     /// than deduced: WireGuard leaves no trace in [race]/[hoard] for a
     /// deduction to find, so the tab reopened on another mode than the one
@@ -994,6 +998,7 @@ impl Config {
             .map_err(|e| anyhow::anyhow!("reading {}: {}", path.display(), e))?;
         let cfg: Config = toml::from_str(&text)
             .map_err(|e| anyhow::anyhow!("parsing {}: {}", path.display(), e))?;
+        crate::interface_dns::validate(&cfg.network.interface_dns).map_err(anyhow::Error::msg)?;
         if cfg.daemon.memory_alert_mb < 0 {
             anyhow::bail!(
                 "{}: [daemon] memory_alert_mb = {} is negative; use 0 to turn the memory alert off, or a ceiling in MiB",

@@ -51,6 +51,7 @@ mod health;
 mod httpserve;
 mod igd;
 mod importer;
+mod interface_dns;
 mod ipfilter;
 mod jobs;
 mod jobsrun;
@@ -626,6 +627,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     deadkeys::warn_config(&config_path);
     // The daemon's own way out, before anything it fetches: tracker lists,
     // ipfilter lists and the update check all start below.
+    interface_dns::apply(&config.network.interface_dns);
     killswitch::apply(&config);
 
     // ⚠ Create data_dir HERE, before anything opens a database in it. SQLite
