@@ -16005,7 +16005,7 @@ async fn post_settings_reset(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let backup = format!("{}.bak-reset-{}", state.config_path.display(), now);
-    if std::fs::write(&backup, &current).is_err() {
+    if crate::privfiles::write_secret(std::path::Path::new(&backup), current.as_bytes()).is_err() {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": "cannot write the backup"})),
