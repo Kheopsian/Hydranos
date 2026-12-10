@@ -10371,7 +10371,14 @@ mod manager_tests {
         let before = asked.load(Ordering::Relaxed);
         holder.join().unwrap();
         for _ in 0..300 {
-            if !t.files_absent.load(Ordering::Relaxed) {
+            // The absent mark is cleared before lift_absent_park publishes
+            // its restored status, and the announce hook runs after that.
+            // Wait for the complete asynchronous result, not its first flag.
+            if !t.files_absent.load(Ordering::Relaxed)
+                && t.status.load(Ordering::Relaxed) == TorrentStatus::Downloading as u8
+                && mgr.incomplete.contains(&ih)
+                && asked.load(Ordering::Relaxed) > before
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));

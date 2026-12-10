@@ -18,7 +18,13 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
-Pour un moteur lié à une interface gérée hors Hydranos, `[network.interface_dns]` associe le nom de cette interface à une liste d’adresses IP DNS, par exemple `vpn0 = ["10.0.0.1"]`. La résolution utilise cette interface sans repli vers le résolveur de l’hôte, même si elle est absente au démarrage. Un redémarrage applique le réglage. Ce paramètre ne crée aucune interface et ne modifie ni routage ni pare-feu.
+For engines bound to an externally managed interface, `[network.interface_dns]` maps the interface name to DNS resolver IP addresses, for example `vpn0 = ["10.0.0.1"]`. Resolution uses that interface without falling back to host DNS, even if it is absent at startup. Restart to apply the setting. This option creates no interface and changes neither routes nor firewall rules.
+
+Tracker alerts name the affected engine and keep the highest severity regardless of engine order. A tracker can work on one engine while another cannot reach it. Timeouts, DNS errors and connection refusals have readable summaries; URLs are removed before classification so credentials or path names cannot turn a network failure into an authentication error. Tracker-provided wording is preserved, and detail views keep the original message with URLs removed.
+
+The exit-IP probe also measures engines explicitly opted into a direct route with `allow_direct` when the kill switch blocks the daemon's default route. A blocked engine is never probed; disabling `exit_probe` also disables these requests. Engines bound to an interface or proxy retain their own measurement path. The local HTTP test server consumes the complete request headers before replying and closing, avoiding TCP resets from unread data on Windows.
+
+The exit-IP badge opens a per-engine network panel showing the configured path (WireGuard/Gluetun VPN, SOCKS5 or HTTP announce proxy, direct route or explicit interface) alongside its measured IPv4/IPv6 addresses. Engines sharing an exit remain listed separately. Unknown addresses stay unknown, and the incognito setting also masks IP tooltips. Refreshing is a separate action in the panel. The path label describes configuration; an HTTP exit probe does not establish inbound reachability or prove the absence of leaks.
 
 ## Quick start
 
