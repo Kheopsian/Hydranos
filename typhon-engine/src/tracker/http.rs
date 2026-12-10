@@ -340,7 +340,13 @@ pub async fn announce_on_mode(
     // HTTP GET with timeout, through the engine's proxy when it has one.
     let mut builder = pin_builder(
         reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(
+                if crate::i2p::for_proxy(proxy).is_some() {
+                    210
+                } else {
+                    15
+                },
+            ))
             // Same rule as `family_client`: the URL carries the passkey, a
             // forged Location must not replay it to another host.
             .redirect(reqwest::redirect::Policy::none())
@@ -358,6 +364,7 @@ pub async fn announce_on_mode(
         .build()
         .map_err(|e| format!("http client: {}", fmt_err_chain(&e)))?;
 
+    let url = crate::i2p::announce_url(proxy, &url)?;
     let resp = client
         .get(&url)
         .send()
@@ -373,7 +380,7 @@ pub async fn announce_on_mode(
         .map_err(|e| format!("http body: {e}"))?;
 
     // Parse bencoded response
-    parse_announce_response(&body)
+    parse_announce_response_on(&body, proxy)
 }
 
 /// The most of a tracker answer (announce or scrape) that is read. A compact
@@ -417,6 +424,14 @@ pub(crate) async fn read_prefix(
         out.extend_from_slice(&chunk);
     }
     Ok((out, false))
+}
+
+fn parse_announce_response_on(data: &[u8], proxy: &str) -> Result<AnnounceResponse, String> {
+    let mut response = parse_announce_response(data)?;
+    if let Some(peers) = crate::i2p::peers(data, proxy)? {
+        response.peers = peers;
+    }
+    Ok(response)
 }
 
 pub(crate) fn parse_announce_response(data: &[u8]) -> Result<AnnounceResponse, String> {
@@ -633,7 +648,13 @@ fn family_client(v6: bool, device: &str, proxy: &str) -> Result<reqwest::Client,
         return Ok(c.clone());
     }
     let mut builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(
+            if crate::i2p::for_proxy(proxy).is_some() {
+                210
+            } else {
+                15
+            },
+        ))
         .http1_only()
         // Never follow a redirect: the announce URL carries the passkey, and a
         // tracker (or a MITM on an http hop) that answers 30x with a forged
@@ -674,13 +695,14 @@ async fn send_announce_family(
     device: &str,
     proxy: &str,
 ) -> Result<AnnounceResponse, String> {
+    let url = crate::i2p::announce_url(proxy, url)?;
     let resp = family_client(v6, device, proxy)?
-        .get(url)
+        .get(&url)
         .header(reqwest::header::USER_AGENT, user_agent)
         .send()
         .await
         .map_err(|e| format!("http request: {}", fmt_err_chain(&e)))?;
-    finish_announce(resp).await
+    finish_announce(resp, proxy).await
 }
 
 /// Merge two answers about the same swarm.
@@ -853,7 +875,7 @@ fn words(html: &str) -> String {
 }
 
 /// Parse one tracker answer. Shared by both families.
-async fn finish_announce(resp: reqwest::Response) -> Result<AnnounceResponse, String> {
+async fn finish_announce(resp: reqwest::Response, proxy: &str) -> Result<AnnounceResponse, String> {
     if !resp.status().is_success() {
         return Err(http_error(resp).await);
     }
@@ -861,7 +883,7 @@ async fn finish_announce(resp: reqwest::Response) -> Result<AnnounceResponse, St
     let body = read_capped(resp, MAX_TRACKER_BODY)
         .await
         .map_err(|e| format!("http body: {e}"))?;
-    parse_announce_response(&body)
+    parse_announce_response_on(&body, proxy)
 }
 
 pub(crate) fn url_encode_binary(data: &[u8]) -> String {

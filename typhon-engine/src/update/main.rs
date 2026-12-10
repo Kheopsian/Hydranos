@@ -494,16 +494,22 @@ fn resolve_file(v: &toml::Value) -> typhon_engine::egress::Resolved {
                 s(t, "bind_interface")
             };
             let host = s(t, "socks5_outbound_host");
-            let route = (tunnelled || !iface.is_empty() || !host.is_empty()).then(|| {
-                Route::new(
-                    &host,
-                    u16::try_from(n(t, "socks5_outbound_port")).unwrap_or(0),
-                    &s(t, "socks5_outbound_user"),
-                    &s(t, "socks5_outbound_pass"),
-                    &iface,
-                    false,
-                )
-            });
+            let route = if !s(t, "i2p_sam").is_empty() {
+                Some(Route::refused(
+                    "I2P engines cannot carry daemon Internet traffic; choose another egress",
+                ))
+            } else {
+                (tunnelled || !iface.is_empty() || !host.is_empty()).then(|| {
+                    Route::new(
+                        &host,
+                        u16::try_from(n(t, "socks5_outbound_port")).unwrap_or(0),
+                        &s(t, "socks5_outbound_user"),
+                        &s(t, "socks5_outbound_pass"),
+                        &iface,
+                        false,
+                    )
+                })
+            };
             let direct = b(t, "allow_direct") == Some(true)
                 || (mode == "wireguard" && b(t, "wireguard_enabled") == Some(false));
             let blocked = (armed
@@ -1747,5 +1753,33 @@ mod tests {
             "a letter that is not hex"
         );
         assert_eq!(sha_from_text(""), None, "an empty file");
+    }
+}
+
+#[cfg(test)]
+mod i2p_egress_tests {
+    use super::*;
+
+    #[test]
+    fn the_updater_refuses_i2p_engine_egress_before_any_http_request() {
+        for mode in ["direct", "socks5", "wireguard", "gluetun"] {
+            for armed in [false, true] {
+                for (id, section) in [
+                    ("race", "[race]\ni2p_sam = \" 127.0.0.1:7656 \"\nallow_direct = true\n"),
+                    ("extra", "[race]\ni2p_sam = \"127.0.0.1:7656\"\n[[engine]]\nname = \"extra\"\nrole = \"race\"\n"),
+                    ("extra", "[[agent]]\nname = \"extra\"\nrole = \"hoard\"\n[agent.session]\ni2p_sam = \"127.0.0.1:7658\"\n"),
+                ] {
+                    let text = format!("[daemon]\negress = \"engine:{id}\"\nkill_switch = {armed}\n[network]\nmode = \"{mode}\"\n{section}");
+                    let resolved = resolve_file(&toml::from_str(&text).unwrap());
+                    assert!(resolved.route.preflight().is_err(), "{text}");
+                    assert!(typhon_engine::egress::blocking_client_for(&resolved.route).is_err(), "{text}");
+                }
+            }
+        }
+        // Whitespace is an empty setting, as in the daemon's typed loader.
+        let v = toml::from_str("[daemon]\negress = \"engine:race\"\n[race]\ni2p_sam = \"  \"\n")
+            .unwrap();
+        let r = resolve_file(&v);
+        assert!(r.route.is_direct() && r.route.preflight().is_ok());
     }
 }

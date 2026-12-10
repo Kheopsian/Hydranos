@@ -278,6 +278,37 @@ pub async fn handoff(
 ) -> Result<serde_json::Value, String> {
     let base = url.trim_end_matches('/');
 
+    // Cross-node I2P peering is unsupported. Verify the destination before
+    // uploading metadata or starting any announce on the other network.
+    let engines: serde_json::Value = client()
+        .get(format!("{base}/api/engines"))
+        .header("X-API-Key", api_key)
+        .send()
+        .await
+        .map_err(|_| "cannot verify remote engine networks")?
+        .error_for_status()
+        .map_err(|_| "cannot verify remote engine networks")?
+        .json()
+        .await
+        .map_err(|_| "invalid remote engine list")?;
+    let list = engines.as_array().ok_or("invalid remote engine list")?;
+    let is_i2p = |e: &serde_json::Value| {
+        e["network"] == "i2p" || e["i2p_sam"].as_str().is_some_and(|s| !s.trim().is_empty())
+    };
+    if engine.is_empty() {
+        if list.iter().any(is_i2p) {
+            return Err("name an explicit standard engine for node handoff".into());
+        }
+    } else {
+        let target = list.iter().find(|e| e["id"] == engine);
+        if target.is_none() && list.iter().any(is_i2p) {
+            return Err("unknown remote engine on an I2P-capable node".into());
+        }
+        if target.is_some_and(is_i2p) {
+            return Err("I2P node handoff is unsupported".into());
+        }
+    }
+
     // 0. Does the far side know this category?
     //
     // It routes incoming torrents BY category, and one it does not know is not
@@ -706,7 +737,9 @@ pub async fn fetch_metainfo(
     let base = url.trim_end_matches('/');
 
     let res = client()
-        .get(format!("{base}/api/torrents/{info_hash}/torrent"))
+        .get(format!(
+            "{base}/api/torrents/{info_hash}/torrent?transfer=standard"
+        ))
         .header("X-API-Key", api_key)
         .send()
         .await
@@ -737,6 +770,13 @@ pub async fn fetch_metainfo(
         .json()
         .await
         .map_err(|_| "the node's engine list did not parse".to_string())?;
+    if list.as_array().into_iter().flatten().any(|e| {
+        e["id"] == from_engine
+            && (e["network"] == "i2p"
+                || e["i2p_sam"].as_str().is_some_and(|s| !s.trim().is_empty()))
+    }) {
+        return Err("I2P node fetch is unsupported".into());
+    }
     let port = list
         .as_array()
         .and_then(|a| {
@@ -1234,6 +1274,43 @@ mod relay_tests {
         }
     }
 
+    #[tokio::test]
+    async fn i2p_node_transfers_are_refused_before_upload() {
+        let app = Router::new()
+            .route(
+                "/api/engines",
+                get(|| async {
+                    axum::Json(
+                        serde_json::json!([{"id":"hidden", "network":"i2p", "listen_port":1234}]),
+                    )
+                }),
+            )
+            .route(
+                "/api/torrents/upload",
+                post(|| async {
+                    panic!("must not upload across networks");
+                    #[allow(unreachable_code)]
+                    ""
+                }),
+            );
+        let node = fake_node(app).await;
+        for engine in ["", "hidden"] {
+            assert!(
+                handoff(&node.url, "k", HASH, vec![], "192.0.2.1:1", "", engine)
+                    .await
+                    .is_err()
+            );
+        }
+        let node = fake_node(metainfo_node(
+            serde_json::json!([{"id":"hidden", "network":"i2p", "listen_port":1234}]),
+        ))
+        .await;
+        assert!(fetch_metainfo(&node.url, "k", HASH, "hidden")
+            .await
+            .unwrap_err()
+            .contains("I2P"));
+    }
+
     // ---- handoff -----------------------------------------------------------
 
     type Upload = (String, Option<String>, Vec<u8>);
@@ -1260,6 +1337,9 @@ mod relay_tests {
             categories_asked.clone(),
         );
         let app = Router::new()
+            .route("/api/engines", get(|| async { axum::Json(serde_json::json!([
+                {"id":"race", "network":"standard"}, {"id":"hoard", "network":"standard"}, {"id":"vpn1", "network":"standard"}
+            ])) }))
             .route(
                 "/api/categories",
                 get(move || {
@@ -1466,7 +1546,7 @@ mod relay_tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err, "the node did not accept the metainfo");
+        assert_eq!(err, "cannot verify remote engine networks");
     }
 
     // ---- remote_progress --------------------------------------------------------

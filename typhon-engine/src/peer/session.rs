@@ -504,6 +504,7 @@ pub async fn run(
     listen_port: u16,
     outbound: bool,
 ) {
+    let listen_port = framed.get_ref().advertised_port(listen_port);
     let client = choking::client_from_peer_id(&remote_peer_id);
     tracing::debug!("[peer-debug] {} SESSION-START remote_peer_id={:02x?} client={:?} encrypted={} fast_ext={} lt_ext={}", addr, remote_peer_id, client, is_encrypted, fast_ext, lt_ext);
     // Cut off on this torrent for sending pieces that failed their hash.

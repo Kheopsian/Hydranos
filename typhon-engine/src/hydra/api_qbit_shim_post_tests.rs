@@ -810,3 +810,31 @@ async fn duplicating_an_incomplete_torrent_is_refused() {
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert!(find_copy(&s.state, "hoard", &whole).is_some());
 }
+
+#[tokio::test]
+async fn saving_sam_keeps_the_running_engines_encryption_until_restart() {
+    use typhon_engine::peer::extension::Encryption;
+    for (name, initial, wanted, encryption) in [
+        (
+            "standard-add-sam",
+            "",
+            "127.0.0.1:7656",
+            Encryption::Require,
+        ),
+        ("i2p-remove-sam", "127.0.0.1:7656", "", Encryption::Allow),
+    ] {
+        let s = state_from(name, &format!("[daemon]\napi_key = \"{KEY}\"\n[race]\nlisten_port = 1\npeer_encryption = \"require\"\ni2p_sam = \"{initial}\"\n"));
+        let engine = s.state.engines.get("race").unwrap();
+        assert_eq!(engine.manager.policy().encryption(), encryption);
+        let body = serde_json::json!({"changes": [{"section": "race", "key": "i2p_sam", "value": wanted}]});
+        let (status, bytes) = call(&s, "POST", "/api/settings", &body.to_string()).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(json(&bytes)["restart_required"], true);
+        assert_eq!(engine.manager.policy().encryption(), encryption);
+    }
+}

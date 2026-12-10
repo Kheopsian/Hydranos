@@ -1333,6 +1333,7 @@ enum Why {
     /// The target folder is not under a download root: the move would be
     /// refused whenever it is queued.
     OutsideRoots(String),
+    DifferentNetwork(String),
 }
 
 /// The fate of a torrent is a property of the TORRENT, not of the pressure and
@@ -1376,6 +1377,13 @@ fn fate_of(
     if to_engine == engine_id {
         // Graduating onto the engine it is already on moves nothing.
         return (Fate::Stuck(Why::PointsHere(category())), host);
+    }
+    if let (Some(source), Some(target)) =
+        (state.engines.get(engine_id), state.engines.get(&to_engine))
+    {
+        if !crate::engines::same_swarm_network(source, target) {
+            return (Fate::Stuck(Why::DifferentNetwork(category())), host);
+        }
     }
     // A target outside the download roots is refused by the queue whenever it
     // is asked: decided here, so the torrent is counted and said once per
@@ -1481,6 +1489,8 @@ pub fn drain_once(
     // category: counted and said once, never one line each.
     let mut stuck_outside_roots: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
+    let mut stuck_different_network: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     // ⭐ Decided for every candidate BEFORE anything is removed: a drain that
     // cannot reach its target must not start. Emptying the volume and still
     // overflowing is the worst outcome there is -- the data is lost and
@@ -1546,6 +1556,9 @@ pub fn drain_once(
                     Why::DestTaken(cat) => *stuck_dest_taken.entry(cat).or_insert(0usize) += 1,
                     Why::HeldByTarget(cat) => {
                         *stuck_held_by_target.entry(cat).or_insert(0usize) += 1
+                    }
+                    Why::DifferentNetwork(cat) => {
+                        *stuck_different_network.entry(cat).or_insert(0usize) += 1
                     }
                     Why::OutsideRoots(cat) => {
                         *stuck_outside_roots.entry(cat).or_insert(0usize) += 1
@@ -1632,6 +1645,13 @@ pub fn drain_once(
             volume = %volume.id,
             categories = %detail,
             "graduate_to points back at this engine, so these torrents can never leave the volume:              set graduate_to to a category that files under a DIFFERENT engine"
+        );
+    }
+    if !stuck_different_network.is_empty() {
+        tracing::warn!(
+            volume = %volume.id,
+            categories = ?stuck_different_network,
+            "not graduated: I2P and standard engines cannot share a torrent; choose a target on the same network"
         );
     }
     if !stuck_outside_roots.is_empty() {
@@ -2896,7 +2916,15 @@ mod decision_tests {
         std::fs::write(&file, vec![0u8; SIZE as usize]).unwrap();
         let (hash, _) = crate::api::add_torrent_bytes(
             &s.state,
-            &torrent_bytes(name),
+            &if s.engines.get(engine).unwrap().swarm_network_i2p {
+                crate::export::with_trackers(
+                    &torrent_bytes(name),
+                    &[vec!["http://tracker.i2p/announce".into()]],
+                )
+                .unwrap()
+            } else {
+                torrent_bytes(name)
+            },
             category,
             dir.to_str().unwrap(),
             "",
@@ -5124,6 +5152,54 @@ mod decision_tests {
             1,
             "still only the first pass's line"
         );
+    }
+
+    #[test]
+    fn an_i2p_cross_network_graduation_cannot_make_a_drain_target_reachable() {
+        for (race_sam, hoard_sam) in [("", "127.0.0.1:7656"), ("127.0.0.1:7656", "")] {
+            let s = st(
+                if race_sam.is_empty() { "dec-i2p-target" } else { "dec-i2p-source" },
+                &format!("\n[race]\ni2p_sam = \"{race_sam}\"\n[hoard]\ni2p_sam = \"{hoard_sam}\"\n[announce_min_seed_hours]\n\"tracker.example\" = \"1\"\n"),
+            );
+            let pool = s.dir.join("pool");
+            std::fs::create_dir_all(&pool).unwrap();
+            write_categories(
+                &s,
+                serde_json::json!({
+                    "ssd": {"save_path": s.dir.join("data"), "mode": "race", "graduate_to": "pool"},
+                    "pool": {"save_path": pool, "mode": "hoard"},
+                }),
+            );
+            let (paid, _, paid_file) = put(&s, "race", "paid", "ssd", TRACKER, 7200);
+            let (owed, torrent, owed_file) = put(&s, "race", "owed", "ssd", TRACKER, 0);
+            assert!(matches!(
+                fate_of(
+                    &s.state,
+                    &s.cfg(),
+                    &torrent,
+                    &owed,
+                    "race",
+                    typhon_engine::torrent::meta::now_secs()
+                )
+                .0,
+                Fate::Stuck(Why::DifferentNetwork(_))
+            ));
+            // Need 20,000 bytes. Only the paid 16,384 bytes are reclaimable;
+            // the refused move must not justify deleting that paid torrent.
+            let mgr = engine_manager(&s, "race");
+            let out = drain_once(
+                &s.state,
+                &mgr,
+                &volume_on(&s, NO_SUCH_MOUNT, 100_000, 100_000, 80),
+                &s.cfg(),
+                "race",
+            );
+            assert_eq!((out.deleted, out.graduated, out.stuck), (0, 0, 1));
+            assert_eq!(mgr.all().len(), 2);
+            assert!(paid_file.exists() && owed_file.exists());
+            assert!(in_store(&s, &paid) && in_store(&s, &owed));
+            assert!(!s.store.read().unwrap().job_pending_for("graduate", &owed));
+        }
     }
 
     fn running_seeds(mgr: &Arc<TorrentManager>, names: &[&str]) -> Vec<Arc<TorrentState>> {
