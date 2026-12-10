@@ -108,21 +108,43 @@ fn vet_opened(_path: &std::path::Path, _f: &File) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Before a file is CREATED: the folder it goes into, if it is reached through
-/// a link, has to pass the policy, so nothing is made (even briefly) where the
-/// policy forbids it.
+/// Before a file or a folder is CREATED: the deepest folder above it that is
+/// there, if it is reached through a link, has to pass the policy, so nothing is
+/// made (even briefly) where the policy forbids it.
 fn vet_creation(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        if let Ok(real) = std::fs::canonicalize(parent) {
-            if real != parent {
-                judge_target(path, &real.join(name))?;
-            }
+    for above in path.ancestors().skip(1) {
+        // Not there yet (or a link to nothing, which no creation goes
+        // through): what is above it decides.
+        let Ok(real) = std::fs::canonicalize(above) else {
+            continue;
+        };
+        if real != above {
+            let rest = path.strip_prefix(above).unwrap_or(path);
+            judge_target(path, &real.join(rest))?;
         }
+        break;
     }
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// Make the folders the data file `path` goes into. Called at every write: when
+/// they are there it is one `stat`, and only folders about to be made are
+/// judged (`vet_creation`). A link put there between that and the creation can
+/// at most get empty folders made behind it: the file itself is judged when it
+/// is opened.
+fn create_parent(path: &std::path::Path) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    vet_creation(parent)
+        .and_then(|()| std::fs::create_dir_all(parent))
+        .map_err(|e| format!("create folder {:?}: {}", parent, e))
 }
 
 /// Open `path` for read and write, or, when it is not there, create it with
@@ -650,10 +672,7 @@ fn preallocate(
             continue;
         }
         let full = save_path.join(rel);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create folder {:?}: {}", parent, e))?;
-        }
+        create_parent(&full)?;
         let file = get_or_open_rw(&full).map_err(|e| format!("open write {:?}: {}", full, e))?;
         match reserve(&file, *len) {
             Ok(()) => {}
@@ -1245,10 +1264,7 @@ impl DiskManager {
                 // Said as what it is: swallowed, a folder that could not be
                 // made (permissions, quota, a file in the way) came back as
                 // an open error that no longer named the cause.
-                if let Some(parent) = full_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("create folder {:?}: {}", parent, e))?;
-                }
+                create_parent(&full_path)?;
 
                 // A free link given up: never through a cached handle, which
                 // a read may have opened on the linked file before its name
@@ -2078,10 +2094,10 @@ mod disk_tests {
         out
     }
 
-    struct Fixture {
+    pub(super) struct Fixture {
         _mgr: Arc<TorrentManager>,
-        torrent: Arc<crate::torrent::meta::TorrentState>,
-        disk: Arc<DiskManager>,
+        pub(super) torrent: Arc<crate::torrent::meta::TorrentState>,
+        pub(super) disk: Arc<DiskManager>,
         root: std::path::PathBuf,
     }
 
@@ -2091,7 +2107,7 @@ mod disk_tests {
         }
     }
 
-    fn fixture(tag: &str, content: &[u8]) -> Fixture {
+    pub(super) fn fixture(tag: &str, content: &[u8]) -> Fixture {
         fixture_in_pieces(tag, content, content.len())
     }
 
@@ -4373,6 +4389,47 @@ mod link_tests {
         assert_eq!(holds_bytes(&movie, 2, b"234").unwrap(), Some(true));
         assert_eq!(holds_bytes(&movie, 2, b"235").unwrap(), Some(false));
         assert_eq!(holds_bytes(&dl.join("none"), 0, b"x").unwrap(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The folders a file goes into are not made through a link to a
+    /// forbidden place, by a piece or by the reservation of space; through one
+    /// to an allowed place they are, as before.
+    #[tokio::test]
+    async fn folders_are_not_created_through_a_link_to_a_forbidden_place() {
+        install_policy();
+        let root = scratch("folders");
+        let (dl, daemon, lib) = (
+            root.join("downloads"),
+            root.join("daemon_own"),
+            root.join("library"),
+        );
+        for d in [&dl, &daemon, &lib] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        symlink(&daemon, dl.join("bad")).unwrap();
+        symlink(&lib, dl.join("good")).unwrap();
+        let made = |d: &std::path::Path| std::fs::read_dir(d).unwrap().count();
+
+        let content = vec![7u8; 4096];
+        let f = super::disk_tests::fixture("linkfolders", &content);
+        *f.torrent.save_path.write() = dl.join("bad").join("new").join("deep");
+        let piece = f.disk.write_piece(&f.torrent, 0, content.clone()).await;
+        assert_eq!(made(&daemon), 0, "a piece made a folder there");
+        let e = piece.unwrap_err();
+        assert!(e.contains("refused"), "{e}");
+
+        let plan = [(PathBuf::from("reserved/deep/a.bin"), 4096)];
+        let reserved = preallocate(&dl.join("bad"), &plan, |_| false);
+        assert_eq!(made(&daemon), 0, "the reservation made a folder there");
+        let e = reserved.unwrap_err();
+        assert!(e.contains("refused"), "{e}");
+
+        *f.torrent.save_path.write() = dl.join("good").join("new").join("deep");
+        assert!(f.disk.write_piece(&f.torrent, 0, content).await.unwrap());
+        assert!(lib.join("new/deep/payload.bin").is_file());
+        preallocate(&dl.join("good"), &plan, |_| false).unwrap();
+        assert!(lib.join("reserved/deep/a.bin").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
