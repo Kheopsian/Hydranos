@@ -1635,11 +1635,35 @@ pub fn webhook_payload(w: &Workflow, f: &Facts) -> serde_json::Value {
 /// ⚠️ The URL is never in the error: a Discord webhook URL IS its secret, and
 /// errors go to the activity log that the whole UI can read.
 pub fn send_webhook(url: &str, payload: &serde_json::Value) -> Result<(), String> {
-    // The daemon's own way out, refused rather than sent direct when the
-    // kill switch has none. The reason names no URL, for the same reason.
-    // A target listed in `[daemon] bypass` (a Gotify on the LAN) goes direct.
-    let client =
-        typhon_engine::egress::blocking_client_to(url).map_err(|e| format!("webhook: {e}"))?;
+    let client = webhook_client(url, &[], typhon_engine::webseed::is_internal_ip)?;
+    post_webhook(&client, url, payload)
+}
+
+/// The client a webhook is posted with: the daemon's own way out, refused
+/// rather than sent direct when the kill switch has none, and a target listed
+/// in `[daemon] bypass` (a Gotify on the LAN) goes direct. The reason names no
+/// URL, for the same reason as above.
+///
+/// The URL is the operator's and may name an internal host; a receiver out on
+/// the internet may not redirect the request on to an internal address, as for
+/// a tracker list. `hosts` and `is_internal` are the seam a test uses to give
+/// a name a local address.
+fn webhook_client(
+    url: &str,
+    hosts: &[(&str, std::net::IpAddr)],
+    is_internal: fn(std::net::IpAddr) -> bool,
+) -> Result<reqwest::blocking::Client, String> {
+    let guard = std::sync::Arc::new(typhon_engine::webseed::StartGuard::for_url(url));
+    let route = typhon_engine::egress::route_for(&typhon_engine::egress::route(), url);
+    typhon_engine::egress::blocking_client_resolving(&route, hosts, guard, is_internal)
+        .map_err(|e| format!("webhook: {e}"))
+}
+
+fn post_webhook(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
     let mut last = String::new();
     for (attempt, wait) in [0u64, 2, 5].into_iter().enumerate() {
         if wait > 0 {
@@ -3448,3 +3472,52 @@ mod lot5b_tests;
 #[cfg(test)]
 #[path = "rulesrun_lot5c_tests.rs"]
 mod lot5c_tests;
+
+#[cfg(test)]
+mod webhook_redirect_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// A server on `ip` answering every request with `reply`, noting it was
+    /// asked.
+    fn serve(ip: &str, reply: String) -> (u16, Arc<AtomicBool>) {
+        let l = std::net::TcpListener::bind((ip, 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let seen = hit.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut sock, _)) = l.accept() {
+                seen.store(true, Ordering::SeqCst);
+                let mut chunk = [0u8; 4096];
+                let _ = sock.read(&mut chunk);
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+        (port, hit)
+    }
+
+    /// A receiver on a public name redirects to an internal address: nothing
+    /// is sent there.
+    #[test]
+    fn a_public_receiver_cannot_redirect_the_webhook_inside() {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (inside, reached) = serve("127.0.0.1", ok.to_string());
+        let (public, asked) = serve(
+            "127.0.0.1",
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{inside}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        // `hook.test` stands for a host on the internet.
+        let url = format!("http://hook.test:{public}/");
+        let client = webhook_client(&url, &[("hook.test", [127, 0, 0, 1].into())], |_| false)
+            .expect("client");
+        let out = post_webhook(&client, &url, &serde_json::json!({}));
+        assert!(asked.load(Ordering::SeqCst));
+        assert!(out.is_err(), "{out:?}");
+        assert!(!reached.load(Ordering::SeqCst), "the redirect was followed");
+    }
+}
