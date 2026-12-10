@@ -384,8 +384,12 @@ pub async fn save(
         Ok(w) => w,
         Err(e) => return bad(e),
     };
-    if let Some(why) = category_problem(&state, &w) {
-        return bad(why);
+    // Only for one that will run: the list's on/off box posts the whole
+    // workflow back, and one stored before this refusal must go off.
+    if w.enabled {
+        if let Some(why) = category_problem(&state, &w) {
+            return bad(why);
+        }
     }
     let stored = crate::store::StoredWorkflow {
         id: w.id.clone(),
@@ -2882,6 +2886,58 @@ mod event_tests {
             "{act:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ⭐ A workflow stored before the refusal existed can still be switched
+    /// off: the switch posts the whole workflow back, and refusing it would
+    /// leave it running. Switching it on again is refused.
+    #[tokio::test]
+    async fn a_stored_workflow_with_a_bad_label_can_be_switched_off() {
+        let s = st("wf-label-off");
+        two_modes(&s);
+        let body = |enabled: bool| {
+            serde_json::json!({
+                "id": "mislabel", "name": "mislabel", "enabled": enabled,
+                "interval_secs": 3600, "cap": 10, "when": only_in("race"),
+                "then": [{"type": "set_category", "to": "films"}],
+            })
+            .to_string()
+        };
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .put_workflow(&crate::store::StoredWorkflow {
+                id: "mislabel".into(),
+                name: "mislabel".into(),
+                body: body(true),
+                enabled: true,
+                position: 0,
+                interval_secs: 3600,
+                last_run: 0,
+            })
+            .unwrap();
+        let enabled = || s.state.store.lock().unwrap().workflows().unwrap()[0].enabled;
+
+        let r = save(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            body(false),
+        )
+        .await;
+        assert!(r.status().is_success(), "{}", r.status());
+        assert!(!enabled(), "switched off");
+
+        let r = save(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            body(true),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert!(!enabled(), "still off");
     }
 
     /// A label inside the mode, from a workflow limited to that engine: what

@@ -14250,11 +14250,16 @@ async function toggleWorkflow(id, enabled) {
     const w = rows.find(x => x.id === id);
     if (!w) return;
     w.enabled = enabled;
-    await api("/api/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(w),
-    });
+    try {
+        await api("/api/workflows", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(w),
+        });
+    } catch (e) {
+        alert(e.message);
+    }
+    // Refused or not: the box shows what is stored.
     updateWorkflows();
 }
 
