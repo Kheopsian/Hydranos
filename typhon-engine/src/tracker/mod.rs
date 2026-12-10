@@ -339,10 +339,17 @@ pub const DIAL_QUEUE_CAP: usize = 4096;
 /// Most dials the consumer takes off the queue at once to put in BEP 40 order.
 const DIAL_BATCH: usize = 256;
 
-/// Only a dial that failed is remembered. A session that ran and ended, a
-/// duplicate dropped at its start included, is not the peer's fault.
-fn records_backoff(outcome: DialOutcome) -> bool {
-    outcome == DialOutcome::Failed
+/// A dial that failed is remembered. A session that ran and ended, a
+/// duplicate dropped at its start included, is not the peer's fault, and a
+/// download dials such a peer again at once. A torrent that is only seeding
+/// leaves it alone for a while too: the DHT names it again every minute, and
+/// one with nothing to take from us, another seed, would be dialled for ever.
+fn records_backoff(outcome: DialOutcome, seeding: bool) -> bool {
+    match outcome {
+        DialOutcome::Failed => true,
+        DialOutcome::SessionEnded => seeding,
+        DialOutcome::Skipped => false,
+    }
 }
 
 /// Sort a batch of queued dials, best BEP 40 priority first (stable, so the
@@ -766,8 +773,13 @@ pub fn start_announce_loop(
                     let port = mgr_c.announced_port(b.addr.port());
                     let backoff = backoff.clone();
                     tokio::spawn(async move {
-                        let outcome = dial_peer(addr, t, d, b.peer_id, u, port, &b.egress).await;
-                        if records_backoff(outcome) {
+                        let outcome =
+                            dial_peer(addr, t.clone(), d, b.peer_id, u, port, &b.egress).await;
+                        // A torrent stopped meanwhile ended the session
+                        // itself, and dials its peers again when started.
+                        let seeding = !t.is_paused.load(AtomicOrdering::Relaxed)
+                            && crate::dht::is_finished(&t);
+                        if records_backoff(outcome, seeding) {
                             backoff.record_failure(key, std::time::Instant::now());
                         }
                     });
@@ -1614,12 +1626,45 @@ mod per_engine_dial_tests {
     }
 
     /// A duplicate dropped at the start of its session ends the dial as a
-    /// session that ran, never as a failure, so nothing is backed off.
+    /// session that ran, never as a failure, so a download backs nothing off.
     #[test]
-    fn only_a_failed_dial_is_backed_off() {
-        assert!(records_backoff(DialOutcome::Failed));
-        assert!(!records_backoff(DialOutcome::SessionEnded));
-        assert!(!records_backoff(DialOutcome::Skipped));
+    fn a_download_backs_off_only_a_failed_dial() {
+        assert!(records_backoff(DialOutcome::Failed, false));
+        assert!(!records_backoff(DialOutcome::SessionEnded, false));
+        assert!(!records_backoff(DialOutcome::Skipped, false));
+        assert!(!records_backoff(DialOutcome::Skipped, true));
+    }
+
+    /// ⭐ A seeding torrent does not dial a peer again as soon as its session
+    /// ends, however often the DHT names it.
+    #[tokio::test]
+    async fn a_seed_does_not_redial_a_peer_whose_session_just_ended() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let limiter = engine(0.0);
+        let mut t = torrent_of(&limiter, 35);
+        Arc::get_mut(&mut t).expect("not shared yet").seed_mode = true;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        enqueue_dial(addr, t.clone());
+        let (mut s, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .expect("never dialled")
+            .unwrap();
+        // A handshake, then the peer hangs up: a session that ran.
+        let mut hello = [0u8; 68];
+        s.read_exact(&mut hello).await.unwrap();
+        hello[48..].copy_from_slice(&[7; 20]);
+        s.write_all(&hello).await.unwrap();
+        s.shutdown().await.unwrap();
+        // Read until the engine closes its end: the session is over.
+        let mut rest = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut rest)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        enqueue_dial(addr, t.clone());
+        let again = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+        assert!(again.is_err(), "the peer was dialled again at once");
     }
 
     /// The same for a peer whose dial is already in flight.

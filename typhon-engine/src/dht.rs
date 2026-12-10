@@ -188,7 +188,7 @@ struct Tracked {
 
 /// Whether a torrent has nothing left to download: seed mode, or no picker
 /// (it seeds), or a complete one.
-fn is_finished(t: &TorrentState) -> bool {
+pub(crate) fn is_finished(t: &TorrentState) -> bool {
     t.seed_mode
         || t.picker
             .get()
