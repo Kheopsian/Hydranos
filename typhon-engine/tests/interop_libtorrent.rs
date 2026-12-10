@@ -617,6 +617,15 @@ async fn interop_a_blocked_libtorrent_is_cut_off_and_kept_out() {
 
     // 1. Cut off: blocked while connected, woken, gone.
     use typhon_engine::ipfilter as f;
+    // Lifted however this test ends: the filter is the whole process's, and
+    // left in place by a failure it would fail every test after this one.
+    struct Lift;
+    impl Drop for Lift {
+        fn drop(&mut self) {
+            typhon_engine::ipfilter::install(None);
+        }
+    }
+    let _lift = Lift;
     f::install(Some(f::IpFilter::parse(&qaddr.ip().to_string()).0));
     assert!(us.mgr.wake_filtered_peers() > 0, "its session is woken");
     for _ in 0..100 {
@@ -674,7 +683,6 @@ async fn interop_a_blocked_libtorrent_is_cut_off_and_kept_out() {
     );
     assert_eq!(t.peers_connected.load(Ordering::Relaxed), 0);
 
-    f::install(None);
     q.delete(&hash).await;
 }
 
