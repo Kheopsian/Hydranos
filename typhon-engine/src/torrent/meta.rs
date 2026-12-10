@@ -376,6 +376,10 @@ impl TorrentMeta {
     /// is the .torrent's name, whole (it may hold a `/`), while the file sits
     /// under it, else the first component of where it was put; a single-file
     /// torrent has none.
+    ///
+    /// The folder is EMPTY for a torrent of several files with no name, held
+    /// since before such an add was refused: joined onto the save path it is
+    /// the save path, so nothing may be done to it as to a folder of its own.
     pub fn folder_split(&self, i: usize) -> (Option<PathBuf>, PathBuf) {
         let rel = self.disk_rel(i);
         if !self.multi_file {

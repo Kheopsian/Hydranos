@@ -1,0 +1,1 @@
+- Removing with its data a torrent of several files whose `name` is empty, held since before such a torrent was refused at the add, no longer tidies the whole download folder: its own files go, then the folders those files named if they are left empty. The save path and every other folder stay, and the tree is not walked.
