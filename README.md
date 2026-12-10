@@ -18,6 +18,8 @@ Configuration shows each engine’s active interface and exit IP, with an interf
 
 The Trackers page distinguishes a successful announce from presence in the returned peer list: “presence unconfirmed” is neutral, because trackers may omit the requesting peer. Tracker statistics and chart legends show actual engine names, with a separate upload series for each engine (including custom engines).
 
+In Trackers, the Tracker, Torrents, Status, Passkey, Minimum seed, Announce and Errors headers sort rows in either direction. The choice is saved in this browser. Header buttons support keyboard activation and expose the sort direction.
+
 For engines bound to an externally managed interface, `[network.interface_dns]` maps the interface name to DNS resolver IP addresses, for example `vpn0 = ["10.0.0.1"]`. Resolution uses that interface without falling back to host DNS, even if it is absent at startup. Restart to apply the setting. This option creates no interface and changes neither routes nor firewall rules.
 
 Tracker alerts name the affected engine and keep the highest severity regardless of engine order. A tracker can work on one engine while another cannot reach it. Timeouts, DNS errors and connection refusals have readable summaries; URLs are removed before classification so credentials or path names cannot turn a network failure into an authentication error. Tracker-provided wording is preserved, and detail views keep the original message with URLs removed.
