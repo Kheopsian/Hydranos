@@ -212,6 +212,47 @@ async fn a_rule_adds_through_the_api_path_and_never_twice() {
     assert_eq!(count(&s, "hoard"), 1);
 }
 
+/// A feed whose `.torrent` never comes holds up neither the worker's turn nor
+/// another feed's articles.
+#[tokio::test]
+async fn a_hanging_download_does_not_hold_up_the_other_feeds() {
+    let s = st("rss-hang", "");
+    // Accepts, and never answers.
+    let stuck = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stuck_url = format!("http://{}/a.torrent", stuck.local_addr().unwrap());
+    let fake = Fake::start().await;
+    fake.serve("/slow", 200, feed_xml(&[("a", "Book A EPUB", &stuck_url)]));
+    fake.serve("/b.torrent", 200, torrent_bytes("b.epub"));
+    fake.serve(
+        "/rss",
+        200,
+        feed_xml(&[("b", "Book B EPUB", &fake.url("/b.torrent"))]),
+    );
+    add_feed(&s, &fake.url("/slow"), "Slow", None).unwrap();
+    put_rule(&s, "books", &json!({"mustContain": "epub", "affectedFeeds": [fake.url("/slow"), fake.url("/rss")], "assignedCategory": "books"})).unwrap();
+    let within = std::time::Duration::from_secs(10);
+    tokio::time::timeout(within, tick(&s))
+        .await
+        .expect("the turn waited for the download");
+    let _held = tokio::time::timeout(within, stuck.accept())
+        .await
+        .expect("the slow feed's article is being fetched")
+        .unwrap();
+    let f = add_feed(&s, &fake.url("/rss"), "Quick", None).unwrap();
+    tokio::time::timeout(within, refresh_feed(&s, f.id))
+        .await
+        .expect("the other feed waited for the slow one")
+        .unwrap();
+    // The pass `put_rule` asked for may be the one adding it.
+    tokio::time::timeout(within, async {
+        while count(&s, "hoard") < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the other feed's article is added");
+}
+
 /// `ignoreDays`: of two matching articles of the same day, one is taken.
 #[tokio::test]
 async fn ignore_days_lets_one_article_of_the_period_through() {
