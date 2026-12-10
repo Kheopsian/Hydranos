@@ -1,0 +1,1 @@
+- Sort the Trackers table by tracker, torrent count, status, passkey, minimum seed time, announce mode or recent errors, with browser persistence, keyboard controls and accessible sort direction.

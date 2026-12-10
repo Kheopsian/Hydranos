@@ -4757,6 +4757,10 @@ body.torrent-dragging #torrent-drop-overlay { display: flex; }
 .notices-box .notice p { margin-bottom: 0; }
 .notices-box .notice-warning { border-left-color: var(--accent-orange, #c87f0a); }
 
+#trackers-table th button { background: none; border: 0; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; padding: 0; }
+#trackers-table th[aria-sort="ascending"] button::after { content: " ▲"; }
+#trackers-table th[aria-sort="descending"] button::after { content: " ▼"; }
+
 /* Exit IP opens the same per-engine network detail as the polygon. */
 button.exit-ip-stat { font: inherit; color: inherit; background: transparent; text-align: left; }
 .net-panel { max-height: calc(100dvh - 24px); overflow-y: auto; }
