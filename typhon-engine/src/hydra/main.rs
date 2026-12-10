@@ -1304,6 +1304,8 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         Err(_) => tracing::warn!("daily traffic checkpoint timed out during shutdown"),
     }
     flush_on_shutdown(&engines_for_shutdown, stop_budget).await;
+    // The mappers have been removing their port forwards since the stop began.
+    portmap::finish().await;
     // After the flush, not before: the departures above leave through the
     // tunnels. Under --network host the devices would outlive the process.
     let tunnels = engines_for_shutdown.wireguard_down().await;
