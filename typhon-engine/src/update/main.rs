@@ -810,12 +810,16 @@ fn installed_version(dir: &Path) -> Option<String> {
     // sudo: running whatever is called `hydranos` there would hand this
     // account to whoever wrote it.
     #[cfg(unix)]
-    if exe.exists() && !(only_ours_to_change(dir) && only_ours_to_change(&exe)) {
-        eprintln!(
-            "note: not running {} to ask its version: another account owns it or its folder, \
-             or can write to them",
-            exe.display()
-        );
+    if !(only_ours_to_change(dir) && only_ours_to_change(&exe)) {
+        // Also true when the file is missing or cannot be read: nothing is
+        // run unless the check passed.
+        if exe.exists() {
+            eprintln!(
+                "note: not running {} to ask its version: another account owns it or its \
+                 folder, or can write to them",
+                exe.display()
+            );
+        }
         return None;
     }
     let out = std::process::Command::new(&exe)
@@ -829,16 +833,17 @@ fn installed_version(dir: &Path) -> Option<String> {
 
 /// Whether nobody but root and the account running this can change `path`:
 /// one of the two owns it, others cannot write to it, and its group can only
-/// when that group is root's or our own.
+/// when that group is root's: a group of ours can be one that others share.
+/// A file that is missing or cannot be read is not.
 #[cfg(unix)]
 fn only_ours_to_change(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: both only read this process's ids and cannot fail.
-    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: this only reads the process's id and cannot fail.
+    let uid = unsafe { libc::geteuid() };
     std::fs::metadata(path).is_ok_and(|m| {
         (m.uid() == 0 || m.uid() == uid)
             && m.mode() & 0o002 == 0
-            && (m.mode() & 0o020 == 0 || m.gid() == 0 || m.gid() == gid)
+            && (m.mode() & 0o020 == 0 || m.gid() == 0)
     })
 }
 
@@ -1781,6 +1786,16 @@ mod tests {
         mode(&dir.join("hydranos"), 0o757);
         assert_eq!(installed_version(&dir), None, "anyone can write the file");
         assert!(!ran.exists(), "it was run");
+        // SAFETY: this only reads the process's id.
+        if unsafe { libc::getegid() } != 0 {
+            mode(&dir.join("hydranos"), 0o775);
+            assert_eq!(
+                installed_version(&dir),
+                None,
+                "a group that is not root's can write the file, even if it is ours"
+            );
+            assert!(!ran.exists(), "it was run");
+        }
         mode(&dir.join("hydranos"), 0o755);
         assert_eq!(installed_version(&dir).as_deref(), Some("9.9.9"));
         let _ = std::fs::remove_dir_all(&dir);
