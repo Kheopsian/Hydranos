@@ -797,7 +797,7 @@
   "downloading": "réception",
   "error": "erreur",
   "floor. Actions:": "plancher. Actions :",
-  "free": "libre",
+  "free": "libres",
   "hidden": "masque",
   "hoard ↑": "hoard ↑",
   "id required": "id obligatoire",
@@ -1673,5 +1673,15 @@
   "Exit address unknown": "IP de sortie inconnue",
   "I2P session active": "Session I2P active",
   "I2P session unavailable": "Session I2P indisponible",
-  "HTTP/announces": "HTTP/annonces"
+  "HTTP/announces": "HTTP/annonces",
+  "Storage volumes": "Volumes de stockage",
+  "Unavailable": "Indisponible",
+  "No data volume": "Aucun volume de données",
+  "{n} more volumes": "{n} volumes supplémentaires",
+  "Show fewer volumes": "Réduire la liste des volumes",
+  "GiB": "Gio",
+  "TiB": "Tio",
+  "MiB": "Mio",
+  "KiB": "Kio",
+  "PiB": "Pio"
 }

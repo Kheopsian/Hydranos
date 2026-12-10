@@ -8836,6 +8836,59 @@ async function removeMagnet(hash) {
     updateMagnets();
 }
 
+let _storageVolumes = [];
+let _storageExpanded = false;
+function _storageRoots(paths) {
+    const sorted = [...new Set(paths || [])].sort((a,b) => a.length - b.length || a.localeCompare(b));
+    return sorted.filter((p,i) => !sorted.slice(0,i).some(root => p.startsWith(root.replace(/[\\/]$/, "") + (root.includes("\\") ? "\\" : "/"))));
+}
+function _storageBytes(n) {
+    if (!Number.isFinite(n)) return "—";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    const i = n > 0 ? Math.min(5, Math.floor(Math.log(n) / Math.log(1024))) : 0;
+    return new Intl.NumberFormat(document.documentElement.lang || "en", {maximumFractionDigits: 1}).format(n / 1024 ** i) + " " + t(units[i]);
+}
+function _orderedStorageVolumes(volumes) {
+    return volumes.filter(v => !(v.roles?.length === 1 && v.roles[0] === "race"))
+        .slice().sort((a,b) => Number(a.available) - Number(b.available)
+            || (a.available ? a.free - b.free : 0)
+            || (_storageRoots(a.paths)[0] || "").localeCompare(_storageRoots(b.paths)[0] || ""));
+}
+function _renderStorageVolumes(volumes) {
+    _storageVolumes = volumes;
+    const box = document.getElementById("hoard-volumes");
+    if (!box) return;
+    const ordered = _orderedStorageVolumes(volumes);
+    const mobile = window.matchMedia("(max-width: 768px)").matches;
+    const limit = mobile ? 1 : 3;
+    box.classList.toggle("expanded", _storageExpanded);
+    const shown = _storageExpanded ? ordered : ordered.slice(0, limit);
+    box.innerHTML = shown.map(v => {
+        const name = _incognito ? "…" : (_storageRoots(v.paths)[0] || t("Storage"));
+        const pct = v.total > 0 ? Math.max(0, Math.min(100, v.used / v.total * 100)) : 0;
+        return '<div class="vol' + (!v.available ? ' down' : pct >= 90 ? ' warn' : '') + '" title="' + esc(name) + '">'
+            + '<div class="vol-line"><span class="vol-name">' + esc(name) + '</span><span class="vol-free">'
+            + (v.available ? esc(_storageBytes(v.free)) + ' <small>' + esc(t("free")) + '</small>' : esc(t("Unavailable")))
+            + '</span></div><div class="vol-bar" role="meter" aria-label="' + esc(name) + '" aria-valuemin="0" aria-valuemax="100"'
+            + (v.available ? ' aria-valuenow="' + Math.round(pct) + '"' : ' aria-valuetext="' + esc(t("Unavailable")) + '"')
+            + '><i style="width:' + pct + '%"></i></div></div>';
+    }).join("");
+    const extra = ordered.length - limit;
+    if (extra > 0) box.innerHTML += '<button type="button" class="vol-more" data-on-click="toggleStorageVolumes()" aria-expanded="' + _storageExpanded
+        + '" aria-label="' + esc(_storageExpanded ? t("Show fewer volumes") : t("{n} more volumes", {n:extra})) + '">' + (_storageExpanded ? '−' : '+' + extra) + '</button>';
+    if (!ordered.length) box.textContent = t("No data volume");
+}
+function toggleStorageVolumes() {
+    _storageExpanded = !_storageExpanded;
+    _renderStorageVolumes(_storageVolumes);
+}
+window.matchMedia("(max-width: 768px)").addEventListener("change", () => _renderStorageVolumes(_storageVolumes));
+async function updateStorageVolumes() {
+    if (!document.getElementById("hoard-volumes")) return;
+    try { _renderStorageVolumes((await api("/api/storage/volumes")).volumes || []); }
+    catch (_) { document.getElementById("hoard-volumes").textContent = t("Unavailable"); }
+}
+
 // Independent lanes: a slow request on one screen no longer holds up the
 // others, and nothing is fetched faster than its figures move. The live
 // numbers themselves come down the stream; these are the backstops.
@@ -8859,7 +8912,7 @@ async function _lane(key, interval, load) {
 async function poll() {
     const streamed = _liveStreamFresh();
     const activeTab = document.querySelector(".tab.active")?.dataset.tab;
-    const tasks = [_lane("health", 5000, checkHealth)];
+    const tasks = [_lane("health", 5000, checkHealth), _lane("storage", 30000, updateStorageVolumes)];
     // Race rows move over the stream; the list itself is only a backstop.
     if (activeTab === "race") tasks.push(_lane("race", streamed ? 20000 : 1000, updateRaceTorrents));
     if (activeTab === "hoard") tasks.push(_lane("hoard", 1000, updateHoardStats));

@@ -4757,6 +4757,27 @@ body.torrent-dragging #torrent-drop-overlay { display: flex; }
 .notices-box .notice p { margin-bottom: 0; }
 .notices-box .notice-warning { border-left-color: var(--accent-orange, #c87f0a); }
 
+.hoard-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 48px; margin-bottom: 18px; }
+.hoard-top .section-header { margin-bottom: 16px; }
+.hoard-vols { display: flex; gap: 28px; align-items: flex-end; flex-wrap: wrap; justify-content: flex-end; }
+.vol { width: 190px; }
+.vol-line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 7px; }
+.vol-name { font-size: 11px; font-weight: 600; letter-spacing: .05em; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vol-free { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.vol-free small { font-size: 11px; font-weight: 400; color: var(--text-secondary); }
+.vol-bar { height: 4px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.vol-bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent-hoard); }
+.vol.warn .vol-free { color: var(--accent-yellow); }
+.vol.warn .vol-bar i { background: var(--accent-yellow); }
+.vol.down .vol-free { color: var(--accent-red); }
+.vol-more { background: none; border: 0; padding: 0; font: inherit; font-size: 12px; line-height: 1; color: var(--text-secondary); cursor: pointer; }
+@media (max-width: 768px) {
+    .hoard-top { display: block; }
+    .hoard-vols { margin-top: 14px; justify-content: flex-start; }
+    .vol { flex: 1; width: auto; }
+    .hoard-vols.expanded { flex-direction: column; align-items: stretch; }
+}
+
 /* Exit IP opens the same per-engine network detail as the polygon. */
 button.exit-ip-stat { font: inherit; color: inherit; background: transparent; text-align: left; }
 .net-panel { max-height: calc(100dvh - 24px); overflow-y: auto; }

@@ -520,3 +520,7 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 ### Per-engine network interface
 
 `POST /api/engines/:id/network` accepts `{ "bind_interface": "wg0" }` (or an empty string for the default interface). It requires API authentication and updates only the named engine's saved interface. Unknown engines return 404; unsupported interface pinning, invalid names and additional fields are refused. Proxy, DNS and `allow_direct` settings are preserved: selecting the default interface does not authorize direct traffic. The response includes `restart_required`; running connections keep their current route until restart.
+
+### Physical storage volumes
+
+`GET /api/storage/volumes` requires authentication and returns `{"volumes":[...]}`. Rows contain `paths`, `available` and the category `roles` seen on that filesystem (`race`, `hoard`, both, or empty for roots without categories). Available rows also contain physical `used`, `total` and `free` byte counts; `free` excludes filesystem-reserved space. These figures cover the entire filesystem, including data outside Hydranos, and are separate from race-drain quotas. Paths are limited to configured download roots and category folders; uncreated category folders are skipped, while an unavailable configured root remains an unavailable row. Measurements run outside async workers and never scan torrent records. The Hoard strip omits rows used only by race categories.

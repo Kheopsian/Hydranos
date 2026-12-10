@@ -5486,6 +5486,110 @@ fn panel_figures(total: u64, free: u64) -> (i64, i64, f64) {
     (total, used, pct)
 }
 
+/// Filesystems used by categories or configured download roots.
+/// Physical figures, independent of race drain quotas. No request-supplied path.
+async fn get_storage_volumes(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let query = query.unwrap_or_default();
+    guard!(state, headers, query);
+    let result = tokio::task::spawn_blocking(move || {
+        let mut paths: std::collections::BTreeSet<std::path::PathBuf> = state
+            .cfg()
+            .daemon
+            .download_roots
+            .iter()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect();
+        let categories = categories_map(&state);
+        let mut roles = std::collections::BTreeMap::<std::path::PathBuf, String>::new();
+        for category in categories.values() {
+            let path = std::path::PathBuf::from(&category.save_path);
+            if category.save_path.is_empty() {
+                continue;
+            }
+            // A category can name a folder that has never been created.
+            // Skip that placeholder, but retain real access/measurement errors.
+            match std::fs::metadata(&path) {
+                Ok(meta) if !meta.is_dir() => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => {}
+            }
+            paths.insert(path.clone());
+            // Several categories may share exactly the same folder.
+            let role = if category.mode.trim().eq_ignore_ascii_case("hoard") {
+                "hoard"
+            } else {
+                "race"
+            };
+            roles
+                .entry(path)
+                .and_modify(|r| {
+                    if r != role {
+                        *r = "both".into();
+                    }
+                })
+                .or_insert_with(|| role.into());
+        }
+        let mut volumes = storage_volume_figures(paths);
+        for volume in &mut volumes {
+            let mut used_by = std::collections::BTreeSet::new();
+            for path in volume["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str())
+            {
+                if let Some(role) = roles.get(std::path::Path::new(path)) {
+                    if role == "both" {
+                        used_by.extend(["hoard", "race"]);
+                    } else {
+                        used_by.insert(role.as_str());
+                    }
+                }
+            }
+            volume["roles"] = serde_json::json!(used_by);
+        }
+        volumes
+    })
+    .await;
+    match result {
+        Ok(volumes) => Json(serde_json::json!({"volumes": volumes})).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn storage_volume_figures(
+    paths: std::collections::BTreeSet<std::path::PathBuf>,
+) -> Vec<serde_json::Value> {
+    let mut volumes = std::collections::BTreeMap::<u64, serde_json::Value>::new();
+    let mut unavailable = Vec::new();
+    for path in paths {
+        // Do not walk up to an existing ancestor: an absent data mount must
+        // never be reported as available capacity on its parent filesystem.
+        let measurement = crate::platform::volume_id(&path).zip(crate::platform::usage(&path));
+        let Some((id, (used, total, free))) = measurement else {
+            unavailable.push(serde_json::json!({"paths": [path], "available": false}));
+            continue;
+        };
+        let entry = volumes.entry(id).or_insert_with(|| {
+            serde_json::json!({
+                "paths": [], "available": true, "used": used, "total": total, "free": free
+            })
+        });
+        entry["paths"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(path));
+    }
+    let mut out: Vec<_> = volumes.into_values().collect();
+    out.extend(unavailable);
+    out
+}
+
 /// Occupancy and policy of every volume that holds race data.
 ///
 /// A list, not three scalars. The old shape described one global `race_path`,
@@ -18523,6 +18627,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/public-ip", get(get_public_ip))
         .route("/api/hoard/stats", get(get_hoard_stats))
         .route("/api/engines", get(get_engines).post(post_engine_create))
+        .route("/api/storage/volumes", get(get_storage_volumes))
         .route("/api/drain/status", get(get_drain_status))
         .route("/api/drain/history", get(get_drain_history))
         .route("/api/drain/graduations", get(get_drain_graduations))

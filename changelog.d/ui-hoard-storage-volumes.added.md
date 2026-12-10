@@ -1,0 +1,1 @@
+- Show physical storage volumes beside the Hoard engine tabs, with unavailable-first ordering, low-free-space priority, a 90% warning and responsive +N expansion. Add the authenticated storage-volumes API without scanning torrents, skip uncreated category folders and keep unavailable roots explicit.
