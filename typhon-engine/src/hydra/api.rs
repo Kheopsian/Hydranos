@@ -10823,6 +10823,21 @@ async fn post_torrent_export(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// Whether a peer may be named to a torrent by hand.
+///
+/// A private torrent takes its peers from its tracker (BEP 27). What is let
+/// through for one is a node handing it over: the caller's own address, or one
+/// on the local network. Neither brings a stranger into the swarm.
+fn may_be_told_of(
+    allows_discovery: bool,
+    peer: std::net::IpAddr,
+    caller: std::net::IpAddr,
+) -> bool {
+    allows_discovery
+        || peer.to_canonical() == caller.to_canonical()
+        || typhon_engine::webseed::is_internal_ip(peer)
+}
+
 /// Tell a torrent about peers it has not been given by a tracker.
 ///
 /// This is the piece a cross-node handoff needs: the receiving Hydra adds the
@@ -10892,11 +10907,13 @@ async fn post_torrent_peers(
             None => text.parse::<std::net::SocketAddr>().ok(),
         };
         match resolved {
-            Some(addr) => {
+            Some(addr)
+                if may_be_told_of(torrent.meta.allows_peer_discovery(), addr.ip(), caller.ip()) =>
+            {
                 typhon_engine::tracker::enqueue_explicit_dial(addr, torrent.clone());
                 queued += 1;
             }
-            None => rejected.push(text.to_string()),
+            _ => rejected.push(text.to_string()),
         }
     }
     Json(serde_json::json!({"queued": queued, "rejected": rejected})).into_response()
@@ -19475,5 +19492,23 @@ mod fleet_row_numeric_fields {
         }
         assert_eq!(rows[1]["swarm_seeds"], 7);
         assert_eq!(rows[1]["swarm_leechers"], 2.0);
+    }
+}
+
+#[cfg(test)]
+mod private_added_peer_tests {
+    use super::may_be_told_of;
+
+    #[test]
+    fn a_private_torrent_is_only_told_of_a_handoff() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let caller = ip("203.0.113.9");
+        let stranger = ip("192.0.2.5");
+        assert!(!may_be_told_of(false, stranger, caller));
+        assert!(may_be_told_of(false, caller, caller));
+        assert!(may_be_told_of(false, ip("::ffff:203.0.113.9"), caller));
+        assert!(may_be_told_of(false, ip("192.168.1.20"), caller));
+        // A public torrent takes any peer, as before.
+        assert!(may_be_told_of(true, stranger, caller));
     }
 }
