@@ -1400,3 +1400,564 @@ async fn engine_network_edit_is_scoped_and_keeps_protections() {
         before
     );
 }
+fn i2p_boundary_state(tag: &str) -> TestState {
+    state_from(tag, &format!("[daemon]\napi_key=\"{KEY}\"\n[[engine]]\nname=\"i2p\"\nrole=\"race\"\n[engine.session]\ni2p_sam=\"127.0.0.1:7656\"\n"))
+}
+
+#[tokio::test]
+async fn i2p_boundary_refuses_hash_reuse_magnets_and_missing_engine_fallback() {
+    let s = i2p_boundary_state("i2p-add-boundary");
+    // Trackerless metadata lets this test exercise the hash-family check,
+    // independently of the tracker-family refusal.
+    let bytes = torrent_bytes("network-family");
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+    let info = bytes
+        .split_at(bytes.windows(6).position(|w| w == b"4:info").unwrap() + 6)
+        .1;
+    let info = &info[..info.len() - 1];
+    let mut bare = b"d4:info".to_vec();
+    bare.extend(info);
+    bare.push(b'e');
+    let path = s.dir.join("downloads").to_string_lossy().to_string();
+    add_torrent_bytes(&s, &bare, "", &path, "", true, false, "i2p").unwrap();
+    assert!(
+        add_torrent_bytes(&s, &bare, "", &path, "", true, false, "race")
+            .unwrap_err()
+            .contains("cannot share")
+    );
+    assert_eq!(placement(&s, "", "deleted-i2p").0, "deleted-i2p");
+    assert!(
+        add_torrent_bytes(&s, &bare, "", &path, "", true, false, "deleted-i2p")
+            .unwrap_err()
+            .contains("no engine")
+    );
+    let uri = format!(
+        "magnet:?xt=urn:btih:{}",
+        typhon_engine::torrent::hex_encode(&meta.info_hash)
+    );
+    assert!(
+        crate::magnets::request(&s, &uri, "", &path, "", false, "i2p")
+            .unwrap_err()
+            .contains("unsupported")
+    );
+    assert!(
+        crate::magnets::request(&s, &uri, "", &path, "", false, "race")
+            .unwrap_err()
+            .contains("cannot share")
+    );
+    let standard = torrent_bytes("standard-only");
+    assert!(
+        add_torrent_bytes(&s, &standard, "", &path, "", true, false, "i2p")
+            .unwrap_err()
+            .contains("network")
+    );
+}
+
+#[tokio::test]
+async fn i2p_boundary_stays_offline_after_sam_is_removed() {
+    let s = i2p_boundary_state("i2p-restart-boundary");
+    let engine = s.engines.get("i2p").unwrap();
+    let bytes = torrent_bytes("persisted-i2p");
+    // Existing I2P state, loaded before the daemon's next configuration.
+    let file = s.dir.join("persisted.torrent");
+    std::fs::write(&file, &bytes).unwrap();
+    engine
+        .manager
+        .add_torrent(file.to_str().unwrap(), s.dir.to_str().unwrap(), true, false)
+        .unwrap();
+    engine.manager.flush_all_resume();
+    let mut cfg = (*s.cfg()).clone();
+    cfg.engine
+        .iter_mut()
+        .find(|e| e.name == "i2p")
+        .unwrap()
+        .session
+        .remove("i2p_sam");
+    let restarted = crate::engines::EngineHost::offline(&cfg, &s.dir);
+    let engine = restarted.get("i2p").unwrap();
+    assert!(engine.swarm_network_i2p);
+    assert!(engine.blocked.get().is_some());
+    assert!(engine.engine_config.get().is_none());
+}
+
+#[test]
+fn i2p_boundary_spread_never_implicitly_selects_i2p() {
+    let s = i2p_boundary_state("i2p-spread-boundary");
+    let mut rule = crate::spread::Rule {
+        hoard: false,
+        targets: vec![],
+        strategy: Default::default(),
+        spread_set: true,
+        reserve: 0,
+        save_path: String::new(),
+    };
+    let plan = crate::spread::plan(&s, "x", &rule, true).unwrap().unwrap();
+    assert!(!format!("{:?}", plan.cands).contains("i2p"));
+    rule.targets = vec!["race".into(), "i2p".into()];
+    assert!(crate::spread::plan(&s, "x", &rule, true).is_err());
+}
+
+#[tokio::test]
+async fn i2p_boundary_refuses_pending_magnets_and_node_operations() {
+    let s = i2p_boundary_state("i2p-pending-boundary");
+    let bytes = torrent_bytes("pending-family");
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+    let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
+    let path = s.dir.join("downloads").display().to_string();
+    crate::magnets::request(
+        &s,
+        &format!("magnet:?xt=urn:btih:{hash}"),
+        "",
+        &path,
+        "",
+        false,
+        "race",
+    )
+    .unwrap();
+    let i2p_bytes =
+        crate::export::with_trackers(&bytes, &[vec!["http://tracker.i2p/announce".into()]])
+            .unwrap();
+    assert!(
+        add_torrent_bytes(&s, &i2p_bytes, "", &path, "", true, false, "i2p")
+            .unwrap_err()
+            .contains("cannot share")
+    );
+    crate::magnets::forget(&s, &hash);
+    add_torrent_bytes(&s, &i2p_bytes, "", &path, "", true, false, "i2p").unwrap();
+    let response = post_node_handoff(
+        State(s.state.clone()),
+        Path("elsewhere".into()),
+        RawQuery(None),
+        keyed(KEY),
+        serde_json::json!({"info_hash":hash,"from":"192.0.2.1:1234"}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = post_node_fetch(
+        State(s.state.clone()),
+        Path("elsewhere".into()),
+        RawQuery(None),
+        keyed(KEY),
+        serde_json::json!({"info_hash":"1".repeat(40),"engine":"i2p"}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = get_torrent_file(
+        State(s.state.clone()),
+        Path(hash),
+        RawQuery(Some("transfer=standard".into())),
+        keyed(KEY),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn i2p_boundary_health_reports_a_lost_sam_session() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut io = tokio::io::BufReader::new(socket);
+        for reply in [
+            "HELLO REPLY RESULT=OK VERSION=3.1\n".to_string(),
+            "SESSION STATUS RESULT=OK\n".into(),
+            format!("NAMING REPLY RESULT=OK VALUE={}\n", "A".repeat(516)),
+        ] {
+            let mut command = String::new();
+            io.read_line(&mut command).await.unwrap();
+            io.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+        std::future::pending::<()>().await;
+    });
+    let session = typhon_engine::i2p::Session::start(&at.to_string())
+        .await
+        .unwrap();
+    let s = i2p_boundary_state("i2p-health-boundary");
+    let engine = s.engines.get("i2p").unwrap();
+    let mut cfg: typhon_engine::config::EngineConfig =
+        serde_json::from_value(serde_json::json!({"i2p_sam":at.to_string()})).unwrap();
+    cfg.i2p_session = Some(session.clone());
+    assert!(engine.engine_config.set(cfg).is_ok());
+    session.close();
+    let (_, health) = crate::obs::health(&s);
+    let row = health["checks"]["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "i2p")
+        .unwrap();
+    assert_eq!(row["online"], false);
+    assert!(health.to_string().contains("SAM session disconnected"));
+    assert_ne!(health["status"], "healthy");
+    server.abort();
+}
+
+#[tokio::test]
+async fn standard_only_adds_keep_fallback_and_wait_when_engine_is_blocked() {
+    let s = st("standard-only-compat");
+    let engine = s.engines.get("race").unwrap();
+    engine
+        .blocked
+        .set("held by kill switch or gluetun verification".into())
+        .unwrap();
+    assert!(!crate::engines::has_i2p(&s.engines));
+    let valid = "https://tracker.example/announce";
+    let bytes = crate::export::with_trackers(
+        &torrent_bytes("classic-compat"),
+        &[vec![
+            valid.into(),
+            "not a URL".into(),
+            "http://private.i2p/announce".into(),
+        ]],
+    )
+    .unwrap();
+    let path = s.dir.join("download").display().to_string();
+    let (hash, _) =
+        add_torrent_bytes(&s, &bytes, "", &path, "", true, false, "removed-engine").unwrap();
+    assert!(engine
+        .manager
+        .get(&crate::store::hex20(&hash).unwrap())
+        .is_some());
+    let stored = s
+        .store
+        .lock()
+        .unwrap()
+        .torrent_blob(&hash)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored, bytes,
+        "standard metainfo must remain byte-for-byte unchanged"
+    );
+    let uri = format!("magnet:?xt=urn:btih:{}&tr=not-a-url&tr=http%3A%2F%2Fprivate.i2p%2Fannounce&tr=https%3A%2F%2Ftracker.example%2Fannounce", "ab".repeat(20));
+    assert!(crate::magnets::request(&s, &uri, "", &path, "", false, "removed-engine").is_ok());
+}
+
+#[test]
+fn i2p_admission_is_per_hash_and_survives_poisoning() {
+    let s = i2p_boundary_state("admission-per-hash");
+    let first = crate::engines::swarm_admission(&s.engines, &[81; 20]).unwrap();
+    assert!(std::panic::catch_unwind(|| {
+        let _held = first.lock().unwrap();
+        panic!("injected panic");
+    })
+    .is_err());
+    let again = crate::engines::swarm_admission(&s.engines, &[81; 20]).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    let _held = again.lock().unwrap_or_else(|e| e.into_inner());
+    let other = crate::engines::swarm_admission(&s.engines, &[82; 20]).unwrap();
+    assert!(
+        other.try_lock().is_ok(),
+        "a blocked hash cannot block unrelated adds"
+    );
+    let standard = st("standard-no-admission");
+    assert!(crate::engines::swarm_admission(&standard.engines, &[81; 20]).is_none());
+}
+
+#[test]
+fn i2p_admission_does_not_assign_removed_engine_rows_to_another_network() {
+    let s = i2p_boundary_state("orphan-network-row");
+    let bytes = torrent_bytes("orphan-row");
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+    let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
+    s.store
+        .lock()
+        .unwrap()
+        .insert_torrent(&hash, "removed-engine", &bytes, "", "", 0., true, "")
+        .unwrap();
+    for id in ["race", "i2p"] {
+        assert!(
+            crate::engines::check_swarm_add(&s, s.engines.get(id).unwrap(), &meta.info_hash)
+                .is_ok()
+        );
+    }
+}
+
+#[tokio::test]
+async fn i2p_departure_is_not_cancelled_at_the_standard_twenty_second_budget() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use typhon_engine::torrent::meta::{tracker_key, TrackerSlot};
+    let s = i2p_boundary_state("i2p-slow-departure");
+    async fn sam_line(socket: &mut tokio::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        loop {
+            let b = socket.read_u8().await.unwrap();
+            if b == b'\n' {
+                break;
+            }
+            bytes.push(b);
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sam = listener.local_addr().unwrap();
+    let (send_stream, receive_stream) = tokio::sync::oneshot::channel();
+    let send_stream = Arc::new(std::sync::Mutex::new(Some(send_stream)));
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let send_stream = send_stream.clone();
+            tokio::spawn(async move {
+                assert!(sam_line(&mut socket).await.starts_with("HELLO "));
+                socket
+                    .write_all(b"HELLO REPLY RESULT=OK VERSION=3.1\n")
+                    .await
+                    .unwrap();
+                let command = sam_line(&mut socket).await;
+                if command.starts_with("SESSION CREATE ") {
+                    socket
+                        .write_all(b"SESSION STATUS RESULT=OK DESTINATION=test-private\n")
+                        .await
+                        .unwrap();
+                    loop {
+                        assert!(sam_line(&mut socket).await.starts_with("NAMING LOOKUP "));
+                        socket
+                            .write_all(
+                                format!("NAMING REPLY RESULT=OK VALUE={}\n", "A".repeat(516))
+                                    .as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                    }
+                } else {
+                    assert!(command.starts_with("STREAM CONNECT "));
+                    socket
+                        .write_all(b"STREAM STATUS RESULT=OK\n")
+                        .await
+                        .unwrap();
+                    send_stream
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .unwrap()
+                        .send(socket)
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let session = typhon_engine::i2p::Session::start(&sam.to_string())
+        .await
+        .unwrap();
+    let url = "http://slow.i2p/announce".to_string();
+    let bytes =
+        crate::export::with_trackers(&torrent_bytes("slow-departure"), &[vec![url.clone()]])
+            .unwrap();
+    let path = s.dir.join("downloads").display().to_string();
+    let (hash, _) = add_torrent_bytes(&s, &bytes, "", &path, "", true, false, "race").unwrap();
+    let t = s
+        .engines
+        .get("race")
+        .unwrap()
+        .manager
+        .get(&crate::store::hex20(&hash).unwrap())
+        .unwrap();
+    t.announce_book.lock().unwrap().push(TrackerSlot {
+        key: tracker_key(&url),
+        started: true,
+        stopped_owed: true,
+        ..Default::default()
+    });
+    // The fake SAM router holds the real I2P request past the old deadline.
+    let engine = s.engines.get("i2p").unwrap();
+    let policy = crate::announce::policy::Policy {
+        peer_id: "-HY0001-abcdefghijkl".into(),
+        no_ipv6: true,
+        proxy: session.proxy_url(),
+        ..Default::default()
+    };
+    assert!(engine
+        .announce_policy
+        .set(Arc::new(std::sync::RwLock::new(Arc::new(policy))))
+        .is_ok());
+    s.engines.spawn_departure("i2p", t.clone());
+    let mut socket = tokio::time::timeout(std::time::Duration::from_secs(2), receive_stream)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        request.push(socket.read_u8().await.unwrap());
+    }
+    assert!(String::from_utf8_lossy(&request).contains("event=stopped"));
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(21)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        socket.try_read(&mut [0; 1]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the I2P stopped request must still be waiting after 20 s"
+    );
+    tokio::time::resume();
+    let body = b"d8:intervali1800e5:peers0:e";
+    socket
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    socket.write_all(body).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while t
+            .announce_book
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|slot| slot.started)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_standard_magnets_do_not_reserve_an_i2p_hash_and_cannot_restart_across_it() {
+    let s = i2p_boundary_state("failed-magnet-network");
+    let bytes =
+        crate::export::with_trackers(&torrent_bytes("failed-standard-magnet"), &[]).unwrap();
+    let hash = typhon_engine::torrent::hex_encode(
+        &typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes)
+            .unwrap()
+            .info_hash,
+    );
+    let path = s.dir.join("downloads").display().to_string();
+    crate::magnets::request(
+        &s,
+        &format!("magnet:?xt=urn:btih:{hash}"),
+        "",
+        &path,
+        "",
+        false,
+        "race",
+    )
+    .unwrap();
+    {
+        let store = s.store.lock().unwrap();
+        let mut row = store.magnet(&hash).unwrap().unwrap();
+        row.state = "failed".into();
+        store.put_magnet(&row).unwrap();
+    }
+    add_torrent_bytes(&s, &bytes, "", &path, "", true, false, "i2p").unwrap();
+    assert!(!crate::magnets::retry(&s, &hash));
+    assert_eq!(
+        s.store
+            .lock()
+            .unwrap()
+            .magnet(&hash)
+            .unwrap()
+            .unwrap()
+            .state,
+        "failed"
+    );
+}
+
+#[test]
+fn sam_and_marker_failures_do_not_fake_a_changed_kill_switch_plan() {
+    let s = i2p_boundary_state("sam-restart-plan");
+    let engine = s.engines.get("i2p").unwrap();
+    engine.blocked.set("SAM handshake failed".into()).unwrap();
+    assert!(!crate::killswitch::blocking_changed(&s.cfg(), &s.engines));
+    let mut changed = (*s.cfg()).clone();
+    changed.daemon.kill_switch = Some(true);
+    changed.engine[0].session.insert(
+        "i2p_sam".into(),
+        toml::Value::String("203.0.113.1:7656".into()),
+    );
+    assert!(crate::killswitch::blocking_changed(&changed, &s.engines));
+    let dir = s.dir.join("marker-host");
+    std::fs::create_dir_all(dir.join("race")).unwrap();
+    std::fs::write(dir.join("race/swarm-network"), "i2p").unwrap();
+    let cfg: crate::config::Config = toml::from_str("").unwrap();
+    let host = crate::engines::EngineHost::offline(&cfg, &dir);
+    assert!(host.get("race").unwrap().network_blocked);
+    assert!(!crate::killswitch::blocking_changed(&cfg, &host));
+}
+
+#[tokio::test]
+async fn slow_i2p_departures_cannot_take_all_workers_before_standard_engines() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use typhon_engine::torrent::meta::{tracker_key, TrackerSlot};
+    let s = i2p_boundary_state("i2p-departure-priority");
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_url = format!("http://{}/announce", slow.local_addr().unwrap());
+    let fast = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fast_url = format!("http://{}/announce", fast.local_addr().unwrap());
+    let stuck = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        loop {
+            sockets.push(slow.accept().await.unwrap().0);
+        }
+    });
+    let replied = tokio::spawn(async move {
+        let (mut socket, _) = fast.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        assert!(String::from_utf8_lossy(&request).contains("event=stopped"));
+        let body = b"d8:intervali1800e5:peers0:e";
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        socket.write_all(body).await.unwrap();
+    });
+    // Local tracker stand-ins isolate worker ordering, independently of SAM.
+    for (id, url, count) in [("i2p", slow_url, 64), ("hoard", fast_url, 1)] {
+        let engine = s.engines.get(id).unwrap();
+        let policy = crate::announce::policy::Policy {
+            peer_id: "-HY0001-abcdefghijkl".into(),
+            no_ipv6: true,
+            ..Default::default()
+        };
+        assert!(engine
+            .announce_policy
+            .set(Arc::new(std::sync::RwLock::new(Arc::new(policy))))
+            .is_ok());
+        for n in 0..count {
+            let (hash, _) = engine
+                .manager
+                .add_torrent_bytes(
+                    &torrent_bytes(&format!("departure-{id}-{n}")),
+                    &s.dir.join("downloads").display().to_string(),
+                    true,
+                    false,
+                )
+                .unwrap();
+            let t = engine.manager.get(&hash).unwrap();
+            *t.live_trackers.write() = vec![vec![url.clone()]];
+            t.announce_book.lock().unwrap().push(TrackerSlot {
+                key: tracker_key(&url),
+                started: true,
+                stopped_owed: true,
+                ..Default::default()
+            });
+        }
+    }
+    let sent = s
+        .engines
+        .depart_all(std::time::Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        sent, 1,
+        "the standard departure must finish despite 64 stuck I2P requests"
+    );
+    replied.await.unwrap();
+    stuck.abort();
+}

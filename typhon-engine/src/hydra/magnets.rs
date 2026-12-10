@@ -177,6 +177,10 @@ pub fn request_with_options(
 ) -> Result<String, String> {
     let m = parse(uri)?;
     let hash = hex(&m.info_hash);
+    let admission = crate::engines::swarm_admission(&state.engines, &m.info_hash);
+    let _network_admission = admission
+        .as_ref()
+        .map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
     // The category's spread, decided once (see `api::add_torrent_bytes`). A
     // magnet's size is not known yet, so the byte and space figures it moves
     // are the ones measured, not its own.
@@ -196,6 +200,7 @@ pub fn request_with_options(
         .engines
         .get(&engine_id)
         .ok_or_else(|| format!("no engine {engine_id}"))?;
+    validate_magnet_network(state, engine, &m.info_hash, &m.trackers)?;
     if engine.manager.get(&m.info_hash).is_some() {
         return Err(format!("{hash}: already added"));
     }
@@ -226,6 +231,19 @@ pub fn request_with_options(
     Ok(hash)
 }
 
+fn validate_magnet_network(
+    state: &AppState,
+    engine: &crate::engines::Engine,
+    hash: &[u8; 20],
+    _trackers: &[String],
+) -> Result<(), String> {
+    crate::engines::check_swarm_add(state, engine, hash)?;
+    if engine.swarm_network_i2p {
+        return Err("I2P magnets are unsupported; add a .torrent file".into());
+    }
+    Ok(())
+}
+
 /// Start a resolution in the engine the request is for.
 fn kick(state: &AppState, row: &crate::store::MagnetRow) -> Result<(), String> {
     let m = parse(&row.uri)?;
@@ -233,6 +251,7 @@ fn kick(state: &AppState, row: &crate::store::MagnetRow) -> Result<(), String> {
         .engines
         .get(&row.engine)
         .ok_or_else(|| format!("no engine {}", row.engine))?;
+    validate_magnet_network(state, engine, &m.info_hash, &m.trackers)?;
     // The binding the peers are dialled from. An engine that is not on the
     // network has none, and resolving from the default route would show the
     // swarm this host's own address.
@@ -445,6 +464,30 @@ pub fn retry(state: &AppState, info_hash: &str) -> bool {
     else {
         return false;
     };
+    // A failed row no longer reserves its hash. Recheck before making it
+    // active again, under the same per-hash gate as torrent admission.
+    let admission = if crate::engines::has_i2p(&state.engines) {
+        let Some(hash) = crate::store::hex20(&row.info_hash) else {
+            return false;
+        };
+        crate::engines::swarm_admission(&state.engines, &hash)
+    } else {
+        None
+    };
+    let _admission = admission
+        .as_ref()
+        .map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+    if crate::engines::has_i2p(&state.engines) {
+        let Ok(m) = parse(&row.uri) else {
+            return false;
+        };
+        let Some(engine) = state.engines.get(&row.engine) else {
+            return false;
+        };
+        if validate_magnet_network(state, engine, &m.info_hash, &m.trackers).is_err() {
+            return false;
+        }
+    }
     row.state = "resolving".into();
     row.attempts = 0;
     row.next_try = 0;

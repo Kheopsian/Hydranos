@@ -258,7 +258,7 @@ pub fn plan(
     let cands: Vec<Target> = if rule.targets.is_empty() {
         engines
             .iter()
-            .filter(|e| e.role == role)
+            .filter(|e| e.role == role && !e.swarm_network_i2p)
             .map(|e| Target::Local(e.id.clone()))
             .collect()
     } else {
@@ -298,6 +298,16 @@ pub fn plan(
         }
         out
     };
+    let families: std::collections::BTreeSet<bool> = cands
+        .iter()
+        .map(|t| match t {
+            Target::Local(id) => state.engines.get(id).is_some_and(|e| e.swarm_network_i2p),
+            Target::Remote { .. } => false,
+        })
+        .collect();
+    if families.len() > 1 {
+        return Err("spread targets cannot mix I2P and standard engines".into());
+    }
     if cands.is_empty() {
         return Ok(None);
     }
@@ -431,6 +441,15 @@ pub fn resolve_local(
         return Ok(None);
     };
     if let Some(e) = hash.and_then(|h| holder(state, h)) {
+        let holder_i2p = state.engines.get(&e).is_some_and(|e| e.swarm_network_i2p);
+        if plan.cands.iter().any(|target| match target {
+            Target::Local(id) => {
+                state.engines.get(id).is_some_and(|e| e.swarm_network_i2p) != holder_i2p
+            }
+            Target::Remote { .. } => holder_i2p,
+        }) {
+            return Err("spread cannot reuse a torrent from the other network".into());
+        }
         return Ok(Some(e));
     }
     // One candidate and no reserve: nothing to measure, nothing to compare.
@@ -479,6 +498,15 @@ pub async fn resolve(
         return Ok(Chosen::Local(None));
     };
     if let Some(e) = hash.and_then(|h| holder(state, h)) {
+        let holder_i2p = state.engines.get(&e).is_some_and(|e| e.swarm_network_i2p);
+        if plan.cands.iter().any(|target| match target {
+            Target::Local(id) => {
+                state.engines.get(id).is_some_and(|e| e.swarm_network_i2p) != holder_i2p
+            }
+            Target::Remote { .. } => holder_i2p,
+        }) {
+            return Err("spread cannot reuse a torrent from the other network".into());
+        }
         return Ok(Chosen::Local(Some(e)));
     }
     if let ([Target::Local(e)], 0) = (plan.cands.as_slice(), plan.reserve) {

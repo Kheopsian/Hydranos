@@ -524,7 +524,9 @@ pub(super) async fn announce_one(
 
     // Sampled self-check. Only on a torrent that is already seeding: a leecher
     // asks for peers anyway, so its answer says nothing about numwant.
-    let verify_this = left == 0 && cache.next_verify_tick().is_multiple_of(VERIFY_EVERY);
+    let verify_this = typhon_engine::i2p::for_proxy(&policy.proxy).is_none()
+        && left == 0
+        && cache.next_verify_tick().is_multiple_of(VERIFY_EVERY);
 
     // The list actually announced to: the operator can edit it at runtime,
     // and `meta.trackers` is only what the .torrent said when it was added.

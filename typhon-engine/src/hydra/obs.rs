@@ -192,7 +192,11 @@ pub fn health(state: &AppState) -> (bool, serde_json::Value) {
     // Only an engine `connect` put on the network is expected to listen: one
     // left offline (`HYDRANOS_ENGINE_NET=0`, a test host) has no listener by
     // design, and calling that a fault would make the probe lie the other way.
-    let online = |e: &Engine| e.engine_config.get().is_some();
+    let online = |e: &Engine| {
+        e.engine_config
+            .get()
+            .is_some_and(|c| c.i2p_session.as_ref().is_none_or(|sam| !sam.stopped()))
+    };
     // ... and one that chose not to listen (`listen_when_proxied = false`)
     // is not expected to.
     let expects_listener = |e: &Engine| e.engine_config.get().is_some_and(|c| c.listens());
@@ -201,6 +205,9 @@ pub fn health(state: &AppState) -> (bool, serde_json::Value) {
         .engines()
         .iter()
         .map(|e| {
+            if e.engine_config.get().and_then(|c| c.i2p_session.as_ref()).is_some_and(|sam| sam.stopped()) {
+                problems.push(serde_json::json!({"check":"engine", "engine":e.id, "severity":"warn", "detail":"I2P SAM session disconnected; restart after router recovery"}));
+            }
             let listening = e.listening.load(Relaxed);
             let held = e.manager.limiter().dials_paused();
             if expects_listener(e) && !listening {

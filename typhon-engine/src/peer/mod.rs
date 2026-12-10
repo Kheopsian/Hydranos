@@ -936,10 +936,18 @@ pub static INBOUND_EVICTED: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// us added a session past it. At the ceiling an idle session is asked to
 /// close and the new peer takes its place; refused only when none may go.
 /// Checked once the torrent is named, before our handshake goes back.
+#[cfg(test)]
 fn at_connection_cap(t: &crate::torrent::meta::TorrentState, ip: std::net::IpAddr) -> bool {
+    at_connection_cap_for(t, ip, false)
+}
+fn at_connection_cap_for(
+    t: &crate::torrent::meta::TorrentState,
+    ip: std::net::IpAddr,
+    i2p: bool,
+) -> bool {
     use std::sync::atomic::Ordering;
     let limiter = t.limiter();
-    if source_at_cap(ip, limiter.max_connections()) {
+    if source_at_cap(ip, limiter.max_connections(), i2p) {
         INBOUND_REFUSED_CAP.fetch_add(1, Ordering::Relaxed);
         return true;
     }
@@ -1171,7 +1179,7 @@ impl Drop for HandshakeSlot {
 }
 
 /// Established inbound sessions per source (see [`handshake_source`]).
-static ESTABLISHED_BY_SOURCE: std::sync::OnceLock<dashmap::DashMap<std::net::IpAddr, u32>> =
+static ESTABLISHED_BY_SOURCE: std::sync::OnceLock<dashmap::DashMap<(bool, std::net::IpAddr), u32>> =
     std::sync::OnceLock::new();
 
 /// Established inbound sessions one source may hold: an eighth of
@@ -1196,23 +1204,27 @@ fn source_is_shared(ip: std::net::IpAddr) -> bool {
 
 /// Whether `ip` already holds its share of the `max_connections` slots.
 /// Always false when no ceiling is set.
-fn source_at_cap(ip: std::net::IpAddr, max_connections: usize) -> bool {
-    if max_connections == 0 || source_is_shared(ip) {
+fn source_at_cap(ip: std::net::IpAddr, max_connections: usize, i2p: bool) -> bool {
+    if max_connections == 0 || (!i2p && source_is_shared(ip)) {
         return false;
     }
     ESTABLISHED_BY_SOURCE
         .get_or_init(Default::default)
-        .get(&handshake_source(ip))
+        .get(&(i2p, if i2p { ip } else { handshake_source(ip) }))
         .is_some_and(|n| *n >= established_cap(max_connections))
 }
 
 /// One established inbound session's place in its source's share, given back
 /// when dropped.
-struct EstablishedSlot(std::net::IpAddr);
+struct EstablishedSlot((bool, std::net::IpAddr));
 
 impl EstablishedSlot {
+    #[cfg(test)]
     fn take(ip: std::net::IpAddr) -> EstablishedSlot {
-        let key = handshake_source(ip);
+        Self::take_for(ip, false)
+    }
+    fn take_for(ip: std::net::IpAddr, i2p: bool) -> EstablishedSlot {
+        let key = (i2p, if i2p { ip } else { handshake_source(ip) });
         *ESTABLISHED_BY_SOURCE
             .get_or_init(Default::default)
             .entry(key)
@@ -1234,7 +1246,7 @@ impl Drop for EstablishedSlot {
 /// How a plaintext BitTorrent handshake opens: the length byte, then the protocol string.
 const PLAIN_HANDSHAKE_HEAD: [u8; 20] = *b"\x13BitTorrent protocol";
 
-async fn handle_incoming(
+pub(crate) async fn handle_incoming(
     mut stream: PeerTransport,
     addr: SocketAddr,
     torrent_mgr: Arc<TorrentManager>,
@@ -1248,6 +1260,7 @@ async fn handle_incoming(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_util::codec::Framed;
 
+    let i2p_transport = matches!(&stream, PeerTransport::I2p(_));
     // Before anything costs: no handshake, no MSE, no log line per attempt
     // from a range somebody filtered precisely because it knocks a lot.
     if crate::ipfilter::blocked(addr.ip()) {
@@ -1327,7 +1340,7 @@ async fn handle_incoming(
         info_hash.copy_from_slice(&rest[27..47]);
         let mut remote_pid = [0u8; 20];
         remote_pid.copy_from_slice(&rest[47..67]);
-        let fast_ext = (rest[26] & 0x04) != 0;
+        let fast_ext = (rest[26] & 0x04) != 0 && !matches!(stream, PeerTransport::I2p(_));
         let ext_proto = (rest[24] & 0x10) != 0; // reserved[5] in the full 68-byte HS = rest[24]
 
         let torrent = match torrent_mgr.get(&info_hash) {
@@ -1345,7 +1358,7 @@ async fn handle_incoming(
                 return;
             }
         };
-        if at_connection_cap(&torrent, addr.ip()) {
+        if at_connection_cap_for(&torrent, addr.ip(), i2p_transport) {
             return;
         }
 
@@ -1354,7 +1367,9 @@ async fn handle_incoming(
         reply.push(19u8);
         reply.extend_from_slice(b"BitTorrent protocol");
         let mut res = [0u8; 8];
-        res[7] |= 0x04; // BEP 6
+        if !matches!(stream, PeerTransport::I2p(_)) {
+            res[7] |= 0x04;
+        } // BEP 6
         res[5] |= 0x10; // BEP 10
         reply.extend_from_slice(&res);
         reply.extend_from_slice(&info_hash);
@@ -1437,7 +1452,7 @@ async fn handle_incoming(
                     }
                     None => return,
                 };
-                if at_connection_cap(&torrent, addr.ip()) {
+                if at_connection_cap_for(&torrent, addr.ip(), i2p_transport) {
                     return;
                 }
                 (
@@ -1477,7 +1492,7 @@ async fn handle_incoming(
     };
 
     drop(slot);
-    let _established = EstablishedSlot::take(addr.ip());
+    let _established = EstablishedSlot::take_for(addr.ip(), i2p_transport);
     let framed = Framed::new(crypto_stream, BtCodec::new());
     // What the peer is told to call back on (BEP 10 `p`): read now, so it is
     // the public port behind a translating NAT and the new one after a rebind.
@@ -3319,5 +3334,21 @@ mod stalled_writer_tests {
             h.abort();
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod i2p_source_tests {
+    #[test]
+    fn i2p_destination_handles_have_a_per_source_cap() {
+        let ip = "fd12::1".parse().unwrap();
+        assert!(super::source_is_shared(ip));
+        let held: Vec<_> = (0..8)
+            .map(|_| super::EstablishedSlot::take_for(ip, true))
+            .collect();
+        assert!(super::source_at_cap(ip, 64, true));
+        assert!(!super::source_at_cap(ip, 64, false));
+        drop(held);
+        assert!(super::source_is_shared("127.0.0.1".parse().unwrap()));
     }
 }

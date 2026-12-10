@@ -595,6 +595,7 @@ pub async fn send_announce_on(
     device: &str,
     proxy: &str,
 ) -> Result<AnnounceResponse, String> {
+    crate::i2p::validate_tracker(&a.tracker, false)?;
     if super::http::announces_proxied(proxy) {
         return Err(UDP_PROXIED_REFUSAL.into());
     }
@@ -646,6 +647,7 @@ pub async fn send_scrape_on(
     device: &str,
     proxy: &str,
 ) -> Result<Vec<super::scrape::ScrapeEntry>, String> {
+    crate::i2p::validate_tracker(tracker, false)?;
     if super::http::announces_proxied(proxy) {
         return Err(UDP_PROXIED_REFUSAL.into());
     }

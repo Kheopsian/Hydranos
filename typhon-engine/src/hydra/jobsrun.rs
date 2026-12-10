@@ -60,6 +60,13 @@ pub fn queue_graduation_allowing(
     if !destination_allowed(state, hash, save_path) {
         return None;
     }
+    let (src, dst) = (
+        state.engines.get(from_engine)?,
+        state.engines.get(to_engine)?,
+    );
+    if !crate::engines::same_swarm_network(src, dst) {
+        return None;
+    }
     // `name` and `target` are the two keys the Jobs tab reads (jobName() and
     // the Destination column). Without them a row says "graduate" against a
     // bare hash and an empty destination -- true, and useless to look at.
@@ -291,6 +298,53 @@ fn graduate(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
     let src = state.engines.get(&from).ok_or("source engine is gone")?;
     let ih = typhon_engine::torrent::hex_decode(&hash)?;
     let dst = state.engines.get(&to).ok_or("target engine is gone")?;
+    if !crate::engines::same_swarm_network(src, dst) {
+        let why = "I2P and standard engines cannot share a torrent";
+        // A restart may change an engine's network after the job removed the
+        // source. Refusing must restore its carried record and partial move,
+        // rather than leave the torrent in neither engine indefinitely.
+        if src.manager.get(&ih).is_none() {
+            if let Some(record) = p.get("record") {
+                let original: typhon_engine::torrent::fastresume::ResumeData =
+                    serde_json::from_value(record.clone()).map_err(|e| e.to_string())?;
+                let metainfo = state
+                    .store
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .torrent_blob(&hash)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("no metainfo to restore the interrupted graduation")?;
+                let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&metainfo)?;
+                meta.restore_renamed_files(&original.file_renames);
+                let files =
+                    graduation_files(&meta, std::path::Path::new(&original.save_path), &dest_root);
+                // If adoption had finished before the interruption, stop that
+                // engine before taking its files back to the original source.
+                if dst.manager.get(&ih).is_some() {
+                    dst.manager.remove_torrent(&ih, true).map_err(|e| {
+                        format!("{why}; cannot stop the target before rollback: {e}")
+                    })?;
+                    dst.announce_cache.forget(&ih);
+                }
+                let undo = undo_interrupted_move(src, &files, &original, &metainfo);
+                if src.manager.get(&ih).is_some() {
+                    // Adoption and the catalogue update may already have run
+                    // before the crash. The durable row must follow rollback.
+                    let store = state.store.lock().unwrap_or_else(|e| e.into_inner());
+                    store
+                        .set_session(&hash, &to, &from)
+                        .and_then(|_| store.set_save_path_in(&hash, &from, &original.save_path))
+                        .map_err(|error| {
+                            format!(
+                                "{why}; {undo}; could not restore the source catalogue: {error}"
+                            )
+                        })?;
+                }
+                return Err(format!("{why}; {undo}"));
+            }
+        }
+        return Err(why.into());
+    }
     // The metainfo must be reachable before anything moves: the target
     // adopts by reading it from the store.
     let metainfo = {
@@ -1857,6 +1911,134 @@ mod graduate_tests {
         std::fs::remove_file(dst.join("grad")).unwrap();
         std::fs::hard_link(src.join("grad"), dst.join("grad")).unwrap();
         assert!(plan_move(&t, &dst).refusal().is_none());
+    }
+
+    #[test]
+    fn i2p_network_change_rolls_an_interrupted_graduation_back_to_its_source() {
+        for source_i2p in [false, true] {
+            for stage in ["partial", "moved", "adopted"] {
+                let (race, hoard) = if source_i2p {
+                    ("127.0.0.1:7656", "")
+                } else {
+                    ("", "127.0.0.1:7656")
+                };
+                let s = state_from(
+                    &format!("grad-network-{source_i2p}-{stage}"),
+                    &format!("[race]\ni2p_sam = \"{race}\"\n[hoard]\ni2p_sam = \"{hoard}\"\n"),
+                );
+                let src = s.dir.join("race-data");
+                let dst = s.dir.join("hoard-data");
+                for (name, value) in [("a", 1u8), ("b", 2u8)] {
+                    std::fs::create_dir_all(src.join("pair")).unwrap();
+                    std::fs::write(src.join("pair").join(name), vec![value; 16384]).unwrap();
+                }
+                let blob = if source_i2p {
+                    crate::export::with_trackers(
+                        &two_file_torrent_bytes(),
+                        &[vec!["http://tracker.i2p/announce".into()]],
+                    )
+                    .unwrap()
+                } else {
+                    two_file_torrent_bytes()
+                };
+                let (hash, _) = crate::api::add_torrent_bytes(
+                    &s.state,
+                    &blob,
+                    "",
+                    &src.display().to_string(),
+                    "",
+                    true,
+                    true,
+                    "race",
+                )
+                .unwrap();
+                let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+                let source = s.state.engines.get("race").unwrap();
+                let target = s.state.engines.get("hoard").unwrap();
+                source.manager.get(&ih).unwrap().restore_lifetime(5000, 700);
+                let original = source.manager.export_state(&ih).unwrap();
+                // A fresh incompatible graduation must refuse before removal.
+                let fresh = graduate(&s.state, &job(&hash, &dst)).unwrap_err();
+                assert!(fresh.contains("cannot share"));
+                assert!(source.manager.get(&ih).is_some());
+                source.manager.remove_torrent(&ih, true).unwrap();
+                let mut interrupted = job(&hash, &dst);
+                let mut params: serde_json::Value =
+                    serde_json::from_str(&interrupted.params).unwrap();
+                params["record"] = serde_json::to_value(&original).unwrap();
+                interrupted.params = params.to_string();
+                std::fs::create_dir_all(dst.join("pair")).unwrap();
+                std::fs::rename(src.join("pair/a"), dst.join("pair/a")).unwrap();
+                if stage != "partial" {
+                    std::fs::rename(src.join("pair/b"), dst.join("pair/b")).unwrap();
+                }
+                if stage == "adopted" {
+                    let mut record = original.clone();
+                    record.save_path = dst.display().to_string();
+                    target.manager.import_state_bytes(&record, &blob).unwrap();
+                    let store = s.state.store.lock().unwrap();
+                    store.set_session(&hash, "race", "hoard").unwrap();
+                    store.set_save_path(&hash, &record.save_path).unwrap();
+                }
+                let other_path = s.dir.join("unrelated-copy").display().to_string();
+                s.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .insert_torrent(
+                        &hash,
+                        "other",
+                        &blob,
+                        &other_path,
+                        "unrelated",
+                        0.0,
+                        true,
+                        "",
+                    )
+                    .unwrap();
+                let error = graduate(&s.state, &interrupted)
+                    .expect_err("network change refuses the target and restores the source");
+                assert!(
+                    error.contains("cannot share") && error.contains("back at"),
+                    "{error}"
+                );
+                let restored = source
+                    .manager
+                    .get(&ih)
+                    .expect("source holds the torrent again");
+                assert!(target.manager.get(&ih).is_none());
+                assert_eq!(*restored.save_path.read(), src);
+                assert!(restored
+                    .is_paused
+                    .load(std::sync::atomic::Ordering::Relaxed));
+                let record = source.manager.export_state(&ih).unwrap();
+                assert_eq!(record.seed_secs, original.seed_secs);
+                for (name, value) in [("a", 1u8), ("b", 2u8)] {
+                    assert_eq!(
+                        std::fs::read(src.join("pair").join(name)).unwrap(),
+                        vec![value; 16384]
+                    );
+                    assert!(!dst.join("pair").join(name).exists());
+                }
+                let store = s.state.store.lock().unwrap();
+                assert_eq!(
+                    store
+                        .sessions_of(&hash)
+                        .into_iter()
+                        .collect::<std::collections::BTreeSet<_>>(),
+                    ["race".to_string(), "other".to_string()]
+                        .into_iter()
+                        .collect()
+                );
+                assert_eq!(
+                    store
+                        .rows_by_save_path(&[other_path], "__unused_root__", '/')
+                        .unwrap(),
+                    vec![(hash.clone(), "other".to_string())],
+                    "rollback must not change another copy's path"
+                );
+            }
+        }
     }
 
     fn job(hash: &str, dest: &std::path::Path) -> crate::store::Job {

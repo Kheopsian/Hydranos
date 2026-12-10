@@ -525,3 +525,13 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 ### Per-engine network interface
 
 `POST /api/engines/:id/network` accepts `{ "bind_interface": "wg0" }` (or an empty string for the default interface). It requires API authentication and updates only the named engine's saved interface. Unknown engines return 404; unsupported interface pinning, invalid names and additional fields are refused. Proxy, DNS and `allow_direct` settings are preserved: selecting the default interface does not authorize direct traffic. The response includes `restart_required`; running connections keep their current route until restart.
+
+### Dedicated I2P engine
+
+`POST /api/engines` accepts optional `i2p_sam` alongside `id`, `role` and `listen_port`:
+
+```json
+{"id":"i2p-hoard","role":"hoard","listen_port":16474,"i2p_sam":"127.0.0.1:7656"}
+```
+
+`i2p_sam` requires a numeric IP address and a nonzero port; it cannot be combined with `bind_interface` at creation. The response retains `restart_required: true`. `GET /api/engines` includes `network` (`standard` or `i2p`), `i2p_sam` and `i2p_connected`. The last field describes the SAM session, without proving a real transfer. No classic BitTorrent port is opened for an I2P engine. I2P magnets, RSS targets and cross-node transfers are unsupported and refused. An engine network-family change keeps it offline until its original configuration is restored or its empty catalogue is explicitly reset. Standard-only installations keep their historical internal placement fallback (the qBittorrent `torrents/add` target validation remains strict) and allow storing torrents while the kill switch or Gluetun holds an engine. Standard `.torrent` bytes are stored unchanged; unusable trackers are skipped when announcing. Existing conventional proxies can still resolve `.i2p` trackers; direct standard announces and scrapes refuse them before DNS. SAM changes require a restart and live encryption settings follow the running network family until then. Cross-network admission is locked per hash only when I2P engines exist. See [configuration and limits](I2P.md).

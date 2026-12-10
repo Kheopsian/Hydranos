@@ -967,3 +967,34 @@ async fn a_volume_policy_is_refused_without_a_key() {
     .await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// I2P has no Internet peer route, even when the kill switch permits SAM.
+#[tokio::test]
+async fn the_network_check_never_probes_an_i2p_engine() {
+    for armed in [false, true] {
+        let (url, hits) = counting_echo("203.0.113.7").await;
+        let s = state_from(
+            if armed { "netcheck-i2p-armed" } else { "netcheck-i2p" },
+            &format!(
+                "[daemon]\napi_key = \"{KEY}\"\nkill_switch = {armed}\n[race]\ni2p_sam = \"127.0.0.1:7656\"\n[hoard]\ni2p_sam = \"127.0.0.1:7656\"\n"
+            ),
+        );
+        let rows = check(&s, &url).await;
+        for id in [
+            "announce_race",
+            "peer_egress_race",
+            "announce_hoard",
+            "peer_egress_hoard",
+        ] {
+            let r = row(&rows, id);
+            assert_eq!(r["status"], "warn", "{r}");
+            assert!(r["detail"].as_str().unwrap().contains("I2P-only"), "{r}");
+        }
+        // The daemon is independently direct; the default baseline is only
+        // allowed without the kill switch. Neither is an engine request.
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            if armed { 1 } else { 2 }
+        );
+    }
+}

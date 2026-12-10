@@ -203,14 +203,13 @@ async fn an_unknown_category_lands_in_race_by_default() {
     assert!(path.is_empty());
 }
 
-/// An engine override that names no engine of this node must NOT be
-/// honoured: it would place the torrent nowhere.
+/// Standard-only placement retains its historical fallback for missing engines.
 #[tokio::test]
-async fn an_override_naming_no_engine_of_this_node_is_ignored() {
+async fn an_override_naming_no_engine_keeps_standard_placement() {
     let s = state_from("placement-bad", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
     let (engine, _) = placement(&s.state, "no-such-category", "no-such-engine");
     assert_eq!(
         engine, "race",
-        "the bogus override falls back rather than being obeyed"
+        "standard-only installations keep their existing fallback"
     );
 }

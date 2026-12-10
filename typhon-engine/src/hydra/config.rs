@@ -320,6 +320,9 @@ impl LiveAnnounceSort {
 /// and is served verbatim by /api/settings, which re-reads it.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Session {
+    /// I2P-only engine via an existing router's numeric SAM endpoint.
+    #[serde(default, deserialize_with = "typhon_engine::i2p::deserialize_sam")]
+    pub i2p_sam: String,
     /// Order in which torrents not announced yet join the schedule. Applied live.
     #[serde(default)]
     pub announce_sort: AnnounceSort,
@@ -1354,6 +1357,24 @@ impl Config {
         // A tunnelled engine is pinned to its device and, for a provider that
         // hands the port out by hand, listens there. Before the port check
         // below, so a typed-in port that collides is caught like any other.
+        // I2P is a per-engine network, independent of the node's VPN mode.
+        for engine in &mut out {
+            if !engine.session.i2p_sam.trim().is_empty() {
+                let s = &mut engine.session;
+                s.wireguard_enabled = Some(false);
+                s.wireguard_config.clear();
+                s.bind_interface.clear();
+                s.socks5_outbound_host.clear();
+                s.announce_proxy.clear();
+                s.listen_port_proxy_v2 = 0;
+                s.gluetun_port_forward = false;
+                s.allow_direct = false;
+                s.enable_dht = false;
+                s.enable_pex = false;
+                s.enable_lsd = Some(false);
+                s.enable_webseed = false;
+            }
+        }
         crate::wgtunnel::apply(crate::netmode::current(self), &mut out);
         // A port nobody wrote, or one another engine already has, is given a
         // free one: 4.3 listened on port 0 (a random port no tracker was told
@@ -1481,7 +1502,15 @@ fn merge_session(profile: &Session, over: &toml::value::Table) -> Session {
             // A bad override is refused rather than half-applied: half a
             // configuration is one nobody wrote.
             tracing::warn!(error = %e, "agent session override refused, using the role profile");
-            profile.clone()
+            let mut refused = profile.clone();
+            // Never drop the network family because an unrelated override is bad.
+            if let Some(sam) = over.get("i2p_sam") {
+                refused.i2p_sam = sam.as_str().map(str::trim).unwrap_or("invalid").to_string();
+                if refused.i2p_sam.is_empty() && !profile.i2p_sam.is_empty() {
+                    refused.i2p_sam = profile.i2p_sam.clone();
+                }
+            }
+            refused
         }
     }
 }
@@ -1648,5 +1677,66 @@ mod announce_sort_tests {
             assert_eq!(session.announce_sort, expected);
         }
         assert!(toml::from_str::<Session>("announce_sort = \"unknown\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod i2p_normalization_tests {
+    use super::*;
+
+    #[test]
+    fn i2p_sam_is_trimmed_for_roles_and_local_overrides_at_deserialization() {
+        let cfg: Config = toml::from_str(
+            r#"
+[race]
+i2p_sam = " 127.0.0.1:7656 "
+[hoard]
+i2p_sam = "  "
+[[engine]]
+name = "blank-override"
+role = "race"
+[engine.session]
+i2p_sam = " \t "
+[[agent]]
+name = "sam-override"
+role = "hoard"
+[agent.session]
+i2p_sam = " 127.0.0.1:7658 "
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.race.i2p_sam, "127.0.0.1:7656");
+        assert!(cfg.hoard.i2p_sam.is_empty());
+        let engines = cfg.local_engines();
+        for (id, expected) in [
+            ("race", "127.0.0.1:7656"),
+            ("hoard", ""),
+            ("blank-override", ""),
+            ("sam-override", "127.0.0.1:7658"),
+        ] {
+            assert_eq!(
+                engines.iter().find(|e| e.id == id).unwrap().session.i2p_sam,
+                expected,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod i2p_override_tests {
+    #[test]
+    fn i2p_invalid_override_keeps_the_network_family() {
+        let c: super::Config = toml::from_str("[[engine]]\nname=\"i2p\"\nrole=\"race\"\n[engine.session]\ni2p_sam=\"127.0.0.1:7656\"\nlisten_port=\"invalid\"\n").unwrap();
+        let engines = c.local_engines();
+        assert_eq!(
+            engines
+                .iter()
+                .find(|e| e.id == "i2p")
+                .unwrap()
+                .session
+                .i2p_sam,
+            "127.0.0.1:7656"
+        );
     }
 }

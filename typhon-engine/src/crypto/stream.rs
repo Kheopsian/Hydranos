@@ -56,6 +56,15 @@ impl CryptoStream {
         }
     }
 
+    /// I2P has no Internet listening port to publish in BEP 10.
+    pub(crate) fn advertised_port(&self, configured: u16) -> u16 {
+        if matches!(self.inner, PeerTransport::I2p(_)) {
+            6881
+        } else {
+            configured
+        }
+    }
+
     /// Raw TCP socket ref for the zero-copy `sendfile` serve fast-path.
     /// `Some` ONLY when plaintext (no RC4 to apply), no half-encrypted bytes
     /// queued, and the transport is TCP (uTP has no fd sendfile can target).

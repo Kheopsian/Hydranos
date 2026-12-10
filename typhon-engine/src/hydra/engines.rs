@@ -31,6 +31,10 @@ use crate::config::Config;
 /// One engine: its identity, and the state it owns.
 pub struct Engine {
     pub id: String,
+    pub swarm_network_i2p: bool,
+    pub network_blocked: bool,
+    /// Planned block at boot, separate from a failed SAM session or network marker.
+    pub network_plan_blocked: bool,
     pub role: String,
     pub listen_port: u16,
     pub bind_interface: String,
@@ -129,16 +133,135 @@ pub struct EngineHost {
     volume_faults: std::sync::RwLock<Vec<(String, String)>>,
 }
 
+/// Moving a torrent across I2P and the public swarm would link its identities.
+/// Both Race and Hoard must stay inside the same network family.
+pub(crate) fn same_swarm_network(a: &Engine, b: &Engine) -> bool {
+    a.swarm_network_i2p == b.swarm_network_i2p
+}
+
+pub(crate) fn has_i2p(host: &EngineHost) -> bool {
+    host.engines().iter().any(|e| e.swarm_network_i2p)
+}
+
+/// Separate hashes never wait for each other's filesystem work. Weak entries
+/// disappear after admission; poisoning never permanently disables adds.
+pub(crate) fn swarm_admission(
+    host: &EngineHost,
+    hash: &[u8; 20],
+) -> Option<Arc<std::sync::Mutex<()>>> {
+    if !has_i2p(host) {
+        return None;
+    }
+    type Gates = std::collections::HashMap<[u8; 20], std::sync::Weak<std::sync::Mutex<()>>>;
+    static GATES: std::sync::LazyLock<std::sync::Mutex<Gates>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = gates
+        .get(hash)
+        .and_then(std::sync::Weak::upgrade)
+        .unwrap_or_default();
+    gates.insert(*hash, Arc::downgrade(&gate));
+    Some(gate)
+}
+
+pub(crate) fn check_swarm_add(
+    state: &crate::api::AppState,
+    target: &Engine,
+    hash: &[u8; 20],
+) -> Result<(), String> {
+    if !has_i2p(&state.engines) {
+        return Ok(());
+    }
+    let encoded = typhon_engine::torrent::hex_encode(hash);
+    let crossed = state
+        .engines
+        .engines()
+        .iter()
+        .any(|e| !same_swarm_network(e, target) && e.manager.get(hash).is_some());
+    let store = state.store.lock().map_err(|_| "store lock")?;
+    let persisted = store
+        .torrent_sessions(&encoded)
+        .map_err(|_| "cannot verify stored torrent networks")?
+        .iter()
+        .any(|id| {
+            state
+                .engines
+                .get(id)
+                .is_some_and(|e| !same_swarm_network(e, target))
+        });
+    let pending = store
+        .magnets()
+        .map_err(|_| "cannot verify pending magnet networks")?
+        .iter()
+        .any(|m| {
+            m.info_hash == encoded
+                && m.state == "resolving"
+                && state
+                    .engines
+                    .get(&m.engine)
+                    .is_some_and(|e| !same_swarm_network(e, target))
+        });
+    if crossed || pending || persisted {
+        return Err("I2P and standard engines cannot share a torrent".into());
+    }
+    Ok(())
+}
+
+// Persist the engine's network before it can announce anything. A changed or
+// unreadable I2P marker fails closed, including when an override vanished.
+fn pin_swarm_network(dir: &std::path::Path, i2p: bool) -> (bool, Option<String>) {
+    pin_swarm_network_with(dir, i2p, write_network_marker)
+}
+
+fn pin_swarm_network_with(
+    dir: &std::path::Path,
+    i2p: bool,
+    write: impl FnOnce(&std::path::Path, &str) -> std::io::Result<()>,
+) -> (bool, Option<String>) {
+    let path = dir.join("swarm-network");
+    let requested = if i2p { "i2p" } else { "standard" };
+    match std::fs::read_to_string(&path) {
+        Ok(saved) if saved.trim() == requested => return (i2p, None),
+        Ok(saved) if !saved.trim().is_empty() => return (saved.trim() != "standard", Some("engine network changed; restore its configuration or empty its catalogue and explicitly reset swarm-network".into())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return (i2p, i2p.then(|| "cannot read engine network marker".into())),
+        _ => {}
+    }
+    if write(dir, requested).is_err() && i2p {
+        return (true, Some("cannot persist engine network marker".into()));
+    }
+    (i2p, None)
+}
+
+fn write_network_marker(dir: &std::path::Path, requested: &str) -> std::io::Result<()> {
+    let temporary = dir.join(format!(".swarm-network.{:016x}.tmp", rand::random::<u64>()));
+    let result = std::fs::create_dir_all(dir)
+        .and_then(|_| std::fs::write(&temporary, requested))
+        .and_then(|_| std::fs::rename(&temporary, dir.join("swarm-network")));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
 /// The per-engine settings a RUNNING engine takes without a restart: the rate
 /// caps, the peer idle timeout and the choker. Called when the engine is built
 /// and again whenever the settings are saved; `engine_config` hands the same
 /// values to `session::start`, so the two paths cannot disagree.
-pub fn apply_live_settings(manager: &TorrentManager, session: &crate::config::Session) {
+pub fn apply_live_settings(
+    manager: &TorrentManager,
+    session: &crate::config::Session,
+    swarm_network_i2p: bool,
+) {
     let (up, down) = session.rate_caps();
     manager.rates().engine.up.set_rate(up);
     manager.rates().engine.down.set_rate(down);
     manager.policy().set_idle_timeout_secs(session.peer_timeout);
-    manager.policy().set_encryption(&session.peer_encryption);
+    manager.policy().set_encryption(if !swarm_network_i2p {
+        &session.peer_encryption
+    } else {
+        "allow"
+    });
     manager
         .policy()
         .set_unknown_hash_limit(session.max_unknown_infohash_per_ip);
@@ -147,6 +270,20 @@ pub fn apply_live_settings(manager: &TorrentManager, session: &crate::config::Se
         .policy()
         .set_unchoke_slots(session.max_uploads_per_torrent);
     manager.policy().set_max_uploads(session.max_uploads);
+}
+
+impl Drop for EngineHost {
+    fn drop(&mut self) {
+        for engine in &self.engines {
+            if let Some(session) = engine
+                .engine_config
+                .get()
+                .and_then(|c| c.i2p_session.as_ref())
+            {
+                session.close();
+            }
+        }
+    }
 }
 
 impl EngineHost {
@@ -173,6 +310,8 @@ impl EngineHost {
             let session = &local.session;
             let data_dir = config_dir.join(id);
             let resume_dir = data_dir.join("resume");
+            let (swarm_network_i2p, network_blocked) =
+                pin_swarm_network(&data_dir, !session.i2p_sam.is_empty());
 
             // One read cache for every engine: one memory budget for the
             // node (`[daemon] read_cache_mb`), not one per tunnel.
@@ -262,7 +401,7 @@ impl EngineHost {
 
             // Before resume, so no torrent ever runs a moment uncapped.
             manager.rates().set_client(client_rates.clone());
-            apply_live_settings(&manager, session);
+            apply_live_settings(&manager, session, swarm_network_i2p);
 
             // So the startup screen can count this engine's restore while
             // it runs (`startup::snapshot`).
@@ -281,6 +420,10 @@ impl EngineHost {
             crate::allocdiag::register_pieces(id, manager.piece_mem().clone());
             engines.push(Engine {
                 id: id.to_string(),
+                swarm_network_i2p,
+                network_blocked: network_blocked.is_some(),
+                network_plan_blocked: (swarm_network_i2p || network_blocked.is_some())
+                    && crate::killswitch::plan(config).blocked(id).is_some(),
                 role: local.role.clone(),
                 listen_port: session.listen_port,
                 bind_interface: session.bind_interface.clone(),
@@ -298,7 +441,9 @@ impl EngineHost {
                     session.announce_sort,
                 )),
                 engine_config: std::sync::OnceLock::new(),
-                blocked: std::sync::OnceLock::new(),
+                blocked: network_blocked
+                    .map(std::sync::OnceLock::from)
+                    .unwrap_or_default(),
             });
         }
 
@@ -350,7 +495,7 @@ impl EngineHost {
         let mut n = 0;
         for local in config.local_engines() {
             if let Some(e) = self.get(&local.id) {
-                apply_live_settings(&e.manager, &local.session);
+                apply_live_settings(&e.manager, &local.session, e.swarm_network_i2p);
                 e.announce_sort.set(local.session.announce_sort);
                 n += 1;
             }
@@ -459,6 +604,9 @@ impl EngineHost {
             // The engine's own merged session. NOT config.race / config.hoard:
             // an engine that is neither is a legitimate configuration.
             let session = &engine.session;
+            if engine.blocked.get().is_some() {
+                continue;
+            }
             if let Some(why) = hold {
                 tracing::warn!(
                     engine = %engine.id,
@@ -510,7 +658,20 @@ impl EngineHost {
             // does not carry: resolved here, written out for the engine.
             born.enable_lsd = Some(session.lsd_on(&engine.role));
             match engine_config(&born, &data_dir, &resume_dir) {
-                Some(engine_cfg) => {
+                Some(mut engine_cfg) => {
+                    if !engine_cfg.i2p_sam.is_empty() {
+                        match typhon_engine::i2p::Session::start(&engine_cfg.i2p_sam).await {
+                            Ok(i2p) => engine_cfg.i2p_session = Some(i2p),
+                            Err(error) => {
+                                tracing::error!(engine = %engine.id, %error, "I2P engine stays offline");
+                                let _ = engine.blocked.set(error);
+                                continue;
+                            }
+                        }
+                    }
+                    // Stored config, listeners, magnets and tracker policy
+                    // must all inherit the ID already drawn for this engine.
+                    let _ = engine_cfg.peer_id();
                     let _ = engine.engine_config.set(engine_cfg.clone());
                     // The startup gate: no dial and no announce until it is
                     // released from the UI or the API. 4.3 showed the banner
@@ -697,7 +858,7 @@ impl EngineHost {
             u16,
         )> = Vec::new();
         let mut engines: Vec<&Engine> = self.engines().iter().collect();
-        engines.sort_by_key(|e| e.role != "race");
+        engines.sort_by_key(|e| (e.swarm_network_i2p, e.role != "race"));
         for engine in engines {
             let Some(handle) = engine.announce_policy.get() else {
                 continue;
@@ -762,13 +923,24 @@ impl EngineHost {
         };
         let policy = handle.read().unwrap_or_else(|p| p.into_inner()).clone();
         let port = engine.manager.announced_port(engine.session.listen_port);
+        let budget = if engine.swarm_network_i2p {
+            // depart visits trackers sequentially; each SAM HTTP request can take 210 s.
+            let trackers = t
+                .live_trackers
+                .read()
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>()
+                .max(1);
+            std::time::Duration::from_secs(240u64.saturating_mul(trackers as u64))
+        } else {
+            std::time::Duration::from_secs(20)
+        };
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(20),
-                    crate::announce::runner::depart(t, policy, port),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(budget, crate::announce::runner::depart(t, policy, port))
+                        .await;
             });
         }
     }
@@ -1423,7 +1595,7 @@ fn announce_policy(
     first.proxy = engine_cfg.http_proxy();
     // Per engine, from its own section: one engine can keep
     // to HTTP trackers while another announces everywhere.
-    first.skip_udp = !session.udp_trackers();
+    first.skip_udp = !session.udp_trackers() || !engine_cfg.i2p_sam.is_empty();
     first.device = session.bind_interface.trim().to_string();
     first.no_ipv6 = !session.enable_ipv6;
     first.registration_window =
@@ -1477,6 +1649,7 @@ fn engine_config(
     let pv2_port = Some(session.listen_port_proxy_v2).filter(|p| *p != 0);
     let pv2_addr = Some(session.listen_addr_proxy_v2.trim()).filter(|a| !a.is_empty());
     let mut v = serde_json::json!({
+        "i2p_sam": session.i2p_sam.trim(),
         "data_dir": data_dir.to_string_lossy(),
         "resume_dir": resume_dir.to_string_lossy(),
         "listen_port": session.listen_port,
@@ -1528,7 +1701,19 @@ fn engine_config(
     if let Some(secs) = session.resume_fast_secs {
         v["resume_fast_secs"] = serde_json::json!(secs);
     }
-    serde_json::from_value(v).ok()
+    let mut cfg: typhon_engine::config::EngineConfig = serde_json::from_value(v).ok()?;
+    if !cfg.i2p_sam.is_empty() {
+        cfg.dht_enabled = false;
+        cfg.pex_enabled = false;
+        cfg.lsd_enabled = false;
+        cfg.enable_webseed = false;
+        cfg.enable_ipv6 = true; // internal IPv6 peer handles, no IPv6 socket
+        cfg.bind_device.clear();
+        cfg.listen_port_proxy_v2 = None;
+        cfg.bindings.clear();
+        cfg.listen_interfaces.clear();
+    }
+    Some(cfg)
 }
 
 #[cfg(test)]
@@ -2066,5 +2251,50 @@ mod network_wiring_tests {
             "a dial socket pinned to nothing"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod i2p_marker_compat_tests {
+    use super::*;
+    #[test]
+    fn i2p_marker_is_trimmed_and_written_atomically() {
+        let s = crate::api::testing::state_from("marker-atomic", "");
+        let dir = s.dir.join("marker-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("swarm-network"), "  i2p\n").unwrap();
+        assert_eq!(pin_swarm_network(&dir, true), (true, None));
+        assert!(pin_swarm_network(&dir, false).1.is_some());
+        std::fs::write(dir.join("swarm-network"), "\n").unwrap();
+        assert_eq!(pin_swarm_network(&dir, false), (false, None));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("swarm-network")).unwrap(),
+            "standard"
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    #[test]
+    fn i2p_marker_write_failure_only_blocks_i2p() {
+        let s = crate::api::testing::state_from("marker-write-failure", "");
+        let failure = |_: &std::path::Path, _: &str| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        };
+        assert_eq!(
+            pin_swarm_network_with(&s.dir, false, failure),
+            (false, None)
+        );
+        assert!(pin_swarm_network_with(&s.dir, true, failure).1.is_some());
+    }
+}
+
+#[cfg(test)]
+mod i2p_unreadable_marker_tests {
+    #[test]
+    fn an_unreadable_marker_does_not_block_a_standard_engine() {
+        let s = crate::api::testing::state_from("marker-unreadable", "");
+        let dir = s.dir.join("unreadable-marker");
+        std::fs::create_dir_all(dir.join("swarm-network")).unwrap();
+        assert_eq!(super::pin_swarm_network(&dir, false), (false, None));
+        assert!(super::pin_swarm_network(&dir, true).1.is_some());
     }
 }

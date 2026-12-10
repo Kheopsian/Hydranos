@@ -4612,6 +4612,17 @@ impl Store {
         Ok(rows)
     }
 
+    /// Owners of one hash, including copies not restored in a manager.
+    pub fn torrent_sessions(&self, hash: &str) -> anyhow::Result<Vec<String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT session FROM torrents WHERE info_hash = ?1")?;
+        let owners = statement
+            .query_map([hash], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(owners)
+    }
+
     /// Does the store hold the .torrent for this hash?
     ///
     /// The tracker editor asks before touching anything: an edit it cannot
@@ -4924,6 +4935,20 @@ impl Store {
         self.conn.execute(
             "UPDATE torrents SET save_path = ?2 WHERE info_hash = ?1",
             rusqlite::params![info_hash, save_path],
+        )?;
+        Ok(())
+    }
+
+    /// Update the path of one copy during rollback without relabelling others.
+    pub fn set_save_path_in(
+        &self,
+        info_hash: &str,
+        session: &str,
+        save_path: &str,
+    ) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE torrents SET save_path = ?3 WHERE info_hash = ?1 AND session = ?2",
+            rusqlite::params![info_hash, session, save_path],
         )?;
         Ok(())
     }

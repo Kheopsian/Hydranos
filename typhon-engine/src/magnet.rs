@@ -139,6 +139,20 @@ impl MagnetJobs {
             );
         }
 
+        let refusal = if !config.i2p_sam.is_empty() {
+            Some("I2P magnets are unsupported; add a .torrent file".to_string())
+        } else {
+            None
+        };
+        if let Some(error) = refusal {
+            if let Ok(mut map) = self.map.lock() {
+                if let Some(job) = map.get_mut(&info_hash) {
+                    job.state = JobState::Failed(error);
+                }
+            }
+            return true;
+        }
+
         // Pick the binding this resolution goes out on, so its peer dials carry
         // the engine's egress -- `bind_device` and the outbound SOCKS5 -- like the
         // torrent's own: dialling with none would leave by the default route and
@@ -715,5 +729,45 @@ mod tests {
     fn the_job_ceiling_is_wider_than_the_discovery_budget() {
         assert!(JOB_TIMEOUT > DISCOVERY_BUDGET);
         const { assert!(MAX_PEERS > 0) };
+    }
+}
+
+#[cfg(test)]
+mod i2p_boundary_tests {
+    #[test]
+    fn i2p_magnets_are_rejected_before_starting_any_discovery() {
+        let jobs = std::sync::Arc::new(super::MagnetJobs::default());
+        let config =
+            serde_json::from_value(serde_json::json!({"i2p_sam": "127.0.0.1:7656"})).unwrap();
+        assert!(jobs.start([9; 20], vec![], vec![], &config, None, None));
+        assert!(matches!(
+            jobs.state_of(&[9; 20]),
+            Some(super::JobState::Failed(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod standard_compat_tests {
+    #[tokio::test]
+    async fn standard_magnets_skip_unusable_trackers_without_immediate_refusal() {
+        let jobs = std::sync::Arc::new(super::MagnetJobs::default());
+        let config = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(jobs.start(
+            [31; 20],
+            vec![
+                "not a URL".into(),
+                "http://private.i2p/announce".into(),
+                "http://127.0.0.1:9/announce".into()
+            ],
+            vec![],
+            &config,
+            None,
+            None
+        ));
+        assert!(matches!(
+            jobs.state_of(&[31; 20]),
+            Some(super::JobState::Resolving)
+        ));
     }
 }

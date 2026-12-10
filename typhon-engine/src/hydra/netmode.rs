@@ -96,7 +96,7 @@ pub fn cleared_keys(mode: &str) -> Vec<&'static str> {
 /// tunnel are all set up in `engines::connect`.
 fn fingerprint(s: &Session) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
         s.listen_port,
         s.bind_interface.trim(),
         s.enable_ipv6,
@@ -119,6 +119,7 @@ fn fingerprint(s: &Session) -> String {
         s.wireguard_port_forward.trim(),
         // Decides whether the kill switch lets the engine on the network.
         s.allow_direct,
+        s.i2p_sam.trim(),
     )
 }
 
@@ -386,5 +387,33 @@ mod tests {
                 .any(|w| w == UDP_BEHIND_PROXY),
             "no proxy, no warning"
         );
+    }
+}
+
+#[cfg(test)]
+mod i2p_restart_tests {
+    use super::*;
+    #[test]
+    fn sam_add_change_remove_requires_restart_but_whitespace_does_not() {
+        let cfg: Config = toml::from_str("").unwrap();
+        let run: Vec<_> = cfg
+            .local_engines()
+            .into_iter()
+            .map(|e| (e.id, e.session))
+            .collect();
+        let mut wanted = cfg.clone();
+        wanted.race.i2p_sam = "127.0.0.1:7656".into();
+        assert!(restart_required(&wanted, &run));
+        assert!(!same_apart_from_port(&cfg.race, &wanted.race));
+        let run: Vec<_> = wanted
+            .local_engines()
+            .into_iter()
+            .map(|e| (e.id, e.session))
+            .collect();
+        assert!(restart_required(&cfg, &run));
+        wanted.race.i2p_sam = "127.0.0.1:7657".into();
+        assert!(restart_required(&wanted, &run));
+        wanted.race.i2p_sam = " 127.0.0.1:7656 ".into();
+        assert!(!restart_required(&wanted, &run));
     }
 }
