@@ -270,6 +270,8 @@ pub struct AppState {
     pub public_ip: PublicIp,
     /// Last per-engine exit measurement, and when it was taken.
     pub net_engines: crate::netprobe::Snapshot,
+    /// When `?refresh=1` last measured them.
+    pub exit_refresh: crate::netprobe::LastRefresh,
     /// Marks that turn the engines' lifetime counters into session and day.
     pub odometer: Odo,
     /// Cached Records card, refreshed off the request path.
@@ -5189,6 +5191,32 @@ async fn get_tags(
     Json(tags).into_response()
 }
 
+/// Measure the exits again when a GET carries `?refresh=1`.
+///
+/// Not for another site's page: a link to here takes the session cookie with
+/// it, and the browser says where it came from. A caller showing the key is not
+/// such a link, and the gap in `netprobe::refresh` holds for everyone, the
+/// browsers that say nothing (plain HTTP) included.
+async fn refresh_exits(state: &AppState, headers: &HeaderMap, query: &str) {
+    if query_param(query, "refresh").as_deref() != Some("1") {
+        return;
+    }
+    let cross_site = headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "cross-site");
+    if cross_site && !key_authorised(state, headers, query) {
+        return;
+    }
+    crate::netprobe::refresh(
+        &state.exit_refresh,
+        &state.engines,
+        &state.net_engines,
+        &state.public_ip,
+        &crate::netprobe::Probe::from_config(&state.cfg()),
+    )
+    .await;
+}
+
 /// The public addresses this node believes it has.
 ///
 /// Both are empty until an echo lookup succeeds, and an instance with no route
@@ -5203,15 +5231,7 @@ async fn get_public_ip(
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
     let cfg = state.cfg();
-    if query_param(&query, "refresh").as_deref() == Some("1") {
-        crate::netprobe::measure(
-            &state.engines,
-            &state.net_engines,
-            &state.public_ip,
-            &crate::netprobe::Probe::from_config(&cfg),
-        )
-        .await;
-    }
+    refresh_exits(&state, &headers, &query).await;
     let cache = state.public_ip.lock().await;
     let mut out = serde_json::json!({"ip": cache.0.clone(), "ip_v6": cache.1.clone()});
     if !cfg.daemon.exit_probe_enabled() {
@@ -6991,20 +7011,11 @@ async fn get_network_engines(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    let cfg = state.cfg();
 
     // `refresh=1` is the header's refresh button. It re-measures rather than
     // serving the cached pass, which is the only way an operator can confirm a
     // tunnel came back without waiting out the three-minute timer.
-    if query_param(&query, "refresh").as_deref() == Some("1") {
-        crate::netprobe::measure(
-            &state.engines,
-            &state.net_engines,
-            &state.public_ip,
-            &crate::netprobe::Probe::from_config(&cfg),
-        )
-        .await;
-    }
+    refresh_exits(&state, &headers, &query).await;
 
     let (rows, measured_at) = {
         let slot = state.net_engines.lock().await;
@@ -19139,6 +19150,7 @@ pub(crate) mod testing {
             store,
             public_ip: Default::default(),
             net_engines: Default::default(),
+            exit_refresh: Default::default(),
             odometer: Default::default(),
             records: Default::default(),
             bench_path: dir.join("bench.db"),
