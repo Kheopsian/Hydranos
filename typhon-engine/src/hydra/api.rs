@@ -16210,10 +16210,59 @@ async fn import_and_record(
     state: AppState,
     client: &'static str,
     progress: Arc<crate::importer::Progress>,
+    upload: Option<std::path::PathBuf>,
     job: impl std::future::Future<Output = ()>,
 ) {
     job.await;
     record_provenance(&state, client, &progress);
+    // The unpacked upload has served, unless a retry still reads from it.
+    if let Some(tree) = upload {
+        if progress.retry.lock().unwrap().is_none() {
+            let _ = tokio::fs::remove_dir_all(&tree).await;
+        }
+    }
+}
+
+/// The folder of the uploaded archive these candidates are read from, if they
+/// come from one: `<data folder>/import/<name>`.
+fn upload_of(state: &AppState, cands: &[crate::importer::Candidate]) -> Option<std::path::PathBuf> {
+    let import =
+        std::fs::canonicalize(std::path::Path::new(&state.cfg().daemon.data_dir).join("import"))
+            .ok()?;
+    cands.iter().find_map(|c| match &c.source {
+        crate::importer::Source::File(p) => {
+            let first = p.strip_prefix(&import).ok()?.components().next()?;
+            Some(import.join(first))
+        }
+        _ => None,
+    })
+}
+
+/// Remove the folders earlier uploads left in `<data folder>/import`, so that
+/// they do not pile up on the data volume. Nothing while an import runs, and
+/// not the one the last import can still be retried from.
+fn remove_old_uploads(state: &AppState) {
+    let retried = match latest_import(state) {
+        Some((_, p)) if p.running() => return,
+        Some((_, p)) => {
+            let kit = p.retry.lock().unwrap();
+            kit.as_ref().and_then(|k| upload_of(state, &k.cands))
+        }
+        None => None,
+    };
+    let import = std::path::Path::new(&state.cfg().daemon.data_dir).join("import");
+    let Ok(entries) = std::fs::read_dir(&import) else {
+        return;
+    };
+    for e in entries.flatten() {
+        // A folder of ours only: an archive still being received is a file.
+        if e.file_type().is_ok_and(|t| t.is_dir())
+            && e.file_name().to_string_lossy().starts_with("transmission-")
+            && Some(e.file_name().as_os_str()) != retried.as_deref().and_then(|p| p.file_name())
+        {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 pub(crate) fn record_provenance(
@@ -16288,6 +16337,7 @@ async fn post_qbit_import_start(
         state.clone(),
         "qBittorrent",
         progress.clone(),
+        None,
         crate::importer::run_job_listed(
             cands,
             listed,
@@ -16399,6 +16449,7 @@ async fn post_import_retry(
         state.clone(),
         client,
         progress.clone(),
+        upload_of(&state, &cands),
         crate::importer::run_job_listed(
             cands,
             listed,
@@ -16510,7 +16561,13 @@ async fn post_transmission_upload(
             return bad_request(&format!("upload: {e}"));
         }
     }
+    let st = state.clone();
     let unpacked = tokio::task::spawn_blocking(move || {
+        // One upload at a time: the sweep must not take the folder another one
+        // is still unpacking.
+        static UNPACKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        remove_old_uploads(&st);
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
         let got = crate::importer::unpack_zip_file(&archive, &into);
         let _ = std::fs::remove_file(&archive);
@@ -16544,7 +16601,13 @@ async fn receive_zip(
         if field.name() != Some("file") {
             continue;
         }
-        let mut out = tokio::fs::File::create(to)
+        // Its owner's only, like what is unpacked from it.
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut out = options
+            .open(to)
             .await
             .map_err(|e| format!("{}: {e}", to.display()))?;
         written = 0;
@@ -16603,6 +16666,7 @@ async fn post_transmission_import_start(
         state.clone(),
         "Transmission",
         progress.clone(),
+        upload_of(&state, &scan.cands),
         crate::importer::run_job(
             scan.cands,
             None,

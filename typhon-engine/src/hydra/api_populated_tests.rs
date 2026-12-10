@@ -486,6 +486,80 @@ async fn an_unpacked_transmission_upload_is_still_read() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// What an upload unpacked does not stay on the data volume: the next upload
+/// removes it, and so does an import that leaves nothing to retry.
+#[tokio::test]
+async fn an_unpacked_upload_is_removed_once_it_has_served() {
+    use axum::extract::FromRequest;
+    use std::io::Write;
+    let base = std::env::temp_dir().join(format!("imp-tr-swept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("data")).unwrap();
+    let s = state_from(
+        "imp-tr-swept",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\ndata_dir = \'{}\'\n",
+            base.join("data").display()
+        ),
+    );
+    let zip = {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("torrents/A.torrent", o).unwrap();
+        w.write_all(&torrent_bytes("alpha")).unwrap();
+        w.start_file("resume/A.resume", o).unwrap();
+        w.write_all(b"d11:destination10:/tmp/films8:uploadedi77ee")
+            .unwrap();
+        w.finish().unwrap().into_inner()
+    };
+    let upload = || async {
+        let mut body =
+            b"--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"t.zip\"\r\n\r\n"
+                .to_vec();
+        body.extend_from_slice(&zip);
+        body.extend_from_slice(b"\r\n--X--\r\n");
+        let req = axum::http::Request::builder()
+            .header("content-type", "multipart/form-data; boundary=X")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let multipart = axum::extract::Multipart::from_request(req, &())
+            .await
+            .unwrap();
+        let resp = super::post_transmission_upload(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            multipart,
+        )
+        .await;
+        assert!(resp.status().is_success(), "{:?}", resp.status());
+        std::path::PathBuf::from(body_json(resp).await["dir"].as_str().unwrap())
+    };
+
+    let first = upload().await;
+    let second = upload().await;
+    assert!(!first.exists(), "the first upload is still there");
+    assert!(second.join("torrents").is_dir());
+
+    let body = serde_json::json!({"dir": second, "start_stopped": true}).to_string();
+    let resp = super::post_transmission_import_start(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        body,
+    )
+    .await;
+    assert!(resp.status().is_success(), "{:?}", resp.status());
+    for _ in 0..500 {
+        if !second.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!second.exists(), "the imported upload is still there");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The Transmission import end to end, through its routes: the folder is
 /// read, the category is created as hoard, the torrent lands in the hoard
 /// stopped with its carried upload, and a second run skips it.

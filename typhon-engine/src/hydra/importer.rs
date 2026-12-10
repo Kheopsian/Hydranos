@@ -1762,7 +1762,7 @@ pub async fn run_job_listed(
             },
             Source::File(path) => {
                 let path = path.clone();
-                tokio::task::spawn_blocking(move || std::fs::read(&path).map_err(|e| e.to_string()))
+                tokio::task::spawn_blocking(move || read_capped(&path))
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()))
             }
@@ -2666,8 +2666,7 @@ pub fn scan_transmission(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let meta = match std::fs::read(&path)
-            .map_err(|e| e.to_string())
+        let meta = match read_capped(&path)
             .and_then(|b| typhon_engine::torrent::metainfo::parse_torrent_bytes(&b))
         {
             Ok(m) => m,
@@ -2681,7 +2680,7 @@ pub fn scan_transmission(
                 continue;
             }
         };
-        let facts = std::fs::read(dir.join("resume").join(format!("{stem}.resume")))
+        let facts = read_capped(&dir.join("resume").join(format!("{stem}.resume")))
             .ok()
             .and_then(|b| resume_facts(&b, meta.num_pieces()));
         let Some(f) = facts.filter(|f| !f.destination.is_empty()) else {
@@ -2715,6 +2714,25 @@ pub fn scan_transmission(
             size: meta.total_size,
             settings: Default::default(),
         });
+    }
+    Ok(out)
+}
+
+/// The most a `.torrent` or `.resume` file of a config folder is read: far
+/// above a torrent of a hundred thousand files, and not whatever size the file
+/// claims to be.
+const FILE_MAX_BYTES: u64 = 64 << 20;
+
+/// `std::fs::read`, refusing a file past `FILE_MAX_BYTES`.
+fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    f.take(FILE_MAX_BYTES + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
+    if out.len() as u64 > FILE_MAX_BYTES {
+        return Err(format!("larger than {} MB", FILE_MAX_BYTES >> 20));
     }
     Ok(out)
 }
@@ -2770,8 +2788,14 @@ fn unpack_zip_from<R: std::io::Read + std::io::Seek>(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let mut out =
-            std::fs::File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        // Its owner's only: a `.torrent` carries the tracker passkey.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut out = options
+            .open(&target)
+            .map_err(|e| format!("{}: {e}", target.display()))?;
         let n = std::io::copy(
             &mut (&mut entry).take(ZIP_MAX_BYTES - written + 1),
             &mut out,
@@ -2814,6 +2838,36 @@ fn find_config_root(dir: &Path) -> Option<PathBuf> {
 mod transmission_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn an_oversized_torrent_file_is_not_read_whole() {
+        let dir = std::env::temp_dir().join(format!("tr-oversized-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("torrents")).unwrap();
+        std::fs::File::create(dir.join("torrents/big.torrent"))
+            .unwrap()
+            .set_len(FILE_MAX_BYTES + 1)
+            .unwrap();
+        let s = scan_transmission(&dir, true, true).unwrap();
+        assert_eq!(s.problems, vec!["big.torrent: larger than 64 MB"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpacked_files_are_readable_by_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let into = std::env::temp_dir().join(format!("tr-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir_all(&into).unwrap();
+        unpack_zip(&zip_of(&[("torrents/a.torrent", b"x")]), &into).unwrap();
+        let mode = std::fs::metadata(into.join("torrents/a.torrent"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        let _ = std::fs::remove_dir_all(&into);
+    }
 
     #[test]
     fn the_destination_is_read_out_of_the_bencode() {
