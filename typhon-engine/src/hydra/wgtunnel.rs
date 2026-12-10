@@ -614,7 +614,7 @@ impl System {
         if status.success() {
             Ok(String::from_utf8_lossy(&out).into_owned())
         } else {
-            let err = String::from_utf8_lossy(&err).trim().to_string();
+            let err = without_keys(String::from_utf8_lossy(&err).trim(), stdin);
             Err(if err.is_empty() {
                 format!("exit {status}")
             } else {
@@ -622,6 +622,30 @@ impl System {
             })
         }
     }
+}
+
+/// A command's complaint, without any key it was fed on its input. `wg
+/// setconf` quotes a key it cannot read, and the complaint goes to the log and
+/// to the API: a key with one character mistyped is as good as the key.
+fn without_keys(err: &str, stdin: Option<&str>) -> String {
+    let mut out = err.to_string();
+    for line in stdin.unwrap_or_default().lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !matches!(name.trim(), "PrivateKey" | "PresharedKey") {
+            continue;
+        }
+        // As written, and as `wg` reads it: with all blanks taken out.
+        let value = value.trim();
+        let squeezed: String = value.split_whitespace().collect();
+        for secret in [value, squeezed.as_str()] {
+            if !secret.is_empty() {
+                out = out.replace(secret, "[redacted]");
+            }
+        }
+    }
+    out
 }
 
 /// How long one `ip` or `wg` call may take before it is stopped.
@@ -2003,5 +2027,37 @@ mod down_tests {
             out.unwrap_err().contains("no answer"),
             "the deadline was not reported"
         );
+    }
+}
+
+#[cfg(test)]
+mod key_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn a_rejected_key_is_not_repeated() {
+        let stdin = "[Interface]\nPrivateKey = oopsPrivate=\n\n[Peer]\n\
+                     PublicKey = aPublic=\nPresharedKey = oops Preshared=\n";
+        let said = "Key is not the correct length or format: `oopsPrivate='\n\
+                    Key is not the correct length or format: `oopsPreshared='";
+        let shown = without_keys(said, Some(stdin));
+        assert!(!shown.contains("oops"), "{shown}");
+        assert!(shown.contains("not the correct length"), "{shown}");
+        assert_eq!(without_keys(said, None), said);
+    }
+
+    /// Through the real runner, with a command that quotes its input the way
+    /// `wg` does.
+    #[cfg(unix)]
+    #[test]
+    fn the_runner_scrubs_what_the_command_says() {
+        let argv: Vec<String> = ["sh", "-c", "cat >&2; exit 1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let e = System
+            .run_within(&argv, Some("PrivateKey = oopsPrivate=\n"), COMMAND_DEADLINE)
+            .expect_err("exit 1");
+        assert!(!e.contains("oops"), "{e}");
     }
 }
