@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest something Hydra should be able to do.
+description: Suggest something Hydranos should be able to do.
 labels: ["enhancement"]
 body:
   - type: textarea
@@ -16,7 +16,7 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: What would you like Hydra to do?
+      label: What would you like Hydranos to do?
     validations:
       required: true
 
@@ -29,7 +29,7 @@ body:
   - type: dropdown
     id: area
     attributes:
-      label: Which part of Hydra does this touch?
+      label: Which part of Hydranos does this touch?
       multiple: true
       options:
         - Web UI
@@ -37,7 +37,7 @@ body:
         - qBittorrent shim / third-party compatibility
         - Engine and transfer behaviour
         - Scheduling, slots and queueing
-        - Agents / distributed setup
+        - Nodes / several machines
         - Networking and egress
         - Packaging and deployment
         - Documentation
