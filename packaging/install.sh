@@ -65,4 +65,4 @@ echo "  $PREFIX/hydranos reset-password '<newpassword>' $CFG/default.toml"
 echo "  systemctl restart hydranos"
 echo
 echo "Manage: systemctl {status,restart,stop} hydranos   |   logs: journalctl -u hydranos -f"
-echo "Upgrade: $PREFIX/hydranos-update, or unpack a newer tarball and re-run ./install.sh"
+echo "Upgrade: sudo $PREFIX/hydranos-update --dir $PREFIX, or unpack a newer tarball and re-run ./install.sh"
