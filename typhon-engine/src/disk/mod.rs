@@ -983,6 +983,7 @@ impl DiskManager {
 
         let key = readcache::Key {
             info_hash: torrent.info_hash,
+            copy: torrent.read_copy(),
             start: slice_start,
         };
         let cut = |slice: &Bytes| {
@@ -1065,6 +1066,7 @@ impl DiskManager {
         walk.asked = Some(start);
         let key = readcache::Key {
             info_hash: torrent.info_hash,
+            copy: torrent.read_copy(),
             start,
         };
         let flight = self.cache.begin_prefetch(key)?;
@@ -1104,8 +1106,9 @@ impl DiskManager {
         let piece_start = piece as u64 * piece_size;
         let piece_end = piece_start + data.len() as u64;
         let first_block = (piece_start / SLICE) * SLICE;
+        let copy = torrent.read_copy();
         self.cache
-            .invalidate(torrent.info_hash, first_block, piece_end);
+            .invalidate(torrent.info_hash, copy, first_block, piece_end);
 
         let ops = torrent.meta.map_block(piece, 0, data.len() as u32);
         let save_path = torrent.save_path.read().clone();
@@ -1317,6 +1320,8 @@ impl DiskManager {
         })
         .await
         .map_err(|e| format!("spawn_blocking: {}", e))?;
+        // Asked again: what was cached since the write began is under this.
+        let copy = torrent.read_copy();
         // A piece that went down passed the reservation: remember it, in the
         // state, so only a new state (or a new set of wanted files) redoes it.
         if prealloc_planned && matches!(outcome, Ok(true)) {
@@ -1344,7 +1349,8 @@ impl DiskManager {
             for (rel, offset, len) in &undone {
                 torrent.unguard_file(rel);
                 let from = (offset / SLICE) * SLICE;
-                self.cache.invalidate(torrent.info_hash, from, offset + len);
+                self.cache
+                    .invalidate(torrent.info_hash, copy, from, offset + len);
             }
             // Settled only once a piece went down into the new file; a write
             // that failed leaves it to the next piece.
@@ -1367,9 +1373,10 @@ impl DiskManager {
         // Again once the bytes are down: a read that went to disk while the
         // write was under way may have read the old bytes, and must not leave
         // them cached over the piece just written.
-        self.cache.bump(torrent.info_hash, first_block, piece_end);
         self.cache
-            .invalidate(torrent.info_hash, first_block, piece_end);
+            .bump(torrent.info_hash, copy, first_block, piece_end);
+        self.cache
+            .invalidate(torrent.info_hash, copy, first_block, piece_end);
         outcome
     }
 
@@ -2621,6 +2628,7 @@ mod disk_tests {
             .unwrap());
         let key = readcache::Key {
             info_hash: f.torrent.info_hash,
+            copy: f.torrent.read_copy(),
             start: 0,
         };
 
@@ -2741,8 +2749,40 @@ mod disk_tests {
     fn slice_key(f: &Fixture, start: u64) -> readcache::Key {
         readcache::Key {
             info_hash: f.torrent.info_hash,
+            copy: f.torrent.read_copy(),
             start,
         }
+    }
+
+    /// Two engines holding one info hash share the cache but not the files:
+    /// each is served from its own, and a copy that was moved, or whose files
+    /// are checked again, is read again.
+    #[tokio::test]
+    async fn one_copys_slice_is_never_served_for_another() {
+        let content: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        let full = fixture("copy-full", &content);
+        let part = fixture("copy-part", &content);
+        assert_eq!(full.torrent.info_hash, part.torrent.info_hash);
+        let file = |f: &Fixture| f.root.join("data").join("payload.bin");
+        std::fs::write(file(&full), &content).unwrap();
+        std::fs::write(file(&part), vec![0u8; content.len()]).unwrap();
+        // One cache, as two engines of one process have.
+        let disk = &full.disk;
+
+        let holes = disk.read_block(&part.torrent, 0, 0, 16384).await.unwrap();
+        assert_eq!(&holes[..], &[0u8; 16384][..]);
+        let own = disk.read_block(&full.torrent, 0, 0, 16384).await.unwrap();
+        assert_eq!(&own[..], &content[..16384], "served the other copy's bytes");
+
+        // Moved: the slice read at the old place is not served for the new one.
+        let moved = full.root.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::write(moved.join("payload.bin"), vec![7u8; content.len()]).unwrap();
+        full._mgr
+            .set_save_path(&full.torrent.info_hash, moved.to_str().unwrap())
+            .unwrap();
+        let after = disk.read_block(&full.torrent, 0, 0, 16384).await.unwrap();
+        assert_eq!(&after[..], &[7u8; 16384][..], "served from the old place");
     }
 
     /// ⭐ Issue #123. A peer walking a piece in order: by the time it asks

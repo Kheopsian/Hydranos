@@ -1512,6 +1512,8 @@ pub struct TorrentState {
     /// a check; what `checking_progress` is made of. The verdict itself is
     /// still installed in one go at the end, so `progress` stays what it was.
     pub recheck_done: AtomicU32,
+    /// Which slices of the read cache are this copy's, see `read_copy`.
+    read_copy: AtomicU32,
     /// What `write_piece` works with besides the data, empty and unallocated
     /// for nearly every torrent. See `WriteState`.
     write_state: RwLock<WriteState>,
@@ -1637,7 +1639,26 @@ pub fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// A number no copy of any torrent in this process has had.
+fn next_read_copy() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl TorrentState {
+    /// What the read cache keys this torrent's files by, with the info hash:
+    /// no two engines holding one hash have the same.
+    pub fn read_copy(&self) -> u32 {
+        self.read_copy.load(Ordering::Acquire)
+    }
+
+    /// The files behind this torrent may no longer be those the read cache
+    /// read (moved, renamed, about to be checked): nothing cached before this
+    /// is served again.
+    pub fn forget_cached_reads(&self) {
+        self.read_copy.store(next_read_copy(), Ordering::Release);
+    }
+
     /// Close the open seeding interval and start a new one if still seeding.
     ///
     /// Called at every state change and at the five-minute sweep, so the
@@ -2253,6 +2274,7 @@ impl TorrentState {
             check_waiting: AtomicU32::new(0),
             proof_gen: AtomicU64::new(0),
             recheck_done: AtomicU32::new(0),
+            read_copy: AtomicU32::new(next_read_copy()),
             write_state: RwLock::new(WriteState::default()),
             recheck_note: AtomicBool::new(false),
             piece_hashes: Mutex::new(None),
