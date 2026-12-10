@@ -938,7 +938,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_on_the_wider_list_is_refused_not_trusted() {
         use reqwest::dns::Resolve;
-        for ip in ["198.18.0.1", "64:ff9b::a00:1", "fec0::1"] {
+        for ip in ["0.1.2.3", "64:ff9b::a00:1", "fec0::1"] {
             let guard = Arc::new(crate::webseed::StartGuard::for_url("http://x.test/"));
             let r = FetchResolver {
                 tunnel: None,

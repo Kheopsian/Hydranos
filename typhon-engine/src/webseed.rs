@@ -256,6 +256,8 @@ fn embedded_v4(v6: std::net::Ipv6Addr) -> Vec<std::net::Ipv4Addr> {
     match s {
         [0, 0, 0, 0, 0, 0, a, b] => vec![v4(a, b)],
         [0x64, 0xff9b, 0, 0, 0, 0, a, b] => vec![v4(a, b)],
+        // NAT64 for a network's own use (`64:ff9b:1::/48`).
+        [0x64, 0xff9b, 1, _, _, _, a, b] => vec![v4(a, b)],
         [0x2002, a, b, ..] => vec![v4(a, b)],
         [0x2001, 0, a, b, _, _, c, d] => vec![v4(a, b), v4(!c, !d)],
         _ => Vec::new(),
@@ -303,23 +305,18 @@ pub(crate) fn is_refused_only(ip: std::net::IpAddr) -> bool {
 }
 
 /// Whether a fetch must not be sent to `ip`: the LAN's own addresses
-/// (`is_lan_ip`), site-local, "this network" (`0.0.0.0/8`), benchmarking
-/// (`198.18.0.0/15`), and an IPv6 address that carries an internal IPv4 one.
+/// (`is_lan_ip`), site-local, "this network" (`0.0.0.0/8`), and an IPv6
+/// address that carries an internal IPv4 one.
 pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
     if is_lan_ip(ip) {
         return true;
     }
     match ip.to_canonical() {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            o[0] == 0 || (o[0] == 198 && (o[1] & 0xfe) == 18)
-        }
+        std::net::IpAddr::V4(v4) => v4.octets()[0] == 0,
         std::net::IpAddr::V6(v6) => {
             let s = v6.segments();
             // The old site-local (fec0::/10).
             (s[0] & 0xffc0) == 0xfec0
-                // NAT64 for a network's own use (64:ff9b:1::/48).
-                || s[..3] == [0x64, 0xff9b, 1]
                 || embedded_v4(v6)
                     .into_iter()
                     .any(|v4| is_internal_ip(v4.into()))
@@ -1962,7 +1959,8 @@ mod embedded_address_tests {
     fn an_internal_address_in_another_form_is_still_internal() {
         for a in [
             "64:ff9b::127.0.0.1",
-            "64:ff9b:1::1",
+            "64:ff9b:1::192.168.50.1",
+            "64:ff9b:1:ffff::10.0.0.1",
             "::10.0.0.1",
             "2002:c0a8:1::",
             // Teredo: client 192.168.0.1, written inverted.
@@ -1972,8 +1970,6 @@ mod embedded_address_tests {
             "fec0::1",
             "febf::1",
             "0.1.2.3",
-            "198.18.0.1",
-            "198.19.255.255",
         ] {
             assert!(internal(a), "{a}");
         }
@@ -1986,7 +1982,6 @@ mod embedded_address_tests {
         let began_inside =
             |host: &str| StartGuard::for_url(&format!("http://{host}/")).began_internal();
         for h in [
-            "198.18.0.1",
             "0.1.2.3",
             "[fec0::1]",
             "[64:ff9b::a00:1]",
@@ -1997,7 +1992,7 @@ mod embedded_address_tests {
         }
         for h in [
             "127.0.0.1",
-            "192.168.1.1",
+            "192.168.50.1",
             "100.64.0.1", // leak-ok
             "[fd00::1]",
             "localhost",
@@ -2014,8 +2009,10 @@ mod embedded_address_tests {
             "2001:0:808:808:0:0:f7f7:f7f7",
             "2001:db8::1",
             "2606:4700::1111",
-            "198.17.255.255", // leak-ok
-            "198.20.0.0",     // leak-ok
+            "64:ff9b:1::8.8.8.8",
+            // What a "fake-ip" DNS answers: refusing it would break every
+            // fetch by name behind one.
+            "198.18.0.1", // leak-ok
             "1.0.0.1",
         ] {
             assert!(!internal(a), "{a}");
