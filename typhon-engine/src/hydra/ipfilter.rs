@@ -724,8 +724,6 @@ mod tests {
         put(&s, serde_json::json!({"enabled": false, "sources": []})).await;
     }
 
-    /// A local source is a path a caller names, so it is confined like one:
-    /// the data folder (config, database) is never a source.
     #[tokio::test]
     async fn a_source_must_be_a_path_or_a_url_and_the_routes_need_the_key() {
         let _one = SERIAL.lock().await;

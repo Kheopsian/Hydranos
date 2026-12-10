@@ -3486,7 +3486,9 @@ function _renderEngineTabs(engines) {
     if (_hoardEngine && !_hoardEngineList.some(e => e.id === _hoardEngine)) _selectHoardEngine("");
     const choices = [{id:"", label:t("All")}, ..._hoardEngineList.map(e => ({id:e.id, label:e.id}))];
     const html = choices.map(e => `<button class="btn-small${e.id === _hoardEngine ? " btn-accent" : ""}" role="tab" aria-selected="${e.id === _hoardEngine}" data-engine="${esc(e.id)}" data-on-click="_selectHoardEngine(this.dataset.engine)">${esc(e.label)}</button>`).join(" ");
-    if (box.innerHTML !== html) box.innerHTML = html;
+    // Compared with what was last written, not with what the page holds:
+    // inline-handlers.js takes the data-on-* attributes off.
+    if (box._tabsHtml !== html) { box.innerHTML = html; box._tabsHtml = html; }
     const strip = document.querySelector("#tab-hoard .engine-stats");
     if (strip) strip.style.display = !_hoardEngine || _hoardEngine === "hoard" ? "" : "none";
     const summary = document.getElementById("hoard-engine-summary");

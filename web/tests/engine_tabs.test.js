@@ -32,4 +32,15 @@ assert(run.matches({agent:'local-VPN1'}));
 run.select('');
 run.render([{id:'hoard',role:'hoard'}]);
 assert.equal(strip.style.display, '', 'single-engine installs keep the strip on All');
+// The page takes the data-on-* attributes off what is written, so the markup
+// read back never equals what was written: the same tabs are not drawn again
+// (it would take the focus off them).
+{
+    let writes=0,kept='';
+    elements['hoard-engine-tabs']={get innerHTML(){return kept;},set innerHTML(h){writes++;kept=h.replace(/ data-on-[a-z]+="[^"]*"/g,'');}};
+    run.render([{id:'hoard',role:'hoard'}]);run.render([{id:'hoard',role:'hoard'}]);
+    assert.equal(writes,1,'the same tabs are written once');
+    run.render([{id:'hoard',role:'hoard'},{id:'VPN1',role:'hoard'}]);
+    assert.equal(writes,2,'a new engine redraws them');
+}
 console.log('engine tabs: OK');
