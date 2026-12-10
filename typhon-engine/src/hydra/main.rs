@@ -128,8 +128,9 @@ enum Cli {
 
 const USAGE: &str = "usage: hydranos [--config <path/to/default.toml>] [--console]
        hydranos --version
-       hydranos reset-password <password> [path/to/default.toml]
-       hydranos hash-password <password>";
+       hydranos reset-password [-] [path/to/default.toml]
+       hydranos hash-password [-]
+The two password commands ask for the password, or read it from standard input.";
 
 /// The 3.x split-process flags. 4.x is one process: there is no agent or front
 /// to start any more, and machines join a fleet as nodes instead.
@@ -208,8 +209,8 @@ fn parse_argv<I: IntoIterator<Item = String>>(argv: I, default_config: PathBuf) 
     })
 }
 
-/// `hydranos reset-password <password> [config]` and `hydranos hash-password
-/// <password>`: the recovery the first-run screen and the packaging point to.
+/// `hydranos reset-password [-] [config]` and `hydranos hash-password [-]`:
+/// the recovery the first-run screen and the packaging point to.
 /// 4.3 had neither, and an unknown argument just started the daemon.
 fn password_command() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -219,16 +220,16 @@ fn password_command() {
     if cmd != "reset-password" && cmd != "hash-password" {
         return;
     }
-    let Some(password) = argv.get(1) else {
-        eprintln!(
-            "usage: hydranos {cmd} <password>{}",
-            if cmd == "reset-password" {
-                " [path/to/default.toml]"
-            } else {
-                ""
+    let (given, rest) = password_args(&argv[1..]);
+    let password = match given {
+        Some(p) => p.to_string(),
+        None => match without_echo(|| read_password(std::io::stdin().lock())) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("hydranos: cannot read the password: {e}");
+                std::process::exit(2);
             }
-        );
-        std::process::exit(2);
+        },
     };
     if password.chars().count() < 8 {
         eprintln!("hydranos: the password must be at least 8 characters");
@@ -245,9 +246,8 @@ fn password_command() {
         println!("{hash}");
         std::process::exit(0);
     }
-    let path = argv
+    let path = rest
         .iter()
-        .skip(2)
         .find(|a| a.as_str() != "--config")
         .map(PathBuf::from)
         .unwrap_or_else(default_config_path);
@@ -279,6 +279,55 @@ fn password_command() {
             std::process::exit(1);
         }
     }
+}
+
+/// Splits what follows a password command into the password, when it was
+/// given as an argument, and what is left for the config path.
+///
+/// An argument shows in `ps` and stays in the shell's history, so with `-`, or
+/// no password at all, it is read from standard input. Passing it still works,
+/// for the scripts that do.
+fn password_args(args: &[String]) -> (Option<&str>, &[String]) {
+    match args.first().map(String::as_str) {
+        None | Some("--config") => (None, args),
+        Some("-") => (None, &args[1..]),
+        Some(password) => (Some(password), &args[1..]),
+    }
+}
+
+/// One line, without its line ending. Spaces are part of a password.
+fn read_password(mut from: impl std::io::BufRead) -> std::io::Result<String> {
+    let mut line = String::new();
+    from.read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Runs `read`. When standard input is a terminal, asks for the password first
+/// and does not show what is typed.
+#[cfg(unix)]
+fn without_echo<T>(read: impl FnOnce() -> T) -> T {
+    // SAFETY: `termios` is plain data, filled by `tcgetattr` before any use;
+    // that call fails when fd 0 is not a terminal.
+    let mut shown: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(0, &mut shown) } != 0 {
+        return read();
+    }
+    let mut hidden = shown;
+    hidden.c_lflag &= !libc::ECHO;
+    // SAFETY: fd 0 is the terminal just read, and both structs are whole.
+    unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &hidden) };
+    eprint!("New password: ");
+    let out = read();
+    unsafe { libc::tcsetattr(0, libc::TCSANOW, &shown) };
+    eprintln!();
+    out
+}
+
+/// This is a windowed program on Windows, with no terminal to ask at: the
+/// password is piped in.
+#[cfg(not(unix))]
+fn without_echo<T>(read: impl FnOnce() -> T) -> T {
+    read()
 }
 
 fn parse_args() -> Args {

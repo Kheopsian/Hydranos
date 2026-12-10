@@ -61,7 +61,7 @@ echo "screen only answers callers on the same machine or a private network, and"
 echo "asks for the one-time setup code printed in the log at startup:"
 echo "  journalctl -u hydranos | grep 'setup code'"
 echo "On a remote host (a seedbox), set the password here instead:"
-echo "  $PREFIX/hydranos reset-password '<newpassword>' $CFG/default.toml"
+echo "  $PREFIX/hydranos reset-password - $CFG/default.toml"
 echo "  systemctl restart hydranos"
 echo
 echo "Manage: systemctl {status,restart,stop} hydranos   |   logs: journalctl -u hydranos -f"

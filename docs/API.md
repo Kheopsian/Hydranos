@@ -400,7 +400,7 @@ What works and what does not on the Network tab: [Networking](https://github.com
 | `/api/fs/list?path=` | GET | List a download folder: `{"path","entries":[{"name","dir"}]}` sorted by name (`dir` is true for a real folder; a symbolic link is `false`), at most 100 000 entries (`"truncated":true` beyond). Only the download folders Hydranos knows (the default save path, each category's folder and graduation folder, the folder of every torrent) and what lies below them, never the data folder (config, database) even when one of those covers it, compared after symbolic links and `..` are resolved. 400 `{"error"}`: empty, relative or not a folder; 403: outside those folders (whether or not it exists); 404: missing inside them. | ✓ |
 | `/api/update-check` | GET | New release available. | ✓ |
 
-A forgotten password is reset on the host with `hydranos reset-password <password> [config]`: [Security and Access](https://github.com/Kheopsian/Hydranos/wiki/Security-and-Access).
+A forgotten password is reset on the host with `hydranos reset-password - [config]`, which asks for the new password or reads it from standard input: [Security and Access](https://github.com/Kheopsian/Hydranos/wiki/Security-and-Access).
 
 ## Monitoring
 

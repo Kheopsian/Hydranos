@@ -1,0 +1,57 @@
+//! `hash-password` and `reset-password` take the password on standard input,
+//! so it need not be on a command line that `ps` shows.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const PASSWORD: &str = "correct horse battery ";
+
+/// Runs the daemon with `args`, typing the password, and returns what it said.
+fn run(args: &[&str]) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hydranos"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{PASSWORD}\r").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn hash_password_reads_standard_input() {
+    for args in [&["hash-password", "-"][..], &["hash-password"]] {
+        let hash = run(args);
+        assert!(
+            bcrypt::verify(PASSWORD, hash.trim()).unwrap(),
+            "{args:?}: {hash}"
+        );
+    }
+}
+
+#[test]
+fn reset_password_reads_standard_input_and_writes_the_config_named() {
+    let dir = std::env::temp_dir().join(format!("hydranos-reset-pw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("default.toml");
+    let path = config.to_str().unwrap();
+    for args in [
+        &["reset-password", "-", path][..],
+        &["reset-password", "--config", path],
+    ] {
+        std::fs::write(&config, include_str!("../../configs/default.toml")).unwrap();
+        run(args);
+        let written: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let hash = written["auth"]["password_hash"].as_str().unwrap();
+        assert!(bcrypt::verify(PASSWORD, hash).unwrap(), "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
