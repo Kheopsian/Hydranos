@@ -30,10 +30,35 @@ pub fn quit_notify() -> &'static tokio::sync::Notify {
 pub type Tooltip = std::sync::Arc<dyn Fn() -> String + Send + Sync>;
 
 #[cfg(not(windows))]
-pub fn spawn(_port: u16, _tooltip: Tooltip) {}
+pub fn spawn(_port: u16, _config: &std::path::Path, _tooltip: Tooltip) {}
+
+/// The config this daemon runs on, for the updater.
+#[cfg(windows)]
+static CONFIG: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// What `cmd.exe` is given to run the updater on this install. It names the
+/// config the daemon runs on: the updater's requests leave the way that file
+/// says, and it may be anywhere (`--config`).
+#[cfg(any(windows, test))]
+fn updater_args(
+    updater: &std::path::Path,
+    dir: &std::path::Path,
+    config: Option<&std::path::Path>,
+) -> String {
+    let config = config
+        .map(|c| format!(" --config \"{}\"", c.display()))
+        .unwrap_or_default();
+    format!(
+        "/K \"\"{}\" --dir \"{}\"{config}\"",
+        updater.display(),
+        dir.display()
+    )
+}
 
 #[cfg(windows)]
-pub fn spawn(port: u16, tooltip: Tooltip) {
+pub fn spawn(port: u16, config: &std::path::Path, tooltip: Tooltip) {
+    // Absolute: the updater's console does not start in our folder.
+    let _ = CONFIG.set(std::path::absolute(config).unwrap_or_else(|_| config.to_path_buf()));
     std::thread::Builder::new()
         .name("tray".into())
         .spawn(move || win::run(port, tooltip))
@@ -198,11 +223,7 @@ mod win {
             tracing::warn!("no hydranos-update.exe beside {}", exe.display());
             return;
         }
-        let args = format!(
-            "/K \"\"{}\" --dir \"{}\"\"",
-            updater.display(),
-            dir.display()
-        );
+        let args = super::updater_args(&updater, dir, super::CONFIG.get().map(|p| p.as_path()));
         ShellExecuteW(
             std::ptr::null_mut(),
             wide("open").as_ptr(),
@@ -296,5 +317,20 @@ mod win {
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn the_updater_is_told_which_config_the_daemon_runs_on() {
+        let args = |c| super::updater_args(Path::new("U"), Path::new("D D"), c);
+        assert_eq!(
+            args(Some(Path::new("C C/x.toml"))),
+            r#"/K ""U" --dir "D D" --config "C C/x.toml"""#
+        );
+        assert_eq!(args(None), r#"/K ""U" --dir "D D"""#);
     }
 }

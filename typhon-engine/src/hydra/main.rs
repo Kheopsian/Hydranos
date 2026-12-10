@@ -1249,6 +1249,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         shutdown::spawn_stop_event_listener();
         tray::spawn(
             port,
+            &state.config_path,
             std::sync::Arc::new(move || {
                 let (up, down) = engines.session_totals();
                 let torrents = engines.total_torrents();

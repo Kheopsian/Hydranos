@@ -64,6 +64,11 @@ It reports the latest release, downloads the archive, checks it against the
 tells you to start it again. `--tag vX.Y.Z` installs a specific release,
 including an older one.
 
+Its requests leave the way your config says (proxy, tunnel, kill switch). It
+reads `default.toml` in `--dir`, or beside itself; pass `--config <path>` if you
+keep it somewhere else. With no config to read it sends nothing, unless you pass
+`--no-config` to use the machine's default route.
+
 ⚠ **If the download or the checksum fails, nothing is replaced and Hydranos is
 not stopped.** It also refuses outright when no `.sha256` is published beside
 the archive rather than install unverified bytes.

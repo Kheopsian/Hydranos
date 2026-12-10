@@ -15,8 +15,9 @@
 //!   hydranos-update --dir . --tag v4.1.7    a specific release
 //!
 //! Its requests leave the way the daemon's do: `[daemon] egress` and the
-//! kill switch of the config file (`--config`, default `default.toml` in
-//! `--dir`), resolved by the daemon's own rule in `typhon_engine::egress`.
+//! kill switch of the config file (`--config`, else the one `find_config`
+//! finds), resolved by the daemon's own rule in `typhon_engine::egress`. With
+//! no config to read, nothing is sent unless `--no-config` says so.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ fn main() -> std::process::ExitCode {
 struct Args {
     dir: PathBuf,
     config: Option<PathBuf>,
+    no_config: bool,
     tag: Option<String>,
     check: bool,
     yes: bool,
@@ -46,6 +48,7 @@ fn parse() -> Args {
     let mut a = Args {
         dir: PathBuf::from("."),
         config: None,
+        no_config: false,
         tag: None,
         check: false,
         yes: false,
@@ -59,7 +62,9 @@ fn parse() -> Args {
                 }
             }
             "--tag" => a.tag = it.next(),
-            "--config" => a.config = it.next().map(PathBuf::from),
+            // With no value, a path that cannot be read: refused, not ignored.
+            "--config" => a.config = Some(PathBuf::from(it.next().unwrap_or_default())),
+            "--no-config" => a.no_config = true,
             "--check" => a.check = true,
             "--yes" | "-y" => a.yes = true,
             "--help" | "-h" => {
@@ -80,7 +85,9 @@ hydranos-update -- replace the daemon's binaries with a newer release
   --tag <vX.Y.Z>   a specific release instead of the latest
   --config <file>  the daemon's config, for the way its requests leave
                    ([daemon] egress, the kill switch, the network mode)
-                   (default: <dir>/default.toml)
+                   (default: default.toml in <dir>, then beside this
+                   program, then where the installers put it)
+  --no-config      there is no config: use this machine's default route
   --yes            do not ask before replacing
 
 Nothing is replaced unless the archive downloads AND its SHA-256 matches the
@@ -88,11 +95,15 @@ checksum published beside it.";
 
 fn run() -> Result<(), String> {
     let args = parse();
-    let config = args
-        .config
-        .clone()
-        .unwrap_or_else(|| args.dir.join("default.toml"));
-    let route = route_from(&config)?;
+    let route = if let Some(path) = &args.config {
+        route_from(path)?
+    } else if args.no_config {
+        typhon_engine::egress::Route::default()
+    } else {
+        let path = find_config(&beside(&args.dir), &installed_configs())?;
+        println!("config: {}", path.display());
+        route_from(&path)?
+    };
     if !route.is_direct() || route.kill_switch {
         println!("network: {}", route.describe());
     }
@@ -310,20 +321,79 @@ fn sha_from_text(text: &str) -> Option<String> {
 /// The way out, read once from the config file.
 static ROUTE: std::sync::OnceLock<typhon_engine::egress::Route> = std::sync::OnceLock::new();
 
+/// The configs that go with the binaries: in `--dir`, then beside this program.
+fn beside(dir: &Path) -> Vec<PathBuf> {
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("default.toml")));
+    std::iter::once(dir.join("default.toml"))
+        .chain(own)
+        .collect()
+}
+
+/// Where the installers put the config when it is not beside the binaries:
+/// the package (`/etc`), `install.sh` (`/opt`, or the user's own folder), and
+/// the daemon's own default.
+fn installed_configs() -> Vec<PathBuf> {
+    let mut v = vec![PathBuf::from("/config/default.toml")];
+    if cfg!(unix) {
+        v.push("/etc/hydranos/default.toml".into());
+        v.push("/opt/hydranos/default.toml".into());
+        let set = |k: &str| std::env::var_os(k).filter(|s| !s.is_empty());
+        let user = set("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".config")));
+        v.extend(user.map(|d| d.join("hydranos/default.toml")));
+    }
+    v
+}
+
+/// The daemon's config: the first of `beside` that is there, else the only one
+/// of `installed`. None, or several with nothing to tell which daemon is meant,
+/// is refused: the way out is in that file, and guessing it could send the
+/// request around a tunnel.
+///
+/// A path that cannot be looked at counts as there, and is refused when read.
+fn find_config(beside: &[PathBuf], installed: &[PathBuf]) -> Result<PathBuf, String> {
+    let there = |p: &&PathBuf| p.try_exists().unwrap_or(true);
+    if let Some(p) = beside.iter().find(there) {
+        return Ok(p.clone());
+    }
+    let found: Vec<&PathBuf> = installed.iter().filter(there).collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(
+            "no Hydranos config found, and it says how requests may leave, so nothing was sent. \
+             Pass --config <file>, or --no-config to use this machine's default route"
+                .into(),
+        ),
+        several => Err(format!(
+            "several Hydranos configs found ({}), so nothing was sent. Pass --config <file>",
+            several
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 /// The daemon's route as its config file describes it: `[daemon] egress`,
 /// the kill switch as written or deduced from `[network] mode`, and the
 /// engines' own ways out, put together by the daemon's own rule
-/// (`egress::resolve`). No file is the default route; a file that does not
-/// parse is refused, since it may be the one holding a kill switch.
+/// (`egress::resolve`). A file that cannot be read or does not parse is
+/// refused, since it may be the one holding a kill switch.
 ///
 /// The engines are read from the file the simple way -- `[race]`, `[hoard]`
 /// and the local `[[engine]]`/`[[agent]]` blocks over their role -- which is
 /// all a way out needs.
 fn route_from(path: &Path) -> Result<typhon_engine::egress::Route, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(_) => return Ok(typhon_engine::egress::Route::default()),
-    };
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "cannot read the config {:?}: {e}. It says how requests may leave, so nothing was sent",
+            path.display().to_string()
+        )
+    })?;
     let v: toml::Value = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(resolve_file(&v).route)
 }
@@ -851,10 +921,28 @@ mod tests {
         std::fs::write(&path, "[daemon\n").unwrap();
         assert!(route_from(&path).is_err());
         let _ = std::fs::remove_file(&path);
-        // No file: the default route, as before.
-        assert!(route_from(Path::new("/nonexistent/default.toml"))
-            .unwrap()
-            .is_direct());
+        // Nor is a file that cannot be read taken for a config without one.
+        assert!(route_from(&path).is_err());
+    }
+
+    /// Beside the binaries first; else the only installed one; never a guess.
+    #[test]
+    fn the_config_is_found_or_refused_never_guessed() {
+        let d = std::env::temp_dir().join(format!("hydranos-update-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |n: &str| d.join(n);
+        let (near, far) = ([at("near")], [at("a"), at("b")]);
+        assert!(find_config(&near, &far)
+            .unwrap_err()
+            .contains("--no-config"));
+        std::fs::write(at("b"), "").unwrap();
+        assert_eq!(find_config(&near, &far).unwrap(), at("b"));
+        std::fs::write(at("a"), "").unwrap();
+        assert!(find_config(&near, &far).unwrap_err().contains("several"));
+        std::fs::write(at("near"), "").unwrap();
+        assert_eq!(find_config(&near, &far).unwrap(), at("near"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn resolved(text: &str) -> typhon_engine::egress::Resolved {
