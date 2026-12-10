@@ -55,3 +55,42 @@ fn reset_password_reads_standard_input_and_writes_the_config_named() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Runs the daemon with `args` and `input` on standard input; returns the exit
+/// status and what it said on standard error.
+fn run_failing(args: &[&str], input: &str) -> (bool, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hydranos"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn reset_password_refuses_a_lone_config_path_and_leaves_the_file_alone() {
+    let dir = std::env::temp_dir().join(format!("hydranos-reset-pw-path-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("default.toml");
+    let original = include_str!("../../configs/default.toml");
+    std::fs::write(&config, original).unwrap();
+    let (ok, err) = run_failing(&["reset-password", config.to_str().unwrap()], PASSWORD);
+    assert!(!ok);
+    assert!(err.contains("looks like a config path"), "{err}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_empty_standard_input_says_no_password_was_received() {
+    let (ok, err) = run_failing(&["hash-password", "-"], "");
+    assert!(!ok);
+    assert!(err.contains("no password was received"), "{err}");
+}

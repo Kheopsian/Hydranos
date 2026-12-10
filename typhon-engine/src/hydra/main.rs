@@ -128,7 +128,7 @@ enum Cli {
 
 const USAGE: &str = "usage: hydranos [--config <path/to/default.toml>] [--console]
        hydranos --version
-       hydranos reset-password [-] [path/to/default.toml]
+       hydranos reset-password [- [path/to/default.toml]]
        hydranos hash-password [-]
 The two password commands ask for the password, or read it from standard input.";
 
@@ -209,7 +209,7 @@ fn parse_argv<I: IntoIterator<Item = String>>(argv: I, default_config: PathBuf) 
     })
 }
 
-/// `hydranos reset-password [-] [config]` and `hydranos hash-password [-]`:
+/// `hydranos reset-password [- [config]]` and `hydranos hash-password [-]`:
 /// the recovery the first-run screen and the packaging point to.
 /// 4.3 had neither, and an unknown argument just started the daemon.
 fn password_command() {
@@ -221,6 +221,14 @@ fn password_command() {
         return;
     }
     let (given, rest) = password_args(&argv[1..]);
+    if let Some(p) = given {
+        if looks_like_config_path(p) {
+            eprintln!(
+                "hydranos: `{p}` looks like a config path, not a password.                  Write `hydranos {cmd} - {p}` to read the password from standard input"
+            );
+            std::process::exit(2);
+        }
+    }
     let password = match given {
         Some(p) => p.to_string(),
         None => match without_echo(|| read_password(std::io::stdin().lock())) {
@@ -295,10 +303,22 @@ fn password_args(args: &[String]) -> (Option<&str>, &[String]) {
     }
 }
 
+/// A lone argument that names a config file: a password never ends in `.toml`
+/// or holds a path separator in practice, and taking one as the password would
+/// save it as the admin password.
+fn looks_like_config_path(arg: &str) -> bool {
+    arg.to_ascii_lowercase().ends_with(".toml") || arg.contains(['/', '\\'])
+}
+
 /// One line, without its line ending. Spaces are part of a password.
 fn read_password(mut from: impl std::io::BufRead) -> std::io::Result<String> {
     let mut line = String::new();
-    from.read_line(&mut line)?;
+    if from.read_line(&mut line)? == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "no password was received on standard input",
+        ));
+    }
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
