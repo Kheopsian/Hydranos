@@ -670,15 +670,19 @@ pub(super) async fn qbit_set_category(
     let category = form.get("category").cloned().unwrap_or_default();
     let hashes = qbit_hashes(&state, &form);
     let store = state.store.lock().unwrap();
-    for prefix in hashes {
-        if let Some(hash) = store.resolve_hash(&prefix) {
-            // The shim has no engine to name: qBit clients send a hash and a
-            // category and nothing else. Every copy it is, deliberately.
-            if let Err(e) = store.set_category_everywhere(&hash, &category) {
-                drop(store);
-                return store_refused(&state, "setCategory", e);
+    let written = store.in_one_commit(|store| {
+        for prefix in hashes {
+            if let Some(hash) = store.resolve_hash(&prefix) {
+                // The shim has no engine to name: qBit clients send a hash and
+                // a category and nothing else. Every copy it is, deliberately.
+                store.set_category_everywhere(&hash, &category)?;
             }
         }
+        Ok(())
+    });
+    drop(store);
+    if let Err(e) = written {
+        return store_refused(&state, "setCategory", e);
     }
     qbit_ok()
 }
@@ -2749,14 +2753,14 @@ pub(super) async fn qbit_set_force_start(
     // no slot. 4.4 refused this with 409 on any engine with a queue -- the
     // hoard's default `active_downloads = 10` included -- so Sonarr's Force
     // Start did nothing on a default install.
-    {
-        let store = state.store.lock().unwrap();
+    let written = state.store.lock().unwrap().in_one_commit(|store| {
         for hash in &hashes {
-            if let Err(e) = store.set_pinned_everywhere(hash, on) {
-                drop(store);
-                return store_refused(&state, "setForceStart", e);
-            }
+            store.set_pinned_everywhere(hash, on)?;
         }
+        Ok(())
+    });
+    if let Err(e) = written {
+        return store_refused(&state, "setForceStart", e);
     }
     if !on {
         return qbit_ok();
