@@ -479,3 +479,8 @@ password_hash = ""
 # # hand: no route of the API writes this list, so a caller of the API cannot
 # # widen what it reads.
 # torrent_roots = []             # e.g. ["/mnt/user/watch"]
+
+# Optional DNS servers for interfaces managed outside Hydranos.
+# Restart to apply; queries stay on the named interface without host fallback.
+# [network.interface_dns]
+# vpn0 = ["10.0.0.1"]

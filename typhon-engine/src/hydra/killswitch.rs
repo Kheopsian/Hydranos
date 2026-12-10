@@ -219,7 +219,10 @@ pub fn engine_verdict(
                 default_iface.unwrap_or("none found")
             ))
         } else {
-            if tunnel_dns_leak.is_none() && mode != "gluetun" {
+            if tunnel_dns_leak.is_none()
+                && !typhon_engine::tunneldns::servers(iface).is_some_and(|s| !s.is_empty())
+                && mode != "gluetun"
+            {
                 gaps.push(format!("tracker names are resolved by the host's resolver ({iface} is not a tunnel Hydranos manages)"));
             }
             (Coverage::Covered, format!("every socket pinned to {iface}: a missing interface means no network, never the default route"))
