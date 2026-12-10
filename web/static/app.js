@@ -10192,10 +10192,11 @@ async function loadDedup() {
         const d = await api("/api/dedup/stats");
         pickDedupMethod(d.enabled ? (d.method || "hardlink") : "off");
         clearTimeout(_dedupRetry);
+        // A count is running, the first one or a newer one: asked again while
+        // the figures are looked at.
+        if (d.pending || d.counting) _dedupRetry = setTimeout(() => { if (box.offsetParent) loadDedup(); }, 3000);
         if (d.pending) {
-            // The first count of a large library: asked again while it is looked at.
             box.innerHTML = '<span class="sr-desc">' + t("Counting…") + "</span>";
-            _dedupRetry = setTimeout(() => { if (box.offsetParent) loadDedup(); }, 3000);
             return;
         }
         if (d.error) throw new Error(d.error);
@@ -10214,7 +10215,7 @@ async function loadDedup() {
                 '<div><span class="dd-n">' + d.groups_shared_files + '</span><span class="dd-l">' + t("groups sharing the same files") + '</span></div>' +
                 '<div><span class="dd-n">' + d.cross_seed_torrents + '</span><span class="dd-l">' + t("cross-seed torrents in these groups") + '</span></div>' +
                 '<div><span class="dd-n">' + d.groups_unmeasured + '</span><span class="dd-l">' + t("groups awaiting file measurements") + '</span></div>') +
-            "</div>";
+            "</div>" + (d.counting ? '<span class="sr-desc">' + t("Counting…") + "</span>" : "");
     } catch (e) {
         box.innerHTML = '<span class="sr-desc">' + t("Could not read the content index.") + "</span>";
     }

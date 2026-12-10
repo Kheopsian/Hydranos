@@ -636,11 +636,11 @@ pub struct StoreLock {
     /// read while the holder is still inside its query.
     inner_hold: HoldSlot,
     reader_hold: HoldSlot,
+    /// The last count of duplicated data (`dupstats`).
+    pub duplicates: crate::dupstats::Counted,
     /// Shared with the connections' `ping`, which sleeps this long first.
     /// Read without taking any connection, so a test can set it while a
     /// ping is stuck. For tests; 0 = off.
-    /// The last count of duplicated data (`dupstats`).
-    pub duplicates: crate::dupstats::Counted,
     #[cfg(test)]
     ping_stall_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -5078,7 +5078,7 @@ impl Store {
     /// The key is (info_hash, session): the same payload legitimately appears
     /// in two engines, and collapsing those into one row would make the second
     /// engine's copy invisible to the lookup.
-    fn ensure_content_index(&self) -> anyhow::Result<()> {
+    pub(crate) fn ensure_content_index(&self) -> anyhow::Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS content_index (
                  info_hash TEXT NOT NULL,
@@ -5100,7 +5100,7 @@ impl Store {
     /// back; the paths themselves are not stored, since they follow from the
     /// torrent's metadata and `save_path`. Additive and invisible to an older
     /// build, like every table added since 4.0.
-    fn ensure_link_index(&self) -> anyhow::Result<()> {
+    pub(crate) fn ensure_link_index(&self) -> anyhow::Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS link_index (
                  info_hash TEXT NOT NULL,

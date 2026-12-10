@@ -3382,13 +3382,15 @@ async fn get_dedup_stats(
     guard!(state, headers, query);
     let cfg = state.cfg();
 
-    let s = match crate::dupstats::summary(&state.store).await {
+    let answer = crate::dupstats::summary(&state.store).await;
+    let s = match answer.last {
         Some(Ok(s)) => s,
         Some(Err(e)) => return Json(serde_json::json!({"error": e})).into_response(),
         // The first count of a large library: ask again in a moment.
         None => {
             return Json(serde_json::json!({
-                "enabled": cfg.dedup.enabled, "method": cfg.dedup.method, "pending": true,
+                "enabled": cfg.dedup.enabled, "method": cfg.dedup.method,
+                "pending": true, "counting": answer.counting,
             }))
             .into_response()
         }
@@ -3396,6 +3398,8 @@ async fn get_dedup_stats(
 
     Json(serde_json::json!({
         "enabled": cfg.dedup.enabled, "method": cfg.dedup.method,
+        // True: these are the last figures, and newer ones are being counted.
+        "counting": answer.counting,
         "groups": s.groups, "torrents": s.torrents,
         "groups_same_location": s.same_location, "groups_separate_location": s.separate,
         "groups_shared_files": s.shared_files, "groups_distinct_files": s.distinct_files,
