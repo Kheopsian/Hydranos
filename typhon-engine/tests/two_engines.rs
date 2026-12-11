@@ -27,6 +27,24 @@ const TOTAL: usize = PIECE_LEN * PIECES;
 
 /// Deterministic, incompressible-enough content. The point is that every piece
 /// differs, so a picker that hands back the wrong one cannot pass by accident.
+/// The file at `target` once it holds `data`, or as it is after 30 s.
+///
+/// Its length says nothing: a block written at the end, or a preallocated file,
+/// gives the full size while pieces are still missing.
+async fn file_when_whole(target: &std::path::Path, data: &[u8]) -> Vec<u8> {
+    let mut got = Vec::new();
+    for _ in 0..600 {
+        if let Ok(b) = std::fs::read(target) {
+            if b == data {
+                return b;
+            }
+            got = b;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    got
+}
+
 fn content() -> Vec<u8> {
     let mut out = Vec::with_capacity(TOTAL);
     let mut x: u32 = 0x1234_5678;
@@ -241,16 +259,7 @@ async fn a_leecher_downloads_a_whole_torrent_from_a_seeder_over_a_real_socket() 
 
     // --- wait for the transfer, on the fact that matters: bytes on disk ---
     let target = leecher.root.join("data").join("payload.bin");
-    let mut got = Vec::new();
-    for _ in 0..600 {
-        if let Ok(b) = std::fs::read(&target) {
-            if b.len() == data.len() {
-                got = b;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let got = file_when_whole(&target, &data).await;
 
     assert_eq!(
         got.len(),
@@ -467,16 +476,7 @@ async fn a_torrent_completes_from_a_webseed_with_no_peer_at_all() {
     typhon_engine::webseed::start(e.mgr.clone(), &cfg);
 
     let target = e.root.join("data").join("payload.bin");
-    let mut got = Vec::new();
-    for _ in 0..600 {
-        if let Ok(b) = std::fs::read(&target) {
-            if b.len() == data.len() {
-                got = b;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let got = file_when_whole(&target, &data).await;
     let _ = tx.send(());
 
     assert_eq!(
@@ -756,16 +756,7 @@ async fn a_leecher_completes_correctly_while_two_seeders_answer_at_once() {
     dial(p2, t.clone(), leecher.disk.clone(), pid("leecherB"));
 
     let target = leecher.root.join("data").join("payload.bin");
-    let mut got = Vec::new();
-    for _ in 0..600 {
-        if let Ok(b) = std::fs::read(&target) {
-            if b.len() == data.len() {
-                got = b;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let got = file_when_whole(&target, &data).await;
     assert_eq!(got, data, "two seeders must produce the same file as one");
 
     // Both peers were real connections, not one plus a dead socket.
@@ -925,16 +916,7 @@ async fn a_torrent_survives_a_peer_that_goes_away_and_finishes_from_another() {
     dial(p2, t.clone(), leecher.disk.clone(), pid("leecherY"));
 
     let target = leecher.root.join("data").join("payload.bin");
-    let mut got = Vec::new();
-    for _ in 0..600 {
-        if let Ok(b) = std::fs::read(&target) {
-            if b.len() == data.len() {
-                got = b;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let got = file_when_whole(&target, &data).await;
     assert_eq!(
         got, data,
         "the torrent must finish from the peer that stayed"
