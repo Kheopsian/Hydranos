@@ -222,9 +222,10 @@ fn password_command() {
     }
     let (given, rest) = password_args(&argv[1..]);
     if let Some(p) = given {
-        if looks_like_config_path(p) {
+        if cmd == "reset-password" && rest.is_empty() && looks_like_config_path(p) {
             eprintln!(
-                "hydranos: `{p}` looks like a config path, not a password.                  Write `hydranos {cmd} - {p}` to read the password from standard input"
+                "hydranos: `{p}` looks like a config path, not a password. \
+                 Write `hydranos {cmd} - {p}` to read the password from standard input"
             );
             std::process::exit(2);
         }
@@ -303,11 +304,11 @@ fn password_args(args: &[String]) -> (Option<&str>, &[String]) {
     }
 }
 
-/// A lone argument that names a config file: a password never ends in `.toml`
-/// or holds a path separator in practice, and taking one as the password would
-/// save it as the admin password.
+/// A lone `reset-password` argument that names a config file: one that ends in
+/// `.toml` or is a file that exists. Taking it as the password would save it
+/// as the admin password. A `/` alone is no sign: base64 has them.
 fn looks_like_config_path(arg: &str) -> bool {
-    arg.to_ascii_lowercase().ends_with(".toml") || arg.contains(['/', '\\'])
+    arg.to_ascii_lowercase().ends_with(".toml") || std::path::Path::new(arg).is_file()
 }
 
 /// One line, without its line ending. Spaces are part of a password.

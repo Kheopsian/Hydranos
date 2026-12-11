@@ -66,7 +66,12 @@ fn run_failing(args: &[&str], input: &str) -> (bool, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     (
         out.status.success(),
@@ -93,4 +98,38 @@ fn an_empty_standard_input_says_no_password_was_received() {
     let (ok, err) = run_failing(&["hash-password", "-"], "");
     assert!(!ok);
     assert!(err.contains("no password was received"), "{err}");
+}
+
+#[test]
+fn a_slash_in_a_password_is_no_reason_to_refuse_it() {
+    // base64 has slashes; nothing here names a file.
+    let pw = "ab/cd+efgh/ijkl==";
+    let out = Command::new(env!("CARGO_BIN_EXE_hydranos"))
+        .args(["hash-password", pw])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let hash = String::from_utf8(out.stdout).unwrap();
+    assert!(bcrypt::verify(pw, hash.trim()).unwrap());
+
+    let dir = std::env::temp_dir().join(format!("hydranos-reset-pw-slash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("default.toml");
+    std::fs::write(&config, include_str!("../../configs/default.toml")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hydranos"))
+        .args(["reset-password", pw, config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert!(bcrypt::verify(pw, written["auth"]["password_hash"].as_str().unwrap()).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
 }
