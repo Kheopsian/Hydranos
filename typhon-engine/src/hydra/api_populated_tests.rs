@@ -536,9 +536,21 @@ async fn an_unpacked_upload_is_removed_once_it_has_served() {
         std::path::PathBuf::from(body_json(resp).await["dir"].as_str().unwrap())
     };
 
+    // Folders that are not an upload's, kept by hand in the import folder.
+    let theirs = [
+        base.join("data/import/my-config"),
+        base.join("data/import/transmission-daemon"),
+    ];
+    for t in &theirs {
+        std::fs::create_dir_all(t.join("torrents")).unwrap();
+    }
     let first = upload().await;
     let second = upload().await;
     assert!(!first.exists(), "the first upload is still there");
+    assert!(
+        theirs.iter().all(|t| t.is_dir()),
+        "an upload's sweep removed a folder that is not an upload's"
+    );
     assert!(second.join("torrents").is_dir());
 
     let body = serde_json::json!({"dir": second, "start_stopped": true}).to_string();
@@ -557,6 +569,10 @@ async fn an_unpacked_upload_is_removed_once_it_has_served() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(!second.exists(), "the imported upload is still there");
+    assert!(
+        theirs.iter().all(|t| t.is_dir()),
+        "an import removed a folder that is not an upload's"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -1473,4 +1489,22 @@ async fn engine_network_edit_is_scoped_and_keeps_protections() {
         std::fs::read_to_string(&s.state.config_path).unwrap(),
         before
     );
+}
+
+#[test]
+fn only_transmission_and_digits_names_an_unpacked_upload() {
+    for ok in ["transmission-1", "transmission-1765432100123456789"] {
+        assert!(super::is_upload_folder(ok), "{ok}");
+    }
+    for no in [
+        "my-config",
+        "transmission-daemon",
+        "transmission-",
+        "transmission-12a",
+        "transmission-1.zip",
+        "transmission-1.removing",
+        "Transmission-1",
+    ] {
+        assert!(!super::is_upload_folder(no), "{no}");
+    }
 }

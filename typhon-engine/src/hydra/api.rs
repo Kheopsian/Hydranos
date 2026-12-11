@@ -16217,10 +16217,51 @@ async fn import_and_record(
     record_provenance(&state, client, &progress);
     // The unpacked upload has served, unless a retry still reads from it.
     if let Some(tree) = upload {
-        if progress.retry.lock().unwrap().is_none() {
-            let _ = tokio::fs::remove_dir_all(&tree).await;
+        // Decided under the lock a retry takes the kit under, so a retry is
+        // either already counted here or finds the folder gone before it
+        // reads from it. The folder is renamed there, removed after.
+        let aside = {
+            let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+            let newest = latest_import(&state).is_some_and(|(_, p)| Arc::ptr_eq(&p, &progress));
+            if newest
+                && RETRIES_STARTING.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && progress.retry.lock().unwrap().is_none()
+            {
+                let mut aside = tree.clone().into_os_string();
+                aside.push(".removing");
+                let aside = std::path::PathBuf::from(aside);
+                std::fs::rename(&tree, &aside).ok().map(|_| aside)
+            } else {
+                None
+            }
+        };
+        if let Some(aside) = aside {
+            let _ = tokio::fs::remove_dir_all(&aside).await;
         }
     }
+}
+
+/// Held while an upload's folder is decided on: by the cleanups that remove
+/// one, and by a retry taking the kit that points into one.
+static UPLOADS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Retries that have taken their kit and not yet registered their job.
+static RETRIES_STARTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a retry as starting until it is dropped.
+struct RetryStarting;
+
+impl Drop for RetryStarting {
+    fn drop(&mut self) {
+        RETRIES_STARTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether `name` is a folder an upload was unpacked into: `transmission-`
+/// and digits, nothing else. A config copied into the import folder by hand
+/// is not ours to remove.
+fn is_upload_folder(name: &str) -> bool {
+    name.strip_prefix("transmission-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The folder of the uploaded archive these candidates are read from, if they
@@ -16232,7 +16273,7 @@ fn upload_of(state: &AppState, cands: &[crate::importer::Candidate]) -> Option<s
     cands.iter().find_map(|c| match &c.source {
         crate::importer::Source::File(p) => {
             let first = p.strip_prefix(&import).ok()?.components().next()?;
-            Some(import.join(first))
+            is_upload_folder(&first.as_os_str().to_string_lossy()).then(|| import.join(first))
         }
         _ => None,
     })
@@ -16242,6 +16283,11 @@ fn upload_of(state: &AppState, cands: &[crate::importer::Candidate]) -> Option<s
 /// they do not pile up on the data volume. Nothing while an import runs, and
 /// not the one the last import can still be retried from.
 fn remove_old_uploads(state: &AppState) {
+    let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+    // A retry on its way has the kit and no job yet: leave every folder.
+    if RETRIES_STARTING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        return;
+    }
     let retried = match latest_import(state) {
         Some((_, p)) if p.running() => return,
         Some((_, p)) => {
@@ -16257,7 +16303,7 @@ fn remove_old_uploads(state: &AppState) {
     for e in entries.flatten() {
         // A folder of ours only: an archive still being received is a file.
         if e.file_type().is_ok_and(|t| t.is_dir())
-            && e.file_name().to_string_lossy().starts_with("transmission-")
+            && is_upload_folder(&e.file_name().to_string_lossy())
             && Some(e.file_name().as_os_str()) != retried.as_deref().and_then(|p| p.file_name())
         {
             let _ = std::fs::remove_dir_all(e.path());
@@ -16393,8 +16439,13 @@ async fn post_import_retry(
         )
             .into_response();
     }
-    let Some(kit) = prev.retry.lock().unwrap().take() else {
-        return bad_request("the last import has nothing left to retry");
+    let (kit, starting) = {
+        let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(kit) = prev.retry.lock().unwrap().take() else {
+            return bad_request("the last import has nothing left to retry");
+        };
+        RETRIES_STARTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (kit, RetryStarting)
     };
     let put_back = |kit: crate::importer::RetryKit| *prev.retry.lock().unwrap() = Some(kit);
     let (qbit, rows, listed) = match &kit.creds {
@@ -16429,6 +16480,9 @@ async fn post_import_retry(
             return resp;
         }
     };
+    // Registered: this job is the newest, which keeps the old one's cleanup
+    // off the folder from here.
+    drop(starting);
     let n = kit.cands.len();
     let client = if kit.creds.is_some() {
         "qBittorrent"
