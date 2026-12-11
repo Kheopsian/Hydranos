@@ -117,6 +117,17 @@ fn run() -> Result<(), String> {
     if args.check {
         return Ok(());
     }
+    // An installed daemon that was not asked is not one that is absent: with
+    // no version to compare, every run would stop it and install again, from
+    // cron with `--yes` too.
+    if running.is_none() && args.tag.is_none() && installed_is_untrusted(&args.dir) {
+        return Err(format!(
+            "not updating: {} was not asked its version, because another account owns it \
+             or its folder or can write to them. Fix their owner and mode (for example \
+             `chmod 755`), or name the release to install with --tag",
+            installed_exe(&args.dir).display()
+        ));
+    }
     // ⚠ Compared as strings, deliberately. "Same tag" is the only claim that
     // needs no version arithmetic, and --tag exists precisely so an operator
     // can go backwards on purpose. Guessing at ordering would refuse the
@@ -798,14 +809,33 @@ fn write_exe(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 // Bits and pieces
 // ---------------------------------------------------------------------------
 
-/// What is installed, asked of the binary itself -- unless another account
-/// could have put it there.
-fn installed_version(dir: &Path) -> Option<String> {
-    let exe = dir.join(if cfg!(windows) {
+fn installed_exe(dir: &Path) -> PathBuf {
+    dir.join(if cfg!(windows) {
         "hydranos.exe"
     } else {
         "hydranos"
-    });
+    })
+}
+
+/// Whether there is a daemon in `dir` that `installed_version` would not run
+/// because another account could have written it.
+fn installed_is_untrusted(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let exe = installed_exe(dir);
+        exe.exists() && !(only_ours_to_change(dir) && only_ours_to_change(&exe))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+/// What is installed, asked of the binary itself -- unless another account
+/// could have put it there.
+fn installed_version(dir: &Path) -> Option<String> {
+    let exe = installed_exe(dir);
     // `--dir` is the current folder by default and this is often run with
     // sudo: running whatever is called `hydranos` there would hand this
     // account to whoever wrote it.
@@ -1743,7 +1773,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_installed_version_is_what_the_binary_says_it_is() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = scratch("version");
+        // Whatever the umask: a folder others or a group can write to is refused.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         fake_daemon(&dir, "#!/bin/sh\necho \"hydranos 4.1.7\"\n");
         assert_eq!(installed_version(&dir).as_deref(), Some("4.1.7"));
         fake_daemon(&dir, "#!/bin/sh\necho\n");
@@ -1797,8 +1830,12 @@ mod tests {
             assert!(!ran.exists(), "it was run");
         }
         mode(&dir.join("hydranos"), 0o755);
+        assert!(!installed_is_untrusted(&dir));
         assert_eq!(installed_version(&dir).as_deref(), Some("9.9.9"));
+        mode(&dir.join("hydranos"), 0o757);
+        assert!(installed_is_untrusted(&dir), "refused, not absent");
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(!installed_is_untrusted(&scratch("version-none2").join("missing")));
     }
 
     #[cfg(unix)]
