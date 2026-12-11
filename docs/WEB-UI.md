@@ -51,3 +51,9 @@ leaves an existing empty mountpoint, its figures describe the parent filesystem.
 Keep data disks mounted while using these paths. See
 [`GET /api/storage/volumes`](API.md#physical-storage-volumes) for probe limits
 and the shared cache.
+
+## Default add folder
+
+Choose an engine in Add Torrent, enter its usual folder as seen inside the container, then use "Use this folder as engine default". The setting is shared by browsers and survives a restart. "Clear engine default" removes it. No existing torrent is moved.
+
+Leaving the folder empty uses the category's folder first. Without a category, the selected engine's configured default is displayed and sent on submission. A manually entered folder takes priority. Switching engines updates the displayed default while preserving a manual entry. The same rules apply to dropped files, single or bulk uploads, server paths and magnets. If no default exists, a folder or category remains required.

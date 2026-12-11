@@ -1684,5 +1684,10 @@
   "MiB": "Mio",
   "KiB": "Kio",
   "PiB": "Pio",
-  "Counting…": "Comptage en cours…"
+  "Counting…": "Comptage en cours…",
+  "Leave empty to use the category folder, or the selected engine's default folder. An entered path takes priority.": "Laissez vide pour utiliser le dossier de la catégorie ou, sans catégorie, le dossier par défaut du moteur choisi. Un chemin saisi reste prioritaire.",
+  "Default folder: {path}": "Dossier par défaut : {path}",
+  "Use this folder as engine default": "Définir ce dossier par défaut pour ce moteur",
+  "Clear engine default": "Effacer le dossier par défaut du moteur",
+  "Choose an engine and enter its default folder first.": "Choisissez un moteur et saisissez son dossier par défaut."
 }

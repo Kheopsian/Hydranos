@@ -177,6 +177,8 @@ create_torrent_folder = false
 # RACE SESSION - maximum aggressiveness (hot downloads)
 # ─────────────────────────────────────────────
 [race]
+# WebUI default for adds without a category or explicit folder. Container path.
+# default_save_path = "/downloads/race"
 # Order of torrents not announced yet: default, size (largest first), ratio (highest first). Applied live.
 announce_sort = "default"
 listen_port = 16171
@@ -328,6 +330,7 @@ share_limit_action = "stop"
 # HOARD SESSION - upload-optimized (long-term seeding)
 # ─────────────────────────────────────────────
 [hoard]
+# default_save_path = "/downloads/hoard"
 # Order of torrents not announced yet: default, size (largest first), ratio (highest first). Applied live.
 announce_sort = "default"
 listen_port = 16172
@@ -462,6 +465,7 @@ password_hash = ""
 # name = "vpn7"                  # its id, as the UI shows it
 # role = "race"                  # "race" or "hoard": the profile it inherits
 # [engine.session]
+# default_save_path = "/downloads/vpn7"
 # listen_port = 26991
 # bind_interface = "wg7"
 #

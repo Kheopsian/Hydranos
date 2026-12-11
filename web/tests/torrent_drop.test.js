@@ -84,6 +84,55 @@ function setup() {
     assert(h.el('torrent-engine').disabled);
     await h.submit();
     assert.strictEqual(h.calls.length,1,'failed engine discovery cannot fall back to another engine');
+    for (const kind of ['single','bulk','torrent-path','magnet-uri']) {
+        h=setup();
+        h.context.api=async(url,opts)=>{
+            h.calls.push({url,opts});
+            return url==='/api/engines' ? [
+                {id:'VPN1',role:'hoard',default_save_path:'/downloads/vpn'},
+                {id:'archive',role:'hoard',default_save_path:'/downloads/archive'},
+            ] : {engine:'VPN1'};
+        };
+        await h.context.refreshAddEngines();h.calls.length=0;
+        h.el('torrent-engine').value='VPN1';h.el('save-path').value='';
+        h.events['torrent-engine:change']();
+        assert.strictEqual(h.el('save-path').placeholder,'/downloads/vpn');
+        assert.strictEqual(h.el('save-path').required,false);
+        if(kind==='single'||kind==='bulk') h.el('torrent-upload').files=kind==='single'?[files[0]]:files;
+        else h.el(kind).value=kind==='magnet-uri'?'magnet:?xt=test':'/data/a.torrent';
+        await h.submit();
+        for(const call of h.calls){
+            const body=call.opts.body.values || JSON.parse(call.opts.body);
+            assert.strictEqual(body.save_path,'/downloads/vpn',kind+' uses the selected engine default');
+        }
+        h.calls.length=0;
+        h.el('torrent-engine').value='archive';h.events['torrent-engine:change']();
+        assert.strictEqual(h.el('save-path').placeholder,'/downloads/archive');
+        h.el('torrent-category').value='category';h.context.refreshAddFolder();
+        assert.strictEqual(h.context._addDefaultFolder(),'','category folder stays server-side');
+        h.el('torrent-category').value='';h.el('save-path').value='/manual';
+        h.el('torrent-path').value='/data/a.torrent';
+        await h.submit();
+        const body=h.calls[0].opts.body.values || JSON.parse(h.calls[0].opts.body);
+        assert.strictEqual(body.save_path,'/manual','manual folder wins over the default');
+        h.el('torrent-engine').value='missing';h.context.refreshAddFolder();
+        assert(h.el('save-path').required,'no folder is inferred for an unknown engine');
+    }
+    h=setup();h.el('torrent-engine').value='VPN1';h.el('save-path').value='/downloads/vpn';
+    h.context.api=async(url,opts)=>{
+        h.calls.push({url,opts});
+        return JSON.parse(opts.body);
+    };
+    await h.context.saveAddEngineFolder();
+    assert.strictEqual(h.calls[0].url,'/api/engines/VPN1/default-save-path');
+    assert.strictEqual(h.el('save-path').value,'','saved folder becomes an automatic default');
+    assert.strictEqual(h.context._addDefaultFolder(),'/downloads/vpn');
+    await h.context.saveAddEngineFolder(true);
+    assert.strictEqual(h.context._addDefaultFolder(),'');
+    h.context.api=async()=>{throw new Error('refused')};
+    h.el('save-path').value='/downloads/refused';
+    await h.context.saveAddEngineFolder();
+    assert.strictEqual(h.context._addDefaultFolder(),'','failed saves do not change defaults');
     h=setup();let prevented=false,stopped=false;
     h.events.dragover({dataTransfer:{types:['Files']},preventDefault(){prevented=true},stopPropagation(){stopped=true}});
     assert(prevented&&stopped,'file drag does not reach column reorder handlers');
