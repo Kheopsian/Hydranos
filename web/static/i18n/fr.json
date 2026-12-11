@@ -1635,7 +1635,7 @@
   "Destination engine": "Moteur de destination",
   "Refresh engines": "Actualiser les moteurs",
   "No engine available.": "Aucun moteur disponible.",
-  "Could not load engines. Retry before adding.": "Impossible de charger les moteurs. Réessayez avant l’ajout.",
+  "Could not load engines. Reopen Add Torrent to retry.": "Impossible de charger les moteurs. Rouvrez l'onglet d'ajout pour réessayer.",
   "Drop only .torrent files.": "Déposez uniquement des fichiers .torrent.",
   "Replace the pending torrent selection?": "Remplacer la sélection de torrents en attente ?",
   "Choose an engine before adding.": "Choisissez un moteur avant l’ajout.",
@@ -1676,8 +1676,8 @@
   "HTTP/announces": "HTTP/annonces",
   "Counting…": "Comptage en cours…",
   "Leave empty to use the category folder, or the selected engine's default folder. An entered path takes priority.": "Laissez vide pour utiliser le dossier de la catégorie ou, sans catégorie, le dossier par défaut du moteur choisi. Un chemin saisi reste prioritaire.",
-  "Default folder: {path}": "Dossier par défaut : {path}",
-  "Use this folder as engine default": "Définir ce dossier par défaut pour ce moteur",
-  "Clear engine default": "Effacer le dossier par défaut du moteur",
+  "{engine} default folder: {path}": "Dossier par défaut de {engine} : {path}",
+  "Set as default for {engine}": "Définir par défaut pour {engine}",
+  "Clear {engine} default": "Effacer le dossier par défaut de {engine}",
   "Choose an engine and enter its default folder first.": "Choisissez un moteur et saisissez son dossier par défaut."
 }

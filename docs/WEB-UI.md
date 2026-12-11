@@ -36,6 +36,8 @@ leak test, and `GET /api/port-forward` says whether peers get in (see
 
 ## Default add folder
 
-Choose an engine in Add Torrent, enter its usual folder as seen inside the container, then use "Use this folder as engine default". The setting is shared by browsers and survives a restart. "Clear engine default" removes it. No existing torrent is moved.
+Choose an engine in Add Torrent, enter its usual folder as seen inside the container, then use "Set as default for {engine}". The setting is shared by browsers and survives a restart. "Clear {engine} default" removes it. No existing torrent is moved.
 
 Leaving the folder empty uses the category's folder first. Without a category, the selected engine's configured default is displayed and sent on submission. A manually entered folder takes priority. Switching engines updates the displayed default while preserving a manual entry. The same rules apply to dropped files, single or bulk uploads, server paths and magnets. If no default exists, a folder or category remains required.
+
+The default-folder actions are hidden until an engine is selected, and both buttons and the default-folder hint name that engine. The engine list refreshes automatically whenever Add Torrent opens; there is no separate refresh button.
