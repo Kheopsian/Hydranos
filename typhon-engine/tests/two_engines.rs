@@ -762,16 +762,27 @@ async fn a_leecher_completes_correctly_while_two_seeders_answer_at_once() {
     // The bytes came over the wire, from one seeder or both. Not "still
     // connected": once complete, the leecher is a seed and drops its links to
     // the other seeds, which may already have happened.
-    let sent: u64 = [&s1, &s2]
-        .iter()
-        .map(|s| {
-            s.mgr
-                .get(&ih)
-                .expect("seeded")
-                .total_uploaded
-                .load(Ordering::Relaxed)
-        })
-        .sum();
+    // A seeder counts a block once its send returns, which can be a moment
+    // after the leecher wrote it.
+    let sent = || -> u64 {
+        [&s1, &s2]
+            .iter()
+            .map(|s| {
+                s.mgr
+                    .get(&ih)
+                    .expect("seeded")
+                    .total_uploaded
+                    .load(Ordering::Relaxed)
+            })
+            .sum()
+    };
+    for _ in 0..100 {
+        if sent() >= data.len() as u64 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sent = sent();
     assert!(
         sent >= data.len() as u64,
         "the seeders sent {sent} bytes of {}",
