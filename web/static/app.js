@@ -6633,7 +6633,12 @@ function refreshAddFolder() {
     const folder = _addDefaultFolder();
     input.placeholder = folder || t("Optional with a category; otherwise enter a path");
     input.required = !folder && !document.getElementById("torrent-category").value;
-    document.getElementById("add-default-folder").textContent = folder ? t("Default folder: {path}", {path: folder}) : "";
+    const engine = document.getElementById("torrent-engine").value;
+    const configured = _addEngineFolders.get(engine) || "";
+    document.getElementById("add-engine-folder-actions").hidden = !engine;
+    document.getElementById("add-engine-folder-save").textContent = engine ? t("Set as default for {engine}", {engine}) : "";
+    document.getElementById("add-engine-folder-clear").textContent = engine ? t("Clear {engine} default", {engine}) : "";
+    document.getElementById("add-default-folder").textContent = engine && configured ? t("{engine} default folder: {path}", {engine, path: configured}) : "";
 }
 async function saveAddEngineFolder(clear = false) {
     const engine = document.getElementById("torrent-engine").value;
@@ -6676,7 +6681,7 @@ async function refreshAddEngines() {
         select.value = "";
         _addEngineFolders.clear();
         refreshAddFolder();
-        document.getElementById("add-engine-error").textContent = t("Could not load engines. Retry before adding.");
+        document.getElementById("add-engine-error").textContent = t("Could not load engines. Reopen Add Torrent to retry.");
     }
 }
 
@@ -6704,6 +6709,7 @@ async function prepareTorrentDrop(transfer) {
         document.getElementById("torrent-path").value = "";
         document.getElementById("magnet-uri").value = "";
         document.getElementById("torrent-engine").value = "";
+        refreshAddFolder();
         document.getElementById("add-result").style.display = "none";
         renderTorrentPreview();
         activateTab("add");

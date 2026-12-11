@@ -15,7 +15,7 @@ function setup() {
         FormData: class {constructor(){this.values={}} append(k,v){this.values[k]=v}},
         hydraNotify: x=>notices.push(x), hydraConfirm: async()=>true,
         renderTorrentPreview:()=>{}, activateTab:tab=>tabs.push(tab),
-        esc:String, t:s=>s, tp:(n,a,b)=>n===1?a:b,
+        esc:String, t:(s,p={})=>Object.entries(p).reduce((v,[k,x])=>v.replaceAll("{"+k+"}",x),s), tp:(n,a,b)=>n===1?a:b,
         _addOverrides:()=>({}), updateOverview(){},updateRaceTorrents(){},updateHoardStats(){},updateMagnets(){},
         setTimeout:()=>0, clearTimeout(){}, console,
     };
@@ -97,6 +97,7 @@ function setup() {
         h.el('torrent-engine').value='VPN1';h.el('save-path').value='';
         h.events['torrent-engine:change']();
         assert.strictEqual(h.el('save-path').placeholder,'/downloads/vpn');
+        assert.strictEqual(h.el('add-default-folder').textContent,'VPN1 default folder: /downloads/vpn');
         assert.strictEqual(h.el('save-path').required,false);
         if(kind==='single'||kind==='bulk') h.el('torrent-upload').files=kind==='single'?[files[0]]:files;
         else h.el(kind).value=kind==='magnet-uri'?'magnet:?xt=test':'/data/a.torrent';
@@ -108,6 +109,7 @@ function setup() {
         h.calls.length=0;
         h.el('torrent-engine').value='archive';h.events['torrent-engine:change']();
         assert.strictEqual(h.el('save-path').placeholder,'/downloads/archive');
+        assert.strictEqual(h.el('add-default-folder').textContent,'archive default folder: /downloads/archive');
         h.el('torrent-category').value='category';h.context.refreshAddFolder();
         assert.strictEqual(h.context._addDefaultFolder(),'','category folder stays server-side');
         h.el('torrent-category').value='';h.el('save-path').value='/manual';
@@ -133,6 +135,21 @@ function setup() {
     h.el('save-path').value='/downloads/refused';
     await h.context.saveAddEngineFolder();
     assert.strictEqual(h.context._addDefaultFolder(),'','failed saves do not change defaults');
+    h=setup();await h.context.refreshAddEngines();
+    assert.strictEqual(h.el('add-engine-folder-actions').hidden,true,'category placement has no engine actions');
+    assert.strictEqual(h.el('add-default-folder').textContent,'');
+    for (const id of ['VPN1','hoard']) {
+        h.el('torrent-engine').value=id;h.events['torrent-engine:change']();
+        assert.strictEqual(h.el('add-engine-folder-actions').hidden,false);
+        assert.strictEqual(h.el('add-engine-folder-save').textContent,'Set as default for '+id);
+        assert.strictEqual(h.el('add-engine-folder-clear').textContent,'Clear '+id+' default');
+    }
+    await h.context.prepareTorrentDrop({files});
+    assert.strictEqual(h.el('add-engine-folder-actions').hidden,true,'dropping resets stale engine actions immediately');
+    assert.strictEqual(h.el('add-engine-folder-save').textContent,'');
+    const html=fs.readFileSync(path.join(__dirname,'../templates/index.html'),'utf8');
+    assert(html.includes('id="add-engine-folder-actions" hidden'),'actions start hidden before JavaScript loads');
+    assert(!html.includes('data-on-click="refreshAddEngines()"'),'opening Add refreshes engines without a separate button');
     h=setup();let prevented=false,stopped=false;
     h.events.dragover({dataTransfer:{types:['Files']},preventDefault(){prevented=true},stopPropagation(){stopped=true}});
     assert(prevented&&stopped,'file drag does not reach column reorder handlers');
