@@ -6622,6 +6622,45 @@ function _addOverrides() {
 
 // A file drop only prepares the Add form. The explicit submit owns all uploads.
 let _addEnginesRequest = 0;
+let _addEngineFolders = new Map();
+function _addDefaultFolder() {
+    // Category placement stays on the server, including remote-node folders.
+    if (document.getElementById("torrent-category").value) return "";
+    return _addEngineFolders.get(document.getElementById("torrent-engine").value) || "";
+}
+function refreshAddFolder() {
+    const input = document.getElementById("save-path");
+    const folder = _addDefaultFolder();
+    input.placeholder = folder || t("Optional with a category; otherwise enter a path");
+    input.required = !folder && !document.getElementById("torrent-category").value;
+    const engine = document.getElementById("torrent-engine").value;
+    const configured = _addEngineFolders.get(engine) || "";
+    document.getElementById("add-engine-folder-actions").hidden = !engine;
+    document.getElementById("add-engine-folder-save").textContent = engine ? t("Set as default for {engine}", {engine}) : "";
+    document.getElementById("add-engine-folder-clear").textContent = engine ? t("Clear {engine} default", {engine}) : "";
+    document.getElementById("add-default-folder").textContent = engine && configured ? t("{engine} default folder: {path}", {engine, path: configured}) : "";
+}
+async function saveAddEngineFolder(clear = false) {
+    const engine = document.getElementById("torrent-engine").value;
+    const folder = document.getElementById("save-path").value.trim();
+    if (!engine || (!clear && !folder)) {
+        hydraNotify(t("Choose an engine and enter its default folder first."));
+        return;
+    }
+    try {
+        const result = await api(`/api/engines/${encodeURIComponent(engine)}/default-save-path`, {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({default_save_path: clear ? "" : folder}),
+        });
+        _addEngineFolders.set(engine, result.default_save_path);
+        // Once saved, this is a default rather than a manual override.
+        const input = document.getElementById("save-path");
+        if (!clear && document.getElementById("torrent-engine").value === engine && input.value.trim() === folder) input.value = "";
+        refreshAddFolder();
+        hydraNotify(t("Saved."));
+    } catch (e) { hydraNotify(t("Error: {msg}", {msg: e.message})); }
+}
+document.getElementById("torrent-engine").addEventListener("change", refreshAddFolder);
 async function refreshAddEngines() {
     const select = document.getElementById("torrent-engine");
     const request = ++_addEnginesRequest;
@@ -6630,15 +6669,19 @@ async function refreshAddEngines() {
         const engines = await api("/api/engines");
         if (request !== _addEnginesRequest) return;
         const selected = select.value;
+        _addEngineFolders = new Map(engines.map(e => [e.id, e.default_save_path || ""]));
         select.innerHTML = `<option value="">${esc(t("From category"))}</option>` +
             engines.map(e => `<option value="${esc(e.id)}">${esc(e.id)} (${esc(e.role)})</option>`).join("");
         select.value = engines.some(e => e.id === selected) ? selected : "";
         document.getElementById("add-engine-error").textContent = engines.length ? "" : t("No engine available.");
         select.disabled = false;
+        refreshAddFolder();
     } catch (_) {
         if (request !== _addEnginesRequest) return;
         select.value = "";
-        document.getElementById("add-engine-error").textContent = t("Could not load engines. Retry before adding.");
+        _addEngineFolders.clear();
+        refreshAddFolder();
+        document.getElementById("add-engine-error").textContent = t("Could not load engines. Reopen Add Torrent to retry.");
     }
 }
 
@@ -6666,6 +6709,7 @@ async function prepareTorrentDrop(transfer) {
         document.getElementById("torrent-path").value = "";
         document.getElementById("magnet-uri").value = "";
         document.getElementById("torrent-engine").value = "";
+        refreshAddFolder();
         document.getElementById("add-result").style.display = "none";
         renderTorrentPreview();
         activateTab("add");
@@ -6716,7 +6760,8 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
         return;
     }
     const pathInput = document.getElementById("save-path");
-    if (!pathInput.value.trim() && !document.getElementById("torrent-category").value) {
+    const savePath = pathInput.value.trim() || _addDefaultFolder();
+    if (!savePath && !document.getElementById("torrent-category").value) {
         hydraNotify(t("Choose a destination folder before adding."));
         pathInput.focus();
         return;
@@ -6736,7 +6781,6 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
 
         if (fileInput.files.length > 0) {
             const files = Array.from(fileInput.files);
-            const savePath = document.getElementById("save-path").value;
 
             if (files.length === 1) {
                 // Upload simple
@@ -6806,7 +6850,7 @@ document.getElementById("add-torrent-form").addEventListener("submit", async (e)
             const ov = _addOverrides();
             const body = {
                 engine: engine || undefined,
-                save_path: document.getElementById("save-path").value,
+                save_path: savePath,
                 category: category || undefined,
                 create_subfolder: ov.create_subfolder,
                 skip_recheck: ov.skip_recheck,
@@ -6992,6 +7036,7 @@ async function refreshCategoryOptions(cats) {
     const current = sel.value || saved;
     sel.innerHTML = '<option value="">- none -</option>' +
         (cats || []).map(cat => `<option value="${esc(cat.name)}"${cat.name === current ? " selected" : ""}>${esc(incoCat(cat.name))}</option>`).join("");
+    refreshAddFolder();
     if (!sel.dataset.persist) {
         sel.dataset.persist = "1";
         sel.addEventListener("change", () => {
@@ -7505,7 +7550,7 @@ async function deleteCategory(name) {
 
 // Keep category placement server-side, including each remote node's own folder.
 document.getElementById("torrent-category").addEventListener("change", (e) => {
-    document.getElementById("save-path").required = !e.target.value;
+    refreshAddFolder();
 });
 
 // ─── Benchmark ──────────────────────────────────────────
@@ -10165,7 +10210,7 @@ function _readSettingField(id, orig) {
 //            peer timeout -- LIVE_SESSION_KEYS in api.rs)
 //   engine = the torrent engines must restart (the other [race]/[hoard] knobs)
 //   full   = the whole daemon restarts ([daemon], [auth], services)
-const _LIVE_ENGINE_KEYS = new Set(["upload_rate_limit", "download_rate_limit", "peer_timeout", "choking", "max_uploads_per_torrent", "max_uploads",
+const _LIVE_ENGINE_KEYS = new Set(["default_save_path", "upload_rate_limit", "download_rate_limit", "peer_timeout", "choking", "max_uploads_per_torrent", "max_uploads",
     "active_downloads", "queueing", "active_seeds", "active_limit",
     "dont_count_slow_torrents", "slow_torrent_dl_rate_threshold", "slow_torrent_ul_rate_threshold", "slow_torrent_inactive_timer",
     "max_ratio", "max_seeding_time", "max_inactive_seeding_time", "share_limit_action", "announce_sort"]);
