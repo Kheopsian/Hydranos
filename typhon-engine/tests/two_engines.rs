@@ -759,7 +759,7 @@ async fn a_leecher_completes_correctly_while_two_seeders_answer_at_once() {
     let got = file_when_whole(&target, &data).await;
     assert_eq!(got, data, "two seeders must produce the same file as one");
 
-    // The bytes came over the wire from the two seeders. Not "still
+    // The bytes came over the wire, from one seeder or both. Not "still
     // connected": once complete, the leecher is a seed and drops its links to
     // the other seeds, which may already have happened.
     let sent: u64 = [&s1, &s2]
