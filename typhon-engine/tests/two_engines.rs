@@ -737,8 +737,8 @@ async fn a_leecher_completes_correctly_while_two_seeders_answer_at_once() {
     let data = content();
     let torrent = build_torrent("payload.bin", &data);
 
-    let (_s1, p1) = spawn_seeder("multi-s1", &torrent, &data, pid("seeder1")).await;
-    let (_s2, p2) = spawn_seeder("multi-s2", &torrent, &data, pid("seeder2")).await;
+    let (s1, p1) = spawn_seeder("multi-s1", &torrent, &data, pid("seeder1")).await;
+    let (s2, p2) = spawn_seeder("multi-s2", &torrent, &data, pid("seeder2")).await;
 
     let leecher = engine("multi-leech", torrent.clone());
     let (ih, _) = leecher
@@ -759,10 +759,23 @@ async fn a_leecher_completes_correctly_while_two_seeders_answer_at_once() {
     let got = file_when_whole(&target, &data).await;
     assert_eq!(got, data, "two seeders must produce the same file as one");
 
-    // Both peers were real connections, not one plus a dead socket.
+    // The bytes came over the wire from the two seeders. Not "still
+    // connected": once complete, the leecher is a seed and drops its links to
+    // the other seeds, which may already have happened.
+    let sent: u64 = [&s1, &s2]
+        .iter()
+        .map(|s| {
+            s.mgr
+                .get(&ih)
+                .expect("seeded")
+                .total_uploaded
+                .load(Ordering::Relaxed)
+        })
+        .sum();
     assert!(
-        t.peers_connected.load(Ordering::Relaxed) >= 1,
-        "at least one peer stayed connected"
+        sent >= data.len() as u64,
+        "the seeders sent {sent} bytes of {}",
+        data.len()
     );
 }
 
