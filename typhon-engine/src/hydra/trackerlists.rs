@@ -49,10 +49,34 @@ fn host_of(u: &str) -> Option<String> {
         reqwest::Url::parse(u).ok()?.host_str()?.to_string()
     };
     let host = host.to_ascii_lowercase();
+    // Only a plain host, whatever the announcer and this would each make of
+    // anything else: spaces, a zone (`%1`), a user, escapes.
+    if !is_plain_host(&host) {
+        return None;
+    }
     Some(match legacy_ipv4(host.trim_end_matches('.')) {
         Some(ip) => ip.to_string(),
         None => host,
     })
+}
+
+/// A host of letters, digits, `.` and `-`, or an IPv6 address (brackets
+/// optional) of hex digits, `:` and `.` with no zone.
+fn is_plain_host(h: &str) -> bool {
+    let bare = h
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(h);
+    if bare.is_empty() {
+        return false;
+    }
+    if bare.contains(':') {
+        return bare
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
+    }
+    bare.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 /// An IPv4 address as `inet_aton` reads it: one to four parts, each decimal,
@@ -319,7 +343,7 @@ mod tests {
     /// machine or its LAN; a list on the operator's network can.
     #[test]
     fn only_an_internal_list_may_name_internal_trackers() {
-        let body = "http://127.0.0.1:8080/admin\nudp://192.168.1.1:80/announce\n\
+        let body = "http://127.0.0.1:8080/admin\nudp://10.0.0.5:80/announce\n\
                     http://[::1]/announce\nhttp://localhost/announce\n\
                     udp://tracker.example:1337/announce\n";
         let hosts = [("lists.example", PUBLIC), ("svc.example", INNER)];
@@ -340,16 +364,25 @@ mod tests {
     #[test]
     fn an_internal_udp_host_is_found_in_any_form() {
         let hosts = [("lists.example", PUBLIC)];
-        let body = "udp://127.1:80/announce
-udp://2130706433:80/announce
-                    udp://0x7f.0.0.1:80/announce
-udp://0177.0.0.1:80/announce
-                    udp://10.5:80/announce
-udp://[::ffff:10.0.0.5]:80/announce
-                    udp://localhost:80/announce
-udp://:80/announce
-                    udp://tracker.example:1337/announce
-";
+        let body = [
+            "udp://127.1:80/announce",
+            "udp://2130706433:80/announce",
+            "udp://0x7f.0.0.1:80/announce",
+            "udp://0177.0.0.1:80/announce",
+            "udp://10.5:80/announce",
+            "udp://[::ffff:10.0.0.5]:80/announce",
+            "udp://localhost:80/announce",
+            "udp://:80/announce",
+            // What the announcer trims or ignores.
+            "udp:// 127.0.0.1:80/announce",
+            "udp://127.0.0.1 :80/announce",
+            "udp://[::1%1]:80/announce",
+            "udp://127.0.0.1%20:80/announce",
+            "udp://user@127.0.0.1:80/announce",
+            "udp://tracker.example:1337/announce",
+        ]
+        .join("\n");
+        let body = body.as_str();
         let (port, _) = serve_raw("127.0.0.1", ok_reply(body));
         let r = fetch_via(
             &format!("http://lists.example:{port}/l"),
@@ -357,6 +390,39 @@ udp://:80/announce
             only_inner,
         );
         assert_eq!(r.unwrap(), vec!["udp://tracker.example:1337/announce"]);
+    }
+
+    #[test]
+    fn only_a_plain_host_is_kept() {
+        for ok in [
+            "tracker.example",
+            "a-b.c1.example",
+            "10.0.0.5",
+            "::1",
+            "[2001:db8::1]",
+        ] {
+            assert!(is_plain_host(ok), "{ok}");
+        }
+        for no in [
+            "",
+            " 127.0.0.1",
+            "127.0.0.1 ",
+            "::1%1",
+            "[::1%25eth0]",
+            "user@host",
+            "a_b.example",
+            "ex%61mple.com",
+            "[]",
+            "ex ample",
+        ] {
+            assert!(!is_plain_host(no), "{no:?}");
+        }
+        assert_eq!(host_of("udp:// 127.0.0.1:80/announce"), None);
+        assert_eq!(host_of("udp://[::1%1]:80/announce"), None);
+        assert_eq!(
+            host_of("udp://Tracker.Example:80/a").as_deref(),
+            Some("tracker.example")
+        );
     }
 
     #[test]
