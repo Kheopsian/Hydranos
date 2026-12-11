@@ -14,8 +14,6 @@ Same machine, ~290,000 torrents, four clients ([method and caveats](docs/scale-2
 
 <!-- GIF: scrolling the 100k-row list -->
 
-The Hoard tab reports physical storage volumes beside the engine buttons ([display and limits](docs/WEB-UI.md#hoard-storage-volumes)).
-
 ## Quick start
 
 ```sh
