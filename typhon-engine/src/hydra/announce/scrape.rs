@@ -61,13 +61,13 @@ impl Target {
 
 /// The scrape target for one tracker URL, or None when it has none.
 pub fn target_for(policy: &Policy, tracker_url: &str) -> Option<Target> {
-    if typhon_engine::tracker::udp::is_udp(tracker_url) {
-        return (!policy.skip_udp).then(|| Target::Udp(tracker_url.to_string()));
-    }
     // `announce_cleartext_passkey = "refuse"`: the announce is not made, and
-    // a scrape of the same tracker would carry the same passkey in clear.
+    // a scrape of the same tracker is not either, a udp:// one included.
     if refused_for_cleartext(policy, tracker_url) {
         return None;
+    }
+    if typhon_engine::tracker::udp::is_udp(tracker_url) {
+        return (!policy.skip_udp).then(|| Target::Udp(tracker_url.to_string()));
     }
     let url = keyed_url(policy, tracker_url);
     tscrape::scrape_url(&url).map(Target::Http)
@@ -355,6 +355,19 @@ mod tests {
             target_for(&p, "udp://u.example:1337/announce"),
             Some(Target::Udp(_))
         ));
+        // A udp:// tracker that carries a passkey is refused too, whether the
+        // passkey is configured or in the URL.
+        p.passkeys
+            .insert("udp-configured.example".into(), "SECRETKEY0123456789".into());
+        let udp_in_url = "udp://udp-inurl.example:1337/announce?passkey=0123456789abcdef0123";
+        assert_eq!(target_for(&p, udp_in_url), None);
+        assert_eq!(
+            target_for(&p, "udp://udp-configured.example:1337/announce?passkey=x"),
+            None
+        );
+        p.cleartext_passkey = super::super::policy::CleartextPasskey::Warn;
+        assert!(matches!(target_for(&p, udp_in_url), Some(Target::Udp(_))));
+        p.cleartext_passkey = super::super::policy::CleartextPasskey::Refuse;
         assert!(matches!(
             target_for(&p, "http://plain.example/announce"),
             Some(Target::Http(_))
