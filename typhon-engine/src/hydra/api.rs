@@ -16264,6 +16264,12 @@ fn is_upload_folder(name: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// An upload's folder, or one set aside for removal (`.removing`) that the
+/// removal did not finish: the sweep takes both, and either holds the passkeys.
+fn is_upload_leftover(name: &str) -> bool {
+    is_upload_folder(name.strip_suffix(".removing").unwrap_or(name))
+}
+
 /// The folder of the uploaded archive these candidates are read from, if they
 /// come from one: `<data folder>/import/<name>`.
 fn upload_of(state: &AppState, cands: &[crate::importer::Candidate]) -> Option<std::path::PathBuf> {
@@ -16303,7 +16309,7 @@ fn remove_old_uploads(state: &AppState) {
     for e in entries.flatten() {
         // A folder of ours only: an archive still being received is a file.
         if e.file_type().is_ok_and(|t| t.is_dir())
-            && is_upload_folder(&e.file_name().to_string_lossy())
+            && is_upload_leftover(&e.file_name().to_string_lossy())
             && Some(e.file_name().as_os_str()) != retried.as_deref().and_then(|p| p.file_name())
         {
             let _ = std::fs::remove_dir_all(e.path());

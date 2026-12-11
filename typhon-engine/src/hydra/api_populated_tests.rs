@@ -1508,3 +1508,11 @@ fn only_transmission_and_digits_names_an_unpacked_upload() {
         assert!(!super::is_upload_folder(no), "{no}");
     }
 }
+
+#[test]
+fn the_sweep_also_takes_a_removal_that_was_not_finished() {
+    assert!(super::is_upload_leftover("transmission-17.removing"));
+    assert!(super::is_upload_leftover("transmission-17"));
+    assert!(!super::is_upload_leftover("my-config.removing"));
+    assert!(!super::is_upload_leftover("transmission-daemon.removing"));
+}
