@@ -139,7 +139,7 @@ pub struct EngineConfig {
     /// `peer::extension::Encryption`.
     #[serde(default)]
     pub peer_encryption: String,
-    /// `refuse`: a magnet's resolution does not contact a plain `http://`
+    /// `refuse`: a magnet's resolution does not contact an `http://` or `udp://`
     /// tracker whose URL carries a key. Anything else = contact it. The
     /// daemon's `announce_cleartext_passkey`, passed on for the magnets.
     #[serde(default)]
