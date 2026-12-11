@@ -543,6 +543,6 @@ An engine with `allow_direct = true` is measured even when the kill switch block
 
 ### Default add folder per engine
 
-`POST /api/engines/:id/default-save-path` accepts `{"default_save_path":"/downloads/vpn1"}` (authenticated). The path must be absolute and allowed by `download_roots`; an empty string clears the default. Unknown engines return 404; malformed bodies or relative paths return 400, forbidden folders 403. The setting is persisted in the engine's session (`[race]`, `[hoard]`, or `[engine.session]`) and read live, without restarting or moving data. Each extra engine defines its own folder; it does not inherit the Race/Hoard profile's folder.
+`POST /api/engines/:id/default-save-path` accepts `{"default_save_path":"/downloads/vpn1"}` (authenticated). The path must be absolute, contain no control characters, and be allowed by `download_roots`; an empty string clears the default. Unknown engines return 404; malformed bodies or relative paths return 400, forbidden folders 403. The setting is persisted in the engine's session (`[race]`, `[hoard]`, or `[engine.session]`) and read live, without restarting or moving data. Each extra engine defines its own folder; it does not inherit the Race/Hoard profile's folder.
 
 `GET /api/engines` publishes the effective `default_save_path`. The WebUI sends it as `save_path` when an engine is selected and neither a folder nor a category is supplied. Category placement remains server-side, including remote folders. Native API callers continue to supply a folder or category as before.

@@ -5301,7 +5301,7 @@ fn engine_figures(e: &crate::engines::Engine) -> serde_json::Value {
 /// Overview and the Performance cards follow the stream instead of polling.
 fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
     let stats = crate::obs::engine_stats(&state.engines);
-    let configured = state.cfg().local_engines();
+    let cfg = state.cfg();
     state
         .engines
         .engines()
@@ -5310,8 +5310,7 @@ fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
         .map(|(e, s)| {
             serde_json::json!({
                 "id": e.id,
-                "default_save_path": configured.iter().find(|c| c.id == e.id)
-                    .map(|c| c.session.default_save_path.as_str()).unwrap_or_default(),
+                "default_save_path": cfg.engine_default_save_path(&e.id),
                 "role": e.role,
                 "listen_port": e.listen_port,
                 "bind_interface": e.bind_interface,
@@ -10392,6 +10391,10 @@ async fn post_engine_default_save_path(
         Ok(v) => v,
         Err(e) => return bad_request(&format!("invalid body: {e}")),
     };
+    // Check before trimming: even a trailing newline must be refused.
+    if req.default_save_path.chars().any(char::is_control) {
+        return bad_request("default_save_path must not contain control characters");
+    }
     let path = req.default_save_path.trim();
     if !path.is_empty() {
         if !std::path::Path::new(path).is_absolute() {
@@ -10401,7 +10404,7 @@ async fn post_engine_default_save_path(
             return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": e}))).into_response();
         }
     }
-    let value = toml::Value::String(path.to_string()).to_string();
+    let value = crate::tomledit::quote_toml_key(path);
     match write_engine_session(&state, &id, &[("default_save_path".into(), value)]) {
         Ok(()) => {
             Json(serde_json::json!({"engine": id, "default_save_path": path})).into_response()
