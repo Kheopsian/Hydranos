@@ -1,1 +1,1 @@
-- WebUI: persist a default add folder per local engine, show it in the Add form and use it for files, drops, paths and magnets without a category or explicit folder. Keep category placement server-side and explicit paths first.
+- WebUI: persist a default add folder per local engine, show it in the Add form and use it for files, drops, paths and magnets without a category or explicit folder. Keep category placement server-side and explicit paths first. Reject control characters and preserve quoted paths across edits; status reads defaults without rebuilding sessions.

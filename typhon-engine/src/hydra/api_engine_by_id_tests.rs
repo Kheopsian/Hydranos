@@ -246,3 +246,76 @@ async fn default_add_folders_respect_download_roots() {
         allowed.display().to_string()
     );
 }
+
+#[tokio::test]
+async fn default_add_folders_refuse_controls_before_trimming() {
+    let s = three_engines("default-folder-controls");
+    let before = std::fs::read_to_string(&s.state.config_path).unwrap();
+    for id in ["race", "vpn1"] {
+        for control in ['\n', '\r', '\t', '\0', '\u{7f}', '\u{85}'] {
+            let folder = format!("{}/quoted\"#folder{control}", s.dir.display());
+            let response = post_engine_default_save_path(
+                State(s.state.clone()),
+                Path(id.into()),
+                RawQuery(None),
+                keyed(KEY),
+                serde_json::json!({"default_save_path": folder}).to_string(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                std::fs::read_to_string(&s.state.config_path).unwrap(),
+                before
+            );
+        }
+    }
+    // A refused newline/quote/hash request must not poison the next edit.
+    for id in ["race", "vpn1"] {
+        let folder = s.dir.join("recovered").display().to_string();
+        let response = post_engine_default_save_path(
+            State(s.state.clone()),
+            Path(id.into()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"default_save_path": folder}).to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let doc = std::fs::read_to_string(&s.state.config_path).unwrap();
+        let parsed: Config = toml::from_str(&doc).unwrap();
+        assert_eq!(parsed.engine_default_save_path(id), folder);
+    }
+}
+
+#[tokio::test]
+async fn default_add_folders_with_quotes_and_hash_survive_a_second_write() {
+    let s = three_engines("default-folder-quoted");
+    for id in ["race", "vpn1"] {
+        // Literal backslash-n is a valid path, unlike an actual newline.
+        let quoted = s.dir.join(r#"folder\n"quoted#part"#).display().to_string();
+        let second = s.dir.join("second").display().to_string();
+        for folder in [&quoted, &second] {
+            let response = post_engine_default_save_path(
+                State(s.state.clone()),
+                Path(id.into()),
+                RawQuery(None),
+                keyed(KEY),
+                serde_json::json!({"default_save_path": folder}).to_string(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let doc = std::fs::read_to_string(&s.state.config_path).unwrap();
+            let parsed: Config = toml::from_str(&doc).unwrap();
+            assert_eq!(parsed.engine_default_save_path(id), folder);
+            assert_eq!(parsed.daemon.api_key, KEY);
+            assert_eq!(parsed.hoard.listen_port, 16372);
+            assert_eq!(parsed.race.listen_port, 16371);
+            assert_eq!(parsed.local_engines().len(), 3);
+            assert!(
+                !doc.contains("'''"),
+                "all edited values must remain single-line"
+            );
+            assert!(!doc.contains("\"\"\""));
+        }
+    }
+}
