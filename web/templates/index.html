@@ -1691,7 +1691,10 @@
                     <div class="form-group">
                         <label for="save-path">Destination folder</label>
                         <input type="text" id="save-path" placeholder="Optional with a category; otherwise enter a path">
-                        <div class="form-hint">Choosing an engine does not choose a folder. Enter a path inside the container, or select a category that provides one.</div>
+                        <div class="form-hint">Leave empty to use the category folder, or the selected engine's default folder. An entered path takes priority.</div>
+                        <div id="add-default-folder" class="form-hint" role="status"></div>
+                        <button type="button" class="btn-small" data-on-click="saveAddEngineFolder()">Use this folder as engine default</button>
+                        <button type="button" class="btn-small" data-on-click="saveAddEngineFolder(true)">Clear engine default</button>
                     </div>
                     <details class="add-advanced">
                         <summary>Advanced options</summary>
@@ -1944,7 +1947,7 @@
 
     <script src="/static/inline-handlers.js?v=1.0.0"></script>
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.140-duplicate-count"></script>
+    <script src="/static/app.js?v=1.6.142-engine-folders"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

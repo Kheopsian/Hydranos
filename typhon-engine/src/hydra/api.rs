@@ -5301,6 +5301,7 @@ fn engine_figures(e: &crate::engines::Engine) -> serde_json::Value {
 /// Overview and the Performance cards follow the stream instead of polling.
 fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
     let stats = crate::obs::engine_stats(&state.engines);
+    let configured = state.cfg().local_engines();
     state
         .engines
         .engines()
@@ -5309,6 +5310,8 @@ fn engine_payload(state: &AppState) -> Vec<serde_json::Value> {
         .map(|(e, s)| {
             serde_json::json!({
                 "id": e.id,
+                "default_save_path": configured.iter().find(|c| c.id == e.id)
+                    .map(|c| c.session.default_save_path.as_str()).unwrap_or_default(),
                 "role": e.role,
                 "listen_port": e.listen_port,
                 "bind_interface": e.bind_interface,
@@ -10363,6 +10366,54 @@ fn write_engine_session(
     }
 }
 
+/// Persist a WebUI add default without moving existing data or restarting.
+async fn post_engine_default_save_path(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let query = query.unwrap_or_default();
+    guard!(state, headers, query);
+    if state.engines.get(&id).is_none() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "no such engine"})),
+        )
+            .into_response();
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Folder {
+        default_save_path: String,
+    }
+    let req: Folder = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("invalid body: {e}")),
+    };
+    let path = req.default_save_path.trim();
+    if !path.is_empty() {
+        if !std::path::Path::new(path).is_absolute() {
+            return bad_request("default_save_path must be absolute");
+        }
+        if let Err(e) = crate::pathroots::confine_save_path(&state, path) {
+            return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": e}))).into_response();
+        }
+    }
+    let value = toml::Value::String(path.to_string()).to_string();
+    match write_engine_session(&state, &id, &[("default_save_path".into(), value)]) {
+        Ok(()) => {
+            Json(serde_json::json!({"engine": id, "default_save_path": path})).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
 async fn set_race_listen_port(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -12253,6 +12304,7 @@ const CLIENT_RATE_LIMITS_KEY: &str = "client_rate_limits";
 /// the live config on every pass (`workers::spawn_download_slots`,
 /// `workers::spawn_share_limits`), not because `apply_config` carries them.
 const LIVE_SESSION_KEYS: &[&str] = &[
+    "default_save_path",
     "upload_rate_limit",
     "download_rate_limit",
     "peer_timeout",
@@ -18469,6 +18521,10 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
             axum::routing::post(post_engine_network),
         )
         .route("/api/engines/:id/torrents", get(get_engine_torrents))
+        .route(
+            "/api/engines/:id/default-save-path",
+            axum::routing::post(post_engine_default_save_path),
+        )
         .route("/api/engines/:id/page", get(get_engine_page_by_id))
         .route("/api/engines/:id/pinned", get(get_engine_pinned_by_id))
         .route(

@@ -320,6 +320,10 @@ impl LiveAnnounceSort {
 /// and is served verbatim by /api/settings, which re-reads it.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Session {
+    /// Default folder offered by the WebUI for adds without a category.
+    /// An empty value requires an explicit folder or a category.
+    #[serde(default)]
+    pub default_save_path: String,
     /// Order in which torrents not announced yet join the schedule. Applied live.
     #[serde(default)]
     pub announce_sort: AnnounceSort,
@@ -1420,6 +1424,11 @@ impl Config {
                 continue;
             }
             let mut session = merge_session(profile, &agent.session);
+            // A folder belongs to one engine, not to its race/hoard role.
+            // Never send an unconfigured extra engine to the profile's data.
+            if id != "race" && id != "hoard" && !agent.session.contains_key("default_save_path") {
+                session.default_save_path.clear();
+            }
             // An extra engine inherits its role's way OUT -- the SOCKS5 proxy,
             // the announce proxy -- which any number of engines can share, as
             // 3.x had it. Not the two things that exist once per host: the

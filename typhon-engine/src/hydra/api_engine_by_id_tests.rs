@@ -108,3 +108,141 @@ async fn a_role_is_not_a_selector() {
     let vpn1 = s.state.engines.get("vpn1").expect("vpn1 present");
     assert_eq!(vpn1.role, "race", "even though vpn1 races too");
 }
+
+#[tokio::test]
+async fn default_add_folders_are_persistent_live_and_per_engine() {
+    let s = three_engines("default-add-folders");
+    let dir = s.dir.join("downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    for id in ["race", "hoard", "vpn1"] {
+        let folder = dir.join(id).display().to_string();
+        let response = post_engine_default_save_path(
+            State(s.state.clone()),
+            Path(id.into()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"default_save_path": folder}).to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = engine_payload(&s.state);
+        assert_eq!(
+            payload.iter().find(|e| e["id"] == id).unwrap()["default_save_path"],
+            folder
+        );
+        if id != "vpn1" {
+            assert_eq!(
+                payload.iter().find(|e| e["id"] == "vpn1").unwrap()["default_save_path"],
+                "",
+                "an extra engine must not inherit another engine's folder"
+            );
+        }
+    }
+    let saved = std::fs::read_to_string(&s.state.config_path).unwrap();
+    let cfg: Config = toml::from_str(&saved).unwrap();
+    for engine in cfg.local_engines() {
+        assert_eq!(
+            engine.session.default_save_path,
+            dir.join(&engine.id).display().to_string()
+        );
+    }
+    let response = post_engine_default_save_path(
+        State(s.state.clone()),
+        Path("vpn1".into()),
+        RawQuery(None),
+        keyed(KEY),
+        r#"{"default_save_path":""}"#.into(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        engine_payload(&s.state)
+            .iter()
+            .find(|e| e["id"] == "vpn1")
+            .unwrap()["default_save_path"],
+        ""
+    );
+}
+
+#[tokio::test]
+async fn default_add_folders_refuse_invalid_requests_without_writing() {
+    let s = three_engines("default-folder-refusals");
+    let before = std::fs::read_to_string(&s.state.config_path).unwrap();
+    for (id, body, expected) in [
+        (
+            "missing",
+            r#"{"default_save_path":"/tmp"}"#,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "vpn1",
+            r#"{"default_save_path":"relative"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        ("vpn1", r#"{}"#, StatusCode::BAD_REQUEST),
+        (
+            "vpn1",
+            r#"{"default_save_path":true}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = post_engine_default_save_path(
+            State(s.state.clone()),
+            Path(id.into()),
+            RawQuery(None),
+            keyed(KEY),
+            body.into(),
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+    }
+    let response = post_engine_default_save_path(
+        State(s.state.clone()),
+        Path("vpn1".into()),
+        RawQuery(None),
+        HeaderMap::new(),
+        r#"{"default_save_path":"/tmp"}"#.into(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        std::fs::read_to_string(&s.state.config_path).unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn default_add_folders_respect_download_roots() {
+    let mut s = three_engines("default-folder-roots");
+    let allowed = s.dir.join("downloads");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let roots = crate::pathroots::BootRoots {
+        download_roots: vec![allowed.clone()],
+        ..Default::default()
+    };
+    s.state.boot_roots = std::sync::Arc::new(roots);
+    for (folder, expected) in [
+        (allowed.display().to_string(), StatusCode::OK),
+        (
+            s.dir.join("outside").display().to_string(),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let response = post_engine_default_save_path(
+            State(s.state.clone()),
+            Path("vpn1".into()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"default_save_path": folder}).to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+    }
+    assert_eq!(
+        engine_payload(&s.state)
+            .iter()
+            .find(|e| e["id"] == "vpn1")
+            .unwrap()["default_save_path"],
+        allowed.display().to_string()
+    );
+}
