@@ -1815,6 +1815,33 @@ mod socks_dial_tests {
         }
     }
 
+    /// A TCP listener and a UDP socket on the same loopback port.
+    ///
+    /// Windows keeps whole ranges of ports from one protocol and not from the
+    /// other (WSAEACCES), and may hand out neighbouring ports one after the
+    /// other, so asking the same protocol again can stay inside the range. The
+    /// two take turns choosing the port.
+    async fn tcp_and_udp_on_one_port() -> (tokio::net::TcpListener, tokio::net::UdpSocket) {
+        let mut last = None;
+        for i in 0..100 {
+            let refused = if i % 2 == 0 {
+                let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                match tokio::net::TcpListener::bind(udp.local_addr().unwrap()).await {
+                    Ok(tcp) => return (tcp, udp),
+                    Err(e) => e,
+                }
+            } else {
+                let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                match tokio::net::UdpSocket::bind(tcp.local_addr().unwrap()).await {
+                    Ok(udp) => return (tcp, udp),
+                    Err(e) => e,
+                }
+            };
+            last = Some(refused);
+        }
+        panic!("no port takes both TCP and UDP: {last:?}");
+    }
+
     /// ⭐⭐ Fail closed. The proxy refuses, and NOTHING leaves for the peer
     /// directly: no TCP connection reaches its listener, no uTP SYN reaches
     /// its UDP port. Before 4.4 a refused SOCKS dial fell through to uTP in
@@ -1824,18 +1851,8 @@ mod socks_dial_tests {
     async fn a_refused_dial_is_never_retried_directly() {
         let (proxy, seen) = fake_socks5(2).await;
         // The peer: a TCP listener and a UDP socket on one port, both counting.
-        // Windows refuses UDP on some ports TCP may be handed (WSAEACCES for
-        // an excluded range): try another port rather than flake.
-        let mut tries = 0;
-        let (tcp, peer, udp) = loop {
-            let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let peer = tcp.local_addr().unwrap();
-            match tokio::net::UdpSocket::bind(peer).await {
-                Ok(udp) => break (tcp, peer, udp),
-                Err(_) if tries < 20 => tries += 1,
-                Err(e) => panic!("no port takes both TCP and UDP: {e}"),
-            }
-        };
+        let (tcp, udp) = tcp_and_udp_on_one_port().await;
+        let peer = tcp.local_addr().unwrap();
         let utp = librqbit_utp::UtpSocketUdp::new_udp("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();

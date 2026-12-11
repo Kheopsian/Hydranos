@@ -3382,52 +3382,28 @@ async fn get_dedup_stats(
     guard!(state, headers, query);
     let cfg = state.cfg();
 
-    let groups = {
-        let store = state.store.lock().unwrap();
-        match store.content_duplicate_groups() {
-            Ok(g) => g,
-            Err(e) => {
-                return Json(serde_json::json!({"error": e.to_string()})).into_response();
-            }
+    let answer = crate::dupstats::summary(&state.store).await;
+    let s = match answer.last {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => return Json(serde_json::json!({"error": e})).into_response(),
+        // The first count of a large library: ask again in a moment.
+        None => {
+            return Json(serde_json::json!({
+                "enabled": cfg.dedup.enabled, "method": cfg.dedup.method,
+                "pending": true, "counting": answer.counting,
+            }))
+            .into_response()
         }
     };
 
-    let mut same_location = 0usize;
-    let mut separate = 0usize;
-    let mut torrents = 0usize;
-    let mut shared_files = 0usize;
-    let mut distinct_files = 0usize;
-    let mut unmeasured = 0usize;
-    let mut cross_seed_torrents = 0usize;
-    for g in &groups {
-        torrents += g.len();
-        let locations: std::collections::HashSet<&str> =
-            g.iter().map(|m| m.save_path.as_str()).collect();
-        if locations.len() == 1 {
-            same_location += 1;
-        } else {
-            separate += 1;
-        }
-        for m in g {
-            // Metadata identifies management, never physical disk sharing.
-            if m.category == "cross-seed-link" || m.tags.iter().any(|t| t == "cross-seed") {
-                cross_seed_torrents += 1;
-            }
-        }
-        let measurements: Vec<_> = g.iter().map(|m| m.stats.as_deref()).collect();
-        match crate::linkindex::shared_payload_files(&measurements) {
-            Some(true) => shared_files += 1,
-            Some(false) => distinct_files += 1,
-            None => unmeasured += 1,
-        }
-    }
-
     Json(serde_json::json!({
         "enabled": cfg.dedup.enabled, "method": cfg.dedup.method,
-        "groups": groups.len(), "torrents": torrents,
-        "groups_same_location": same_location, "groups_separate_location": separate,
-        "groups_shared_files": shared_files, "groups_distinct_files": distinct_files,
-        "groups_unmeasured": unmeasured, "cross_seed_torrents": cross_seed_torrents,
+        // True: these are the last figures, and newer ones are being counted.
+        "counting": answer.counting,
+        "groups": s.groups, "torrents": s.torrents,
+        "groups_same_location": s.same_location, "groups_separate_location": s.separate,
+        "groups_shared_files": s.shared_files, "groups_distinct_files": s.distinct_files,
+        "groups_unmeasured": s.unmeasured, "cross_seed_torrents": s.cross_seed_torrents,
     }))
     .into_response()
 }

@@ -1,0 +1,53 @@
+# Web UI notes
+
+What the pages do not say by themselves.
+
+## Adding torrents from the browser
+
+Drop one or more `.torrent` files anywhere on the page, or use **Add Torrent**.
+Dropping opens the form with a preview; nothing is uploaded until you press
+**Add Torrent**.
+
+- **Destination engine.** *From category* follows the category's placement,
+  including its targets, spread and remote nodes. Choosing a local engine
+  overrides it for every torrent in the form: files, server paths and magnets.
+  Remote nodes are not in this list.
+- **Destination folder.** With a category, leave it empty to use the category's
+  folder, or each destination node's own. A path typed there overrides both.
+  Without a category a folder is required; choosing an engine does not choose
+  one.
+
+## Trackers: "presence unconfirmed"
+
+The tracker's peer list did not confirm your address: it was not in the list, or
+the check could not tell. This is not an error by itself: trackers may leave out
+the peer that is asking.
+
+## The exit-IP panel
+
+The exit-IP badge opens a panel with one row per engine: the way out it is
+configured to use (VPN, proxy, interface or direct route) beside the IPv4 and
+IPv6 addresses measured.
+
+The path is what the configuration says. A measured address proves neither that
+peers can connect in nor that nothing leaks: `POST /api/network/check` is the
+leak test, and `GET /api/port-forward` says whether peers get in (see
+[`API.md`](API.md)).
+
+## Hoard storage volumes
+
+The Hoard tab shows up to three physical volumes beside the engine buttons, or
+one on mobile. Unavailable volumes come first, then the least free space;
+usage from 90% is highlighted. The +N button expands the remaining volumes.
+Volumes used only by race categories are omitted. Incognito mode hides paths.
+Measurements refresh every 30 seconds while Hoard is open, without scanning
+the torrent catalogue.
+
+To add a disk, mount it and register its path in `download_roots`. The figures
+cover the whole filesystem, independently of drain quotas. ZFS datasets and
+btrfs subvolumes appear as separate volumes. Uncreated category folders are
+skipped; missing configured roots remain unavailable. If an unmounted disk
+leaves an existing empty mountpoint, its figures describe the parent filesystem.
+Keep data disks mounted while using these paths. See
+[`GET /api/storage/volumes`](API.md#physical-storage-volumes) for probe limits
+and the shared cache.

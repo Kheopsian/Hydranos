@@ -320,7 +320,12 @@ Import wizard: [Migrating from qBittorrent](https://github.com/Kheopsian/Hydrano
 
 ## Duplicate-data statistics
 
-`GET /api/dedup/stats` identifies identical payload groups. `groups_separate_location`
+`GET /api/dedup/stats` identifies identical payload groups, among the torrents held.
+The count runs in the background, one at a time, and the request answers with the
+last one. A request that finds it too old (ten minutes at most) starts a new one:
+`"counting":true` says the figures are the previous ones, and to ask again for the
+new. While the first count of a large library runs it answers
+`{"enabled","method","pending":true,"counting":true}` without the counters. `groups_separate_location`
 counts different save folders, **including hardlinks**, and does not measure disk waste.
 `groups_shared_files` counts groups whose cached per-file identities all agree
 (volume and file id); `groups_distinct_files` counts measured distinct files, which
@@ -524,3 +529,18 @@ These were stubs up to 4.3.1: they returned a success-shaped answer and did noth
 ### Physical storage volumes
 
 `GET /api/storage/volumes` requires authentication and returns `{"volumes":[...]}`. Rows contain `paths`, `available` and the category `roles` seen on that filesystem (`race`, `hoard`, both, or empty for roots without categories). Available rows also contain physical `used`, `total` and `free` byte counts; `free` excludes filesystem-reserved space. These figures cover the entire filesystem, including data outside Hydranos, and are separate from race-drain quotas. Paths are limited to configured download roots and category folders; uncreated category folders are skipped, while an unavailable configured root remains an unavailable row. Measurements run in parallel through per-path probes limited to 3 seconds, with a shared 5-second cache, and never scan torrent records. The Hoard strip omits rows used only by race categories. Storage probes use their own key namespace so they cannot suppress engine resume probes. ZFS datasets and btrfs subvolumes appear as separate volumes. Storage reporting cannot distinguish an existing empty mountpoint left after unmount from an ordinary folder: it then reports the parent filesystem. Keep data disks mounted while using these paths; missing paths are reported unavailable.
+
+### DNS for an interface managed outside Hydranos
+
+For engines bound to an interface Hydranos did not create, `[network.interface_dns]` in the config file gives the DNS servers to use through it, by interface name:
+
+```toml
+[network.interface_dns]
+vpn0 = ["10.0.0.1"]
+```
+
+Names are then resolved through that interface and never by the host's DNS, even when the interface is absent at startup. Restart to apply. The setting creates no interface and changes neither routes nor firewall rules.
+
+### Which engines the exit probe measures
+
+An engine with `allow_direct = true` is measured even when the kill switch blocks the daemon's own default route. A blocked engine is never probed. An engine bound to an interface or a proxy is measured through it. `[daemon] exit_probe = false` stops all these requests.

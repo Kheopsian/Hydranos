@@ -587,7 +587,8 @@ mod tests {
 
     /// A refusal costs the same after an add as before it: nothing is walked.
     /// (A rebuild of the folder set at this size takes tens of milliseconds
-    /// even on a fast machine; a lookup takes microseconds.)
+    /// even on a fast machine; a lookup takes microseconds. The median is judged:
+    /// a walk would slow every refusal, a busy machine only delays a few.)
     #[test]
     fn a_refusal_right_after_an_add_does_not_walk_the_catalogue() {
         use typhon_engine::torrent::meta::TorrentState;
@@ -617,16 +618,17 @@ mod tests {
         let outside = file_in(&root.join("elsewhere").join("deep"), "a.torrent");
         let path = outside.to_string_lossy().into_owned();
         assert!(within_known_dirs(&s.state, &path).is_err());
-        let mut worst = std::time::Duration::ZERO;
+        let mut took = Vec::new();
         for _ in 0..20 {
             add_one(&manager);
             let t = std::time::Instant::now();
             assert!(within_known_dirs(&s.state, &path).is_err());
-            worst = worst.max(t.elapsed());
+            took.push(t.elapsed());
         }
+        took.sort();
         assert!(
-            worst < std::time::Duration::from_millis(20),
-            "a refusal after an add took {worst:?}"
+            took[took.len() / 2] < std::time::Duration::from_millis(20),
+            "refusals after an add took {took:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
