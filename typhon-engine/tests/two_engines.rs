@@ -25,8 +25,6 @@ const PIECE_LEN: usize = 16384;
 const PIECES: usize = 8;
 const TOTAL: usize = PIECE_LEN * PIECES;
 
-/// Deterministic, incompressible-enough content. The point is that every piece
-/// differs, so a picker that hands back the wrong one cannot pass by accident.
 /// The file at `target` once it holds `data`, or as it is after 30 s.
 ///
 /// Its length says nothing: a block written at the end, or a preallocated file,
@@ -45,6 +43,8 @@ async fn file_when_whole(target: &std::path::Path, data: &[u8]) -> Vec<u8> {
     got
 }
 
+/// Deterministic, incompressible-enough content. The point is that every piece
+/// differs, so a picker that hands back the wrong one cannot pass by accident.
 fn content() -> Vec<u8> {
     let mut out = Vec::with_capacity(TOTAL);
     let mut x: u32 = 0x1234_5678;
