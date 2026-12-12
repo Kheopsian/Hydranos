@@ -128,14 +128,20 @@ fn fetch_with(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<Strin
             resp.status().as_u16()
         ));
     }
-    let body = resp
-        .bytes()
-        .map_err(|e| format!("tracker list {url}: {e}"))?;
+    // Refused on what it says it is, then on what actually arrives: never more
+    // than one byte past the cap is held.
+    let too_big = || format!("tracker list {url}: more than {MAX_BYTES} bytes, not a tracker list");
+    if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(resp, MAX_BYTES as u64 + 1),
+        &mut body,
+    )
+    .map_err(|e| format!("tracker list {url}: {e}"))?;
     if body.len() > MAX_BYTES {
-        return Err(format!(
-            "tracker list {url}: {} bytes, not a tracker list",
-            body.len()
-        ));
+        return Err(too_big());
     }
     let urls = parse(&String::from_utf8_lossy(&body));
     if urls.is_empty() {
@@ -263,5 +269,29 @@ mod tests {
         assert!(!is_announce_url("http://"));
         assert!(!is_announce_url("magnet:?xt=urn:btih:00"));
         assert!(!is_announce_url("wss://t.example"));
+    }
+}
+
+#[cfg(test)]
+mod body_cap_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A server that never stops sending is cut off at the cap, not read until
+    /// the timeout or until memory runs out.
+    #[test]
+    fn an_endless_list_is_cut_off_at_the_cap() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/list", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut sock, _) = l.accept().unwrap();
+            let _ = sock.read(&mut [0u8; 1024]);
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            while sock.write_all(&[b'x'; 65536]).is_ok() {}
+        });
+        let began = Instant::now();
+        let e = fetch(&url).expect_err("refused");
+        assert!(e.contains("not a tracker list"), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 }
