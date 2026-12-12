@@ -1400,3 +1400,191 @@ async fn engine_network_edit_is_scoped_and_keeps_protections() {
         before
     );
 }
+
+#[tokio::test]
+async fn storage_volumes_use_roots_and_categories_without_torrent_paths() {
+    let (s, _) = populated("storage-volumes");
+    let category_path = s.dir.join("category");
+    std::fs::create_dir_all(&category_path).unwrap();
+    let mut cfg = (*s.state.cfg()).clone();
+    cfg.daemon.download_roots = vec![s.dir.to_string_lossy().into_owned()];
+    *s.state.config.write().unwrap() = Arc::new(cfg);
+    let response = category_create(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        serde_json::json!({"name": "volume", "save_path": category_path}).to_string(),
+    )
+    .await;
+    assert!(response.status().is_success());
+    // Legacy torrent paths outside the configured roots and categories must
+    // neither trigger filesystem probes nor appear as unavailable volumes.
+    for engine in s.state.engines.engines().iter() {
+        for torrent in engine.manager.all() {
+            *torrent.save_path.write() = s.dir.join("unregistered-torrent");
+        }
+    }
+    let response = get_storage_volumes(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let volumes = body["volumes"].as_array().unwrap();
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0]["available"], true);
+    assert!(volumes[0]["total"].as_u64().unwrap() > 0);
+    assert_eq!(
+        volumes[0]["paths"],
+        serde_json::json!([s.dir, category_path])
+    );
+    let response =
+        get_storage_volumes(State(s.state.clone()), RawQuery(None), HeaderMap::new()).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn unavailable_storage_path_is_not_replaced_by_parent_capacity() {
+    let s = st("storage-offline");
+    let paths: std::collections::BTreeSet<_> = [s.dir.join("missing/data")].into_iter().collect();
+    let readings = paths
+        .iter()
+        .map(|p: &std::path::PathBuf| (p.clone(), measure_storage_path(p)))
+        .collect();
+    let volumes = storage_volume_figures(readings, &paths, &Default::default());
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0]["available"], false);
+    assert!(volumes[0].get("free").is_none());
+}
+
+#[tokio::test]
+async fn storage_volumes_skip_uncreated_categories_but_keep_missing_download_roots() {
+    let (s, _) = populated("storage-uncreated-category");
+    let missing_root = s.dir.join("offline-root");
+    let missing_category = s.dir.join("planned-category");
+    let mut cfg = (*s.state.cfg()).clone();
+    cfg.daemon.download_roots = vec![
+        s.dir.to_string_lossy().into_owned(),
+        missing_root.to_string_lossy().into_owned(),
+    ];
+    *s.state.config.write().unwrap() = Arc::new(cfg);
+    let response = category_create(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        serde_json::json!({"name":"planned", "mode":"hoard", "save_path":missing_category})
+            .to_string(),
+    )
+    .await;
+    assert!(response.status().is_success());
+    assert!(!missing_category.exists());
+    let body =
+        body_json(get_storage_volumes(State(s.state.clone()), RawQuery(None), keyed(KEY)).await)
+            .await;
+    let rows = body["volumes"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{body}");
+    assert!(!rows.iter().any(|r| r["paths"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(missing_category))));
+    let offline = rows.iter().find(|r| r["available"] == false).unwrap();
+    assert_eq!(offline["paths"], serde_json::json!([missing_root]));
+}
+
+#[tokio::test]
+async fn storage_volumes_merge_category_roles_on_the_same_filesystem() {
+    let (s, _) = populated("storage-category-roles");
+    let category_path = s.dir.join("shared-category");
+    std::fs::create_dir_all(&category_path).unwrap();
+    for (name, mode) in [("race-data", "race"), ("hoard-data", "hoard")] {
+        let response = category_create(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"name":name, "mode":mode, "save_path":category_path}).to_string(),
+        )
+        .await;
+        assert!(response.status().is_success());
+    }
+    let body =
+        body_json(get_storage_volumes(State(s.state.clone()), RawQuery(None), keyed(KEY)).await)
+            .await;
+    let rows = body["volumes"].as_array().unwrap();
+    let volume = rows
+        .iter()
+        .find(|r| {
+            r["paths"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(category_path))
+        })
+        .unwrap();
+    assert_eq!(volume["roles"], serde_json::json!(["hoard", "race"]));
+}
+
+#[tokio::test]
+async fn storage_volumes_bound_stuck_paths_and_share_pending_probes() {
+    let s = st("storage-stuck");
+    let stuck = s.dir.join("stuck");
+    let healthy = s.dir.join("healthy");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let count = calls.clone();
+    let first = storage_probe_with(stuck.clone(), move |path| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        typhon_engine::torrent::volume::probe(path, move || {
+            wait.recv().unwrap();
+            StorageReading::Unavailable
+        })
+        .unwrap_or(StorageReading::Unavailable)
+    });
+    let second = storage_probe_with(stuck.clone(), |_| panic!("duplicate pending probe"));
+    let fast = storage_probe_with(healthy, |_| StorageReading::Available(42, (10, 100, 90)));
+    let started = std::time::Instant::now();
+    let (a, b, good) = tokio::join!(first, second, async {
+        let answer = fast.await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        answer
+    });
+    release.send(()).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(matches!(a, StorageReading::Unavailable));
+    assert!(matches!(b, StorageReading::Unavailable));
+    assert!(matches!(good, StorageReading::Available(42, _)));
+    assert!(matches!(
+        storage_probe_with(stuck, |_| panic!("cache bypass")).await,
+        StorageReading::Unavailable
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn storage_volumes_do_not_collide_with_engine_probes_of_the_same_path() {
+    let s = st("storage-engine-probe");
+    let path = s.dir.clone();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let engine = tokio::task::spawn_blocking(move || {
+        typhon_engine::torrent::volume::probe(path, move || {
+            let _ = ready.send(());
+            let _ = wait.recv();
+            42
+        })
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let measured = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        cached_storage_probe(s.dir.clone()),
+    )
+    .await;
+    release.send(()).unwrap();
+    assert!(
+        matches!(measured.unwrap(), StorageReading::Available(_, _)),
+        "an engine probe must not make the storage endpoint report an unavailable disk"
+    );
+    assert_eq!(
+        engine.await.unwrap(),
+        Some(42),
+        "the engine probe must also complete normally"
+    );
+}

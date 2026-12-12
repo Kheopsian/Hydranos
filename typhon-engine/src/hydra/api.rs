@@ -5462,6 +5462,156 @@ fn panel_figures(total: u64, free: u64) -> (i64, i64, f64) {
     (total, used, pct)
 }
 
+/// Filesystems used by categories or configured download roots.
+/// Physical figures, independent of race drain quotas. No request-supplied path.
+async fn get_storage_volumes(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let query = query.unwrap_or_default();
+    guard!(state, headers, query);
+    let mut paths: std::collections::BTreeSet<std::path::PathBuf> = state
+        .cfg()
+        .daemon
+        .download_roots
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    let roots = paths.clone();
+    let categories = categories_map(&state);
+    let mut roles =
+        std::collections::BTreeMap::<std::path::PathBuf, std::collections::BTreeSet<String>>::new();
+    for category in categories.values().filter(|c| !c.save_path.is_empty()) {
+        let path = std::path::PathBuf::from(&category.save_path);
+        paths.insert(path.clone());
+        roles.entry(path).or_default().insert(
+            if category.mode.trim().eq_ignore_ascii_case("hoard") {
+                "hoard"
+            } else {
+                "race"
+            }
+            .into(),
+        );
+    }
+    let readings = futures::future::join_all(paths.into_iter().map(|path| async {
+        let reading = cached_storage_probe(path.clone()).await;
+        (path, reading)
+    }))
+    .await;
+    Json(serde_json::json!({"volumes": storage_volume_figures(readings, &roots, &roles)}))
+        .into_response()
+}
+
+#[derive(Clone, Debug)]
+enum StorageReading {
+    Missing,
+    Unavailable,
+    Available(u64, (u64, u64, u64)),
+}
+
+// Both metadata and statfs may block on a disconnected mount. Keep every
+// filesystem operation inside the bounded probe, never on a request worker.
+fn measure_storage_path(path: &std::path::Path) -> StorageReading {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_dir() => return StorageReading::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return StorageReading::Missing
+        }
+        Err(_) => return StorageReading::Unavailable,
+        _ => {}
+    }
+    // Exact paths only. An existing empty mountpoint after unmount still
+    // reports its parent filesystem; detecting that requires a mount registry.
+    match crate::platform::volume_id(path).zip(crate::platform::usage(path)) {
+        Some((id, figures)) => StorageReading::Available(id, figures),
+        None => StorageReading::Unavailable,
+    }
+}
+
+type StorageProbeCell = Arc<tokio::sync::OnceCell<(std::time::Instant, StorageReading)>>;
+
+// A probe key is an identifier, never a filesystem path to access. Keep the
+// original OS path intact while separating UI probes from engine resume probes.
+fn storage_probe_key(path: &std::path::Path) -> std::path::PathBuf {
+    let mut key = std::ffi::OsString::from("storage-volumes:");
+    key.push(path.as_os_str());
+    key.into()
+}
+
+async fn cached_storage_probe(path: std::path::PathBuf) -> StorageReading {
+    storage_probe_with(path, |path| {
+        typhon_engine::torrent::volume::probe(storage_probe_key(&path), move || {
+            measure_storage_path(&path)
+        })
+        .unwrap_or(StorageReading::Unavailable)
+    })
+    .await
+}
+
+// A per-path single-flight cache shares pending and completed probes across
+// requests. The underlying volume probe also bounds stuck OS threads by path.
+async fn storage_probe_with(
+    path: std::path::PathBuf,
+    measure: impl FnOnce(std::path::PathBuf) -> StorageReading + Send + 'static,
+) -> StorageReading {
+    static CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, StorageProbeCell>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cell = {
+        let mut cache = CACHE.lock().unwrap();
+        cache.retain(|_, cell| {
+            cell.get()
+                .is_none_or(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5))
+        });
+        cache.entry(path.clone()).or_default().clone()
+    };
+    cell.get_or_init(|| async move {
+        let reading = tokio::task::spawn_blocking(move || measure(path))
+            .await
+            .unwrap_or(StorageReading::Unavailable);
+        (std::time::Instant::now(), reading)
+    })
+    .await
+    .1
+    .clone()
+}
+
+fn storage_volume_figures(
+    readings: Vec<(std::path::PathBuf, StorageReading)>,
+    roots: &std::collections::BTreeSet<std::path::PathBuf>,
+    roles: &std::collections::BTreeMap<std::path::PathBuf, std::collections::BTreeSet<String>>,
+) -> Vec<serde_json::Value> {
+    let mut volumes = std::collections::BTreeMap::<u64, serde_json::Value>::new();
+    let mut unavailable = Vec::new();
+    for (path, reading) in readings {
+        if matches!(reading, StorageReading::Missing) && !roots.contains(&path) {
+            continue;
+        }
+        let StorageReading::Available(id, (used, total, free)) = reading else {
+            unavailable.push(serde_json::json!({"paths": [path], "available": false,
+                "roles": roles.get(&path).cloned().unwrap_or_default()}));
+            continue;
+        };
+        let entry = volumes.entry(id).or_insert_with(|| {
+            serde_json::json!({"paths": [], "roles": [], "available": true,
+                "used": used, "total": total, "free": free})
+        });
+        entry["paths"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(path));
+        let mut merged: std::collections::BTreeSet<String> =
+            serde_json::from_value(entry["roles"].clone()).unwrap();
+        merged.extend(roles.get(&path).into_iter().flatten().cloned());
+        entry["roles"] = serde_json::json!(merged);
+    }
+    let mut out: Vec<_> = volumes.into_values().collect();
+    out.extend(unavailable);
+    out
+}
+
 /// Occupancy and policy of every volume that holds race data.
 ///
 /// A list, not three scalars. The old shape described one global `race_path`,
@@ -18499,6 +18649,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/public-ip", get(get_public_ip))
         .route("/api/hoard/stats", get(get_hoard_stats))
         .route("/api/engines", get(get_engines).post(post_engine_create))
+        .route("/api/storage/volumes", get(get_storage_volumes))
         .route("/api/drain/status", get(get_drain_status))
         .route("/api/drain/history", get(get_drain_history))
         .route("/api/drain/graduations", get(get_drain_graduations))

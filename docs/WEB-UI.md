@@ -33,3 +33,21 @@ The path is what the configuration says. A measured address proves neither that
 peers can connect in nor that nothing leaks: `POST /api/network/check` is the
 leak test, and `GET /api/port-forward` says whether peers get in (see
 [`API.md`](API.md)).
+
+## Hoard storage volumes
+
+The Hoard tab shows up to three physical volumes beside the engine buttons, or
+one on mobile. Unavailable volumes come first, then the least free space;
+usage from 90% is highlighted. The +N button expands the remaining volumes.
+Volumes used only by race categories are omitted. Incognito mode hides paths.
+Measurements refresh every 30 seconds while Hoard is open, without scanning
+the torrent catalogue.
+
+To add a disk, mount it and register its path in `download_roots`. The figures
+cover the whole filesystem, independently of drain quotas. ZFS datasets and
+btrfs subvolumes appear as separate volumes. Uncreated category folders are
+skipped; missing configured roots remain unavailable. If an unmounted disk
+leaves an existing empty mountpoint, its figures describe the parent filesystem.
+Keep data disks mounted while using these paths. See
+[`GET /api/storage/volumes`](API.md#physical-storage-volumes) for probe limits
+and the shared cache.
