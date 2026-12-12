@@ -7,10 +7,11 @@
 //! installation ever obtained a mapping automatically, while the interface told
 //! Proton users their port was "obtained by NAT-PMP and renewed continuously".
 //!
-//! This is what makes that true. It only ever ADDS a mapping, TCP and UDP;
-//! the listen port is never changed underneath the engines, because the
-//! tracker has already been told which port we are on -- it is the mapping
-//! that follows the engine's port, not the other way round.
+//! This is what makes that true. It maps TCP and UDP, and removes what it
+//! mapped when the engine leaves the port or the daemon stops. The listen port
+//! is never changed underneath the engines, because the tracker has already
+//! been told which port we are on -- it is the mapping that follows the
+//! engine's port, not the other way round.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -26,6 +27,9 @@ const LEASE: Duration = Duration::from_secs(3600);
 /// network with neither protocol will never succeed and retrying hard achieves
 /// nothing but noise in someone's router log.
 const RETRY: Duration = Duration::from_secs(15 * 60);
+/// The most a removal is waited for. A router that does not answer must not
+/// hold a stop or a port change; its lease then runs out on its own.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Our address on the local network.
 ///
@@ -246,6 +250,132 @@ pub async fn upnp_both(
     })
 }
 
+/// Who granted a mapping, and so who is asked to remove it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    NatPmp(std::net::SocketAddr),
+    Upnp(igd::Gateway),
+}
+
+/// Remove a mapping this process obtained. Without it the router keeps
+/// forwarding the port to this host until the lease runs out, to whatever
+/// binds it next.
+///
+/// UDP is only removed when it was granted: a refused one may be another
+/// machine's.
+///
+/// Both are tried: one that fails does not leave the other open. The first
+/// failure is the one reported.
+pub async fn release(granted: &Granted, via: &Via, internal_port: u16) -> Result<(), String> {
+    let mut failed = None;
+    for tcp in [true, false] {
+        if !tcp && granted.udp_error.is_some() {
+            continue;
+        }
+        let removed = match via {
+            // A lifetime of zero is NAT-PMP's removal (RFC 6886, 3.4).
+            Via::NatPmp(target) => {
+                portfwd::map_to(*target, tcp, internal_port, 0, Duration::ZERO, 1, None)
+                    .await
+                    .map(|_| ())
+            }
+            Via::Upnp(gateway) => {
+                let protocol = if tcp { "TCP" } else { "UDP" };
+                igd::delete_mapping(gateway, granted.external_port(), protocol).await
+            }
+        };
+        if let Err(e) = removed {
+            failed.get_or_insert(e);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// A mapping the router holds for us.
+struct Held {
+    granted: Granted,
+    via: Via,
+    internal_port: u16,
+    /// When the router last granted it: its lease runs from then.
+    at: tokio::time::Instant,
+}
+
+/// The engines with a mapper, and the port each is configured for, so that
+/// what another engine listens on now can be read.
+type Mappers = std::collections::BTreeMap<
+    String,
+    (std::sync::Arc<typhon_engine::torrent::TorrentManager>, u16),
+>;
+
+fn engines() -> &'static std::sync::Mutex<Mappers> {
+    static E: std::sync::OnceLock<std::sync::Mutex<Mappers>> = std::sync::OnceLock::new();
+    E.get_or_init(Default::default)
+}
+
+/// The external port each engine holds a mapping on.
+fn held_external() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, u16>> {
+    static H: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String, u16>>> =
+        std::sync::OnceLock::new();
+    H.get_or_init(Default::default)
+}
+
+/// Whether an engine other than `engine` listens on `internal_port` now, or
+/// holds a mapping on `external_port`: the router knows a mapping by its port,
+/// so removing ours would take theirs.
+fn another_engine_uses(engine: &str, internal_port: u16, external_port: u16) -> bool {
+    let listens = engines()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .any(|(name, (manager, configured))| {
+            name != engine && manager.listen_port_now(*configured) == internal_port
+        });
+    listens
+        || held_external()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|(name, port)| name != engine && *port == external_port)
+}
+
+/// `release`, bounded in time and logged.
+async fn release_logged(engine: &str, held: Held) {
+    let internal_port = held.internal_port;
+    held_external()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(engine);
+    if another_engine_uses(engine, internal_port, held.granted.external_port()) {
+        tracing::info!(engine = %engine, internal_port, "port forward kept: another engine uses that port now");
+        return;
+    }
+    let removal = release(&held.granted, &held.via, internal_port);
+    match tokio::time::timeout(RELEASE_TIMEOUT, removal).await {
+        Ok(Ok(())) => tracing::info!(engine = %engine, internal_port, "port forward removed"),
+        Ok(Err(e)) => {
+            tracing::info!(engine = %engine, internal_port, reason = %e, "port forward not removed; it expires with its lease")
+        }
+        Err(_) => {
+            tracing::info!(engine = %engine, internal_port, "no answer to the port forward removal; it expires with its lease")
+        }
+    }
+}
+
+/// The running mappers, so a stop can wait for their removals.
+static MAPPERS: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Wait, once the stop has begun, for the mappers to remove their mappings.
+pub async fn finish() {
+    let mappers = std::mem::take(&mut *MAPPERS.lock().unwrap_or_else(|p| p.into_inner()));
+    let all = async {
+        for mapper in mappers {
+            let _ = mapper.await;
+        }
+    };
+    let _ = tokio::time::timeout(RELEASE_TIMEOUT, all).await;
+}
+
 /// Try NAT-PMP, then UPnP, and say which worked.
 ///
 /// NAT-PMP first because it is cheap -- one datagram to a known address -- and
@@ -254,13 +384,13 @@ pub async fn upnp_both(
 ///
 /// Both protocols map TCP AND UDP: until 4.4 only TCP was asked for, so uTP
 /// and DHT peers could never reach an engine behind a home router.
-pub async fn map_once(internal_port: u16) -> Result<Granted, String> {
+pub async fn map_once(internal_port: u16) -> Result<(Granted, Via), String> {
     let mut why = Vec::new();
 
     if let Some(gw) = default_gateway() {
         let target = std::net::SocketAddr::new(IpAddr::V4(gw), portfwd::NATPMP_PORT);
         match natpmp_both(target, internal_port, portfwd::ATTEMPTS).await {
-            Ok(g) => return Ok(g),
+            Ok(g) => return Ok((g, Via::NatPmp(target))),
             Err(e) => why.push(format!("NAT-PMP: {e}")),
         }
     } else {
@@ -274,7 +404,7 @@ pub async fn map_once(internal_port: u16) -> Result<Granted, String> {
 
     match igd::discover().await {
         Ok(gateway) => match upnp_both(&gateway, &local.to_string(), internal_port).await {
-            Ok(g) => return Ok(g),
+            Ok(g) => return Ok((g, Via::Upnp(gateway))),
             Err(e) => why.push(format!("UPnP: {e}")),
         },
         Err(e) => why.push(format!("UPnP: {e}")),
@@ -288,16 +418,62 @@ pub async fn map_once(internal_port: u16) -> Result<Granted, String> {
 /// The port is read from the engine at each round (`announced_port`), so a
 /// listen-port change made live is mapped within seconds, not at the next
 /// start: until 4.4 the mapper kept renewing the port the engine had left.
-/// The old port's lease is simply not renewed and expires on the router.
+/// The old port's mapping is removed first, and the last one when the daemon
+/// stops (`finish`).
 pub fn spawn(
     engine: String,
     manager: std::sync::Arc<typhon_engine::torrent::TorrentManager>,
     configured_port: u16,
 ) {
-    tokio::spawn(async move {
-        loop {
+    engines()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(engine.clone(), (manager.clone(), configured_port));
+    let mapper = tokio::spawn(async move {
+        let stop = typhon_engine::stop::global();
+        let mut held: Option<Held> = None;
+        'mapper: loop {
             let internal_port = manager.listen_port_now(configured_port);
-            let outcome = map_once(internal_port).await;
+            if held
+                .as_ref()
+                .is_some_and(|h| h.internal_port != internal_port)
+            {
+                if let Some(old) = held.take() {
+                    release_logged(&engine, old).await;
+                }
+            }
+            let mapped = tokio::select! {
+                m = map_once(internal_port) => m,
+                _ = stop.wait() => break,
+            };
+            // A renewal that fails leaves the old mapping where it was, unless
+            // the router says the port is another machine's now, or its lease
+            // has run out: removing either later would take someone else's.
+            if let Err(e) = &mapped {
+                if held
+                    .as_ref()
+                    .is_some_and(|h| h.at.elapsed() >= LEASE || is_conflict(e))
+                {
+                    held = None;
+                    held_external()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&engine);
+                }
+            }
+            let outcome = mapped.map(|(granted, via)| {
+                held_external()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(engine.clone(), granted.external_port());
+                held = Some(Held {
+                    granted: granted.clone(),
+                    via,
+                    internal_port,
+                    at: tokio::time::Instant::now(),
+                });
+                granted
+            });
             record(&engine, internal_port, &outcome);
             let wait = match &outcome {
                 Ok(g) => {
@@ -331,14 +507,27 @@ pub fn spawn(
                 if !crate::shutdown::sleep(PORT_WATCH.min(until - tokio::time::Instant::now()))
                     .await
                 {
-                    return;
+                    break 'mapper;
                 }
                 if manager.listen_port_now(configured_port) != internal_port {
                     break;
                 }
             }
         }
+        if let Some(last) = held {
+            release_logged(&engine, last).await;
+        }
     });
+    MAPPERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(mapper);
+}
+
+/// Whether the router's refusal says the external port is mapped to another
+/// machine (UPnP 718).
+fn is_conflict(error: &str) -> bool {
+    error.contains("718") || error.contains("already mapped to another machine")
 }
 
 /// How often a sleeping mapper looks at the engine's port.
@@ -521,6 +710,124 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
             second.contains("<NewExternalPort>16172</NewExternalPort>"),
             "{second}"
         );
+    }
+
+    /// A NAT-PMP removal is a request with a lifetime of zero, for TCP and
+    /// for UDP.
+    #[tokio::test]
+    async fn natpmp_release_asks_for_a_zero_lifetime() {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = sock.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            while let Ok((12, from)) = sock.recv_from(&mut buf).await {
+                let _ = tx.send(buf[..12].to_vec());
+                let mut reply = [0u8; 16];
+                reply[1] = 128 + buf[1];
+                reply[8..10].copy_from_slice(&buf[4..6]);
+                let _ = sock.send_to(&reply, from).await;
+            }
+        });
+        let granted = Granted {
+            how: Mapped::NatPmp {
+                external_port: 50000,
+            },
+            udp_error: None,
+        };
+        release(&granted, &Via::NatPmp(target), 16171)
+            .await
+            .unwrap();
+        for tcp in [true, false] {
+            let sent = rx.recv().await.unwrap();
+            assert_eq!(sent, portfwd::request(tcp, 16171, 0, Duration::ZERO));
+        }
+    }
+
+    /// One protocol's removal that fails does not stop the other's.
+    #[tokio::test]
+    async fn a_failed_tcp_removal_still_removes_udp() {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = sock.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            let mut n = 0;
+            while let Ok((12, from)) = sock.recv_from(&mut buf).await {
+                n += 1;
+                let _ = tx.send(buf[..12].to_vec());
+                let mut reply = [0u8; 16];
+                reply[1] = 128 + buf[1];
+                // The first, TCP, is refused (result code 2).
+                reply[3] = if n == 1 { 2 } else { 0 };
+                reply[8..10].copy_from_slice(&buf[4..6]);
+                let _ = sock.send_to(&reply, from).await;
+            }
+        });
+        let granted = Granted {
+            how: Mapped::NatPmp {
+                external_port: 50000,
+            },
+            udp_error: None,
+        };
+        let r = release(&granted, &Via::NatPmp(target), 16173).await;
+        assert!(r.is_err(), "the failure is reported");
+        for tcp in [true, false] {
+            let sent = rx.recv().await.unwrap();
+            assert_eq!(sent, portfwd::request(tcp, 16173, 0, Duration::ZERO));
+        }
+    }
+
+    /// A mapping another engine has taken over is not removed, nor is one
+    /// the router calls another machine's.
+    #[test]
+    fn a_port_another_engine_uses_is_not_removed() {
+        held_external()
+            .lock()
+            .unwrap()
+            .insert("engine-b-test".into(), 51111);
+        assert!(another_engine_uses("engine-a-test", 1, 51111));
+        assert!(!another_engine_uses("engine-b-test", 1, 51111));
+        assert!(!another_engine_uses("engine-a-test", 1, 51112));
+        held_external().lock().unwrap().remove("engine-b-test");
+        assert!(is_conflict(
+            "UPnP: that external port is already mapped to another machine"
+        ));
+        assert!(is_conflict("UPnP: the router answered 500 (718)"));
+        assert!(!is_conflict("UPnP: cannot reach the router"));
+    }
+
+    /// A UPnP removal names the external port, once per protocol that was
+    /// granted: a refused UDP port may be another machine's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn upnp_release_deletes_only_what_was_granted() {
+        let (url, rx) = upnp_router(3);
+        let via = Via::Upnp(igd::Gateway {
+            control_url: url,
+            service_type: "urn:schemas-upnp-org:service:WANIPConnection:1".into(),
+        });
+        let mut granted = Granted {
+            how: Mapped::Upnp {
+                external_port: 16172,
+            },
+            udp_error: None,
+        };
+        release(&granted, &via, 16172).await.unwrap();
+        granted.udp_error = Some("refused".into());
+        release(&granted, &via, 16172).await.unwrap();
+        for protocol in ["TCP", "UDP", "TCP"] {
+            let sent = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert!(sent.contains("#DeletePortMapping"), "{sent}");
+            assert!(
+                sent.contains("<NewExternalPort>16172</NewExternalPort>"),
+                "{sent}"
+            );
+            assert!(
+                sent.contains(&format!("<NewProtocol>{protocol}</NewProtocol>")),
+                "{sent}"
+            );
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     /// What `/api/port-forward` reads: the last outcome, failure or refusal

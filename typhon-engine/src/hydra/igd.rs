@@ -226,6 +226,53 @@ pub fn fault_text(code: u16) -> &'static str {
     }
 }
 
+/// The SOAP body removing a mapping. A router knows one by its external port
+/// and protocol.
+pub fn delete_mapping_body(service_type: &str, external_port: u16, protocol: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\"?>\
+         <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+         <s:Body><u:DeletePortMapping xmlns:u=\"{service_type}\">\
+         <NewRemoteHost></NewRemoteHost>\
+         <NewExternalPort>{external_port}</NewExternalPort>\
+         <NewProtocol>{protocol}</NewProtocol>\
+         </u:DeletePortMapping></s:Body></s:Envelope>"
+    )
+}
+
+/// Remove one mapping obtained with `add_mapping`.
+pub async fn delete_mapping(
+    gateway: &Gateway,
+    external_port: u16,
+    protocol: &str,
+) -> Result<(), String> {
+    // As for the mapping: no proxy. No redirect off the router either.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let body = delete_mapping_body(&gateway.service_type, external_port, protocol);
+    let resp = client
+        .post(&gateway.control_url)
+        .header("Content-Type", "text/xml; charset=\"utf-8\"")
+        .header(
+            "SOAPAction",
+            format!("\"{}#DeletePortMapping\"", gateway.service_type),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach the router: {e}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("the router answered {}", resp.status()))
+    }
+}
+
 /// Shout on the local network and take the first gateway that answers.
 pub async fn discover() -> Result<Gateway, String> {
     let target: SocketAddr = SSDP_ADDR

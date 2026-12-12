@@ -1,0 +1,1 @@
+- The port forward asked of the home router (UPnP or NAT-PMP) is now removed when the daemon stops or an engine changes its listen port. It used to stay open for up to an hour.
