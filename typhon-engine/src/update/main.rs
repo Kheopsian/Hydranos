@@ -1835,7 +1835,9 @@ mod tests {
         mode(&dir.join("hydranos"), 0o757);
         assert!(installed_is_untrusted(&dir), "refused, not absent");
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!installed_is_untrusted(&scratch("version-none2").join("missing")));
+        assert!(!installed_is_untrusted(
+            &scratch("version-none2").join("missing")
+        ));
     }
 
     #[cfg(unix)]
