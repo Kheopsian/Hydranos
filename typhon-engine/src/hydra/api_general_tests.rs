@@ -741,3 +741,50 @@ fn pruning_imports_spares_a_running_job() {
     assert_eq!(jobs.len(), IMPORTS_KEPT + 1);
     assert!(jobs.contains_key(&format!("imp-{:020}", 0)));
 }
+
+/// A burst of wrong passwords gets the same five tries as one after another:
+/// they used to be let through together, before any of them was counted.
+#[tokio::test]
+async fn a_burst_of_wrong_logins_is_checked_no_more_than_five_times() {
+    use tower::ServiceExt;
+    let st = state("the-api-key", &bcrypt::hash("right-password", 4).unwrap());
+    let peer: std::net::SocketAddr = "203.0.113.9:40000".parse().unwrap();
+    let mut burst = tokio::task::JoinSet::new();
+    for i in 0..20 {
+        let (uri, kind, body) = if i % 2 == 0 {
+            (
+                "/api/login",
+                "application/json",
+                r#"{"username":"admin","password":"wrong"}"#,
+            )
+        } else {
+            (
+                "/api/v2/auth/login",
+                "application/x-www-form-urlencoded",
+                "username=admin&password=wrong",
+            )
+        };
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", kind)
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let app =
+            super::router(st.clone()).layer(axum::extract::connect_info::MockConnectInfo(peer));
+        burst.spawn(async move {
+            let r = app.oneshot(req).await.unwrap();
+            let status = r.status();
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            // A password that was checked and found wrong, on either route.
+            status == StatusCode::UNAUTHORIZED || body.as_ref() == b"Fails."
+        });
+    }
+    let mut checked = 0;
+    while let Some(wrong) = burst.join_next().await {
+        checked += usize::from(wrong.unwrap());
+    }
+    assert_eq!(checked, 5);
+}
