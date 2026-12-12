@@ -133,7 +133,7 @@ pub type Owner = u64;
 pub const MAX_PIECE_OWNERS: usize = 4;
 
 /// Does the peer's bitfield (MSB-first) have this piece?
-fn peer_has_piece(peer_has: &[u8], piece: u32) -> bool {
+pub(crate) fn peer_has_piece(peer_has: &[u8], piece: u32) -> bool {
     let byte_idx = piece as usize / 8;
     byte_idx < peer_has.len() && (peer_has[byte_idx] >> (7 - (piece % 8))) & 1 == 1
 }

@@ -794,10 +794,13 @@ pub async fn run(
                 }
             }
         }
-        // Barred from downloading while interest was already declared: say so,
-        // so the peer stops holding an unchoke slot for us. Lifting the bar
-        // re-declares it through the line below.
-        if dl.am_interested && torrent.is_seed_only() {
+        // Barred from downloading while interest was already declared, or
+        // nothing left that this peer could give us: say so, so it stops
+        // holding an unchoke slot for us. Lifting the bar, or the peer
+        // gaining a piece we lack, re-declares it through the line below.
+        if dl.am_interested
+            && (torrent.is_seed_only() || dl.nothing_left_to_want(std::time::Instant::now()))
+        {
             dl.am_interested = false;
             framed.send(Message::NotInterested).await.ok();
         }
