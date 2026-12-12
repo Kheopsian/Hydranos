@@ -944,10 +944,12 @@ pub(crate) fn engine_qbit_rows(
     let agent = local_agent(engine_id);
     let empty = crate::row::StoreFacts::default();
     let mut rows = Vec::new();
-    // Torrents a job is moving the data of (a move or a graduation, queued or
-    // running) are reported `moving`, as qBittorrent does: Sonarr and Radarr
-    // read it as still downloading and import once the files are in place.
-    // Reported as seeding, they hardlinked from the folder being emptied.
+    // Torrents a job is moving the data of, queued or running, are reported
+    // `moving`, as qBittorrent does: Sonarr and Radarr read it as still
+    // downloading and import once the files are in place. Reported as seeding,
+    // they hardlinked from the folder being emptied. ⚠ A running graduation is
+    // not covered: the torrent leaves its engine while its files copy, so it
+    // is not listed at all until it reaches the other one.
     let moving: std::collections::HashSet<String> = state
         .store
         .read()
