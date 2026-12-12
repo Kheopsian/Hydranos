@@ -810,6 +810,18 @@ pub enum Commit {
     Failed,
 }
 
+/// Calls `PiecePicker::write_ended` for a piece when dropped.
+struct WriteEnds<'a>(&'a std::sync::Mutex<piece_picker::PiecePicker>, u32);
+
+impl Drop for WriteEnds<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write_ended(self.1);
+    }
+}
+
 async fn commit(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
@@ -820,6 +832,9 @@ async fn commit(
         Some(p) => p,
         None => return Commit::Failed,
     };
+    // The picker holds the piece back from every source until this returns,
+    // or is cancelled.
+    let _reserved = WriteEnds(picker, index);
     // A seed-only torrent keeps nothing it is sent (the flag may have been set
     // while this piece was in flight): not written, and not a disk failure.
     if torrent.is_seed_only() {
@@ -1567,6 +1582,28 @@ mod tests {
         assert!(!reqs.is_empty(), "it is asked to help");
         let mut seen = std::collections::HashSet::new();
         assert!(reqs.iter().all(|r| seen.insert(*r)), "no block twice");
+    }
+
+    /// A commit that stores nothing gives the piece back to the picker.
+    #[test]
+    fn a_piece_that_was_not_stored_can_be_fetched_again() {
+        let t = downloading(1, 16384);
+        t.seed_only.store(true, Ordering::Relaxed);
+        let disk = Arc::new(DiskManager::new(100));
+        let picker = t.picker.get().unwrap();
+        {
+            let mut p = picker.lock().unwrap();
+            p.start_piece(0, 16384, 16384, 1);
+            p.receive_block(0, 0, &[0u8; 16384]);
+        }
+        let data = picker.lock().unwrap().take_piece_data(0).unwrap();
+        assert!(picker.lock().unwrap().is_pending(0));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(!rt.block_on(commit_piece(&t, &disk, 0, data)));
+        assert!(!picker.lock().unwrap().is_pending(0));
     }
 
     /// A piece that was in flight when the flag was set is not kept, and the
