@@ -1,0 +1,1 @@
+- On the Daylight theme, the right-click menu was dark with dark text, its entries hard to read. It now takes the theme's colours, like the rest of the page.

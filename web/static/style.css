@@ -1608,8 +1608,8 @@ tr.row-selected td {
 .ctx-menu {
     position: fixed;
     z-index: 9999;
-    background: #1a2233;
-    border: 1px solid #2a3a52;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
     border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.5);
     min-width: 200px;
@@ -1628,7 +1628,7 @@ tr.row-selected td {
 
 .ctx-separator {
     height: 1px;
-    background: #2a3a52;
+    background: var(--border);
     margin: 4px 0;
 }
 
