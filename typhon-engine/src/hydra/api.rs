@@ -2408,7 +2408,9 @@ pub(crate) async fn fetch_release_tags(url: &str) -> Result<String, String> {
     if r.status().as_u16() != 200 {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    r.text().await.map_err(|e| e.to_string())
+    // A hundred tags are a few tens of kilobytes.
+    let body = typhon_engine::tracker::http::read_capped(r, 1 << 20).await?;
+    String::from_utf8(body).map_err(|e| e.to_string())
 }
 
 async fn latest_release(state: &AppState) -> (String, String) {
@@ -16845,17 +16847,9 @@ async fn post_network_check(
         async move {
             let c = client.map_err(|e| format!("no HTTP client: {e}"))?;
             let r = c.get(&echo).send().await.map_err(|e| e.to_string())?;
-            let ip = r
-                .text()
-                .await
-                .map_err(|e| e.to_string())?
-                .trim()
-                .to_string();
-            // An echo answers a bare address; anything else is a captive
-            // portal or an error page, and comparing it would prove nothing.
-            ip.parse::<std::net::IpAddr>()
-                .map(|_| ip.clone())
-                .map_err(|_| format!("the echo service did not answer an address: {:.60}", ip))
+            // An echo answers a bare address; anything else would prove
+            // nothing by being compared.
+            crate::netprobe::echo_address(r).await
         }
     };
 
