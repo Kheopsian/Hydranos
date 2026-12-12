@@ -643,6 +643,7 @@ pub async fn run(
     let mut rate_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
     let mut rate_timer_at: Option<tokio::time::Instant> = None;
     let mut connect_budget = crate::peer::holepunch::ConnectBudget::default();
+    let mut rendezvous_budget = crate::peer::holepunch::ConnectBudget::default();
     let mut pex_budget = extension::PexDialBudget::default();
 
     loop {
@@ -1177,34 +1178,20 @@ pub async fn run(
                                         // has and is emptied by the RAII guard
                                         // when a session ends.
                                         Some(Punch::Rendezvous(target)) => {
-                                            let (connected, supports) =
-                                                match torrent.peers.get(&target) {
-                                                    Some(e) => (
-                                                        true,
-                                                        e.supports_holepunch
-                                                            .load(Ordering::Relaxed),
-                                                    ),
-                                                    None => (false, false),
-                                                };
-                                            let reply = crate::peer::holepunch::answer_rendezvous(
-                                                addr, target, connected, supports,
+                                            let reply = crate::peer::holepunch::relay_rendezvous(
+                                                addr,
+                                                target,
+                                                &torrent.peers,
+                                                &mut rendezvous_budget,
+                                                std::time::Instant::now(),
                                             );
-                                            // BOTH sides, or neither: the asker
-                                            // dials into a closed NAT unless the
-                                            // other end punches at the same moment.
-                                            // Queued here and sent by that peer's
-                                            // own task, which owns its socket.
-                                            if matches!(reply, Punch::Connect(_)) {
-                                                if let Some(e) = torrent.peers.get(&target) {
-                                                    e.queue_punch(addr);
-                                                }
-                                            }
                                             // Their id, not ours: an extended
                                             // message is addressed with the number
                                             // the RECEIVER advertised.
-                                            if let Some(id) =
-                                                peer_ext.as_ref().and_then(|e| e.ut_holepunch_id)
-                                            {
+                                            if let (Some(reply), Some(id)) = (
+                                                reply,
+                                                peer_ext.as_ref().and_then(|e| e.ut_holepunch_id),
+                                            ) {
                                                 framed
                                                     .send(Message::Extended {
                                                         ext_id: id,
