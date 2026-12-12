@@ -10831,7 +10831,8 @@ async fn get_torrent_file(
 
 /// Download a selection: `format=zip` (the `.torrent` files, default),
 /// `txt` (one hash per line) or `csv`. `strip_trackers=1` removes the announce
-/// URLs from every `.torrent` in the zip, passkeys with them.
+/// URLs from every `.torrent` in the zip, passkeys with them, along with web
+/// seeds, comments and the rest outside the info dict.
 ///
 /// The selection is the `selection` field, the same JSON every selection
 /// action takes (`selection::Selection`: rows, or a filter with exceptions),
