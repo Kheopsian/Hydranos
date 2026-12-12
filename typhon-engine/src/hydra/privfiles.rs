@@ -6,6 +6,8 @@
 //! left at 0644 are brought back to 0600 at startup. Nothing here touches the
 //! process umask: downloaded files keep the mode their writer gave them. Off
 //! by default; without effect off Unix.
+//!
+//! `bench.db` is 0600 with the option off too (`BenchDb::open`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -232,7 +234,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// What the option changes: with it off, a new database takes the mode its
+    /// What the option changes: with it off, a new store takes the mode its
     /// creator's umask gives it, like any file written beside it.
     #[test]
     fn a_new_store_takes_the_umask_mode_when_the_option_is_off() {
@@ -240,14 +242,35 @@ mod tests {
         let d = dir("umask");
         let reference = d.join("reference");
         std::fs::write(&reference, b"x").unwrap();
-        let (db, bench) = (d.join("hydra.db"), d.join("bench.db"));
+        let db = d.join("hydra.db");
         let store = crate::store::Store::open(&db, false).unwrap();
-        let bench_db = crate::benchdb::BenchDb::open(&bench).unwrap();
-        for p in [&db, &bench] {
-            assert_eq!(mode(p), mode(&reference), "{}", p.display());
-        }
+        assert_eq!(mode(&db), mode(&reference));
         drop(store);
-        drop(bench_db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `bench.db` holds peer addresses: created owner-only, and one left
+    /// readable is tightened when opened, whatever the option says.
+    #[test]
+    fn bench_db_is_0600_even_when_the_option_is_off() {
+        let _g = flag_lock();
+        let d = dir("benchdefault");
+        ON.store(false, Ordering::Relaxed);
+        let bench = d.join("bench.db");
+        let assert_private = || {
+            for p in store_files(&bench).iter().filter(|p| p.exists()) {
+                assert_eq!(mode(p), 0o600, "{}", p.display());
+            }
+        };
+        let first = crate::benchdb::BenchDb::open(&bench).unwrap();
+        assert_private();
+        for p in store_files(&bench).iter().filter(|p| p.exists()) {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let again = crate::benchdb::BenchDb::open(&bench).unwrap();
+        assert_private();
+        drop(first);
+        drop(again);
         let _ = std::fs::remove_dir_all(&d);
     }
 
