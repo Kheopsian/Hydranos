@@ -954,6 +954,16 @@ fn at_connection_cap(t: &crate::torrent::meta::TorrentState, ip: std::net::IpAdd
     true
 }
 
+/// Whether `at_connection_cap` would refuse this peer now, without making
+/// room for it. For the encrypted handshake, which must decide whether to
+/// answer before the peer has finished it: nobody is evicted for a peer that
+/// may still go no further.
+fn would_be_at_cap(t: &crate::torrent::meta::TorrentState, ip: std::net::IpAddr) -> bool {
+    let limiter = t.limiter();
+    source_at_cap(ip, limiter.max_connections())
+        || (limiter.conn_cap_reached() && !limiter.turnover().has_idle(std::time::Instant::now()))
+}
+
 /// Whether an inbound peer may open a session on this torrent.
 ///
 /// A stopped torrent -- by the operator, the queue, or held by a path claim
@@ -1401,6 +1411,8 @@ async fn handle_incoming(
 
         let tm_clone = torrent_mgr.clone();
         let unknown_skey = std::sync::atomic::AtomicBool::new(false);
+        // A torrent we hold but will not take this peer on.
+        let turned_away = std::sync::atomic::AtomicBool::new(false);
         let mse_res = tokio::time::timeout(
             HS_TIMEOUT,
             crate::crypto::mse::handshake_incoming_with(
@@ -1410,11 +1422,25 @@ async fn handle_incoming(
                 &peer_id,
                 // resolved per torrent below, same rule as the plaintext path
                 |req2_hash| {
-                    let found = tm_clone.lookup_skey(req2_hash);
-                    if found.is_none() {
+                    let Some(info_hash) = tm_clone.lookup_skey(req2_hash) else {
                         unknown_skey.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return None;
+                    };
+                    // Decided here, before the exchange answers: a stopped or
+                    // full torrent says as little as one we do not have.
+                    match tm_clone.get(&info_hash) {
+                        Some(t) if !accepts_inbound(&t) => {
+                            INBOUND_REFUSED_PAUSED
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Some(t) if !would_be_at_cap(&t, addr.ip()) => return Some(info_hash),
+                        Some(_) => {
+                            INBOUND_REFUSED_CAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        None => {}
                     }
-                    found
+                    turned_away.store(true, std::sync::atomic::Ordering::Relaxed);
+                    None
                 },
                 torrent_mgr.policy().encryption() == crate::peer::extension::Encryption::Require,
             ),
@@ -1437,6 +1463,8 @@ async fn handle_incoming(
                     }
                     None => return,
                 };
+                // Again, and for good: others may have taken the room while
+                // this handshake was finishing.
                 if at_connection_cap(&torrent, addr.ip()) {
                     return;
                 }
@@ -1450,6 +1478,9 @@ async fn handle_incoming(
                 )
             }
             Err(e) => {
+                if turned_away.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 if unknown_skey.load(std::sync::atomic::Ordering::Relaxed) {
                     torrent_mgr.unknown_hashes().note_unknown(
                         addr.ip(),
@@ -1991,6 +2022,51 @@ mod paused_inbound_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A stopped torrent does not answer an encrypted handshake either: the
+    /// caller gets what it would for a torrent we do not have.
+    #[tokio::test]
+    async fn a_paused_torrent_does_not_answer_an_encrypted_handshake() {
+        use std::sync::atomic::Ordering;
+        let (mgr, disk, root) = manager("mse-paused");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        mgr.get(&ih)
+            .unwrap()
+            .is_paused
+            .store(true, Ordering::Relaxed);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (s, addr) = listener.accept().await.unwrap();
+            handle_incoming(
+                super::PeerTransport::Tcp(s),
+                addr,
+                mgr,
+                disk,
+                [7u8; 20],
+                None,
+                at.port(),
+            )
+            .await;
+        });
+        let mut t = super::PeerTransport::Tcp(tokio::net::TcpStream::connect(at).await.unwrap());
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::crypto::mse::handshake_outgoing(&mut t, &ih, b"-TY0001-initiator000"),
+        )
+        .await
+        .expect("the server closed rather than leave us waiting");
+        assert!(done.is_err(), "a paused torrent answered");
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Parent-compatible control: with no setting, a source that sends fifty
     /// handshakes for unknown info_hashes is still answered for a real one.
     /// Uses no `max_unknown_infohash_per_ip` symbol.
@@ -2187,6 +2263,147 @@ mod paused_inbound_tests {
             answered.len() >= 48 && answered[0] == 19,
             "under the ceiling it answers"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Relays a connection to `server`, holding back the last bytes of the
+    /// initiator's second message until every relay of `all` has got that far:
+    /// the handshakes are then all past the first check, and finish together.
+    async fn hold_the_last_bytes(
+        client: tokio::net::TcpStream,
+        server: std::net::SocketAddr,
+        all: Arc<tokio::sync::Barrier>,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut from_client, mut to_client) = client.into_split();
+        let server = tokio::net::TcpStream::connect(server).await.unwrap();
+        let (mut from_server, mut to_server) = server.into_split();
+        let answered = Arc::new(AtomicBool::new(false));
+        let seen = answered.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = from_server.read(&mut buf).await {
+                seen.store(true, Ordering::SeqCst);
+                if to_client.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut buf = [0u8; 4096];
+        let mut second = Vec::new();
+        while second.is_empty() {
+            let n = from_client.read(&mut buf).await.unwrap();
+            assert!(n > 0, "the initiator hung up");
+            if answered.load(Ordering::SeqCst) {
+                second.extend_from_slice(&buf[..n]);
+            } else {
+                to_server.write_all(&buf[..n]).await.unwrap();
+            }
+        }
+        let quiet = std::time::Duration::from_millis(300);
+        while let Ok(Ok(n @ 1..)) = tokio::time::timeout(quiet, from_client.read(&mut buf)).await {
+            second.extend_from_slice(&buf[..n]);
+        }
+        let (first, last) = second.split_at(second.len() - 10);
+        to_server.write_all(first).await.unwrap();
+        tokio::time::sleep(quiet).await;
+        all.wait().await;
+        to_server.write_all(last).await.unwrap();
+        let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
+    }
+
+    /// ⭐ Encrypted handshakes that all began while there was room do not all
+    /// get in: the ceiling is checked again as each one finishes.
+    #[tokio::test]
+    async fn handshakes_finishing_together_do_not_pass_the_ceiling() {
+        const PEERS: u8 = 4;
+        let (mgr, disk, root) = manager("mse-together");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        mgr.limiter().set_max_connections(1);
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_at = server.local_addr().unwrap();
+        let (m, d) = (mgr.clone(), disk.clone());
+        tokio::spawn(async move {
+            while let Ok((s, addr)) = server.accept().await {
+                tokio::spawn(handle_incoming(
+                    super::PeerTransport::Tcp(s),
+                    addr,
+                    m.clone(),
+                    d.clone(),
+                    [7u8; 20],
+                    None,
+                    server_at.port(),
+                ));
+            }
+        });
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_at = relay.local_addr().unwrap();
+        let all = Arc::new(tokio::sync::Barrier::new(PEERS as usize));
+        tokio::spawn(async move {
+            while let Ok((c, _)) = relay.accept().await {
+                tokio::spawn(hold_the_last_bytes(c, server_at, all.clone()));
+            }
+        });
+
+        let mut peers = tokio::task::JoinSet::new();
+        for n in 0..PEERS {
+            peers.spawn(async move {
+                let stream = tokio::net::TcpStream::connect(relay_at).await.unwrap();
+                let mut t = super::PeerTransport::Tcp(stream);
+                let done = crate::crypto::mse::handshake_outgoing(&mut t, &ih, &[n + 1; 20]).await;
+                (done.is_ok(), t)
+            });
+        }
+        let mut open = Vec::new();
+        let wait = std::time::Duration::from_secs(20);
+        while let Some(r) = tokio::time::timeout(wait, peers.join_next())
+            .await
+            .expect("a handshake never ended")
+        {
+            let (answered, t) = r.unwrap();
+            assert!(answered, "all began while there was room");
+            open.push(t);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(mgr.limiter().live_connections(), 1);
+
+        drop(open);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The check made while a handshake is still open evicts nobody.
+    #[tokio::test]
+    async fn asking_whether_there_would_be_room_closes_no_session() {
+        use std::sync::atomic::Ordering;
+        let (mgr, _disk, root) = manager("would-be");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        let (_guards, stats) = fill_to_ceiling(&mgr, ih, 4);
+        let t = mgr.get(&ih).unwrap();
+        let honest: std::net::IpAddr = "198.51.100.7".parse().unwrap();
+
+        assert!(!super::would_be_at_cap(&t, honest));
+        assert!(stats.iter().all(|s| !s.closing.load(Ordering::Relaxed)));
+        // The real check then makes the room.
+        assert!(!super::at_connection_cap(&t, honest));
+        let closing = stats.iter().filter(|s| s.closing.load(Ordering::Relaxed));
+        assert_eq!(closing.count(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }
