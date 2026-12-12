@@ -12041,12 +12041,29 @@ document.addEventListener("click", e => {
 
 // ─── Changelog (renders the repo CHANGELOG.md, single source) ───────────────
 function _renderMarkdown(md) {
-    const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const inline = t => esc(t)
+    // Quotes too: a link target goes inside an attribute.
+    const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    // http(s) or relative. Read with the browser's own parser, which sees
+    // "javascript:" through the tabs and capitals a pattern would miss.
+    const safe = href => {
+        try { return /^https?:$/.test(new URL(href, "https://relative.invalid/").protocol); }
+        catch (_) { return false; }
+    };
+    const unescape = t => t.replace(/\\([\\`*_[\]()#+\-.!])/g, "$1");
+    // The target is unescaped BEFORE it is checked: `ms\-foo:` has no scheme
+    // until the backslash is gone. A backslash left over is written as an
+    // entity, so the pass over the whole line cannot change what was checked.
+    const link = (_, text, target) => {
+        const href = unescape(target);
+        return safe(href)
+            ? `<a href="${href.replace(/\\/g, "&#92;")}" target="_blank" rel="noopener">${text}</a>`
+            : text;
+    };
+    const inline = t => unescape(esc(t)
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-        .replace(/\\([\\`*_[\]()#+\-.!])/g, "$1");
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, link));
 
     // Fold soft-wrapped lines into their block BEFORE formatting anything. A
     // paragraph or a list item written across several lines is one block, and
