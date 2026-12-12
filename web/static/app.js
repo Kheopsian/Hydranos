@@ -3052,7 +3052,8 @@ function trackerRowHtml(tr) {
         : "";
 
     const scrapeStr = seeds >= 0 ? `${seeds}s/${leechers}l` : "";
-    return `<tr><td class="mono" title="${esc(tr.url)}">${esc(domain)}</td>`
+    // The tooltip is the announce URL, passkey included: both are masked.
+    return `<tr><td class="mono" title="${esc(incoAnnounce(tr.url))}">${esc(incoTracker(domain))}</td>`
         + `<td>${statusHtml}</td>`
         + `<td class="mono">${formatAgo(lastAnn)}</td>`
         + `<td class="mono"${nextTitle}>${esc(nextStr)}</td>`
