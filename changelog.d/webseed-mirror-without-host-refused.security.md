@@ -1,1 +1,0 @@
-- A webseed address with no host, such as `http://`, is refused.

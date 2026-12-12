@@ -1,1 +1,0 @@
-- A torrent of several files whose `name` is empty is refused at the add, since it would make the download folder itself the torrent's folder; a torrent already added stays readable and keeps seeding.

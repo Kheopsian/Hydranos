@@ -1,1 +1,0 @@
-- An address added to the IP filter or banned while it was connecting could stay connected until the list changed again. A session now checks its peer against the list as it starts.

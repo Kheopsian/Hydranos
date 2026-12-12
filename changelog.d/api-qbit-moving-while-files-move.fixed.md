@@ -1,1 +1,0 @@
-- Sonarr and Radarr no longer import a torrent while Hydranos moves its files to another folder: the qBittorrent API reports it as `moving` until the move is done, as qBittorrent does, which they treat as still downloading. It read as seeding, and they hardlinked the files from the folder being emptied.
