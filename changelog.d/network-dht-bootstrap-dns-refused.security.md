@@ -1,0 +1,1 @@
+- With `dns_no_host_fallback` in effect, an engine pinned to an interface that Hydranos did not set up no longer looks the DHT bootstrap routers up through the host's DNS. Its DHT does not bootstrap unless that interface has a DNS server configured.

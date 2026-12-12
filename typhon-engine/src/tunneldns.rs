@@ -166,6 +166,11 @@ pub fn set_refuse_host_fallback(on: bool) {
     REFUSE_HOST_FALLBACK.store(on, Ordering::Relaxed);
 }
 
+/// Whether `set_refuse_host_fallback` is on.
+pub(crate) fn refuses_host_fallback() -> bool {
+    REFUSE_HOST_FALLBACK.load(Ordering::Relaxed)
+}
+
 /// Resolve `host` for a socket pinned to `device`.
 ///
 /// A literal address is returned as is. A device with tunnel DNS asks that
@@ -175,13 +180,17 @@ pub fn set_refuse_host_fallback(on: bool) {
 /// the host's resolver, which for a managed tunnel with no `DNS =` line is
 /// logged once as the name leak it is.
 pub async fn resolve(device: &str, host: &str) -> Result<Vec<IpAddr>, String> {
-    resolve_with(device, host, REFUSE_HOST_FALLBACK.load(Ordering::Relaxed)).await
+    resolve_with(device, host, refuses_host_fallback()).await
 }
 
 /// `resolve`, with the host-resolver refusal given rather than read from the
 /// process-wide switch. A socket on no device at all (`device` empty) is the
 /// default route on purpose, and its names are the host's to resolve.
-async fn resolve_with(device: &str, host: &str, refuse_host: bool) -> Result<Vec<IpAddr>, String> {
+pub(crate) async fn resolve_with(
+    device: &str,
+    host: &str,
+    refuse_host: bool,
+) -> Result<Vec<IpAddr>, String> {
     let host = host.trim().trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![ip]);
