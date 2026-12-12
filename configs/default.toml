@@ -448,7 +448,7 @@ low_watermark_pct = 85
 
 [auth]
 username = "admin"
-# bcrypt hash — generate with: hydra hash-password <password>
+# bcrypt hash — generate with: hydranos hash-password
 password_hash = ""
 
 # ─────────────────────────────────────────────
