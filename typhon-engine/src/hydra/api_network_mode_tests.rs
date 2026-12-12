@@ -475,6 +475,42 @@ async fn the_announce_proxy_password_is_masked_and_kept() {
     );
 }
 
+/// `gluetun_url` can carry a password too: the Network tab is answered the
+/// mask, and saving it back keeps the real one.
+#[tokio::test]
+async fn the_gluetun_url_password_is_masked_and_kept() {
+    let url = "http://u:s3cr3t-pw@gluetun:8000";
+    let file = DIRECT_FILE.replace(
+        "[hoard]
+",
+        &format!(
+            "[hoard]
+gluetun_port_forward = true
+gluetun_url = \"{url}\"
+"
+        ),
+    );
+    let s = state_from("netmode-gluetun-secret", &file);
+    let masked = "http://u:********@gluetun:8000";
+    let shown = load(&s).await;
+    assert_eq!(shown["fields"]["gluetun_url"], masked);
+    assert!(!shown.to_string().contains("s3cr3t-pw"), "{shown}");
+
+    let (st, body) = save(
+        &s,
+        form(
+            "gluetun",
+            serde_json::json!({
+                "gluetun_port_forward": true, "gluetun_port_engine": "hoard",
+                "gluetun_url": masked,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(s.cfg().hoard.gluetun_url, url, "the mask was written");
+}
+
 /// ⭐⭐ Leaving SOCKS5 for direct REMOVES the proxy keys -- from race, from
 /// hoard, and from an extra engine's own block -- records the mode, reads
 /// it back, and asks for a restart because the running engines still dial
