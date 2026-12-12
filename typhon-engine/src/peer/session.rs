@@ -531,8 +531,10 @@ struct SeedReport {
 
 impl Drop for SeedReport {
     fn drop(&mut self) {
-        self.out
-            .store(self.stats.is_seed.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.out.store(
+            self.stats.is_seed.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
     }
 }
 
