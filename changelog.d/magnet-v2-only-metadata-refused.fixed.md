@@ -1,0 +1,1 @@
+- A magnet whose metadata turned out to be a v2-only torrent was added under a different info hash than the magnet's. It is now left as failed, with a message asking for the .torrent file.
