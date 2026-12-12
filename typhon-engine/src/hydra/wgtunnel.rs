@@ -870,20 +870,48 @@ fn managed_path(dir: &Path) -> PathBuf {
 }
 
 /// `device table` per line; a file from before 4.5 has the device alone.
+///
+/// What a line names is deleted with NET_ADMIN, so one this module could not
+/// have written is left alone.
 pub fn read_managed(dir: &Path) -> Vec<(String, Option<u32>)> {
     std::fs::read_to_string(managed_path(dir))
         .map(|t| {
             t.lines()
                 .map(str::trim)
-                .filter(|l| l.starts_with(PREFIX))
-                .map(|l| {
-                    let mut it = l.split_whitespace();
-                    let dev = it.next().unwrap_or_default().to_string();
-                    (dev, it.next().and_then(|x| x.parse().ok()))
+                .filter(|l| !l.is_empty())
+                .filter_map(|l| {
+                    let entry = managed_entry(l);
+                    if entry.is_none() {
+                        tracing::warn!(line = %l, "wireguard: not a tunnel of ours in managed.list, ignored");
+                    }
+                    entry
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A device named as [`device_name`] names them and, when there is one, a table
+/// from our own range.
+fn managed_entry(line: &str) -> Option<(String, Option<u32>)> {
+    let mut it = line.split_whitespace();
+    let device = it.next()?;
+    let engine = device.strip_prefix(PREFIX)?;
+    let named_by_us = device.len() <= 15
+        && engine
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !named_by_us {
+        return None;
+    }
+    let table = match it.next() {
+        Some(t) => {
+            let ours = TABLE_BASE..=TABLE_BASE + 0xffff;
+            Some(t.parse().ok().filter(|t| ours.contains(t))?)
+        }
+        None => None,
+    };
+    Some((device.to_string(), table))
 }
 
 pub fn write_managed(dir: &Path, devices: &[(String, u32)]) {
@@ -1732,6 +1760,28 @@ Endpoint = 192.0.2.10:51820
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A line naming a table or a device that cannot be ours deletes nothing:
+    /// not the table, and not the device on the same line either.
+    #[test]
+    fn a_managed_line_we_could_not_have_written_deletes_nothing() {
+        let dir = std::env::temp_dir().join(format!("wgtunnel-tampered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_private_dir(&dir).unwrap();
+        let past = TABLE_BASE + 0x1_0000;
+        std::fs::write(
+            managed_path(&dir),
+            format!(
+                "wg-main 254\nwg-host 51820\nwg-past {past}\nwg-word main\n\
+                 eth0 {TABLE_BASE}\nwg-much-too-long-a-name\nwg-a/b\n"
+            ),
+        )
+        .unwrap();
+        let mut fake = Fake::new(|_| None);
+        reconcile(&mut fake, &dir, &[], &Registry::default());
+        assert!(fake.ran.is_empty(), "{:#?}", fake.ran);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Status text from `wg` is read field by field; no private key passes.
     #[test]
     fn the_live_status_reads_the_handshake_and_endpoint() {
@@ -1924,7 +1974,7 @@ mod down_tests {
     async fn a_teardown_whose_command_never_returns_is_given_up_on_after_its_budget() {
         let dir = std::env::temp_dir().join(format!("wgtunnel-down-stuck-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        write_managed(&dir, &[("wg-p5down".to_string(), 100)]);
+        write_managed(&dir, &[("wg-p5down".to_string(), TABLE_BASE)]);
         let (release, rx) = std::sync::mpsc::channel::<()>();
         let started = Instant::now();
         let out = tokio::time::timeout(
@@ -1953,7 +2003,7 @@ mod down_tests {
     async fn a_teardown_that_finishes_in_time_reports_its_tunnels() {
         let dir = std::env::temp_dir().join(format!("wgtunnel-down-ok-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        write_managed(&dir, &[("wg-p5down".to_string(), 100)]);
+        write_managed(&dir, &[("wg-p5down".to_string(), TABLE_BASE)]);
         let out = down_all_within(
             Duration::from_secs(10),
             Quick,
