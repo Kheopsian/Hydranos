@@ -628,6 +628,44 @@ async fn the_exit_probe_asks_the_configured_echo_service() {
     assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
 }
 
+/// `?refresh=1` is a GET, so it must not be a probe per request, and a link on
+/// another site's page, which carries the session cookie, asks for none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_loop_or_a_cross_site_link_does_not_drive_the_probe() {
+    let (url, hits) = counting_echo("203.0.113.7").await;
+    let s = state_from(
+        "exitprobe-gap",
+        &format!("[daemon]\napi_key = \"{KEY}\"\nexit_probe_url = \"{url}\"\n"),
+    );
+    let ask = |headers: axum::http::HeaderMap| {
+        super::get_network_engines(
+            State(s.state.clone()),
+            RawQuery(Some("refresh=1".into())),
+            headers,
+        )
+    };
+    let count = || hits.load(std::sync::atomic::Ordering::SeqCst);
+
+    let sid = s.state.sessions.create();
+    let mut link = axum::http::HeaderMap::new();
+    link.insert("cookie", format!("SID={sid}").parse().unwrap());
+    link.insert("sec-fetch-site", "cross-site".parse().unwrap());
+    assert_eq!(ask(link).await.status(), 200);
+    assert_eq!(count(), 0, "another site's link sent a probe");
+
+    ask(keyed(KEY)).await;
+    let first = count();
+    assert!(first > 0);
+    ask(keyed(KEY)).await;
+    super::get_public_ip(
+        State(s.state.clone()),
+        RawQuery(Some("refresh=1".into())),
+        keyed(KEY),
+    )
+    .await;
+    assert_eq!(count(), first, "a second refresh at once probed again");
+}
+
 /// `[daemon] exit_probe = false` sends nothing to any echo service, and
 /// what depended on the exit address says it is unknown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
