@@ -3412,16 +3412,20 @@ impl Store {
         total_bytes: i64,
     ) -> anyhow::Result<String> {
         let now = now_secs();
+        // The second and six characters of the hash are not unique: two
+        // torrents, or two kinds of job for one, share them. The random tail
+        // is what makes the id one job's own, and an insert that still
+        // collides is an error rather than a job that silently never exists.
         let id = format!(
-            "job{}{}",
+            "job{}{}{:016x}",
             now,
-            info_hash.chars().take(6).collect::<String>()
+            info_hash.chars().take(6).collect::<String>(),
+            rand::random::<u64>()
         );
         self.conn.execute(
             "INSERT INTO jobs (id, type, state, info_hash, params, progress_bytes,
                                total_bytes, error, created_at, updated_at)
-             VALUES (?1, ?2, 'queued', ?3, ?4, 0, ?5, '', ?6, ?6)
-             ON CONFLICT(id) DO NOTHING",
+             VALUES (?1, ?2, 'queued', ?3, ?4, 0, ?5, '', ?6, ?6)",
             rusqlite::params![id, kind, info_hash, params, total_bytes, now],
         )?;
         Ok(id)
@@ -9128,5 +9132,29 @@ mod duplicate_measurement_tests {
         })
         .unwrap();
         assert_eq!(seen, [["d", "e"]]);
+    }
+}
+
+#[cfg(test)]
+mod job_id_tests {
+    use super::*;
+
+    /// Two torrents sharing the first six characters of their hash, queued in
+    /// the same second, each get their own job.
+    #[test]
+    fn jobs_queued_in_the_same_second_do_not_share_an_id() {
+        let s = Store::open_in_memory().unwrap();
+        let (a, b) = (
+            "abcdef".to_string() + &"1".repeat(34),
+            "abcdef".to_string() + &"2".repeat(34),
+        );
+        let first = s.create_job("move", &a, "", 0).unwrap();
+        let second = s.create_job("move", &b, "", 0).unwrap();
+        let waiting = s.create_waiting_job("handoff", &a, "", 0).unwrap();
+        assert_ne!(first, second);
+        assert!(s.job_pending_for("move", &a));
+        assert!(s.job_pending_for("move", &b));
+        assert_eq!(s.job(&first).unwrap().state, "queued");
+        assert_eq!(s.job(&waiting).unwrap().state, "waiting");
     }
 }
