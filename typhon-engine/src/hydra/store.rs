@@ -4416,7 +4416,12 @@ impl Store {
     /// (or the lack of one, which reads as the migration instant), a removed
     /// one loses its row.
     pub fn set_tags(&self, info_hash: &str, tags: &[String]) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        // Its own transaction, unless the caller holds one (`in_one_commit`).
+        let own = match self.conn.is_autocommit() {
+            true => Some(self.conn.unchecked_transaction()?),
+            false => None,
+        };
+        let tx = &self.conn;
         let joined = tags.join(",");
         let before = tx
             .query_row(
@@ -4434,7 +4439,7 @@ impl Store {
         // would be an orphan.
         if n > 0 {
             retag_since(
-                &tx,
+                tx,
                 info_hash,
                 &before,
                 &split_tags(&joined),
@@ -4442,7 +4447,9 @@ impl Store {
                 now_secs(),
             )?;
         }
-        tx.commit()?;
+        if let Some(own) = own {
+            own.commit()?;
+        }
         Ok(())
     }
 
@@ -4644,6 +4651,20 @@ impl Store {
             .execute("DELETE FROM tag_since WHERE info_hash = ?1", [info_hash])?;
         self.forget_rule_since(info_hash);
         Ok(n > 0)
+    }
+
+    /// Make many writes in ONE transaction: all of them or none, and one
+    /// fsync instead of one per statement, for a verb that names every torrent
+    /// while it holds the store. `writes` must not open a transaction of its
+    /// own (`set_tags` knows not to).
+    pub fn in_one_commit(
+        &self,
+        writes: impl FnOnce(&Self) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        writes(self)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// EVERY copy. For callers that name a torrent and not an engine -- the

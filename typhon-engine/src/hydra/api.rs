@@ -8897,25 +8897,27 @@ fn retag(state: &AppState, form: &Fields, add: bool) -> anyhow::Result<()> {
     let hashes = qbit_hashes(state, form);
     let store = state.store.lock().unwrap();
 
-    if add {
-        store.register_tags(&tags)?;
-    }
-    for prefix in hashes {
-        let Some(hash) = store.resolve_hash(&prefix) else {
-            continue;
-        };
-        let mut current = store.tags_of(&hash);
-        for tag in &tags {
-            current.retain(|t| t != tag);
-            if add {
-                current.push(tag.clone());
-            }
+    store.in_one_commit(|store| {
+        if add {
+            store.register_tags(&tags)?;
         }
-        current.sort();
-        current.dedup();
-        store.set_tags(&hash, &current)?;
-    }
-    Ok(())
+        for prefix in hashes {
+            let Some(hash) = store.resolve_hash(&prefix) else {
+                continue;
+            };
+            let mut current = store.tags_of(&hash);
+            for tag in &tags {
+                current.retain(|t| t != tag);
+                if add {
+                    current.push(tag.clone());
+                }
+            }
+            current.sort();
+            current.dedup();
+            store.set_tags(&hash, &current)?;
+        }
+        Ok(())
+    })
 }
 
 /// Pause or resume. The store carries the user's intent; the engine follows.
@@ -8997,13 +8999,12 @@ fn set_paused(state: &AppState, form: &Fields, paused: bool) -> anyhow::Result<(
     let hashes = qbit_hashes(state, form);
     let resolved: Vec<String> = {
         let store = state.store.lock().unwrap();
-        let mut resolved = Vec::new();
-        for prefix in hashes {
-            if let Some(hash) = store.resolve_hash(&prefix) {
-                store.set_paused_everywhere(&hash, paused)?;
-                resolved.push(hash);
-            }
-        }
+        let resolved: Vec<String> = hashes
+            .iter()
+            .filter_map(|prefix| store.resolve_hash(prefix))
+            .collect();
+        // One transaction: `hashes=all` is every torrent.
+        store.set_paused_everywhere_batch(&resolved, paused)?;
         resolved
     };
     // Outside the store lock: stopping a torrent touches the engine and the

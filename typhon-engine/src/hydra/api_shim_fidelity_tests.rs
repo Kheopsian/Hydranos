@@ -78,3 +78,60 @@ async fn the_shim_answers_like_qbittorrent() {
         vec!["keep".to_string()]
     );
 }
+
+/// A bulk verb is one transaction: every torrent it names changes, or none.
+/// One commit per hash held the store for half an hour on a large library.
+#[tokio::test]
+async fn a_bulk_verb_writes_its_torrents_in_one_commit() {
+    let s = state_from(
+        "shim-onecommit",
+        &format!(
+            "[daemon]
+api_key = \"{KEY}\"
+"
+        ),
+    );
+    let add = |name: &str| {
+        let bytes = torrent_bytes(name);
+        add_torrent_bytes(&s.state, &bytes, "", "/tmp", "", false, true, "hoard")
+            .unwrap()
+            .0
+    };
+    let (first, second) = (add("alpha"), add("bravo"));
+    let mut form = Fields::new();
+    form.insert("hashes".into(), format!("{first}|{second}"));
+    form.insert("tags".into(), "new".into());
+    form.insert("category".into(), "films".into());
+    // The second torrent refuses every write: what the verb wrote to the first
+    // one before reaching it must not stay.
+    s.state.store.lock().unwrap().execute_batch_for_tests(&format!(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON torrents WHEN NEW.info_hash = '{second}'          BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    ));
+
+    assert!(set_paused(&s.state, &form, true).is_err());
+    assert!(retag(&s.state, &form, true).is_err());
+    qbit_set_category(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        Form(form),
+    )
+    .await;
+    qbit_set_force_start(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        format!("hashes={first}|{second}&value=true"),
+    )
+    .await;
+
+    let store = s.state.store.lock().unwrap();
+    assert!(store.paused_hashes("hoard").unwrap().is_empty(), "pause");
+    assert!(store.tags_of(&first).is_empty(), "addTags");
+    assert_eq!(
+        store.category_of(&first, "hoard").unwrap_or_default(),
+        "",
+        "setCategory"
+    );
+    assert!(store.pinned("hoard").unwrap().is_empty(), "setForceStart");
+}
