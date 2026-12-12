@@ -450,7 +450,10 @@ impl DhtSession {
                 continue;
             };
             self.peers_discovered.fetch_add(1, Ordering::Relaxed);
-            if torrent.peers.contains_key(&peer_addr) {
+            // Anyone can put an address in the DHT.
+            if !crate::tracker::may_dial_discovered(peer_addr)
+                || torrent.peers.contains_key(&peer_addr)
+            {
                 continue;
             }
             self.peers_dialed.fetch_add(1, Ordering::Relaxed);
@@ -733,6 +736,35 @@ mod tests {
         let (port, _peers) = next_lookup_after(&mut opened, ANNOUNCE_INTERVAL).await;
         assert_eq!(port, Some(PORT));
         assert!(first.elapsed() >= ANNOUNCE_INTERVAL);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An address no peer could be at is not dialled, whatever the DHT says;
+    /// a neighbour on the LAN still is.
+    #[tokio::test]
+    async fn a_dht_address_no_peer_could_be_at_is_not_dialled() {
+        let (mgr, root) = manager("implausible");
+        let ih = healthy_seed(&mgr);
+        let session = offline_session(true, || Some(PORT)).await;
+        let torrent = mgr.get(&ih).unwrap();
+        let found: Vec<SocketAddr> = [
+            "127.0.0.1:631",
+            "[::1]:631",
+            "[::ffff:127.0.0.1]:631",
+            "169.254.1.1:80",
+            "224.0.0.1:6881",
+            "0.0.0.0:6881",
+            "192.168.99.8:0",
+            "192.168.99.7:6881",
+        ]
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+        let opened = session.port_for(&torrent);
+        let _ = session
+            .search(&torrent, futures::stream::iter(found), opened)
+            .await;
+        assert_eq!(session.peers_dialed(), 1, "only the LAN peer is dialled");
         let _ = std::fs::remove_dir_all(root);
     }
 
