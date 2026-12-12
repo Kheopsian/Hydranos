@@ -892,8 +892,8 @@ pub(super) fn qbit_filter_matches(state: &str, filter: &str) -> bool {
         // for its turn included -- qBittorrent reports that wait as checking
         // too, and has no state of its own for it. Listed everything before.
         "checking" => matches!(state, "checkingUP" | "checkingDL" | "checkingResumeData"),
-        // Files being moved: never the case here, so nothing. It listed the
-        // whole library, which a client reads as every torrent moving.
+        // Files being moved by a job (`engine_qbit_rows`). It listed the
+        // whole library once, which a client reads as every torrent moving.
         "moving" => state == "moving",
         "resumed" | "running" => {
             !matches!(state, "pausedDL" | "pausedUP" | "stoppedDL" | "stoppedUP")
@@ -944,6 +944,19 @@ pub(crate) fn engine_qbit_rows(
     let agent = local_agent(engine_id);
     let empty = crate::row::StoreFacts::default();
     let mut rows = Vec::new();
+    // Torrents a job is moving the data of (a move or a graduation, queued or
+    // running) are reported `moving`, as qBittorrent does: Sonarr and Radarr
+    // read it as still downloading and import once the files are in place.
+    // Reported as seeding, they hardlinked from the folder being emptied.
+    let moving: std::collections::HashSet<String> = state
+        .store
+        .read()
+        .unwrap()
+        .pending_move_jobs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|j| j.info_hash)
+        .collect();
     // Share limits: the engine's, once, and the sparse per-torrent table,
     // once -- never a store read per row.
     let share_engine = crate::sharelimits::engine_limits(state, engine_id);
@@ -983,6 +996,9 @@ pub(crate) fn engine_qbit_rows(
             let raw = typhon_engine::rpc::dispatch::torrent_to_json(&torrent);
             let native = crate::row::build(&raw, torrent_facts, &agent);
             let mut row = crate::qbitrow::build(&native, engine_id, now);
+            if moving.contains(hash) {
+                row["state"] = "moving".into();
+            }
             // The tracker qBittorrent reports: the first one announced to. 4.3
             // left it empty, so cross-seed and the *arrs could not tell which
             // tracker a torrent belonged to.
@@ -1043,6 +1059,9 @@ pub(crate) fn engine_qbit_rows(
         let raw = typhon_engine::rpc::dispatch::torrent_to_json(torrent);
         let native = crate::row::build(&raw, torrent_facts, &agent);
         let mut row = crate::qbitrow::build(&native, engine_id, now);
+        if moving.contains(&hash) {
+            row["state"] = "moving".into();
+        }
         // The tracker qBittorrent reports: the first one announced to. 4.3
         // left it empty, so cross-seed and the *arrs could not tell which
         // tracker a torrent belonged to.

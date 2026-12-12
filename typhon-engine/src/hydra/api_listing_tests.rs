@@ -110,7 +110,10 @@ fn each_filter_word_keeps_exactly_its_states() {
         ["checkingDL", "checkingUP"],
         "qBittorrent's word: it listed the whole library"
     );
-    assert!(kept("moving").is_empty(), "nothing here is ever moving");
+    assert!(
+        kept("moving").is_empty(),
+        "no state of the list is moving: only a torrent a job moves is"
+    );
     let running: Vec<&str> = STATES
         .iter()
         .copied()
@@ -322,4 +325,46 @@ async fn a_running_torrent_with_no_data_is_the_errored_one() {
         ["lb"],
         "stopped, not errored"
     );
+}
+
+/// ⭐ A torrent whose data a job is moving reads as `moving`, which Sonarr and
+/// Radarr treat as still downloading: they import once the files are where
+/// they stay, never from the folder being emptied. Read as seeding, they
+/// hardlinked the files from the old place in the middle of the move.
+#[tokio::test]
+async fn a_torrent_being_moved_reads_as_moving_until_its_job_ends() {
+    let l = library("list-moving", true);
+    let s = &l.s;
+    let la = &l.hashes[0];
+    let state_of = |rows: Vec<serde_json::Value>| rows[0]["state"].as_str().unwrap().to_string();
+    let before = state_of(listing(s, &format!("hashes={la}")).await);
+    assert_ne!(before, "moving");
+
+    let job = s
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .create_job("move_data", la, "{}", 16_384)
+        .unwrap();
+    assert_eq!(
+        state_of(listing(s, &format!("hashes={la}")).await),
+        "moving"
+    );
+    assert_eq!(names(s, "filter=moving").await, ["la"]);
+    assert!(
+        !names(s, "filter=completed")
+            .await
+            .contains(&"la".to_string()),
+        "a torrent being moved is not completed for a client"
+    );
+    assert_eq!(
+        state_of(listing(s, "category=tv&sort=name").await),
+        "moving",
+        "the category shortcut too: it is what the *arr ask"
+    );
+
+    s.state.store.lock().unwrap().job_finish(&job, "").unwrap();
+    assert_eq!(state_of(listing(s, &format!("hashes={la}")).await), before);
+    assert!(names(s, "filter=moving").await.is_empty());
 }
