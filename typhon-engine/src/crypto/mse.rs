@@ -348,6 +348,14 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     let ext_proto = (reserved[5] & 0x10) != 0;
     let mut remote_peer_id = [0u8; 20];
     remote_peer_id.copy_from_slice(&hs_buf[48..68]);
+    // The same two refusals as the plaintext dial (`handshake::outgoing`):
+    // in the default order this leg runs right after that one has refused.
+    if hs_buf[28..48] != info_hash[..] {
+        return Err("info_hash mismatch".into());
+    }
+    if &remote_peer_id == peer_id {
+        return Err("self-connection (own peer_id)".into());
+    }
 
     // If plaintext selected, disable encryption
     if crypto_select & CRYPTO_RC4 == 0 {
@@ -920,5 +928,48 @@ mod incoming_bounds_tests {
     async fn an_ia_longer_than_512_is_refused_on_its_length() {
         let e = claim(0, 65535).await.expect_err("refused");
         assert!(e.contains("IA"), "refused for its IA: {e}");
+    }
+}
+
+#[cfg(test)]
+mod self_connection_tests {
+    use super::*;
+
+    /// Dial a receiver over an in-memory pipe, each end with its own peer id.
+    async fn dial(ours: [u8; 20], theirs: [u8; 20]) -> Result<[u8; 20], String> {
+        let (mut a, mut b) = tokio::io::duplex(4096);
+        let skey = [0x42u8; 20];
+        let receiver = tokio::spawn(async move {
+            let mut first = [0u8; 96];
+            b.read_exact(&mut first).await.unwrap();
+            let (xb, yb) = gen_keypair();
+            let _ = handshake_incoming_keyed(
+                &mut b,
+                first[0],
+                &first[1..],
+                &theirs,
+                |h| (*h == sha1_combine(b"req2", &skey)).then_some(skey),
+                false,
+                xb,
+                yb,
+            )
+            .await;
+            b
+        });
+        let (xa, ya) = gen_keypair();
+        let out = handshake_outgoing_keyed(&mut a, &skey, &ours, false, xa, ya).await;
+        receiver.abort();
+        out.map(|(_, _, r)| r.peer_id)
+    }
+
+    #[tokio::test]
+    async fn the_encrypted_dial_refuses_our_own_peer_id() {
+        let e = dial([7; 20], [7; 20]).await.expect_err("refused");
+        assert!(e.contains("self-connection"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn the_encrypted_dial_accepts_another_peer() {
+        assert_eq!(dial([7; 20], [8; 20]).await.unwrap(), [8; 20]);
     }
 }
