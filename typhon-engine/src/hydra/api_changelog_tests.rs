@@ -99,8 +99,9 @@ async fn the_served_page_is_the_file_plus_the_fragments_present() {
         .unwrap();
     let served = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(served, with_unreleased(&file, &fragments));
+    // A heading, not the words: the file's own preamble names the section.
     assert_eq!(
-        served.contains("## Unreleased"),
+        served.lines().any(|l| l.starts_with("## Unreleased")),
         !fragments.is_empty(),
         "an Unreleased section exactly when fragments are waiting"
     );
