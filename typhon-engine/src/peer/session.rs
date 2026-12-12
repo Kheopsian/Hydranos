@@ -102,7 +102,7 @@ const CHOKE_TICK: Duration = Duration::from_secs(10);
 const MAX_DEFERRED_REQUESTS: usize = 512;
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -491,6 +491,55 @@ async fn serve_block(
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
+    framed: Framed<CryptoStream, BtCodec>,
+    addr: SocketAddr,
+    torrent: Arc<TorrentState>,
+    disk: Arc<DiskManager>,
+    peer_id: [u8; 20],
+    remote_peer_id: [u8; 20],
+    is_encrypted: bool,
+    fast_ext: bool,
+    lt_ext: bool,
+    utp_socket: Option<Arc<UtpSocketUdp>>,
+    listen_port: u16,
+    outbound: bool,
+) {
+    run_noting_seed(
+        framed,
+        addr,
+        torrent,
+        disk,
+        peer_id,
+        remote_peer_id,
+        is_encrypted,
+        fast_ext,
+        lt_ext,
+        utp_socket,
+        listen_port,
+        outbound,
+        None,
+    )
+    .await
+}
+
+/// Stores whether the peer held every piece when its session ended, wherever
+/// the session ends.
+struct SeedReport {
+    stats: Arc<PeerStats>,
+    out: Arc<AtomicBool>,
+}
+
+impl Drop for SeedReport {
+    fn drop(&mut self) {
+        self.out
+            .store(self.stats.is_seed.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+}
+
+/// [`run`], which also says whether the peer was a seed: `remote_seed` is set
+/// when the session ends, and stays false for one that never started.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_noting_seed(
     mut framed: Framed<CryptoStream, BtCodec>,
     addr: SocketAddr,
     torrent: Arc<TorrentState>,
@@ -503,6 +552,7 @@ pub async fn run(
     _utp_socket: Option<Arc<UtpSocketUdp>>,
     listen_port: u16,
     outbound: bool,
+    remote_seed: Option<Arc<AtomicBool>>,
 ) {
     let client = choking::client_from_peer_id(&remote_peer_id);
     tracing::debug!("[peer-debug] {} SESSION-START remote_peer_id={:02x?} client={:?} encrypted={} fast_ext={} lt_ext={}", addr, remote_peer_id, client, is_encrypted, fast_ext, lt_ext);
@@ -519,6 +569,10 @@ pub async fn run(
         PeerStats::new(addr, remote_peer_id, client, is_encrypted, fast_ext)
             .with_connection(outbound, peer_id),
     );
+    let _seed_report = remote_seed.map(|out| SeedReport {
+        stats: stats.clone(),
+        out,
+    });
     // RAII: inserts into torrent.peers and bumps peers_connected;
     // removes + decrements on drop (panic-safe). A second connection to a
     // peer we already hold ends here: no ban, and no dial backoff, as the
