@@ -358,8 +358,10 @@ mod tests {
         ));
         // A udp:// tracker that carries a passkey is refused too, whether the
         // passkey is configured or in the URL.
-        p.passkeys
-            .insert("udp-configured.example".into(), "SECRETKEY0123456789".into());
+        p.passkeys.insert(
+            "udp-configured.example".into(),
+            "SECRETKEY0123456789".into(),
+        );
         let udp_in_url = "udp://udp-inurl.example:1337/announce?passkey=0123456789abcdef0123";
         assert_eq!(target_for(&p, udp_in_url), None);
         assert_eq!(
