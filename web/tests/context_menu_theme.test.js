@@ -47,3 +47,30 @@ test("every theme defines the variables the menu reads", () => {
         }
     }
 });
+
+// The same fault anywhere else: a surface that carries text with an opaque dark
+// background written as a fixed colour, outside the themes. The veils behind
+// dialogs (overlay, scrim) are dark on every theme on purpose.
+test("no surface has a fixed dark background outside the themes", () => {
+    const found = [];
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const sel = m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
+        if (/data-theme|overlay|scrim|@keyframes|^\d+%|^from|^to/.test(sel)) continue;
+        for (const d of m[2].matchAll(/background(?:-color)?\s*:\s*([^;]+)/g)) {
+            for (const c of d[1].matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+))?/gi)) {
+                let r, g, b, a = 1;
+                if (c[1]) {
+                    const h = c[1].length === 3 ? [...c[1]].map(x => x + x).join("") : c[1];
+                    [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+                } else {
+                    [r, g, b] = [c[2], c[3], c[4]].map(Number);
+                    if (c[5] !== undefined) a = Number(c[5]);
+                }
+                // Inside var(--x, #fallback) the theme decides.
+                const inFallback = /var\(--[a-z-]+\s*,[^)]*$/.test(d[1].slice(0, c.index));
+                if (!inFallback && Math.max(r, g, b) < 70 && a >= 0.5) found.push(`${sel}: ${d[1].trim()}`);
+            }
+        }
+    }
+    assert.deepStrictEqual(found, []);
+});

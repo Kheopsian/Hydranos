@@ -1,1 +1,1 @@
-- On the Daylight theme, the right-click menu was dark with dark text, its entries hard to read. It now takes the theme's colours, like the rest of the page.
+- On the Daylight theme, the right-click menu, the dialogs, the network paths panel and the result banner of the Timeline tab were dark with dark text, hard to read. They now take the theme's colours, like the rest of the page.

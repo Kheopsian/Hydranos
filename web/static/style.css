@@ -1705,8 +1705,8 @@ tr.row-selected td {
 }
 
 .modal {
-    background: rgba(12, 18, 32, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: var(--card-bg);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 24px;
     max-width: 420px;
@@ -2449,8 +2449,8 @@ footer {
 }
 
 .modal-box {
-    background: rgba(12, 18, 32, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: var(--card-bg);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 24px;
     width: 440px;
@@ -2700,12 +2700,12 @@ footer {
     font-size: 13px;
 }
 .tl-result.loss {
-    background: linear-gradient(135deg, #1b1520 0%, #21161b 100%);
-    border: 1px solid #3d2230;
+    background: color-mix(in srgb, var(--accent-red) 8%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--accent-red) 30%, var(--card-bg));
 }
 .tl-result.win {
-    background: linear-gradient(135deg, #151b20 0%, #162116 100%);
-    border: 1px solid #223d22;
+    background: color-mix(in srgb, var(--accent-green) 8%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--accent-green) 30%, var(--card-bg));
 }
 .tl-result .tl-pos { font-size: 22px; font-weight: 700; }
 .tl-result .tl-pos span { font-size: 12px; font-weight: 400; color: var(--text-muted); }
@@ -3569,7 +3569,7 @@ th.col-drop { box-shadow: inset 3px 0 0 var(--accent, #4a9eff); }
 /* Opaque, not the translucent --bg-secondary the cards use. This one sits over
    a busy table and lists addresses: a 75% background put the rows underneath
    straight through the text. */
-.net-panel { position: fixed; z-index: 901; width: min(560px, 92vw); background: #0e1424;
+.net-panel { position: fixed; z-index: 901; width: min(560px, 92vw); background: var(--card-bg);
     border: 1px solid var(--border, #1b2436); border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,.66);
     transform: scale(.12); opacity: 0; pointer-events: none;
     transition: transform .2s cubic-bezier(.2,.9,.25,1.1), opacity .16s ease; }
@@ -3577,7 +3577,7 @@ th.col-drop { box-shadow: inset 3px 0 0 var(--accent, #4a9eff); }
 .net-panel h3 { margin: 0; padding: 14px 16px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
     color: var(--text-secondary); border-bottom: 1px solid var(--border, #1b2436); }
 .net-row { display: grid; grid-template-columns: 12px 1fr auto; gap: 12px; align-items: center;
-    padding: 11px 16px; border-bottom: 1px solid rgba(255,255,255,.04); }
+    padding: 11px 16px; border-bottom: 1px solid var(--border); }
 .net-row:last-child { border-bottom: 0; }
 .net-row .nr-dot { width: 10px; height: 10px; border-radius: 50%; }
 .net-row .nr-name { font-weight: 600; }
