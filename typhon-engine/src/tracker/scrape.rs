@@ -90,7 +90,16 @@ pub async fn http_scrape_on(
     let body = super::http::read_capped(resp, super::http::MAX_TRACKER_BODY)
         .await
         .map_err(|e| format!("scrape body: {e}"))?;
-    parse_http_scrape(&body)
+    let asked = &hashes[..hashes.len().min(BATCH)];
+    Ok(only_asked(parse_http_scrape(&body)?, asked))
+}
+
+/// The entries for the hashes that were sent. A tracker may list any hash it
+/// likes, and each entry is written onto the torrent that carries it.
+fn only_asked(mut entries: Vec<ScrapeEntry>, asked: &[InfoHash]) -> Vec<ScrapeEntry> {
+    let asked: std::collections::HashSet<&InfoHash> = asked.iter().collect();
+    entries.retain(|e| asked.contains(&e.info_hash));
+    entries
 }
 
 /// `d5:filesd<20-byte hash>d8:completei..e10:incompletei..e...e...ee`.
@@ -354,5 +363,25 @@ mod tests {
                 "{status}: the tracker was asked once"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_for_a_hash_that_was_not_asked_is_dropped() {
+        let mut body = b"d5:filesd".to_vec();
+        for hash in [[b'a'; 20], [b'b'; 20]] {
+            body.extend_from_slice(b"20:");
+            body.extend_from_slice(&hash);
+            body.extend_from_slice(b"d8:completei9999e10:incompletei1ee");
+        }
+        body.extend_from_slice(b"ee");
+
+        let kept = only_asked(parse_http_scrape(&body).unwrap(), &[[b'a'; 20]]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].info_hash, [b'a'; 20]);
     }
 }
