@@ -653,7 +653,7 @@ pub fn parse_pex(payload: &[u8], policy: &PeerPolicy) -> Vec<SocketAddr> {
 /// the asker chose, which is an amplifier and has to refuse anything private.
 /// Two machines of one LAN in a swarm is an ordinary thing, so private
 /// addresses stay allowed here.
-fn is_plausible_peer(addr: &SocketAddr) -> bool {
+pub(crate) fn is_plausible_peer(addr: &SocketAddr) -> bool {
     if addr.port() == 0 {
         return false;
     }

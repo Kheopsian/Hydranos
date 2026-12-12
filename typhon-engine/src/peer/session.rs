@@ -33,16 +33,41 @@ pub fn peer_sources_allowed(torrent: &crate::torrent::meta::TorrentState) -> boo
     torrent.meta.allows_peer_discovery() && torrent.policy().pex()
 }
 
-/// Who a peer could be told about over PEX: every other peer of this torrent
-/// that said where it listens.
+/// Who a peer could be told about over PEX: the other peers of this torrent
+/// we know how to reach.
+///
+/// A peer we dialled is named by the address we reached it on. One that came
+/// in only has the port it claims, so each such host is named once however
+/// many ports its connections claim. What we would not dial if told
+/// (`is_plausible_peer`) is not passed on, and a local-network address is only
+/// told to a peer that is on the local network itself.
 fn pex_swarm(torrent: &TorrentState, to: &Arc<PeerStats>) -> std::collections::HashSet<SocketAddr> {
-    let mut out = std::collections::HashSet::new();
+    let recipient_is_local = crate::webseed::is_internal_ip(to.addr.ip());
+    let worth_telling = |a: &SocketAddr| {
+        extension::is_plausible_peer(a)
+            && (recipient_is_local || !crate::webseed::is_internal_ip(a.ip()))
+    };
+    let mut reached = std::collections::HashSet::new();
+    let mut claimed = std::collections::HashMap::new();
     torrent.peers.for_each(|p| {
-        if !Arc::ptr_eq(p, to) {
-            out.extend(p.listen_addr());
+        if Arc::ptr_eq(p, to) {
+            return;
+        }
+        if p.outbound {
+            if worth_telling(&p.addr) {
+                reached.insert(p.addr);
+            }
+        } else if let Some(a) = p.listen_addr().filter(|a| worth_telling(a)) {
+            let port = claimed.entry(a.ip()).or_insert(a.port());
+            *port = (*port).min(a.port());
         }
     });
-    out
+    for (ip, port) in claimed {
+        if !reached.iter().any(|a: &SocketAddr| a.ip() == ip) {
+            reached.insert(SocketAddr::new(ip, port));
+        }
+    }
+    reached
 }
 
 fn we_are_complete(t: &std::sync::Arc<crate::torrent::meta::TorrentState>) -> bool {
@@ -1689,5 +1714,69 @@ mod request_bounds_tests {
     fn an_empty_block_is_refused() {
         let (t, s) = seeding();
         assert!(!ask(&t, &s, 0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod outgoing_pex_tests {
+    use super::*;
+
+    fn peer(addr: &str, claims: u16, outbound: bool) -> Arc<PeerStats> {
+        let mut p = PeerStats::new(
+            addr.parse().unwrap(),
+            [0u8; 20],
+            String::new(),
+            false,
+            false,
+        );
+        p.outbound = outbound;
+        p.listen_port.store(claims, Ordering::Relaxed);
+        Arc::new(p)
+    }
+
+    fn told(recipient: &str, others: Vec<Arc<PeerStats>>) -> Vec<String> {
+        let bytes = b"d4:infod6:lengthi16384e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+        let meta = crate::torrent::metainfo::parse_torrent_bytes(bytes).unwrap();
+        let torrent = TorrentState::new(meta, std::path::PathBuf::from("/tmp"), true);
+        let to = peer(recipient, 0, false);
+        torrent.peers.insert(to.addr, to.clone());
+        for p in others {
+            torrent.peers.insert(p.addr, p);
+        }
+        let mut out: Vec<String> = pex_swarm(&torrent, &to)
+            .into_iter()
+            .map(|a| a.to_string())
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn crowd() -> Vec<Arc<PeerStats>> {
+        vec![
+            peer("127.0.0.1:40000", 9999, false),
+            peer("192.168.50.7:40001", 7777, false),
+            // One host, three connections, three claimed ports.
+            peer("8.8.8.8:40002", 80, false),
+            peer("8.8.8.8:40003", 25, false),
+            peer("8.8.8.8:40004", 443, false),
+            // Dialled: the port we reached, not the one it claims.
+            peer("1.1.1.1:6881", 22, true),
+        ]
+    }
+
+    #[test]
+    fn an_internet_peer_is_told_no_local_address_and_one_claimed_port_per_host() {
+        assert_eq!(
+            told("9.9.9.9:5000", crowd()), // leak-ok
+            ["1.1.1.1:6881", "8.8.8.8:25"]
+        );
+    }
+
+    #[test]
+    fn a_local_peer_is_still_told_of_its_neighbours() {
+        assert_eq!(
+            told("192.168.50.2:5000", crowd()),
+            ["1.1.1.1:6881", "192.168.50.7:7777", "8.8.8.8:25"]
+        );
     }
 }
