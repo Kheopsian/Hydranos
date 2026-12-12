@@ -3424,6 +3424,7 @@ impl TorrentManager {
         // found about the files at their old names says nothing of the new ones.
         self.note_placed(*info_hash);
         t.forget_write_verdicts();
+        t.forget_cached_reads();
         // Pieces that touch the file were counted as held under its old name:
         // a start without a recheck must not serve whatever the new name holds.
         let f = &t.meta.files[index];
@@ -3443,6 +3444,7 @@ impl TorrentManager {
             t.meta.set_disk_rel(index, before);
             self.note_placed(*info_hash);
             t.forget_write_verdicts();
+            t.forget_cached_reads();
             return Err(RenameError::Conflict(e));
         }
         Ok(())
@@ -3581,6 +3583,7 @@ impl TorrentManager {
         // What was found about the files at the old place says nothing of the
         // new one (and a move that is undone is a move too).
         t.forget_write_verdicts();
+        t.forget_cached_reads();
         if was != new {
             // Nor does the filesystem they were on: the next good verdict
             // records the new one.
@@ -4950,6 +4953,7 @@ impl TorrentManager {
         // Read the files as they are now: a handle cached before the recheck
         // may be on a file the user has since replaced under the same name.
         crate::disk::evict_fds(&data_files(&t));
+        t.forget_cached_reads();
         t.forget_write_verdicts();
         // Recheck is authoritative, but it must not publish a verdict it does
         // not have yet. Clearing the live picker up front left the torrent at
