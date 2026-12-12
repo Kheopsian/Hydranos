@@ -847,8 +847,8 @@ impl PeerRegistry {
     }
 
     /// Register `stats`, unless it is a second connection to a peer already
-    /// here: same IP and same peer ID (the port differs, as one side of a
-    /// connection is always an ephemeral port). Returns whether it was
+    /// here: same IP and same peer ID (usually on another port, as one side
+    /// of a connection is an ephemeral port). Returns whether it was
     /// registered; on `false` the caller must end the session, with no ban
     /// and no dial backoff, since the peer did nothing wrong.
     ///
@@ -877,7 +877,6 @@ impl PeerRegistry {
             .find(|e| {
                 e.peer_id == stats.peer_id
                     && e.addr.ip() == stats.addr.ip()
-                    && e.addr != stats.addr
                     && !e.closing.load(Ordering::Relaxed)
             })
             .cloned();
@@ -893,8 +892,14 @@ impl PeerRegistry {
             // never show one peer twice.
             map.remove(&existing.addr);
         }
-        g.get_or_insert_with(Box::default)
-            .insert(stats.addr, stats.clone());
+        // The map holds one session per address. Another one still at this
+        // address (a TCP and a uTP connection from one port, under two peer
+        // IDs) is closed: left running, no choker or peer list would see it.
+        if let Some(replaced) = map.insert(stats.addr, stats.clone()) {
+            if replaced.evict(torrent) {
+                DUP_DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         true
     }
 
@@ -4563,6 +4568,28 @@ mod announce_session_tests {
             ],
         );
         assert_eq!(left, ["new"], "two inbound: the new one wins");
+    }
+
+    /// ⭐ The registry is keyed by address: a second session at one address
+    /// must not leave the first running outside it, whatever its peer ID.
+    #[test]
+    fn a_second_session_at_one_address_leaves_no_ghost() {
+        // Two peer IDs: the new session replaces the old one.
+        let t = torrent_arc("same-addr");
+        let first = conn("10.1.1.2:6881", 3, 9, false, "first");
+        let second = conn("10.1.1.2:6881", 4, 9, false, "second");
+        let (left, _g) = register(&t, &[first.clone(), second]);
+        assert_eq!(left, ["second"]);
+        assert!(first.closing.load(Ordering::Relaxed), "the first runs on");
+        assert_eq!(t.peers_connected.load(Ordering::Relaxed), 1);
+
+        // One peer ID: the rule for duplicates picks the survivor.
+        let t = torrent_arc("same-addr-dup");
+        let outbound = conn("10.1.1.2:6881", 3, 9, true, "out");
+        let inbound = conn("10.1.1.2:6881", 3, 9, false, "in");
+        let (left, _g) = register(&t, &[outbound, inbound]);
+        assert_eq!(left, ["out"]);
+        assert_eq!(t.peers_connected.load(Ordering::Relaxed), 1);
     }
 
     /// A peer ID is free to forge: it must not push out a session of another IP.
