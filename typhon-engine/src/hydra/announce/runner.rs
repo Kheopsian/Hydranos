@@ -720,7 +720,7 @@ pub(super) async fn announce_one(
                         if let Some(w) = &resp.warning {
                             // Accepted, with a remark. Worth an operator's eye,
                             // not an error: the announce counted.
-                            let w = redact(&scrub_url_secrets(w, &req.url));
+                            let w = loggable_warning(w, &req.url);
                             tracing::info!(tracker = %host, warning = %w, "tracker warning");
                         }
                         if event == "stopped" {
@@ -990,6 +990,28 @@ pub(super) async fn announce_one(
         registration_retry,
         hosts: results,
     }
+}
+
+/// A tracker's `warning message` as it may be logged: secrets masked, then cut
+/// to `MAX_WARNING` characters with control characters escaped. It is the
+/// tracker's text, up to the whole 1 MiB body, and it comes with every
+/// announce.
+fn loggable_warning(warning: &str, url: &str) -> String {
+    const MAX_WARNING: usize = 256;
+    // Masked before the cut: half a passkey would no longer be recognised.
+    let masked = redact(&scrub_url_secrets(warning, url));
+    let mut out = String::new();
+    for c in masked.chars().take(MAX_WARNING) {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    if masked.chars().nth(MAX_WARNING).is_some() {
+        out.push_str("...");
+    }
+    out
 }
 
 /// An error message with any URL taken out of it.
@@ -1267,6 +1289,21 @@ mod classify_tests {
             "and so is the host: {out}"
         );
         assert!(out.contains("<url>"), "replaced by a marker: {out}");
+    }
+
+    #[test]
+    fn a_tracker_warning_is_cut_and_escaped_before_it_is_logged() {
+        let url = "https://t.example/0123456789abcdef/announce";
+        let long = format!("line\nforged \u{1b}[31m{}", "x".repeat(200_000));
+        let out = loggable_warning(&long, url);
+        assert!(out.len() < 300, "{} bytes", out.len());
+        assert!(!out.chars().any(char::is_control), "{out}");
+        assert!(out.starts_with("line\\nforged"), "{out}");
+
+        // A passkey sitting across the cut is masked, not left half there.
+        let across = format!("{}0123456789abcdef", "x".repeat(250));
+        assert!(!loggable_warning(&across, url).contains("012345"));
+        assert_eq!(loggable_warning("seed more", url), "seed more");
     }
 
     #[test]
