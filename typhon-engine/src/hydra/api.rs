@@ -19152,8 +19152,50 @@ async fn refuse_by_default(
             )
                 .into_response();
         }
+    } else if req.method() == axum::http::Method::POST
+        && LOGIN_PATHS.contains(&req.uri().path())
+        && login_from_another_page(
+            req.headers(),
+            req.uri().authority(),
+            &state.cfg().daemon.public_url,
+        )
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "cross-origin request refused"})),
+        )
+            .into_response();
     }
     next.run(req).await
+}
+
+/// The two open paths that take a password. Each failure they count brings the
+/// caller's address closer to a block, so a page of another origin must not be
+/// able to post to them: five tries from the owner's own browser would lock
+/// the owner out.
+const LOGIN_PATHS: [&str; 2] = ["/api/login", "/api/v2/auth/login"];
+
+/// True for a login a page of another origin may have sent. Callers with no
+/// Origin (the *arr stack, scripts) are not pages. A proxy that rewrites Host
+/// makes our own page look foreign to `same_origin`, so two more things clear
+/// a request: the browser saying it is same-origin, and a JSON body or an
+/// `X-Api-Key` header, which another origin cannot send without a preflight
+/// that nothing here grants. The WebUI sends one or the other.
+fn login_from_another_page(
+    headers: &HeaderMap,
+    uri_authority: Option<&axum::http::uri::Authority>,
+    public_url: &str,
+) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok());
+    let json = header("content-type").is_some_and(|t| {
+        t.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("application/json")
+    });
+    !same_origin(headers, uri_authority, public_url)
+        && header("sec-fetch-site") != Some("same-origin")
+        && !json
+        && !headers.contains_key("x-api-key")
 }
 
 /// True when the request names no Origin, or names an address this daemon is
