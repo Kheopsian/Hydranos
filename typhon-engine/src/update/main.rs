@@ -117,6 +117,17 @@ fn run() -> Result<(), String> {
     if args.check {
         return Ok(());
     }
+    // An installed daemon that was not asked is not one that is absent: with
+    // no version to compare, every run would stop it and install again, from
+    // cron with `--yes` too.
+    if running.is_none() && args.tag.is_none() && installed_is_untrusted(&args.dir) {
+        return Err(format!(
+            "not updating: {} was not asked its version, because another account owns it \
+             or its folder or can write to them. Fix their owner and mode (for example \
+             `chmod 755`), or name the release to install with --tag",
+            installed_exe(&args.dir).display()
+        ));
+    }
     // ⚠ Compared as strings, deliberately. "Same tag" is the only claim that
     // needs no version arithmetic, and --tag exists precisely so an operator
     // can go backwards on purpose. Guessing at ordering would refuse the
@@ -779,13 +790,17 @@ fn swap(dir: &Path, staged: &[(String, Vec<u8>)]) -> Result<(), String> {
 }
 
 fn write_exe(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::create(path)?;
+    // A new file or nothing: `swap` has just moved the old one aside, so
+    // whatever is at this path now was put there since, and a link would be
+    // written through.
+    let mut f = std::fs::File::create_new(path)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        // On the open file, not the path, for the same reason.
+        f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }
@@ -794,13 +809,49 @@ fn write_exe(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 // Bits and pieces
 // ---------------------------------------------------------------------------
 
-/// What is installed, asked of the binary itself.
-fn installed_version(dir: &Path) -> Option<String> {
-    let exe = dir.join(if cfg!(windows) {
+fn installed_exe(dir: &Path) -> PathBuf {
+    dir.join(if cfg!(windows) {
         "hydranos.exe"
     } else {
         "hydranos"
-    });
+    })
+}
+
+/// Whether there is a daemon in `dir` that `installed_version` would not run
+/// because another account could have written it.
+fn installed_is_untrusted(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let exe = installed_exe(dir);
+        exe.exists() && !(only_ours_to_change(dir) && only_ours_to_change(&exe))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+/// What is installed, asked of the binary itself -- unless another account
+/// could have put it there.
+fn installed_version(dir: &Path) -> Option<String> {
+    let exe = installed_exe(dir);
+    // `--dir` is the current folder by default and this is often run with
+    // sudo: running whatever is called `hydranos` there would hand this
+    // account to whoever wrote it.
+    #[cfg(unix)]
+    if !(only_ours_to_change(dir) && only_ours_to_change(&exe)) {
+        // Also true when the file is missing or cannot be read: nothing is
+        // run unless the check passed.
+        if exe.exists() {
+            eprintln!(
+                "note: not running {} to ask its version: another account owns it or its \
+                 folder, or can write to them",
+                exe.display()
+            );
+        }
+        return None;
+    }
     let out = std::process::Command::new(&exe)
         .arg("--version")
         .output()
@@ -808,6 +859,22 @@ fn installed_version(dir: &Path) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout);
     // "hydranos 4.1.7"
     text.split_whitespace().nth(1).map(str::to_string)
+}
+
+/// Whether nobody but root and the account running this can change `path`:
+/// one of the two owns it, others cannot write to it, and its group can only
+/// when that group is root's: a group of ours can be one that others share.
+/// A file that is missing or cannot be read is not.
+#[cfg(unix)]
+fn only_ours_to_change(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: this only reads the process's id and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    std::fs::metadata(path).is_ok_and(|m| {
+        (m.uid() == 0 || m.uid() == uid)
+            && m.mode() & 0o002 == 0
+            && (m.mode() & 0o020 == 0 || m.gid() == 0)
+    })
 }
 
 fn confirm(tag: &str) -> Result<bool, String> {
@@ -1706,7 +1773,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_installed_version_is_what_the_binary_says_it_is() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = scratch("version");
+        // Whatever the umask: a folder others or a group can write to is refused.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         fake_daemon(&dir, "#!/bin/sh\necho \"hydranos 4.1.7\"\n");
         assert_eq!(installed_version(&dir).as_deref(), Some("4.1.7"));
         fake_daemon(&dir, "#!/bin/sh\necho\n");
@@ -1728,6 +1798,57 @@ mod tests {
             "no binary there"
         );
         let _ = std::fs::remove_dir_all(scratch("version-none"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_another_account_could_have_written_is_not_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let dir = scratch("version-planted");
+        let ran = dir.join("ran");
+        fake_daemon(
+            &dir,
+            &format!("#!/bin/sh\n: > '{}'\necho hydranos 9.9.9\n", ran.display()),
+        );
+        mode(&dir, 0o777);
+        assert_eq!(installed_version(&dir), None, "anyone can write the folder");
+        mode(&dir, 0o755);
+        mode(&dir.join("hydranos"), 0o757);
+        assert_eq!(installed_version(&dir), None, "anyone can write the file");
+        assert!(!ran.exists(), "it was run");
+        // SAFETY: this only reads the process's id.
+        if unsafe { libc::getegid() } != 0 {
+            mode(&dir.join("hydranos"), 0o775);
+            assert_eq!(
+                installed_version(&dir),
+                None,
+                "a group that is not root's can write the file, even if it is ours"
+            );
+            assert!(!ran.exists(), "it was run");
+        }
+        mode(&dir.join("hydranos"), 0o755);
+        assert!(!installed_is_untrusted(&dir));
+        assert_eq!(installed_version(&dir).as_deref(), Some("9.9.9"));
+        mode(&dir.join("hydranos"), 0o757);
+        assert!(installed_is_untrusted(&dir), "refused, not absent");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!installed_is_untrusted(&scratch("version-none2").join("missing")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_binary_is_never_written_through_a_link() {
+        let dir = scratch("write-link");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        let link = dir.join("hydranos");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(write_exe(&link, b"new daemon").is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a whole sha256 is taken from a `.sha256` file: 64 hex digits,
