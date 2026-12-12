@@ -16210,10 +16210,111 @@ async fn import_and_record(
     state: AppState,
     client: &'static str,
     progress: Arc<crate::importer::Progress>,
+    upload: Option<std::path::PathBuf>,
     job: impl std::future::Future<Output = ()>,
 ) {
     job.await;
     record_provenance(&state, client, &progress);
+    // The unpacked upload has served, unless a retry still reads from it.
+    if let Some(tree) = upload {
+        // Decided under the lock a retry takes the kit under, so a retry is
+        // either already counted here or finds the folder gone before it
+        // reads from it. The folder is renamed there, removed after.
+        let aside = {
+            let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+            let newest = latest_import(&state).is_some_and(|(_, p)| Arc::ptr_eq(&p, &progress));
+            if newest
+                && RETRIES_STARTING.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && progress.retry.lock().unwrap().is_none()
+            {
+                let mut aside = tree.clone().into_os_string();
+                aside.push(".removing");
+                let aside = std::path::PathBuf::from(aside);
+                std::fs::rename(&tree, &aside).ok().map(|_| aside)
+            } else {
+                None
+            }
+        };
+        if let Some(aside) = aside {
+            let _ = tokio::fs::remove_dir_all(&aside).await;
+        }
+    }
+}
+
+/// Held while an upload's folder is decided on: by the cleanups that remove
+/// one, and by a retry taking the kit that points into one.
+static UPLOADS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Retries that have taken their kit and not yet registered their job.
+static RETRIES_STARTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a retry as starting until it is dropped.
+struct RetryStarting;
+
+impl Drop for RetryStarting {
+    fn drop(&mut self) {
+        RETRIES_STARTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether `name` is a folder an upload was unpacked into: `transmission-`
+/// and digits, nothing else. A config copied into the import folder by hand
+/// is not ours to remove.
+fn is_upload_folder(name: &str) -> bool {
+    name.strip_prefix("transmission-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An upload's folder, or one set aside for removal (`.removing`) that the
+/// removal did not finish: the sweep takes both, and either holds the passkeys.
+fn is_upload_leftover(name: &str) -> bool {
+    is_upload_folder(name.strip_suffix(".removing").unwrap_or(name))
+}
+
+/// The folder of the uploaded archive these candidates are read from, if they
+/// come from one: `<data folder>/import/<name>`.
+fn upload_of(state: &AppState, cands: &[crate::importer::Candidate]) -> Option<std::path::PathBuf> {
+    let import =
+        std::fs::canonicalize(std::path::Path::new(&state.cfg().daemon.data_dir).join("import"))
+            .ok()?;
+    cands.iter().find_map(|c| match &c.source {
+        crate::importer::Source::File(p) => {
+            let first = p.strip_prefix(&import).ok()?.components().next()?;
+            is_upload_folder(&first.as_os_str().to_string_lossy()).then(|| import.join(first))
+        }
+        _ => None,
+    })
+}
+
+/// Remove the folders earlier uploads left in `<data folder>/import`, so that
+/// they do not pile up on the data volume. Nothing while an import runs, and
+/// not the one the last import can still be retried from.
+fn remove_old_uploads(state: &AppState) {
+    let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+    // A retry on its way has the kit and no job yet: leave every folder.
+    if RETRIES_STARTING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        return;
+    }
+    let retried = match latest_import(state) {
+        Some((_, p)) if p.running() => return,
+        Some((_, p)) => {
+            let kit = p.retry.lock().unwrap();
+            kit.as_ref().and_then(|k| upload_of(state, &k.cands))
+        }
+        None => None,
+    };
+    let import = std::path::Path::new(&state.cfg().daemon.data_dir).join("import");
+    let Ok(entries) = std::fs::read_dir(&import) else {
+        return;
+    };
+    for e in entries.flatten() {
+        // A folder of ours only: an archive still being received is a file.
+        if e.file_type().is_ok_and(|t| t.is_dir())
+            && is_upload_leftover(&e.file_name().to_string_lossy())
+            && Some(e.file_name().as_os_str()) != retried.as_deref().and_then(|p| p.file_name())
+        {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 pub(crate) fn record_provenance(
@@ -16288,6 +16389,7 @@ async fn post_qbit_import_start(
         state.clone(),
         "qBittorrent",
         progress.clone(),
+        None,
         crate::importer::run_job_listed(
             cands,
             listed,
@@ -16343,8 +16445,13 @@ async fn post_import_retry(
         )
             .into_response();
     }
-    let Some(kit) = prev.retry.lock().unwrap().take() else {
-        return bad_request("the last import has nothing left to retry");
+    let (kit, starting) = {
+        let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(kit) = prev.retry.lock().unwrap().take() else {
+            return bad_request("the last import has nothing left to retry");
+        };
+        RETRIES_STARTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (kit, RetryStarting)
     };
     let put_back = |kit: crate::importer::RetryKit| *prev.retry.lock().unwrap() = Some(kit);
     let (qbit, rows, listed) = match &kit.creds {
@@ -16379,6 +16486,9 @@ async fn post_import_retry(
             return resp;
         }
     };
+    // Registered: this job is the newest, which keeps the old one's cleanup
+    // off the folder from here.
+    drop(starting);
     let n = kit.cands.len();
     let client = if kit.creds.is_some() {
         "qBittorrent"
@@ -16399,6 +16509,7 @@ async fn post_import_retry(
         state.clone(),
         client,
         progress.clone(),
+        upload_of(&state, &cands),
         crate::importer::run_job_listed(
             cands,
             listed,
@@ -16510,7 +16621,13 @@ async fn post_transmission_upload(
             return bad_request(&format!("upload: {e}"));
         }
     }
+    let st = state.clone();
     let unpacked = tokio::task::spawn_blocking(move || {
+        // One upload at a time: the sweep must not take the folder another one
+        // is still unpacking.
+        static UNPACKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        remove_old_uploads(&st);
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
         let got = crate::importer::unpack_zip_file(&archive, &into);
         let _ = std::fs::remove_file(&archive);
@@ -16544,7 +16661,13 @@ async fn receive_zip(
         if field.name() != Some("file") {
             continue;
         }
-        let mut out = tokio::fs::File::create(to)
+        // Its owner's only, like what is unpacked from it.
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut out = options
+            .open(to)
             .await
             .map_err(|e| format!("{}: {e}", to.display()))?;
         written = 0;
@@ -16603,6 +16726,7 @@ async fn post_transmission_import_start(
         state.clone(),
         "Transmission",
         progress.clone(),
+        upload_of(&state, &scan.cands),
         crate::importer::run_job(
             scan.cands,
             None,

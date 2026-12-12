@@ -486,6 +486,96 @@ async fn an_unpacked_transmission_upload_is_still_read() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// What an upload unpacked does not stay on the data volume: the next upload
+/// removes it, and so does an import that leaves nothing to retry.
+#[tokio::test]
+async fn an_unpacked_upload_is_removed_once_it_has_served() {
+    use axum::extract::FromRequest;
+    use std::io::Write;
+    let base = std::env::temp_dir().join(format!("imp-tr-swept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("data")).unwrap();
+    let s = state_from(
+        "imp-tr-swept",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\ndata_dir = \'{}\'\n",
+            base.join("data").display()
+        ),
+    );
+    let zip = {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("torrents/A.torrent", o).unwrap();
+        w.write_all(&torrent_bytes("alpha")).unwrap();
+        w.start_file("resume/A.resume", o).unwrap();
+        w.write_all(b"d11:destination10:/tmp/films8:uploadedi77ee")
+            .unwrap();
+        w.finish().unwrap().into_inner()
+    };
+    let upload = || async {
+        let mut body =
+            b"--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"t.zip\"\r\n\r\n"
+                .to_vec();
+        body.extend_from_slice(&zip);
+        body.extend_from_slice(b"\r\n--X--\r\n");
+        let req = axum::http::Request::builder()
+            .header("content-type", "multipart/form-data; boundary=X")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let multipart = axum::extract::Multipart::from_request(req, &())
+            .await
+            .unwrap();
+        let resp = super::post_transmission_upload(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            multipart,
+        )
+        .await;
+        assert!(resp.status().is_success(), "{:?}", resp.status());
+        std::path::PathBuf::from(body_json(resp).await["dir"].as_str().unwrap())
+    };
+
+    // Folders that are not an upload's, kept by hand in the import folder.
+    let theirs = [
+        base.join("data/import/my-config"),
+        base.join("data/import/transmission-daemon"),
+    ];
+    for t in &theirs {
+        std::fs::create_dir_all(t.join("torrents")).unwrap();
+    }
+    let first = upload().await;
+    let second = upload().await;
+    assert!(!first.exists(), "the first upload is still there");
+    assert!(
+        theirs.iter().all(|t| t.is_dir()),
+        "an upload's sweep removed a folder that is not an upload's"
+    );
+    assert!(second.join("torrents").is_dir());
+
+    let body = serde_json::json!({"dir": second, "start_stopped": true}).to_string();
+    let resp = super::post_transmission_import_start(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        body,
+    )
+    .await;
+    assert!(resp.status().is_success(), "{:?}", resp.status());
+    for _ in 0..500 {
+        if !second.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!second.exists(), "the imported upload is still there");
+    assert!(
+        theirs.iter().all(|t| t.is_dir()),
+        "an import removed a folder that is not an upload's"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The Transmission import end to end, through its routes: the folder is
 /// read, the category is created as hoard, the torrent lands in the hoard
 /// stopped with its carried upload, and a second run skips it.
@@ -1399,4 +1489,30 @@ async fn engine_network_edit_is_scoped_and_keeps_protections() {
         std::fs::read_to_string(&s.state.config_path).unwrap(),
         before
     );
+}
+
+#[test]
+fn only_transmission_and_digits_names_an_unpacked_upload() {
+    for ok in ["transmission-1", "transmission-1765432100123456789"] {
+        assert!(super::is_upload_folder(ok), "{ok}");
+    }
+    for no in [
+        "my-config",
+        "transmission-daemon",
+        "transmission-",
+        "transmission-12a",
+        "transmission-1.zip",
+        "transmission-1.removing",
+        "Transmission-1",
+    ] {
+        assert!(!super::is_upload_folder(no), "{no}");
+    }
+}
+
+#[test]
+fn the_sweep_also_takes_a_removal_that_was_not_finished() {
+    assert!(super::is_upload_leftover("transmission-17.removing"));
+    assert!(super::is_upload_leftover("transmission-17"));
+    assert!(!super::is_upload_leftover("my-config.removing"));
+    assert!(!super::is_upload_leftover("transmission-daemon.removing"));
 }
