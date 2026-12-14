@@ -348,9 +348,9 @@ impl Default for FiemapBuf {
 /// FIEMAP call (ZFS block cloning is not visible there, and a call on a
 /// filesystem that does not know it is only cost).
 #[cfg(target_os = "linux")]
-fn fs_type_supports_fiemap_sharing(f_type: i64) -> bool {
-    const XFS_SUPER_MAGIC: i64 = 0x5846_5342;
-    const BTRFS_SUPER_MAGIC: i64 = 0x9123_683E;
+fn fs_type_supports_fiemap_sharing(f_type: u32) -> bool {
+    const XFS_SUPER_MAGIC: u32 = 0x5846_5342;
+    const BTRFS_SUPER_MAGIC: u32 = 0x9123_683E;
     f_type == XFS_SUPER_MAGIC || f_type == BTRFS_SUPER_MAGIC
 }
 
@@ -368,7 +368,11 @@ fn volume_supported(p: &Path, volume: u64, buf: &mut FiemapBuf) -> Option<bool> 
     if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    let s = fs_type_supports_fiemap_sharing(st.f_type as i64);
+    // `f_type` is a signed 32-bit integer on 32-bit targets, where the btrfs
+    // magic (high bit set) is negative: widening it to i64 would sign-extend
+    // and never equal the constant. The magics are 32-bit patterns, so they
+    // are compared as u32.
+    let s = fs_type_supports_fiemap_sharing(st.f_type as u32);
     buf.volumes.insert(volume, s);
     Some(s)
 }
@@ -881,6 +885,20 @@ mod reflink_tests {
         for t in [0x2FC1_2FC1, 0x0102_1994, 0xEF53, 0x794C_7630, 0x6969] {
             assert!(!fs_type_supports_fiemap_sharing(t), "{t:#x}");
         }
+    }
+
+    /// Where `statfs.f_type` is a signed 32-bit integer (32-bit targets) the
+    /// btrfs magic is NEGATIVE; it has to be compared as the bit pattern it
+    /// is, not sign-extended to a wider integer.
+    #[test]
+    fn reflink_a_negative_i32_f_type_is_the_btrfs_magic() {
+        let raw: i32 = 0x9123_683Eu32 as i32;
+        assert!(raw < 0);
+        assert!(fs_type_supports_fiemap_sharing(raw as u32));
+        assert!(
+            !fs_type_supports_fiemap_sharing(!raw as u32),
+            "another negative value is not the magic"
+        );
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {

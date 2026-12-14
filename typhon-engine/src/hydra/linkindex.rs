@@ -365,14 +365,27 @@ pub fn guard_shared_blocks(files: &[PathBuf]) -> Result<(), String> {
     }
 }
 
-/// Bytes one file takes in a stored measurement: a flag byte, then volume,
-/// index, links and size as little-endian u64.
+/// Bytes one file takes in a stored measurement: a presence flag (1 read, 0
+/// not), then volume, index, links and size as little-endian u64.
 ///
-/// The flag: 0 = could not be read; 1 = read, clones not measured (what every
-/// blob written before the clone check holds, so an old blob still reads);
-/// 2 = no shared block; 3 = shares blocks (a clone); 4 = the filesystem cannot
-/// say.
+/// ⭐ The flag stays 0/1, exactly as it always was. A binary from before the
+/// clone measurement reads `c[0] == 1` and nothing else, so any other value
+/// there would read as an unreadable file -- `data_missing`, which a deletion
+/// rule can select on. The clone measurement therefore goes AFTER the records
+/// (see `pack`), in a tail that makes the blob's length one more than a
+/// multiple of this size: such a binary refuses the whole blob ("not
+/// measured", which matches no rule) instead of misreading a file.
 const PACKED_FILE: usize = 33;
+
+/// The last byte of a measured blob's tail. Anything else there is no blob.
+const TAIL_MARK: u8 = 0xA1;
+
+/// Files in a measured blob whose records and padding make `m` blocks of
+/// `PACKED_FILE` bytes: `n + ceil(n / 33) = m`. Unique when it exists (the
+/// left side grows with `n`), and `None` for a length no count produces.
+fn files_for_blocks(m: usize) -> Option<usize> {
+    (m.saturating_sub(m / 34 + 2)..=m).find(|&n| n >= 1 && n + n.div_ceil(PACKED_FILE) == m)
+}
 
 /// One torrent's measurement, in file order, as the store keeps it.
 ///
@@ -382,17 +395,23 @@ const PACKED_FILE: usize = 33;
 /// derived from the torrent's own metadata and its save path, the same way the
 /// measurement was taken, so a stored row is only valid against the save path
 /// it was measured under (the store keeps that beside it).
+///
+/// Layout: the `N` records of `PACKED_FILE` bytes, byte for byte what it
+/// always was. Only when at least one file was asked the clone question, a
+/// tail follows: one byte per file (0 not measured, 1 no shared block, 2
+/// shares blocks, 3 the filesystem cannot say), zero padding up to a multiple
+/// of `PACKED_FILE`, then `TAIL_MARK`. Total length: `33 * (N + ceil(N / 33))
+/// + 1`, never a multiple of 33.
 pub fn pack(stats: &[Option<FileId>]) -> Vec<u8> {
+    let measured = stats
+        .iter()
+        .flatten()
+        .any(|id| id.sharing != BlockSharing::Unmeasured);
     let mut out = Vec::with_capacity(stats.len() * PACKED_FILE);
     for st in stats {
         match st {
             Some(id) => {
-                out.push(match id.sharing {
-                    BlockSharing::Unmeasured => 1,
-                    BlockSharing::NotShared => 2,
-                    BlockSharing::Shared => 3,
-                    BlockSharing::Unsupported => 4,
-                });
+                out.push(1);
                 for v in [id.volume, id.index, id.links, id.size] {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
@@ -400,37 +419,58 @@ pub fn pack(stats: &[Option<FileId>]) -> Vec<u8> {
             None => out.extend_from_slice(&[0u8; PACKED_FILE]),
         }
     }
+    if measured {
+        let tail_at = out.len();
+        out.extend(stats.iter().map(|st| match st.map(|id| id.sharing) {
+            Some(BlockSharing::NotShared) => 1,
+            Some(BlockSharing::Shared) => 2,
+            Some(BlockSharing::Unsupported) => 3,
+            _ => 0,
+        }));
+        out.resize(tail_at + stats.len().div_ceil(PACKED_FILE) * PACKED_FILE, 0);
+        out.push(TAIL_MARK);
+    }
     out
 }
 
 /// The reverse of `pack`. `None` for a blob that is not a whole number of
-/// files: a truncated measurement is treated as no measurement, never as a
-/// shorter torrent whose missing tail would read as "no names of ours".
+/// files, with or without its tail: a truncated measurement is treated as no
+/// measurement, never as a shorter torrent whose missing tail would read as
+/// "no names of ours". A record whose flag is not 1 reads as a file that could
+/// not be read, as it always did. A blob written before the clone measurement
+/// has no tail: every file reads `Unmeasured`.
 pub fn unpack(blob: &[u8]) -> Option<Vec<Option<FileId>>> {
-    if !blob.len().is_multiple_of(PACKED_FILE) {
-        return None;
-    }
+    let (records, tail) = match blob.len() % PACKED_FILE {
+        0 => (blob, None),
+        1 => {
+            let files = files_for_blocks((blob.len() - 1) / PACKED_FILE)?;
+            let (records, tail) = blob.split_at(files * PACKED_FILE);
+            if tail.last() != Some(&TAIL_MARK) || tail[..files].iter().any(|&b| b > 3) {
+                return None;
+            }
+            (records, Some(tail))
+        }
+        _ => return None,
+    };
     let word = |c: &[u8], i: usize| u64::from_le_bytes(c[1 + i * 8..9 + i * 8].try_into().unwrap());
     Some(
-        blob.as_chunks::<PACKED_FILE>()
+        records
+            .as_chunks::<PACKED_FILE>()
             .0
             .iter()
-            .map(|c| {
-                let sharing = match c[0] {
-                    1 => BlockSharing::Unmeasured,
-                    2 => BlockSharing::NotShared,
-                    3 => BlockSharing::Shared,
-                    4 => BlockSharing::Unsupported,
-                    // 0, or a flag from a newer format: this file reads as
-                    // unreadable, which keeps its torrent.
-                    _ => return None,
-                };
-                Some(FileId {
+            .enumerate()
+            .map(|(i, c)| {
+                (c[0] == 1).then(|| FileId {
                     volume: word(c, 0),
                     index: word(c, 1),
                     links: word(c, 2),
                     size: word(c, 3),
-                    sharing,
+                    sharing: match tail.map_or(0, |t| t[i]) {
+                        1 => BlockSharing::NotShared,
+                        2 => BlockSharing::Shared,
+                        3 => BlockSharing::Unsupported,
+                        _ => BlockSharing::Unmeasured,
+                    },
                 })
             })
             .collect(),
@@ -994,14 +1034,129 @@ mod tests {
         .enumerate()
         .map(|(i, s)| with_sharing(i as u64 + 1, 1, 5, s))
         .collect();
-        assert_eq!(unpack(&pack(&stats)), Some(stats));
-        let mut bad = pack(&[st(1, 1, 1)]);
-        bad[0] = 9;
-        assert_eq!(
-            unpack(&bad),
-            Some(vec![None]),
-            "an unknown flag reads as an unreadable file, never as a measurement"
-        );
+        assert_eq!(unpack(&pack(&stats)), Some(stats.clone()));
+        // A file that could not be read has no sharing to carry.
+        let mixed = vec![None, with_sharing(2, 1, 5, BlockSharing::Shared), None];
+        assert_eq!(unpack(&pack(&mixed)), Some(mixed));
+        // A tail that is not ours (unknown code, wrong end marker) is a blob
+        // that cannot be read at all, not a file read as unreadable.
+        let mut bad = pack(&stats);
+        bad[stats.len() * PACKED_FILE] = 9;
+        assert_eq!(unpack(&bad), None, "unknown sharing code");
+        let mut bad = pack(&stats);
+        *bad.last_mut().unwrap() = 0;
+        assert_eq!(unpack(&bad), None, "unknown tail marker");
+    }
+
+    /// `unpack` as it was in 4d7583625 (before the clone measurement): a flag
+    /// byte of exactly 1 is a file, anything else reads as an unreadable
+    /// file, and a blob that is not a whole number of 33-byte records is
+    /// refused whole. Kept to prove what a binary from before does with a
+    /// blob written by this one.
+    #[allow(clippy::type_complexity)]
+    fn unpack_before_clones(blob: &[u8]) -> Option<Vec<Option<(u64, u64, u64, u64)>>> {
+        if !blob.len().is_multiple_of(33) {
+            return None;
+        }
+        let word =
+            |c: &[u8], i: usize| u64::from_le_bytes(c[1 + i * 8..9 + i * 8].try_into().unwrap());
+        Some(
+            blob.as_chunks::<33>()
+                .0
+                .iter()
+                .map(|c| (c[0] == 1).then(|| (word(c, 0), word(c, 1), word(c, 2), word(c, 3))))
+                .collect(),
+        )
+    }
+
+    /// `pack` as it was in 4d7583625.
+    fn pack_before_clones(stats: &[Option<FileId>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for st in stats {
+            match st {
+                Some(id) => {
+                    out.push(1);
+                    for v in [id.volume, id.index, id.links, id.size] {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                None => out.extend_from_slice(&[0u8; 33]),
+            }
+        }
+        out
+    }
+
+    /// ⭐ A binary from before this change reads the blobs this one writes.
+    /// It must never read a file as MISSING (`data_missing` is a field a
+    /// deletion rule can use): it has to refuse the whole blob, which reads as
+    /// "not measured" and matches nothing.
+    #[test]
+    fn reflink_an_older_binary_refuses_a_measured_blob_and_never_loses_a_file() {
+        for n in 0..=200usize {
+            let stats: Vec<_> = (0..n)
+                .map(|i| {
+                    let s = [
+                        BlockSharing::Shared,
+                        BlockSharing::NotShared,
+                        BlockSharing::Unsupported,
+                    ][i % 3];
+                    with_sharing(i as u64 + 1, 1 + (i as u64 % 3), 10, s)
+                })
+                .collect();
+            let blob = pack(&stats);
+            if n == 0 {
+                assert!(blob.is_empty(), "nothing to measure, nothing written");
+                continue;
+            }
+            assert_ne!(blob.len() % PACKED_FILE, 0, "n = {n}");
+            assert_eq!(
+                unpack_before_clones(&blob),
+                None,
+                "n = {n}: an old binary refuses the blob whole"
+            );
+            assert_eq!(unpack(&blob), Some(stats), "n = {n}: and this one reads it");
+        }
+    }
+
+    /// A blob nobody asked clone questions of is, byte for byte, what it
+    /// always was: the same bytes for old binaries, the same bytes read back.
+    #[test]
+    fn reflink_a_blob_without_a_measurement_is_the_old_format_byte_for_byte() {
+        for n in 0..=70usize {
+            let stats: Vec<_> = (0..n)
+                .map(|i| {
+                    if i % 4 == 3 {
+                        None
+                    } else {
+                        st(i as u64 + 1, 1 + (i as u64 % 2), 100 + i as u64)
+                    }
+                })
+                .collect();
+            let blob = pack(&stats);
+            assert_eq!(blob, pack_before_clones(&stats), "n = {n}");
+            assert_eq!(blob.len(), n * PACKED_FILE);
+            assert_eq!(unpack(&blob), Some(stats.clone()), "n = {n}");
+            let old = unpack_before_clones(&blob).unwrap();
+            assert_eq!(old.len(), n);
+        }
+    }
+
+    /// The length alone says how many files a measured blob holds, for every
+    /// count; a length that no count produces is no blob.
+    #[test]
+    fn reflink_the_tail_length_says_the_file_count_without_ambiguity() {
+        let mut seen = std::collections::HashMap::new();
+        for n in 1..=3000usize {
+            let blob = pack(&vec![with_sharing(1, 1, 1, BlockSharing::Shared); n]);
+            assert_eq!(blob.len() % PACKED_FILE, 1, "n = {n}");
+            assert_eq!(seen.insert(blob.len(), n), None, "n = {n}: length reused");
+            assert_eq!(unpack(&blob).map(|v| v.len()), Some(n), "n = {n}");
+        }
+        for len in (0..seen.keys().max().copied().unwrap()).filter(|l| l % 33 == 1) {
+            if !seen.contains_key(&len) {
+                assert_eq!(unpack(&vec![1u8; len]), None, "len {len} is no count");
+            }
+        }
     }
 
     /// The deletion guard of a `shared_blocks` rule, on this machine's temp
