@@ -356,7 +356,7 @@ async fn discover(
                     continue;
                 }
                 for p in resp.peers {
-                    if seen.insert(p) {
+                    if crate::tracker::may_dial_discovered(p) && seen.insert(p) {
                         out.push(p);
                     }
                 }
@@ -390,7 +390,7 @@ async fn dht_peers(
             _ = &mut deadline => break,
             next = stream.next() => match next {
                 Some(addr) => {
-                    if seen.insert(addr) {
+                    if crate::tracker::may_dial_discovered(addr) && seen.insert(addr) {
                         out.push(addr);
                         if out.len() >= MAX_PEERS { break; }
                     }

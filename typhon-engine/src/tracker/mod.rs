@@ -516,6 +516,26 @@ pub fn enqueue_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
     enqueue(addr, torrent, DialAsk::Discovered);
 }
 
+/// Whether an address that a tracker, the DHT or a magnet link named is worth
+/// dialling: the rule PEX applies (`extension::is_plausible_peer`), with an
+/// IPv4-mapped address read as the IPv4 one it reaches. Local-network peers
+/// pass. Not asked of LSD, whose neighbours can be link-local, nor of a peer
+/// named on purpose.
+pub(crate) fn may_dial_discovered(addr: std::net::SocketAddr) -> bool {
+    let reached = std::net::SocketAddr::new(addr.ip().to_canonical(), addr.port());
+    crate::peer::extension::is_plausible_peer(&reached)
+}
+
+/// Queue a dial to a peer a tracker returned, unless no peer could be at that
+/// address (`may_dial_discovered`).
+pub fn enqueue_tracker_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
+    if !may_dial_discovered(addr) {
+        DIAL_ENQUEUE_DROPPED.fetch_add(1, AtomicOrdering::Relaxed);
+        return;
+    }
+    enqueue_dial(addr, torrent);
+}
+
 /// Queue a dial to a peer someone named on purpose. It skips the failure
 /// backoff, nothing else: pacing, the ceiling and the pause still apply.
 pub fn enqueue_explicit_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
