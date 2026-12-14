@@ -478,6 +478,76 @@ fn trimmed_body(body: &str) -> String {
     }
 }
 
+/// The most read of an answer that is only ever shown or matched: a login
+/// reply, a version, the body of an error.
+const MAX_SHORT_BODY: usize = 64 * 1024;
+/// The category list.
+const MAX_CATEGORIES_BODY: usize = 16 << 20;
+/// One exported `.torrent`: what an add accepts.
+const MAX_EXPORT_BODY: usize = 64 << 20;
+/// The whole torrent listing, as received and once decompressed. Hundreds of
+/// MB on a very large library.
+const MAX_LIST_BODY: usize = 1 << 30;
+
+/// Why a body was not read whole.
+#[derive(Debug)]
+enum BodyError {
+    Network(reqwest::Error),
+    TooLarge(usize),
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BodyError::Network(e) => write!(f, "{}", error_chain(e)),
+            BodyError::TooLarge(max) => write!(f, "larger than {max} bytes"),
+        }
+    }
+}
+
+/// A body of at most `max` bytes: the other end is whatever answers at the
+/// address typed in, and nothing past the cap is held.
+async fn body_within(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, BodyError> {
+    if resp.content_length().is_some_and(|n| n > max as u64) {
+        return Err(BodyError::TooLarge(max));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(BodyError::Network)? {
+        if chunk.len() > max - out.len() {
+            return Err(BodyError::TooLarge(max));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The start of a body, as text; empty when it cannot be read.
+async fn short_text(mut resp: reqwest::Response) -> String {
+    let mut out = Vec::new();
+    while out.len() < MAX_SHORT_BODY {
+        let Ok(Some(chunk)) = resp.chunk().await else {
+            break;
+        };
+        let room = MAX_SHORT_BODY - out.len();
+        out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Decompress at most `max` bytes.
+fn gunzip_within(body: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(body)
+        .take(max as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
+    if out.len() > max {
+        return Err(format!("larger than {max} bytes once decompressed"));
+    }
+    Ok(out)
+}
+
 /// Consecutive torrents whose export got no answer at all before the job
 /// stops asking.
 ///
@@ -619,7 +689,7 @@ impl Qbit {
         if !(200..300).contains(&status) {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = short_text(resp).await;
         match webapi_version(&body) {
             Some(v) if v < EXPORT_WEBAPI => Err(format!(
                 "qBittorrent's WebAPI {} is older than {}.{}.{} and cannot export torrents; import needs qBittorrent 4.5 or newer",
@@ -675,7 +745,7 @@ impl Qbit {
             .filter(|kv| kv.contains("SID"))
             .collect::<Vec<_>>()
             .join("; ");
-        let text = resp.text().await.unwrap_or_default();
+        let text = short_text(resp).await;
         if !login_accepted(status, &text) {
             let why = if text.trim().is_empty() {
                 format!("http {status}")
@@ -720,7 +790,13 @@ impl Qbit {
             return BTreeMap::new();
         }
         // A loose value, not a struct: newer versions add fields of other types.
-        let parsed = resp.json::<BTreeMap<String, serde_json::Value>>().await;
+        let parsed = body_within(resp, MAX_CATEGORIES_BODY)
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|b| {
+                serde_json::from_slice::<BTreeMap<String, serde_json::Value>>(&b)
+                    .map_err(|e| e.to_string())
+            });
         match parsed {
             Ok(m) => m
                 .into_iter()
@@ -763,18 +839,16 @@ impl Qbit {
             .get(reqwest::header::CONTENT_ENCODING)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"));
-        let body = resp
-            .bytes()
+        let body = body_within(resp, MAX_LIST_BODY)
             .await
             .map_err(|e| format!("torrents/info body: {e}"))?;
         // Decoding and parsing hundreds of MB is CPU work: off the runtime.
         tokio::task::spawn_blocking(move || {
             // An uncompressed body is parsed where it lies, not copied first.
             let json: std::borrow::Cow<'_, [u8]> = if gzipped {
-                let mut out = Vec::new();
-                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&body[..]), &mut out)
-                    .map_err(|e| format!("torrents/info gzip: {e}"))?;
-                out.into()
+                gunzip_within(&body, MAX_LIST_BODY)
+                    .map_err(|e| format!("torrents/info gzip: {e}"))?
+                    .into()
             } else {
                 body[..].into()
             };
@@ -860,8 +934,7 @@ impl Qbit {
             // qBittorrent says why in the body: a 409 is "no metadata yet" for
             // a magnet, but 5.x also answers it for a hybrid torrent whose
             // piece layer is invalid. Show what it said, not our guess.
-            let body = resp.text().await.unwrap_or_default();
-            let body = trimmed_body(&body);
+            let body = trimmed_body(&short_text(resp).await);
             let why = match (status, body.is_empty()) {
                 // qBittorrent's 404 here is an unknown hash: say what that means.
                 (404, _) => format!(": {GONE_FROM_QBIT}"),
@@ -878,10 +951,20 @@ impl Qbit {
                 export_retry(status),
             ));
         }
-        resp.bytes()
+        body_within(resp, MAX_EXPORT_BODY)
             .await
-            .map(|b| b.to_vec())
-            .map_err(|e| lost(" body", e))
+            .map_err(|e| match e {
+                BodyError::Network(e) => lost(" body", e),
+                // Asking again gets the same file.
+                too_large => (
+                    ExportError {
+                        message: format!("export {hash} body: {too_large}"),
+                        network: false,
+                        login_refused: false,
+                    },
+                    Retry::Never,
+                ),
+            })
     }
 }
 
@@ -4514,5 +4597,42 @@ mod qbit_session_tests {
         );
         assert_eq!(json["failures"][0]["error"], GONE_FROM_QBIT);
         assert_eq!(json["retryable"], false, "{json}");
+    }
+}
+
+#[cfg(test)]
+mod body_cap_tests {
+    use super::*;
+
+    fn response(body: Vec<u8>) -> reqwest::Response {
+        reqwest::Response::from(axum::http::Response::new(body))
+    }
+
+    #[tokio::test]
+    async fn a_body_past_its_cap_is_refused() {
+        assert_eq!(
+            body_within(response(vec![1; 100]), 100)
+                .await
+                .unwrap()
+                .len(),
+            100
+        );
+        assert!(matches!(
+            body_within(response(vec![1; 101]), 100).await,
+            Err(BodyError::TooLarge(100))
+        ));
+        let text = short_text(response(vec![b'a'; MAX_SHORT_BODY * 2])).await;
+        assert_eq!(text.len(), MAX_SHORT_BODY);
+    }
+
+    #[test]
+    fn a_compressed_body_cannot_expand_past_its_cap() {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        e.write_all(&vec![0; 1 << 20]).unwrap();
+        let small = e.finish().unwrap();
+        assert!(small.len() < 4096);
+        assert!(gunzip_within(&small, 4096).is_err());
+        assert_eq!(gunzip_within(&small, 1 << 20).unwrap().len(), 1 << 20);
     }
 }
