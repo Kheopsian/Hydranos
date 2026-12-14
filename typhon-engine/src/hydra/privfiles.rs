@@ -77,6 +77,48 @@ pub fn precreate(path: &Path) {
     let _ = path;
 }
 
+/// Write a copy of a file that holds secrets: 0600 from its first byte,
+/// whatever `private_files` says. A file already at `path` is replaced.
+pub fn write_secret(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(path);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    f.write_all(contents)?;
+    f.sync_all()
+}
+
+/// The copies a settings reset left beside the config: `<config>.bak-reset-*`.
+fn reset_backups(config: &Path) -> Vec<PathBuf> {
+    let Some(name) = config.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.bak-reset-");
+    let dir = config
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix))
+        })
+        // A link is not followed: only a file we could have written.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .collect()
+}
+
 /// `OpenOptions` for the log: always 0600 at creation (it carries the
 /// first-run setup code), whatever `private_files` says.
 pub fn log_open_options() -> std::fs::OpenOptions {
@@ -91,9 +133,13 @@ pub fn log_open_options() -> std::fs::OpenOptions {
 }
 
 /// Apply the option as read from the config. On: files made from now on are
-/// 0600 and the existing ones are tightened. Off: nothing changes.
+/// 0600 and the existing ones are tightened. Off: nothing changes, except
+/// that settings-reset backups are always brought to 0600.
 pub fn apply(on: bool, config: &Path, log: &Path, db: &Path, bench: &Path) {
     ON.store(on, Ordering::Relaxed);
+    for p in reset_backups(config) {
+        tighten(&p);
+    }
     if !on {
         return;
     }
@@ -248,6 +294,35 @@ mod tests {
         }
         drop(store);
         drop(bench_db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A reset backup holds every secret of the config: it is written 0600,
+    /// and one an earlier release left readable is tightened at startup, with
+    /// the option off.
+    #[test]
+    fn reset_backups_are_owner_only_whatever_the_option_says() {
+        let _g = flag_lock();
+        let d = dir("backup");
+        let cfg = d.join("hydranos.toml");
+        let new = d.join("hydranos.toml.bak-reset-2");
+        write_secret(&new, b"api_key").unwrap();
+        assert_eq!(mode(&new), 0o600);
+        assert_eq!(std::fs::read(&new).unwrap(), b"api_key");
+
+        let old = d.join("hydranos.toml.bak-reset-1");
+        let other = d.join("other.toml");
+        put(&old);
+        put(&other);
+        apply(
+            false,
+            &cfg,
+            &d.join("hydranos.log"),
+            &d.join("hydra.db"),
+            &d.join("bench.db"),
+        );
+        assert_eq!(mode(&old), 0o600);
+        assert_eq!(mode(&other), 0o644, "not a backup of ours");
         let _ = std::fs::remove_dir_all(&d);
     }
 
