@@ -1087,6 +1087,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         store: shared_store.clone(),
         public_ip: public_ip.clone(),
         net_engines: net_engines.clone(),
+        exit_refresh: Default::default(),
         odometer: odometer.clone(),
         records: records.clone(),
         bench_path: bench_path.clone(),

@@ -31,6 +31,14 @@ const ATTEMPT: Duration = Duration::from_secs(6);
 /// One engine's network identity, in the shape the header reads.
 pub type Snapshot = Arc<tokio::sync::Mutex<(Vec<serde_json::Value>, i64)>>;
 
+/// The least time between two passes asked for over the API. `?refresh=1` is a
+/// GET, which a link on any page can send and a script can loop on, and each
+/// pass is a request to the echo service from the daemon and from every engine.
+const REFRESH_GAP: Duration = Duration::from_secs(10);
+
+/// When the last pass asked for over the API ran.
+pub type LastRefresh = Arc<tokio::sync::Mutex<Option<std::time::Instant>>>;
+
 /// What `[daemon] exit_probe` and `exit_probe_url` say, read from the live
 /// config at each pass.
 #[derive(Clone, Debug)]
@@ -72,6 +80,27 @@ pub fn spawn(
             }
         }
     });
+}
+
+/// A pass asked for by a caller: skipped when one ran less than `REFRESH_GAP`
+/// ago, whose result the caller then reads. A caller that arrives during a pass
+/// waits for it rather than starting another.
+pub async fn refresh(
+    last: &LastRefresh,
+    engines: &Arc<EngineHost>,
+    snapshot: &Snapshot,
+    public_ip: &crate::api::PublicIp,
+    probe: &Probe,
+) {
+    let mut last = last.lock().await;
+    if last.is_some_and(|at| at.elapsed() < REFRESH_GAP) {
+        return;
+    }
+    // Marked before as well as after: a caller that hangs up drops this
+    // future, and must not get a new pass for free.
+    *last = Some(std::time::Instant::now());
+    measure(engines, snapshot, public_ip, probe).await;
+    *last = Some(std::time::Instant::now());
 }
 
 /// Take one measurement pass now.
