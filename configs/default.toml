@@ -1,6 +1,6 @@
 # Hydra Torrent Daemon - Configuration
 
-# A passkey on a plain http:// tracker travels unencrypted. "warn" (default):
+# A passkey on an http:// or udp:// tracker travels unencrypted. "warn" (default):
 # one log line per tracker host (never the URL), the announce goes out as
 # usual. "allow": silent. "refuse": no announce, scrape or magnet lookup to it,
 # shown as a tracker error. A top-level key: it stays above the first [table].
