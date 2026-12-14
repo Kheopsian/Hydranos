@@ -347,9 +347,12 @@ pub async fn add_mapping(
         lease,
     );
     // The router is on the LAN: a proxy in the environment is not for it.
+    // No redirect either: the control URL was checked to be on the device that
+    // answered the search, and a 307 would carry the POST anywhere it chose.
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
     let resp = client
@@ -387,6 +390,44 @@ pub async fn add_mapping(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A router that answers the mapping request with a redirect is refused,
+    /// and nothing is sent where it points.
+    #[tokio::test]
+    async fn a_redirected_mapping_request_is_not_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_at = target.local_addr().unwrap();
+        let router = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router_at = router.local_addr().unwrap();
+        let answer = tokio::spawn(async move {
+            let (mut c, _) = router.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_at}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            c.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let gateway = Gateway {
+            control_url: format!("http://{router_at}/ctl"),
+            service_type: "urn:schemas-upnp-org:service:WANIPConnection:1".to_string(),
+        };
+        let out = add_mapping(
+            &gateway,
+            "192.168.1.2",
+            6881,
+            6881,
+            "TCP",
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(out.is_err(), "a redirect is not a mapping");
+        answer.await.unwrap();
+        let reached = tokio::time::timeout(Duration::from_millis(200), target.accept()).await;
+        assert!(reached.is_err(), "the redirect was followed");
+    }
 
     const DESC: &str = r#"
 <root><device>
