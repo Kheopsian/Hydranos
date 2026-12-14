@@ -1258,9 +1258,6 @@ pub async fn dial_peer(
     listen_port: u16,
     egress: &crate::netpin::Egress,
 ) -> DialOutcome {
-    use crate::wire::codec::BtCodec;
-    use tokio_util::codec::Framed;
-
     // The torrent's own id under the binding's fingerprint: the one its
     // trackers were told (`TorrentState::peer_id_or`).
     let peer_id = torrent.peer_id_or(peer_id);
@@ -1335,7 +1332,7 @@ pub async fn dial_peer(
             addr, is_encrypted
         );
     }
-    let framed = Framed::new(cs, BtCodec::new());
+    let framed = crate::wire::codec::peer_framed(cs);
     let remote_seed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     crate::peer::session::run_noting_seed(
         framed,

@@ -503,6 +503,13 @@ async fn serve_block(
                 );
                 return false;
             }
+            // The block is out and the buffer is empty: let go of the 16 KiB
+            // it grew to. Kept, it stayed at that size for as long as the
+            // connection idled, and most of a seedbox's connections idle.
+            let wb = framed.write_buffer_mut();
+            if wb.is_empty() && wb.capacity() > 4096 {
+                *wb = bytes::BytesMut::new();
+            }
             torrent.total_uploaded.fetch_add(len, Ordering::Relaxed);
             torrent.mark_hot();
             stats.total_uploaded.fetch_add(len, Ordering::Relaxed);

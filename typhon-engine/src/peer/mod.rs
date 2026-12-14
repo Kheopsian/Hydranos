@@ -1359,9 +1359,7 @@ pub(crate) async fn handle_incoming(
     listen_port: u16,
 ) {
     use crate::crypto::stream::CryptoStream;
-    use crate::wire::codec::BtCodec;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio_util::codec::Framed;
 
     let i2p_transport = matches!(&stream, PeerTransport::I2p(_));
     // Before anything costs: no handshake, no MSE, no log line per attempt
@@ -1625,7 +1623,7 @@ pub(crate) async fn handle_incoming(
 
     drop(slot);
     let _established = EstablishedSlot::take_for(addr.ip(), i2p_transport);
-    let framed = Framed::new(crypto_stream, BtCodec::new());
+    let framed = crate::wire::codec::peer_framed(crypto_stream);
     // What the peer is told to call back on (BEP 10 `p`): read now, so it is
     // the public port behind a translating NAT and the new one after a rebind.
     let advertised = torrent_mgr.announced_port(listen_port);

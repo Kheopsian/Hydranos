@@ -824,11 +824,15 @@ section; this file never holds one.
 
 - A seeding-time or inactivity limit too large to count in seconds wrapped negative and was reached at once, stopping or removing the torrent. It is now never reached. `nan` sent with a qBittorrent add is ignored instead of becoming a limit of zero minutes.
 
-## Unreleased -- fewer idle peer connections
+## Unreleased -- fewer idle peer connections, and 11 KiB less memory for each one
 
 ### Fixed
 
 - A seed-only torrent that was not complete kept every seed it was handed. A seed-only torrent never asks for a piece, so a peer that holds all of them has nothing to take from it and nothing to give it, and a complete torrent already dropped such a peer. But an incomplete seed-only torrent keeps the status `Downloading`, which the drop did not look at, so each one held every seed its trackers, the DHT and PEX returned, for as long as it ran: on a node with a few hundred of them, about 28,000 open connections that never moved a byte, which held about 750 MB. The drop now covers a seed-only torrent whatever it holds. A peer that is missing pieces is kept and served, and a torrent that downloads keeps its seeds.
+
+### Changed
+
+- A peer connection costs about 11 KiB less memory. Its read and write buffers started at 8 KiB each, whatever the connection did; they now start at 1 KiB and grow when a frame needs more, and the write buffer of a connection that sent a block through the buffered path (encrypted peers and uTP) is released once the block is out, instead of staying at 16 KiB for as long as the connection idles. Measured with the same 1,400 idle seeding connections: 26 KiB each before, 15 KiB after. A connection that moves data behaves as before.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
