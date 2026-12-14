@@ -244,25 +244,31 @@ pub fn entry_name(name: &str, hash: &str) -> String {
     }
 }
 
-/// The same `.torrent` without `announce` and `announce-list`.
+/// The same `.torrent` without its trackers, nor anything else outside the
+/// info dict that can name a host or an account.
 ///
 /// Private trackers put the account's passkey in the announce URL, so a file
-/// shared with its trackers is an account shared with it. Both keys live
-/// outside the info dict, so the info hash -- and the torrent's identity in
-/// every swarm -- is unchanged; the info dict is copied byte for byte.
+/// shared with its trackers is an account shared with it. A web seed
+/// (`url-list`, `httpseeds`) or a `comment` can carry one just as well, as can
+/// whatever key a client invents, so only the keys listed in `ANONYMOUS_KEYS`
+/// are kept. The info dict is copied byte for byte, so the info hash -- and
+/// the torrent's identity in every swarm -- is unchanged.
 pub fn without_trackers(data: &[u8]) -> Result<Vec<u8>, String> {
-    rewrite_trackers(data, &[])
+    rewrite_trackers(data, &[], |key| ANONYMOUS_KEYS.contains(&key))
 }
+
+/// What `without_trackers` keeps. `piece layers` is what a v2 torrent is
+/// verified with.
+const ANONYMOUS_KEYS: [&[u8]; 4] = [b"creation date", b"encoding", b"info", b"piece layers"];
 
 /// The same `.torrent` announcing to `tiers` instead of what it was stored with.
 ///
 /// `announce` is the first URL of the first tier; `announce-list` is written
-/// only when the tiers hold more than that one URL. Like `without_trackers`,
-/// only the outer dictionary is rewritten and every other value, `info`
-/// included, is copied byte for byte, so the info hash is unchanged. No URL
-/// at all writes neither key.
+/// only when the tiers hold more than that one URL. Only the outer dictionary
+/// is rewritten and every other value, `info` included, is copied byte for
+/// byte, so the info hash is unchanged. No URL at all writes neither key.
 pub fn with_trackers(data: &[u8], tiers: &[Vec<String>]) -> Result<Vec<u8>, String> {
-    rewrite_trackers(data, tiers)
+    rewrite_trackers(data, tiers, |_| true)
 }
 
 /// Bencode `s` as a string.
@@ -301,8 +307,13 @@ fn tracker_entries(tiers: &[Vec<String>]) -> Vec<u8> {
 }
 
 /// Copy the outer dictionary without its tracker keys and put `tiers` in their
-/// place, at the position bencode's sorted keys give them.
-fn rewrite_trackers(data: &[u8], tiers: &[Vec<String>]) -> Result<Vec<u8>, String> {
+/// place, at the position bencode's sorted keys give them. Of the other keys,
+/// those `keep` accepts are copied.
+fn rewrite_trackers(
+    data: &[u8],
+    tiers: &[Vec<String>],
+    keep: impl Fn(&[u8]) -> bool,
+) -> Result<Vec<u8>, String> {
     if data.first() != Some(&b'd') {
         return Err("not a bencoded dictionary".into());
     }
@@ -321,7 +332,7 @@ fn rewrite_trackers(data: &[u8], tiers: &[Vec<String>]) -> Result<Vec<u8>, Strin
         let key_end = skip(data, pos)?;
         let key = string_body(&data[pos..key_end]);
         let value_end = skip(data, key_end)?;
-        if key != b"announce" && key != b"announce-list" {
+        if key != b"announce" && key != b"announce-list" && keep(key) {
             if !placed && key > b"announce-list".as_slice() {
                 out.extend_from_slice(&entries);
                 placed = true;
@@ -706,11 +717,13 @@ impl Spill {
             std::process::id(),
             rand::random::<u64>()
         ));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        // The temporary directory is shared, and the names in an archive are
+        // the library's.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&path)?;
         Ok(Spill { path, file })
     }
 }
@@ -845,8 +858,34 @@ mod tests {
         assert_eq!(hash_of(&stripped), hash_of(&t));
         let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&stripped).unwrap();
         assert!(meta.into_trackers().is_empty());
-        // Everything else is left alone.
-        assert!(stripped.windows(10).any(|w| w == b"7:comment2"));
+    }
+
+    /// Web seeds, comments and a client's own keys can name a host or carry a
+    /// key as an announce URL does: none leaves with a stripped file.
+    #[test]
+    fn removing_trackers_drops_every_outer_key_that_can_name_the_account() {
+        let url = "https://seed.example/SECRETPASSKEY/";
+        let u = format!("{}:{url}", url.len());
+        let info = "d6:lengthi5e4:name1:f12:piece lengthi16384e6:pieces20:AAAAAAAAAAAAAAAAAAAAe";
+        let t = format!(
+            "d7:comment{u}10:created by{u}13:creation datei1700000000e9:httpseedsl{u}e\
+             4:info{info}12:piece layersde6:source{u}8:url-listl{u}e8:x-resume{u}e"
+        )
+        .into_bytes();
+        let stripped = without_trackers(&t).unwrap();
+        assert_eq!(
+            String::from_utf8(stripped).unwrap(),
+            format!("d13:creation datei1700000000e4:info{info}12:piece layersdee")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_central_directory_spill_is_its_owners_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let spill = Spill::new().unwrap();
+        let mode = spill.file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
 
     #[test]
@@ -885,13 +924,15 @@ mod tests {
             meta.into_trackers(),
             vec![vec!["https://new.example/a".to_string()]]
         );
-        assert_eq!(
-            with_trackers(&t, &[]).unwrap(),
-            without_trackers(&t).unwrap()
+        let none = with_trackers(&t, &[]).unwrap();
+        assert!(!none.windows(8).any(|w| w == b"announce"));
+        assert!(
+            none.windows(10).any(|w| w == b"7:comment2"),
+            "other keys stay"
         );
         assert_eq!(
             with_trackers(&t, &[vec![], vec![String::new()]]).unwrap(),
-            without_trackers(&t).unwrap()
+            none
         );
         assert!(with_trackers(b"not bencode", &[]).is_err());
     }
@@ -1110,7 +1151,7 @@ mod tests {
     #[test]
     fn the_tracker_stripper_refuses_deep_nesting() {
         let nested = |depth: usize| {
-            let mut t = b"d1:x".to_vec();
+            let mut t = b"d4:info".to_vec();
             t.extend(vec![b'l'; depth]);
             t.extend(vec![b'e'; depth]);
             t.push(b'e');
