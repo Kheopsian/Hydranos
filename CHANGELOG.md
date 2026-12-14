@@ -116,7 +116,7 @@ section; this file never holds one.
 
 - A seeding-time or inactivity limit too large to count in seconds wrapped negative and was reached at once, stopping or removing the torrent. It is now never reached. `nan` sent with a qBittorrent add is ignored instead of becoming a limit of zero minutes.
 
-## Unreleased -- fewer idle peer connections, and 11 KiB less memory for each one
+## Unreleased -- fewer idle peer connections, and much less memory for each one
 
 ### Fixed
 
@@ -125,6 +125,8 @@ section; this file never holds one.
 ### Changed
 
 - A peer connection costs about 11 KiB less memory. Its read and write buffers started at 8 KiB each, whatever the connection did; they now start at 1 KiB and grow when a frame needs more, and the write buffer of a connection that sent a block through the buffered path (encrypted peers and uTP) is released once the block is out, instead of staying at 16 KiB for as long as the connection idles. Measured with the same 1,400 idle seeding connections: 26 KiB each before, 15 KiB after. A connection that moves data behaves as before.
+
+- A uTP connection costs about 60 KiB less memory on an engine that allows 8,000 connections or more (the Hoard default is 12,000). The library builds, when a connection opens, an out-of-order queue sized from a 1 MiB receive window and a 32 KiB send buffer, so each end held 94 KiB before it had moved a byte, against 15 KiB for TCP. Those engines now open uTP connections with a 256 KiB window and an 8 KiB initial send buffer, which grows as the connection sends: 34 KiB per end, and a 24 MiB transfer over loopback takes the same time. The window caps one uTP download at about 20 Mbit/s at 100 ms of latency, which a node holding thousands of peers does not ask of any one of them. An engine below 8,000 connections (Race, 4,000) keeps the library's buffers. `TYPHON_UTP_RX_WINDOW_KIB` and `TYPHON_UTP_TX_INITIAL_KIB` set either figure for the engine, 0 meaning the library's.
 
 ## v4.12.0 -- download roots bound every path the API names, with race drain and endgame fixes
 
