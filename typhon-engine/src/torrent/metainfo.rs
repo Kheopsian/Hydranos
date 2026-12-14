@@ -951,22 +951,36 @@ impl<'a> BencodeDict<'a> {
 /// data.
 const MAX_DEPTH: usize = 100;
 
+/// Most values one document may decode to. Depth does not bound breadth: an
+/// empty list is 2 bytes on the wire and 32 or more in memory, so a 64 MiB add
+/// body of them cost gigabytes. A torrent spends a handful of values per file,
+/// so this is room for several hundred thousand files.
+const MAX_VALUES: usize = 4_000_000;
+
 pub fn bencode_decode(data: &[u8]) -> Result<BencodeValue, String> {
-    let (val, _) = decode_value(data, 0, 0)?;
+    let mut left = MAX_VALUES;
+    let (val, _) = decode_value(data, 0, 0, &mut left)?;
     Ok(val)
 }
 
-fn decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, usize), String> {
+/// `left` is how many more values the document may hold.
+fn decode_value(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(BencodeValue, usize), String> {
     if depth >= MAX_DEPTH {
         return Err("bencode nested too deep".into());
     }
+    *left = left.checked_sub(1).ok_or("bencode holds too many values")?;
     if pos >= data.len() {
         return Err("unexpected end of data".into());
     }
     match data[pos] {
         b'i' => decode_int(data, pos),
-        b'l' => decode_list(data, pos, depth),
-        b'd' => decode_dict(data, pos, depth),
+        b'l' => decode_list(data, pos, depth, left),
+        b'd' => decode_dict(data, pos, depth, left),
         b'0'..=b'9' => decode_string(data, pos),
         b => Err(format!("unexpected byte '{}' at {}", b as char, pos)),
     }
@@ -998,11 +1012,16 @@ fn decode_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), Strin
     Ok((BencodeValue::Bytes(data[start..end].to_vec()), end))
 }
 
-fn decode_list(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, usize), String> {
+fn decode_list(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(BencodeValue, usize), String> {
     let mut items = Vec::new();
     let mut i = pos + 1;
     while i < data.len() && data[i] != b'e' {
-        let (val, next) = decode_value(data, i, depth + 1)?;
+        let (val, next) = decode_value(data, i, depth + 1, left)?;
         items.push(val);
         i = next;
     }
@@ -1013,7 +1032,12 @@ fn decode_list(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, u
     Ok((BencodeValue::List(items), i + 1))
 }
 
-fn decode_dict(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, usize), String> {
+fn decode_dict(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(BencodeValue, usize), String> {
     let mut items = Vec::new();
     let mut i = pos + 1;
     while i < data.len() && data[i] != b'e' {
@@ -1028,7 +1052,7 @@ fn decode_dict(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, u
             BencodeValue::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
             _ => return Err("dict key not string".into()),
         };
-        let (val, next2) = decode_value(data, next, depth + 1)?;
+        let (val, next2) = decode_value(data, next, depth + 1, left)?;
         items.push((key, val));
         i = next2;
     }
@@ -1063,6 +1087,19 @@ mod tests {
         // The info dict is found even when the head is cut after it.
         assert_eq!(find_info_raw(b"d4:infod1:ai1eee").unwrap(), b"d1:ai1ee");
         assert_eq!(find_info_raw(b"d4:infod1:ai1ee").unwrap(), b"d1:ai1ee");
+    }
+
+    /// Depth does not bound breadth: a flat run of empty lists is refused once
+    /// it passes the ceiling, in a list or as dict values.
+    #[test]
+    fn a_flat_run_of_values_is_capped() {
+        let list = |n: usize| format!("l{}e", "le".repeat(n)).into_bytes();
+        // The outer list is a value too.
+        assert!(bencode_decode(&list(MAX_VALUES - 1)).is_ok());
+        let e = bencode_decode(&list(MAX_VALUES)).expect_err("over the ceiling");
+        assert!(e.contains("too many values"), "{e}");
+        let dict = format!("d{}e", "0:le".repeat(MAX_VALUES)).into_bytes();
+        assert!(bencode_decode(&dict).is_err());
     }
 
     #[test]
