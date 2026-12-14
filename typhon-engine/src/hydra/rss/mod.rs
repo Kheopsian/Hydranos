@@ -35,7 +35,7 @@ mod routes;
 
 pub use routes::routes;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -734,6 +734,18 @@ pub(crate) const DISABLED: &str =
 /// feed's row as it stands after; a failed fetch is in its `last_error`,
 /// not an `Err` (that is for a feed that does not exist).
 pub async fn refresh_feed(state: &AppState, id: i64) -> Result<RssFeedRow, Refusal> {
+    if let Some(_loading) = fetch_feed(state, id).await? {
+        run_rules(state, Some(id)).await;
+    }
+    feeds(state)
+        .into_iter()
+        .find(|f| f.id == id)
+        .ok_or_else(|| Refusal::NotFound(format!("no feed {id}")))
+}
+
+/// `refresh_feed` without the rules. `Some` when they are to be run on it:
+/// the feed counts as loading for as long as the guard is held.
+async fn fetch_feed(state: &AppState, id: i64) -> Result<Option<Loading>, Refusal> {
     let feed = feeds(state)
         .into_iter()
         .find(|f| f.id == id)
@@ -743,14 +755,14 @@ pub async fn refresh_feed(state: &AppState, id: i64) -> Result<RssFeedRow, Refus
     if !settings(&state.cfg()).enabled {
         return Err(Refusal::Conflict(DISABLED.into()));
     }
-    let _guard = {
+    let guard = {
         let mut l = loading()
             .lock()
             .map_err(|_| Refusal::Failed("lock".into()))?;
         let key = loading_key(state, id);
         if !l.insert(key) {
             // Already on its way: the caller gets the row as it is.
-            return Ok(feed);
+            return Ok(None);
         }
         Loading(key)
     };
@@ -826,13 +838,7 @@ pub async fn refresh_feed(state: &AppState, id: i64) -> Result<RssFeedRow, Refus
     // After every good fetch, not only one that brought something new: an
     // article whose add failed for a network reason is still unread and
     // untaken, and this is the "next pass" it was promised.
-    if fetched.is_ok() && s.enabled {
-        run_rules(state, Some(id)).await;
-    }
-    feeds(state)
-        .into_iter()
-        .find(|f| f.id == id)
-        .ok_or_else(|| Refusal::NotFound(format!("no feed {id}")))
+    Ok((fetched.is_ok() && s.enabled).then_some(guard))
 }
 
 /// Fetch these feeds in the background (qBittorrent's `refreshItem`).
@@ -1296,17 +1302,71 @@ pub async fn download(
     res
 }
 
-/// One pass of one at a time: two refreshes ending together must not both
-/// take the same article.
-fn pass_lock() -> &'static tokio::sync::Mutex<()> {
-    static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+/// Articles a pass is adding right now, by store and identity: two passes
+/// running together must not both take the same one. There is no lock over a
+/// whole pass: a feed whose downloads hang would hold up every other feed.
+fn claims() -> &'static Mutex<HashSet<(usize, String)>> {
+    static C: OnceLock<Mutex<HashSet<(usize, String)>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+struct Claim(Vec<(usize, String)>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Ok(mut c) = claims().lock() {
+            for k in &self.0 {
+                c.remove(k);
+            }
+        }
+    }
+}
+
+/// Claim an article by its guid and torrent link; `None` if another pass has
+/// either.
+fn claim(state: &AppState, a: &RssArticleRow) -> Option<Claim> {
+    let store = std::sync::Arc::as_ptr(&state.store) as usize;
+    let mut keys: Vec<(usize, String)> = [&a.guid, &a.torrent_url]
+        .into_iter()
+        .filter(|k| !k.is_empty())
+        .map(|k| (store, k.clone()))
+        .collect();
+    keys.dedup();
+    let mut c = claims().lock().ok()?;
+    if keys.iter().any(|k| c.contains(k)) {
+        return None;
+    }
+    c.extend(keys.iter().cloned());
+    Some(Claim(keys))
+}
+
+type RuleLock = std::sync::Arc<tokio::sync::Mutex<()>>;
+
+/// One add at a time for a rule whose next verdict depends on what it took
+/// last (`ignoreDays`, the smart filter).
+fn rule_lock(state: &AppState, rule: &str) -> RuleLock {
+    static L: OnceLock<Mutex<HashMap<(usize, String), RuleLock>>> = OnceLock::new();
+    let store = std::sync::Arc::as_ptr(&state.store) as usize;
     L.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((store, rule.to_string()))
+        .or_default()
+        .clone()
+}
+
+/// The first rule that wants the article, with the episode it read and
+/// whether the size is still to be checked.
+fn first_taker(rules: &[Rule], feed_url: &str, view: &ArticleView) -> Option<(Rule, String, bool)> {
+    rules.iter().find_map(|r| {
+        let v = r.decide(feed_url, view).ok()?;
+        Some((r.clone(), v.episode, v.recheck))
+    })
 }
 
 /// Offer the unread articles nothing took yet, oldest first, to the rules.
 /// `only` limits the pass to one feed. How many articles were added.
 pub async fn run_rules(state: &AppState, only: Option<i64>) -> usize {
-    let _pass = pass_lock().lock().await;
     let mut rules = load_rules(state);
     if rules.iter().all(|r| !r.enabled) {
         return 0;
@@ -1326,6 +1386,15 @@ pub async fn run_rules(state: &AppState, only: Option<i64>) -> usize {
             .and_then(|s| s.rss_articles(f.id).ok())
             .unwrap_or_default();
         for a in arts.iter().rev().filter(|a| !a.is_read) {
+            let view = ArticleView::from_row(a, now);
+            let Some(mut taker) = first_taker(&rules, &f.url, &view) else {
+                continue;
+            };
+            let Some(_claim) = claim(state, a) else {
+                continue;
+            };
+            // Asked under the claim: a pass that just let go of this article
+            // has recorded what it did with it.
             let taken = state
                 .store
                 .lock()
@@ -1334,16 +1403,24 @@ pub async fn run_rules(state: &AppState, only: Option<i64>) -> usize {
             if taken.is_some() {
                 continue;
             }
-            let view = ArticleView::from_row(a, now);
-            let Some((i, verdict)) = rules
-                .iter()
-                .enumerate()
-                .find_map(|(i, r)| r.decide(&f.url, &view).ok().map(|k| (i, k)))
-            else {
+            // A rule that remembers what it took is asked again once it is
+            // this pass's turn: another feed's pass may have used it since.
+            // `turn` is held until the add is recorded.
+            let (taker, _turn) = loop {
+                if taker.0.ignore_days <= 0 && !taker.0.smart_filter {
+                    break (Some(taker), None);
+                }
+                let turn = rule_lock(state, &taker.0.name).lock_owned().await;
+                rules = load_rules(state);
+                match first_taker(&rules, &f.url, &view) {
+                    Some(t) if t.0.name == taker.0.name => break (Some(t), Some(turn)),
+                    Some(t) => taker = t,
+                    None => break (None, None),
+                }
+            };
+            let Some((r, episode, recheck)) = taker else {
                 continue;
             };
-            let episode = verdict.episode;
-            let r = rules[i].clone();
             let tags = r.tags.join(",");
             let res = add_article(
                 state,
@@ -1353,7 +1430,7 @@ pub async fn run_rules(state: &AppState, only: Option<i64>) -> usize {
                 &r.save_path,
                 &tags,
                 r.add_paused.unwrap_or(false),
-                verdict.recheck.then_some(&r),
+                recheck.then_some(&r),
             )
             .await;
             record(state, &r.name, a, &res);
@@ -1362,9 +1439,11 @@ pub async fn run_rules(state: &AppState, only: Option<i64>) -> usize {
                 let now = crate::store::now_secs();
                 bump_rule(state, &r.name, now, &episode);
                 // The rule as it now stands, for the rest of this pass.
-                rules[i].last_match = now;
-                if r.smart_filter && !episode.is_empty() {
-                    rules[i].previously_matched.push(episode);
+                if let Some(mine) = rules.iter_mut().find(|x| x.name == r.name) {
+                    mine.last_match = now;
+                    if r.smart_filter && !episode.is_empty() {
+                        mine.previously_matched.push(episode);
+                    }
                 }
             }
         }
@@ -1393,7 +1472,9 @@ fn due(state: &AppState, feeds: &[RssFeedRow], now: i64) -> Vec<i64> {
 }
 
 /// One turn: fetch what is due (a few at a time), then, if a rule changed,
-/// offer every feed's unread articles to the rules again.
+/// offer every feed's unread articles to the rules again. The rules run on
+/// their own, feed by feed: the turn does not wait for a feed whose
+/// downloads are slow.
 pub async fn tick(state: &AppState) {
     use futures::StreamExt;
     if !settings(&state.cfg()).enabled {
@@ -1407,11 +1488,22 @@ pub async fn tick(state: &AppState) {
     let ids = due(state, &all, crate::store::now_secs());
     futures::stream::iter(ids)
         .for_each_concurrent(PARALLEL_FETCHES, |id| async move {
-            let _ = refresh_feed(state, id).await;
+            if let Ok(Some(loading)) = fetch_feed(state, id).await {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    run_rules(&st, Some(id)).await;
+                    drop(loading);
+                });
+            }
         })
         .await;
     if rules_dirty().swap(false, Ordering::SeqCst) {
-        run_rules(state, None).await;
+        for f in all {
+            let st = state.clone();
+            tokio::spawn(async move {
+                run_rules(&st, Some(f.id)).await;
+            });
+        }
     }
 }
 

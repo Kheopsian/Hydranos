@@ -45,8 +45,8 @@ struct Entry {
     servers: Vec<SocketAddr>,
     /// The leak is logged once per tunnel, not once per announce.
     leak_logged: AtomicBool,
-    /// The tunnel did not come up: its engine is pinned to a device that is
-    /// not there, and its names are resolved by nobody.
+    /// The tunnel did not come up, or was taken down: its engine is pinned to
+    /// a device that is not there, and its names are resolved by nobody.
     down: bool,
 }
 
@@ -56,13 +56,33 @@ fn registry() -> &'static RwLock<HashMap<String, Arc<Entry>>> {
 }
 
 type CacheKey = (String, String);
+type Answers = HashMap<CacheKey, (Vec<IpAddr>, Instant)>;
 
-fn cache() -> &'static std::sync::Mutex<HashMap<CacheKey, (Vec<IpAddr>, Instant)>> {
-    // A one-off shape; naming it would add an alias that nothing else uses.
-    #[allow(clippy::type_complexity)]
-    static C: OnceLock<std::sync::Mutex<HashMap<CacheKey, (Vec<IpAddr>, Instant)>>> =
-        OnceLock::new();
+/// How many answers are kept. A tracker list can name any number of hosts.
+const CACHE_ENTRIES: usize = 4096;
+
+fn cache() -> &'static std::sync::Mutex<Answers> {
+    static C: OnceLock<std::sync::Mutex<Answers>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// Keep an answer until `until`. A full cache first drops what has expired,
+/// then the answer closest to expiring.
+fn remember(cache: &mut Answers, key: CacheKey, ips: Vec<IpAddr>, until: Instant) {
+    if cache.len() >= CACHE_ENTRIES && !cache.contains_key(&key) {
+        let now = Instant::now();
+        cache.retain(|_, (_, expiry)| now < *expiry);
+        if cache.len() >= CACHE_ENTRIES {
+            let oldest = cache
+                .iter()
+                .min_by_key(|(_, (_, expiry))| *expiry)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    cache.insert(key, (ips, until));
 }
 
 /// Record a tunnel's DNS servers, as its `.conf` lists them. An empty list is
@@ -88,7 +108,7 @@ pub fn set_servers(device: &str, servers: &[IpAddr]) {
         .retain(|(d, _), _| d != device);
 }
 
-/// Record a tunnel that was asked for and did not come up. Its engine stays
+/// Record a tunnel that did not come up, or was taken down. Its engine stays
 /// pinned to the missing device, and a name it looks up fails: forgetting the
 /// device instead would hand the name to the host's resolver.
 pub fn set_unavailable(device: &str) {
@@ -166,6 +186,11 @@ pub fn set_refuse_host_fallback(on: bool) {
     REFUSE_HOST_FALLBACK.store(on, Ordering::Relaxed);
 }
 
+/// Whether `set_refuse_host_fallback` is on.
+pub(crate) fn refuses_host_fallback() -> bool {
+    REFUSE_HOST_FALLBACK.load(Ordering::Relaxed)
+}
+
 /// Resolve `host` for a socket pinned to `device`.
 ///
 /// A literal address is returned as is. A device with tunnel DNS asks that
@@ -175,13 +200,17 @@ pub fn set_refuse_host_fallback(on: bool) {
 /// the host's resolver, which for a managed tunnel with no `DNS =` line is
 /// logged once as the name leak it is.
 pub async fn resolve(device: &str, host: &str) -> Result<Vec<IpAddr>, String> {
-    resolve_with(device, host, REFUSE_HOST_FALLBACK.load(Ordering::Relaxed)).await
+    resolve_with(device, host, refuses_host_fallback()).await
 }
 
 /// `resolve`, with the host-resolver refusal given rather than read from the
 /// process-wide switch. A socket on no device at all (`device` empty) is the
 /// default route on purpose, and its names are the host's to resolve.
-async fn resolve_with(device: &str, host: &str, refuse_host: bool) -> Result<Vec<IpAddr>, String> {
+pub(crate) async fn resolve_with(
+    device: &str,
+    host: &str,
+    refuse_host: bool,
+) -> Result<Vec<IpAddr>, String> {
     let host = host.trim().trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![ip]);
@@ -240,10 +269,12 @@ async fn resolve_with(device: &str, host: &str, refuse_host: bool) -> Result<Vec
             match query(device, *server, host).await {
                 Ok((ips, ttl)) if !ips.is_empty() => {
                     let keep = ttl.clamp(CACHE_MIN, CACHE_MAX);
-                    cache()
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(key, (ips.clone(), Instant::now() + keep));
+                    remember(
+                        &mut cache().lock().unwrap_or_else(|p| p.into_inner()),
+                        key,
+                        ips.clone(),
+                        Instant::now() + keep,
+                    );
                     return Ok(ips);
                 }
                 // An authoritative "no such name" will not change on retry.
@@ -707,5 +738,39 @@ pub(crate) mod tests {
         nx[3] = 0x83;
         assert!(decode_answer(&nx).is_err());
         assert!(encode_query(1, "a..b", TYPE_A).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    fn key(n: usize) -> CacheKey {
+        ("wg-test".into(), format!("host{n}.example"))
+    }
+
+    #[test]
+    fn expired_answers_are_dropped_when_the_cache_is_full() {
+        let mut c = Answers::new();
+        let past = Instant::now();
+        for n in 0..CACHE_ENTRIES {
+            remember(&mut c, key(n), Vec::new(), past);
+        }
+        let later = Instant::now() + Duration::from_secs(60);
+        remember(&mut c, key(CACHE_ENTRIES), Vec::new(), later);
+        assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn live_answers_never_exceed_the_cap() {
+        let mut c = Answers::new();
+        let base = Instant::now() + Duration::from_secs(60);
+        for n in 0..CACHE_ENTRIES + 10 {
+            let until = base + Duration::from_millis(n as u64);
+            remember(&mut c, key(n), Vec::new(), until);
+        }
+        assert_eq!(c.len(), CACHE_ENTRIES);
+        assert!(!c.contains_key(&key(0)), "the closest to expiring went");
+        assert!(c.contains_key(&key(CACHE_ENTRIES + 9)));
     }
 }

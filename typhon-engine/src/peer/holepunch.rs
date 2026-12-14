@@ -24,18 +24,23 @@
 //! told about. It works for some providers and not for most.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::Ordering;
+
+use crate::torrent::meta::PeerRegistry;
 
 /// Our advertised extended message id for `ut_holepunch` (BEP 10 `m` dict).
 pub const OUR_UT_HOLEPUNCH_ID: u8 = 3;
 
 /// How many `Connect` from one peer we act on per minute. A real rendezvous
 /// is one message per introduction; past the budget a Connect is ignored.
+/// As a rendezvous peer it is also how many introductions one peer may ask of
+/// us per minute, and how many we send to one peer (`relay_rendezvous`).
 pub const CONNECTS_PER_MINUTE: u32 = 10;
 
 /// `Connect` messages ignored because their peer was over its budget.
 pub static CONNECTS_IGNORED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// One session's `Connect` budget: `CONNECTS_PER_MINUTE` per window.
+/// A budget of `CONNECTS_PER_MINUTE` per window.
 #[derive(Default)]
 pub struct ConnectBudget {
     window: Option<std::time::Instant>,
@@ -45,6 +50,15 @@ pub struct ConnectBudget {
 impl ConnectBudget {
     /// Whether one more Connect may be acted on at `now`.
     pub fn take(&mut self, now: std::time::Instant) -> bool {
+        let allowed = self.allow(now);
+        if !allowed {
+            CONNECTS_IGNORED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        allowed
+    }
+
+    /// `take`, without counting a refusal in `CONNECTS_IGNORED`.
+    fn allow(&mut self, now: std::time::Instant) -> bool {
         match self.window {
             Some(start) if now.duration_since(start) < std::time::Duration::from_secs(60) => {}
             _ => {
@@ -53,7 +67,6 @@ impl ConnectBudget {
             }
         }
         if self.used >= CONNECTS_PER_MINUTE {
-            CONNECTS_IGNORED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return false;
         }
         self.used += 1;
@@ -230,13 +243,15 @@ pub fn is_punchable(addr: &SocketAddr) -> bool {
 /// `supports` whether that peer advertised the extension. Both have to be true
 /// for the introduction to lead anywhere: telling a peer that cannot read the
 /// message to dial achieves nothing but a connection attempt A will wait for.
+/// The asker's own address has to be punchable too: it is the one the target
+/// is told to dial.
 pub fn answer_rendezvous(
     asker: SocketAddr,
     target: SocketAddr,
     connected: bool,
     supports: bool,
 ) -> Punch {
-    if target == asker || !is_punchable(&target) {
+    if target == asker || !is_punchable(&target) || !is_punchable(&asker) {
         return Punch::Error(target, Error::NoSelf);
     }
     if !connected {
@@ -248,9 +263,43 @@ pub fn answer_rendezvous(
     Punch::Connect(target)
 }
 
+/// Handle a rendezvous from the peer connected as `asker`: queue the target
+/// its half of a granted introduction, and return the answer for the asker.
+///
+/// `None` when either has had its `CONNECTS_PER_MINUTE`: nothing is sent to
+/// either, so repeating the request cannot make us flood the target.
+pub fn relay_rendezvous(
+    asker: SocketAddr,
+    target: SocketAddr,
+    peers: &PeerRegistry,
+    asked: &mut ConnectBudget,
+    now: std::time::Instant,
+) -> Option<Punch> {
+    if !asked.allow(now) {
+        return None;
+    }
+    let entry = peers.get(&target);
+    let supports = entry
+        .as_ref()
+        .is_some_and(|e| e.supports_holepunch.load(Ordering::Relaxed));
+    let reply = answer_rendezvous(asker, target, entry.is_some(), supports);
+    // BOTH sides, or neither: the asker dials into a closed NAT unless the
+    // other end punches at the same moment. Queued here and sent by that
+    // peer's own task, which owns its socket.
+    if let (Punch::Connect(_), Some(e)) = (&reply, entry) {
+        let mut sent = e.punches_sent.lock().unwrap_or_else(|p| p.into_inner());
+        if !sent.allow(now) {
+            return None;
+        }
+        e.queue_punch(asker);
+    }
+    Some(reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::torrent::meta::PeerStats;
 
     fn v4(s: &str) -> SocketAddr {
         s.parse().unwrap()
@@ -412,5 +461,57 @@ mod tests {
             answer_rendezvous(asker, private, true, true),
             Punch::Error(private, Error::NoSelf)
         );
+        // Nor is the target told to dial a private address.
+        let target = v4("93.184.216.34:6881");
+        assert_eq!(
+            answer_rendezvous(private, target, true, true),
+            Punch::Error(target, Error::NoSelf)
+        );
+    }
+
+    /// A registry holding one peer that speaks the extension.
+    fn holding(addr: SocketAddr) -> (PeerRegistry, std::sync::Arc<PeerStats>) {
+        let s = std::sync::Arc::new(PeerStats::new(addr, [0; 20], "t".into(), false, false));
+        s.supports_holepunch.store(true, Ordering::Relaxed);
+        let peers = PeerRegistry::default();
+        peers.insert(addr, s.clone());
+        (peers, s)
+    }
+
+    /// Repeating a rendezvous must not have us repeat the Connect for ever.
+    #[test]
+    fn an_asker_gets_a_bounded_number_of_introductions_per_minute() {
+        let asker = v4("45.33.32.156:51413");
+        let target = v4("93.184.216.34:6881");
+        let (peers, stats) = holding(target);
+        let mut asked = ConnectBudget::default();
+        let now = std::time::Instant::now();
+        let mut relayed = 0;
+        for _ in 0..1000 {
+            if relay_rendezvous(asker, target, &peers, &mut asked, now).is_some() {
+                // The target's session sends it and empties its outbox.
+                relayed += std::mem::take(&mut *stats.punch_outbox.lock().unwrap()).len();
+            }
+        }
+        assert_eq!(relayed, CONNECTS_PER_MINUTE as usize);
+        let later = now + std::time::Duration::from_secs(61);
+        assert!(relay_rendezvous(asker, target, &peers, &mut asked, later).is_some());
+    }
+
+    /// Many askers naming one peer share that peer's budget.
+    #[test]
+    fn a_target_is_sent_a_bounded_number_of_introductions_per_minute() {
+        let target = v4("93.184.216.34:6881");
+        let (peers, stats) = holding(target);
+        let now = std::time::Instant::now();
+        let mut relayed = 0;
+        for port in 0..100u16 {
+            let asker = SocketAddr::new(v4("45.33.32.156:1").ip(), 1000 + port);
+            let mut asked = ConnectBudget::default();
+            if relay_rendezvous(asker, target, &peers, &mut asked, now).is_some() {
+                relayed += std::mem::take(&mut *stats.punch_outbox.lock().unwrap()).len();
+            }
+        }
+        assert_eq!(relayed, CONNECTS_PER_MINUTE as usize);
     }
 }

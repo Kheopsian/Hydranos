@@ -30,6 +30,8 @@ const DISCOVERY_WINDOW: Duration = Duration::from_secs(3);
 /// The MX we ask for, in seconds. Kept low so discovery does not hold up boot.
 const MX: u8 = 2;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most read of a router's answer to a mapping request.
+const MAX_FAULT_BODY: usize = 64 * 1024;
 /// The most of a description document that is read.
 const MAX_DESCRIPTION: usize = 256 * 1024;
 
@@ -226,6 +228,53 @@ pub fn fault_text(code: u16) -> &'static str {
     }
 }
 
+/// The SOAP body removing a mapping. A router knows one by its external port
+/// and protocol.
+pub fn delete_mapping_body(service_type: &str, external_port: u16, protocol: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\"?>\
+         <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+         <s:Body><u:DeletePortMapping xmlns:u=\"{service_type}\">\
+         <NewRemoteHost></NewRemoteHost>\
+         <NewExternalPort>{external_port}</NewExternalPort>\
+         <NewProtocol>{protocol}</NewProtocol>\
+         </u:DeletePortMapping></s:Body></s:Envelope>"
+    )
+}
+
+/// Remove one mapping obtained with `add_mapping`.
+pub async fn delete_mapping(
+    gateway: &Gateway,
+    external_port: u16,
+    protocol: &str,
+) -> Result<(), String> {
+    // As for the mapping: no proxy. No redirect off the router either.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let body = delete_mapping_body(&gateway.service_type, external_port, protocol);
+    let resp = client
+        .post(&gateway.control_url)
+        .header("Content-Type", "text/xml; charset=\"utf-8\"")
+        .header(
+            "SOAPAction",
+            format!("\"{}#DeletePortMapping\"", gateway.service_type),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach the router: {e}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("the router answered {}", resp.status()))
+    }
+}
+
 /// Shout on the local network and take the first gateway that answers.
 pub async fn discover() -> Result<Gateway, String> {
     let target: SocketAddr = SSDP_ADDR
@@ -347,9 +396,12 @@ pub async fn add_mapping(
         lease,
     );
     // The router is on the LAN: a proxy in the environment is not for it.
+    // No redirect either: the control URL was checked to be on the device that
+    // answered the search, and a 307 would carry the POST anywhere it chose.
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
     let resp = client
@@ -377,8 +429,12 @@ pub async fn add_mapping(
     if resp.status().is_success() {
         return Ok(());
     }
-    let text = resp.text().await.unwrap_or_default();
-    match parse_fault(&text) {
+    // A UPnP fault is a few hundred bytes. Whatever answers is not given more
+    // memory than that deserves.
+    let text = typhon_engine::tracker::http::read_capped(resp, MAX_FAULT_BODY)
+        .await
+        .unwrap_or_default();
+    match parse_fault(&String::from_utf8_lossy(&text)) {
         Some((code, why)) => Err(format!("{why} (UPnP error {code})")),
         None => Err("the router refused the mapping".to_string()),
     }
@@ -387,6 +443,44 @@ pub async fn add_mapping(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A router that answers the mapping request with a redirect is refused,
+    /// and nothing is sent where it points.
+    #[tokio::test]
+    async fn a_redirected_mapping_request_is_not_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_at = target.local_addr().unwrap();
+        let router = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router_at = router.local_addr().unwrap();
+        let answer = tokio::spawn(async move {
+            let (mut c, _) = router.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_at}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            c.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let gateway = Gateway {
+            control_url: format!("http://{router_at}/ctl"),
+            service_type: "urn:schemas-upnp-org:service:WANIPConnection:1".to_string(),
+        };
+        let out = add_mapping(
+            &gateway,
+            "192.168.1.2",
+            6881,
+            6881,
+            "TCP",
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(out.is_err(), "a redirect is not a mapping");
+        answer.await.unwrap();
+        let reached = tokio::time::timeout(Duration::from_millis(200), target.accept()).await;
+        assert!(reached.is_err(), "the redirect was followed");
+    }
 
     const DESC: &str = r#"
 <root><device>

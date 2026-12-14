@@ -1,0 +1,2 @@
+- A magnet link's `x.pe` peer hints are now filtered like peers learned from other peers: loopback, link-local, multicast and port 0 addresses are no longer dialled, and a repeated hint counts once.
+- Removing or restarting a magnet now stops the resolution that was running for it, which could otherwise keep going and overwrite the new one's result.

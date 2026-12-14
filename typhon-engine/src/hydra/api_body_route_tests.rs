@@ -464,7 +464,6 @@ async fn another_engines_port_is_refused() {
 
 /// An HTTP echo on loopback: the first request (the default route,
 /// measured first) gets `first`, every later one `then`.
-#[cfg(target_os = "linux")]
 async fn echo_server(first: &'static str, then: &'static str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -507,6 +506,22 @@ fn row<'a>(rows: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
     rows.iter()
         .find(|r| r["id"] == id)
         .unwrap_or_else(|| panic!("no {id} in {rows:?}"))
+}
+
+/// An echo that answers a whole web page is not read through, and the check
+/// still says what it got, in one line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_network_check_quotes_only_the_start_of_a_web_page() {
+    let s = st("netcheck-page");
+    let page: &'static str =
+        format!("<html><title>Sign in</title>{}</html>", "x".repeat(100_000)).leak();
+    let rows = check(&s, &echo_server(page, page).await).await;
+    let detail = row(&rows, "default_route")["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("did not answer an address: <html><title>Sign in"),
+        "{detail}"
+    );
+    assert!(detail.len() < 200, "{detail}");
 }
 
 /// ⭐⭐ #53. An engine set to leave by an interface that shows the
@@ -626,6 +641,44 @@ async fn the_exit_probe_asks_the_configured_echo_service() {
     .await;
     assert_eq!(v["ip"], "203.0.113.7", "{v}");
     assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
+}
+
+/// `?refresh=1` is a GET, so it must not be a probe per request, and a link on
+/// another site's page, which carries the session cookie, asks for none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_loop_or_a_cross_site_link_does_not_drive_the_probe() {
+    let (url, hits) = counting_echo("203.0.113.7").await;
+    let s = state_from(
+        "exitprobe-gap",
+        &format!("[daemon]\napi_key = \"{KEY}\"\nexit_probe_url = \"{url}\"\n"),
+    );
+    let ask = |headers: axum::http::HeaderMap| {
+        super::get_network_engines(
+            State(s.state.clone()),
+            RawQuery(Some("refresh=1".into())),
+            headers,
+        )
+    };
+    let count = || hits.load(std::sync::atomic::Ordering::SeqCst);
+
+    let sid = s.state.sessions.create();
+    let mut link = axum::http::HeaderMap::new();
+    link.insert("cookie", format!("SID={sid}").parse().unwrap());
+    link.insert("sec-fetch-site", "cross-site".parse().unwrap());
+    assert_eq!(ask(link).await.status(), 200);
+    assert_eq!(count(), 0, "another site's link sent a probe");
+
+    ask(keyed(KEY)).await;
+    let first = count();
+    assert!(first > 0);
+    ask(keyed(KEY)).await;
+    super::get_public_ip(
+        State(s.state.clone()),
+        RawQuery(Some("refresh=1".into())),
+        keyed(KEY),
+    )
+    .await;
+    assert_eq!(count(), first, "a second refresh at once probed again");
 }
 
 /// `[daemon] exit_probe = false` sends nothing to any echo service, and

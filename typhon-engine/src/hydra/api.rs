@@ -270,6 +270,8 @@ pub struct AppState {
     pub public_ip: PublicIp,
     /// Last per-engine exit measurement, and when it was taken.
     pub net_engines: crate::netprobe::Snapshot,
+    /// When `?refresh=1` last measured them.
+    pub exit_refresh: crate::netprobe::LastRefresh,
     /// Marks that turn the engines' lifetime counters into session and day.
     pub odometer: Odo,
     /// Cached Records card, refreshed off the request path.
@@ -2606,7 +2608,9 @@ pub(crate) async fn fetch_release_tags(url: &str) -> Result<String, String> {
     if r.status().as_u16() != 200 {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    r.text().await.map_err(|e| e.to_string())
+    // A hundred tags are a few tens of kilobytes.
+    let body = typhon_engine::tracker::http::read_capped(r, 1 << 20).await?;
+    String::from_utf8(body).map_err(|e| e.to_string())
 }
 
 async fn latest_release(state: &AppState) -> (String, String) {
@@ -5387,6 +5391,32 @@ async fn get_tags(
     Json(tags).into_response()
 }
 
+/// Measure the exits again when a GET carries `?refresh=1`.
+///
+/// Not for another site's page: a link to here takes the session cookie with
+/// it, and the browser says where it came from. A caller showing the key is not
+/// such a link, and the gap in `netprobe::refresh` holds for everyone, the
+/// browsers that say nothing (plain HTTP) included.
+async fn refresh_exits(state: &AppState, headers: &HeaderMap, query: &str) {
+    if query_param(query, "refresh").as_deref() != Some("1") {
+        return;
+    }
+    let cross_site = headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "cross-site");
+    if cross_site && !key_authorised(state, headers, query) {
+        return;
+    }
+    crate::netprobe::refresh(
+        &state.exit_refresh,
+        &state.engines,
+        &state.net_engines,
+        &state.public_ip,
+        &crate::netprobe::Probe::from_config(&state.cfg()),
+    )
+    .await;
+}
+
 /// The public addresses this node believes it has.
 ///
 /// Both are empty until an echo lookup succeeds, and an instance with no route
@@ -5401,15 +5431,7 @@ async fn get_public_ip(
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
     let cfg = state.cfg();
-    if query_param(&query, "refresh").as_deref() == Some("1") {
-        crate::netprobe::measure(
-            &state.engines,
-            &state.net_engines,
-            &state.public_ip,
-            &crate::netprobe::Probe::from_config(&cfg),
-        )
-        .await;
-    }
+    refresh_exits(&state, &headers, &query).await;
     let cache = state.public_ip.lock().await;
     let mut out = serde_json::json!({"ip": cache.0.clone(), "ip_v6": cache.1.clone()});
     if !cfg.daemon.exit_probe_enabled() {
@@ -6632,6 +6654,13 @@ pub(crate) const SECRET_KEYS: &[&str] = &[
     // copies the key from this browser's own store when it shows the mask.
     "api_key",
     "password_hash",
+    // Credentials of keys nothing reads any more (`deadkeys`). The file is
+    // answered as written, so a config carried over from 3.x still has them.
+    "token",
+    "agent_token",
+    "webhook_url",
+    "radarr_api_key",
+    "sonarr_api_key",
 ];
 
 /// The mask for a set secret, nothing for an empty one: "is one set" stays
@@ -6659,10 +6688,17 @@ fn masked_passkeys(
         .collect()
 }
 
-/// The proxy URL whose password is masked: `announce_proxy` carries one in
+/// The URLs whose password is masked: each may carry one in
 /// `scheme://user:pass@host`, and went out in clear where the SOCKS5 password
 /// beside it was masked.
-const PROXY_URL_KEYS: &[&str] = &["announce_proxy"];
+const PROXY_URL_KEYS: &[&str] = &[
+    "announce_proxy",
+    "gluetun_url",
+    "public_url",
+    "exit_probe_url",
+    "radarr_url",
+    "sonarr_url",
+];
 
 /// Where the password sits in a proxy URL: the range after `user:` and before
 /// the `@` that ends the authority. None for a URL without one.
@@ -6812,7 +6848,9 @@ async fn get_network_mode(
     let mode = crate::netmode::current(&cfg);
     let masked_proxy = mask_proxy_url(&race.announce_proxy);
     let mut fields = network_fields(&cfg);
+    let masked_gluetun = mask_proxy_url(fields.gluetun_url);
     fields.announce_proxy = &masked_proxy;
+    fields.gluetun_url = &masked_gluetun;
     fields.socks5_pass = mask_secret(fields.socks5_pass);
     fields.gluetun_api_key = mask_secret(fields.gluetun_api_key);
 
@@ -7341,20 +7379,11 @@ async fn get_network_engines(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    let cfg = state.cfg();
 
     // `refresh=1` is the header's refresh button. It re-measures rather than
     // serving the cached pass, which is the only way an operator can confirm a
     // tunnel came back without waiting out the three-minute timer.
-    if query_param(&query, "refresh").as_deref() == Some("1") {
-        crate::netprobe::measure(
-            &state.engines,
-            &state.net_engines,
-            &state.public_ip,
-            &crate::netprobe::Probe::from_config(&cfg),
-        )
-        .await;
-    }
+    refresh_exits(&state, &headers, &query).await;
 
     let (rows, measured_at) = {
         let slot = state.net_engines.lock().await;
@@ -9097,25 +9126,27 @@ fn retag(state: &AppState, form: &Fields, add: bool) -> anyhow::Result<()> {
     let hashes = qbit_hashes(state, form);
     let store = state.store.lock().unwrap();
 
-    if add {
-        store.register_tags(&tags)?;
-    }
-    for prefix in hashes {
-        let Some(hash) = store.resolve_hash(&prefix) else {
-            continue;
-        };
-        let mut current = store.tags_of(&hash);
-        for tag in &tags {
-            current.retain(|t| t != tag);
-            if add {
-                current.push(tag.clone());
-            }
+    store.in_one_commit(|store| {
+        if add {
+            store.register_tags(&tags)?;
         }
-        current.sort();
-        current.dedup();
-        store.set_tags(&hash, &current)?;
-    }
-    Ok(())
+        for prefix in hashes {
+            let Some(hash) = store.resolve_hash(&prefix) else {
+                continue;
+            };
+            let mut current = store.tags_of(&hash);
+            for tag in &tags {
+                current.retain(|t| t != tag);
+                if add {
+                    current.push(tag.clone());
+                }
+            }
+            current.sort();
+            current.dedup();
+            store.set_tags(&hash, &current)?;
+        }
+        Ok(())
+    })
 }
 
 /// Pause or resume. The store carries the user's intent; the engine follows.
@@ -9197,13 +9228,12 @@ fn set_paused(state: &AppState, form: &Fields, paused: bool) -> anyhow::Result<(
     let hashes = qbit_hashes(state, form);
     let resolved: Vec<String> = {
         let store = state.store.lock().unwrap();
-        let mut resolved = Vec::new();
-        for prefix in hashes {
-            if let Some(hash) = store.resolve_hash(&prefix) {
-                store.set_paused_everywhere(&hash, paused)?;
-                resolved.push(hash);
-            }
-        }
+        let resolved: Vec<String> = hashes
+            .iter()
+            .filter_map(|prefix| store.resolve_hash(prefix))
+            .collect();
+        // One transaction: `hashes=all` is every torrent.
+        store.set_paused_everywhere_batch(&resolved, paused)?;
         resolved
     };
     // Outside the store lock: stopping a torrent touches the engine and the
@@ -11083,7 +11113,8 @@ async fn get_torrent_file(
 
 /// Download a selection: `format=zip` (the `.torrent` files, default),
 /// `txt` (one hash per line) or `csv`. `strip_trackers=1` removes the announce
-/// URLs from every `.torrent` in the zip, passkeys with them.
+/// URLs from every `.torrent` in the zip, passkeys with them, along with web
+/// seeds, comments and the rest outside the info dict.
 ///
 /// The selection is the `selection` field, the same JSON every selection
 /// action takes (`selection::Selection`: rows, or a filter with exceptions),
@@ -16468,7 +16499,7 @@ async fn post_settings_reset(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let backup = format!("{}.bak-reset-{}", state.config_path.display(), now);
-    if std::fs::write(&backup, &current).is_err() {
+    if crate::privfiles::write_secret(std::path::Path::new(&backup), current.as_bytes()).is_err() {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": "cannot write the backup"})),
@@ -16697,10 +16728,111 @@ async fn import_and_record(
     state: AppState,
     client: &'static str,
     progress: Arc<crate::importer::Progress>,
+    upload: Option<std::path::PathBuf>,
     job: impl std::future::Future<Output = ()>,
 ) {
     job.await;
     record_provenance(&state, client, &progress);
+    // The unpacked upload has served, unless a retry still reads from it.
+    if let Some(tree) = upload {
+        // Decided under the lock a retry takes the kit under, so a retry is
+        // either already counted here or finds the folder gone before it
+        // reads from it. The folder is renamed there, removed after.
+        let aside = {
+            let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+            let newest = latest_import(&state).is_some_and(|(_, p)| Arc::ptr_eq(&p, &progress));
+            if newest
+                && RETRIES_STARTING.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && progress.retry.lock().unwrap().is_none()
+            {
+                let mut aside = tree.clone().into_os_string();
+                aside.push(".removing");
+                let aside = std::path::PathBuf::from(aside);
+                std::fs::rename(&tree, &aside).ok().map(|_| aside)
+            } else {
+                None
+            }
+        };
+        if let Some(aside) = aside {
+            let _ = tokio::fs::remove_dir_all(&aside).await;
+        }
+    }
+}
+
+/// Held while an upload's folder is decided on: by the cleanups that remove
+/// one, and by a retry taking the kit that points into one.
+static UPLOADS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Retries that have taken their kit and not yet registered their job.
+static RETRIES_STARTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a retry as starting until it is dropped.
+struct RetryStarting;
+
+impl Drop for RetryStarting {
+    fn drop(&mut self) {
+        RETRIES_STARTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether `name` is a folder an upload was unpacked into: `transmission-`
+/// and digits, nothing else. A config copied into the import folder by hand
+/// is not ours to remove.
+fn is_upload_folder(name: &str) -> bool {
+    name.strip_prefix("transmission-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An upload's folder, or one set aside for removal (`.removing`) that the
+/// removal did not finish: the sweep takes both, and either holds the passkeys.
+fn is_upload_leftover(name: &str) -> bool {
+    is_upload_folder(name.strip_suffix(".removing").unwrap_or(name))
+}
+
+/// The folder of the uploaded archive these candidates are read from, if they
+/// come from one: `<data folder>/import/<name>`.
+fn upload_of(state: &AppState, cands: &[crate::importer::Candidate]) -> Option<std::path::PathBuf> {
+    let import =
+        std::fs::canonicalize(std::path::Path::new(&state.cfg().daemon.data_dir).join("import"))
+            .ok()?;
+    cands.iter().find_map(|c| match &c.source {
+        crate::importer::Source::File(p) => {
+            let first = p.strip_prefix(&import).ok()?.components().next()?;
+            is_upload_folder(&first.as_os_str().to_string_lossy()).then(|| import.join(first))
+        }
+        _ => None,
+    })
+}
+
+/// Remove the folders earlier uploads left in `<data folder>/import`, so that
+/// they do not pile up on the data volume. Nothing while an import runs, and
+/// not the one the last import can still be retried from.
+fn remove_old_uploads(state: &AppState) {
+    let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+    // A retry on its way has the kit and no job yet: leave every folder.
+    if RETRIES_STARTING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        return;
+    }
+    let retried = match latest_import(state) {
+        Some((_, p)) if p.running() => return,
+        Some((_, p)) => {
+            let kit = p.retry.lock().unwrap();
+            kit.as_ref().and_then(|k| upload_of(state, &k.cands))
+        }
+        None => None,
+    };
+    let import = std::path::Path::new(&state.cfg().daemon.data_dir).join("import");
+    let Ok(entries) = std::fs::read_dir(&import) else {
+        return;
+    };
+    for e in entries.flatten() {
+        // A folder of ours only: an archive still being received is a file.
+        if e.file_type().is_ok_and(|t| t.is_dir())
+            && is_upload_leftover(&e.file_name().to_string_lossy())
+            && Some(e.file_name().as_os_str()) != retried.as_deref().and_then(|p| p.file_name())
+        {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 pub(crate) fn record_provenance(
@@ -16775,6 +16907,7 @@ async fn post_qbit_import_start(
         state.clone(),
         "qBittorrent",
         progress.clone(),
+        None,
         crate::importer::run_job_listed(
             cands,
             listed,
@@ -16830,8 +16963,13 @@ async fn post_import_retry(
         )
             .into_response();
     }
-    let Some(kit) = prev.retry.lock().unwrap().take() else {
-        return bad_request("the last import has nothing left to retry");
+    let (kit, starting) = {
+        let _held = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(kit) = prev.retry.lock().unwrap().take() else {
+            return bad_request("the last import has nothing left to retry");
+        };
+        RETRIES_STARTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (kit, RetryStarting)
     };
     let put_back = |kit: crate::importer::RetryKit| *prev.retry.lock().unwrap() = Some(kit);
     let (qbit, rows, listed) = match &kit.creds {
@@ -16866,6 +17004,9 @@ async fn post_import_retry(
             return resp;
         }
     };
+    // Registered: this job is the newest, which keeps the old one's cleanup
+    // off the folder from here.
+    drop(starting);
     let n = kit.cands.len();
     let client = if kit.creds.is_some() {
         "qBittorrent"
@@ -16886,6 +17027,7 @@ async fn post_import_retry(
         state.clone(),
         client,
         progress.clone(),
+        upload_of(&state, &cands),
         crate::importer::run_job_listed(
             cands,
             listed,
@@ -16997,7 +17139,13 @@ async fn post_transmission_upload(
             return bad_request(&format!("upload: {e}"));
         }
     }
+    let st = state.clone();
     let unpacked = tokio::task::spawn_blocking(move || {
+        // One upload at a time: the sweep must not take the folder another one
+        // is still unpacking.
+        static UNPACKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        remove_old_uploads(&st);
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
         let got = crate::importer::unpack_zip_file(&archive, &into);
         let _ = std::fs::remove_file(&archive);
@@ -17031,7 +17179,13 @@ async fn receive_zip(
         if field.name() != Some("file") {
             continue;
         }
-        let mut out = tokio::fs::File::create(to)
+        // Its owner's only, like what is unpacked from it.
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut out = options
+            .open(to)
             .await
             .map_err(|e| format!("{}: {e}", to.display()))?;
         written = 0;
@@ -17090,6 +17244,7 @@ async fn post_transmission_import_start(
         state.clone(),
         "Transmission",
         progress.clone(),
+        upload_of(&state, &scan.cands),
         crate::importer::run_job(
             scan.cands,
             None,
@@ -17182,17 +17337,9 @@ async fn post_network_check(
         async move {
             let c = client.map_err(|e| format!("no HTTP client: {e}"))?;
             let r = c.get(&echo).send().await.map_err(|e| e.to_string())?;
-            let ip = r
-                .text()
-                .await
-                .map_err(|e| e.to_string())?
-                .trim()
-                .to_string();
-            // An echo answers a bare address; anything else is a captive
-            // portal or an error page, and comparing it would prove nothing.
-            ip.parse::<std::net::IpAddr>()
-                .map(|_| ip.clone())
-                .map_err(|_| format!("the echo service did not answer an address: {:.60}", ip))
+            // An echo answers a bare address; anything else would prove
+            // nothing by being compared.
+            crate::netprobe::echo_address(r).await
         }
     };
 
@@ -17417,6 +17564,10 @@ async fn post_password_route(
     if let Some(old) = old {
         let who = crate::session::Caller::of(peer.ip());
         let throttle = &state.sessions.throttle;
+        // Held until the result is counted.
+        let Ok(_turn) = throttle.turn(who).await else {
+            return crate::bootstrap::busy();
+        };
         if let Some(left) = throttle.blocked_for(who) {
             return crate::bootstrap::too_many_attempts(left);
         }
@@ -19497,8 +19648,50 @@ async fn refuse_by_default(
             )
                 .into_response();
         }
+    } else if req.method() == axum::http::Method::POST
+        && LOGIN_PATHS.contains(&req.uri().path())
+        && login_from_another_page(
+            req.headers(),
+            req.uri().authority(),
+            &state.cfg().daemon.public_url,
+        )
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "cross-origin request refused"})),
+        )
+            .into_response();
     }
     next.run(req).await
+}
+
+/// The two open paths that take a password. Each failure they count brings the
+/// caller's address closer to a block, so a page of another origin must not be
+/// able to post to them: five tries from the owner's own browser would lock
+/// the owner out.
+const LOGIN_PATHS: [&str; 2] = ["/api/login", "/api/v2/auth/login"];
+
+/// True for a login a page of another origin may have sent. Callers with no
+/// Origin (the *arr stack, scripts) are not pages. A proxy that rewrites Host
+/// makes our own page look foreign to `same_origin`, so two more things clear
+/// a request: the browser saying it is same-origin, and a JSON body or an
+/// `X-Api-Key` header, which another origin cannot send without a preflight
+/// that nothing here grants. The WebUI sends one or the other.
+fn login_from_another_page(
+    headers: &HeaderMap,
+    uri_authority: Option<&axum::http::uri::Authority>,
+    public_url: &str,
+) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok());
+    let json = header("content-type").is_some_and(|t| {
+        t.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("application/json")
+    });
+    !same_origin(headers, uri_authority, public_url)
+        && header("sec-fetch-site") != Some("same-origin")
+        && !json
+        && !headers.contains_key("x-api-key")
 }
 
 /// True when the request names no Origin, or names an address this daemon is
@@ -19635,6 +19828,7 @@ pub(crate) mod testing {
             store,
             public_ip: Default::default(),
             net_engines: Default::default(),
+            exit_refresh: Default::default(),
             odometer: Default::default(),
             records: Default::default(),
             bench_path: dir.join("bench.db"),
@@ -19947,5 +20141,46 @@ mod fleet_row_numeric_fields {
         }
         assert_eq!(rows[1]["swarm_seeds"], 7);
         assert_eq!(rows[1]["swarm_leechers"], 2.0);
+    }
+}
+
+#[cfg(test)]
+mod settings_secret_tests {
+    use super::*;
+
+    #[test]
+    fn credentials_left_in_the_file_are_not_answered() {
+        let file: toml::Value = toml::from_str(
+            r#"
+            [daemon]
+            agent_token = "SECRET1"
+            public_url = "https://me:SECRET2@hydra.example"
+            exit_probe_url = "https://me:SECRET3@echo.example/ip"
+
+            [notify]
+            webhook_url = "https://discord.example/api/webhooks/SECRET4"
+
+            [[agent]]
+            name = "de-1"
+            token = "SECRET5"
+
+            [[engine]]
+            name = "race"
+            gluetun_url = "http://me:SECRET6@gluetun:8000"
+
+            [arr_cleanup]
+            radarr_url = "http://me:SECRET7@radarr:7878"
+            radarr_api_key = "SECRET8"
+            sonarr_url = "http://me:SECRET9@sonarr:8989"
+            sonarr_api_key = "SECRET10"
+            "#,
+        )
+        .unwrap();
+        let mut out = toml_to_json(&file);
+        mask_secrets(&mut out);
+        let shown = out.to_string();
+        assert!(!shown.contains("SECRET"), "{shown}");
+        // What is not a secret stays readable.
+        assert!(shown.contains("hydra.example") && shown.contains("de-1"));
     }
 }

@@ -33,16 +33,41 @@ pub fn peer_sources_allowed(torrent: &crate::torrent::meta::TorrentState) -> boo
     torrent.meta.allows_peer_discovery() && torrent.policy().pex()
 }
 
-/// Who a peer could be told about over PEX: every other peer of this torrent
-/// that said where it listens.
+/// Who a peer could be told about over PEX: the other peers of this torrent
+/// we know how to reach.
+///
+/// A peer we dialled is named by the address we reached it on. One that came
+/// in only has the port it claims, so each such host is named once however
+/// many ports its connections claim. What we would not dial if told
+/// (`is_plausible_peer`) is not passed on, and a local-network address is only
+/// told to a peer that is on the local network itself.
 fn pex_swarm(torrent: &TorrentState, to: &Arc<PeerStats>) -> std::collections::HashSet<SocketAddr> {
-    let mut out = std::collections::HashSet::new();
+    let recipient_is_local = crate::webseed::is_internal_ip(to.addr.ip());
+    let worth_telling = |a: &SocketAddr| {
+        extension::is_plausible_peer(a)
+            && (recipient_is_local || !crate::webseed::is_internal_ip(a.ip()))
+    };
+    let mut reached = std::collections::HashSet::new();
+    let mut claimed = std::collections::HashMap::new();
     torrent.peers.for_each(|p| {
-        if !Arc::ptr_eq(p, to) {
-            out.extend(p.listen_addr());
+        if Arc::ptr_eq(p, to) {
+            return;
+        }
+        if p.outbound {
+            if worth_telling(&p.addr) {
+                reached.insert(p.addr);
+            }
+        } else if let Some(a) = p.listen_addr().filter(|a| worth_telling(a)) {
+            let port = claimed.entry(a.ip()).or_insert(a.port());
+            *port = (*port).min(a.port());
         }
     });
-    out
+    for (ip, port) in claimed {
+        if !reached.iter().any(|a: &SocketAddr| a.ip() == ip) {
+            reached.insert(SocketAddr::new(ip, port));
+        }
+    }
+    reached
 }
 
 fn we_are_complete(t: &std::sync::Arc<crate::torrent::meta::TorrentState>) -> bool {
@@ -102,7 +127,7 @@ const CHOKE_TICK: Duration = Duration::from_secs(10);
 const MAX_DEFERRED_REQUESTS: usize = 512;
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -491,6 +516,57 @@ async fn serve_block(
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
+    framed: Framed<CryptoStream, BtCodec>,
+    addr: SocketAddr,
+    torrent: Arc<TorrentState>,
+    disk: Arc<DiskManager>,
+    peer_id: [u8; 20],
+    remote_peer_id: [u8; 20],
+    is_encrypted: bool,
+    fast_ext: bool,
+    lt_ext: bool,
+    utp_socket: Option<Arc<UtpSocketUdp>>,
+    listen_port: u16,
+    outbound: bool,
+) {
+    run_noting_seed(
+        framed,
+        addr,
+        torrent,
+        disk,
+        peer_id,
+        remote_peer_id,
+        is_encrypted,
+        fast_ext,
+        lt_ext,
+        utp_socket,
+        listen_port,
+        outbound,
+        None,
+    )
+    .await
+}
+
+/// Stores whether the peer held every piece when its session ended, wherever
+/// the session ends.
+struct SeedReport {
+    stats: Arc<PeerStats>,
+    out: Arc<AtomicBool>,
+}
+
+impl Drop for SeedReport {
+    fn drop(&mut self) {
+        self.out.store(
+            self.stats.is_seed.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// [`run`], which also says whether the peer was a seed: `remote_seed` is set
+/// when the session ends, and stays false for one that never started.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_noting_seed(
     mut framed: Framed<CryptoStream, BtCodec>,
     addr: SocketAddr,
     torrent: Arc<TorrentState>,
@@ -503,6 +579,7 @@ pub async fn run(
     _utp_socket: Option<Arc<UtpSocketUdp>>,
     listen_port: u16,
     outbound: bool,
+    remote_seed: Option<Arc<AtomicBool>>,
 ) {
     let client = choking::client_from_peer_id(&remote_peer_id);
     tracing::debug!("[peer-debug] {} SESSION-START remote_peer_id={:02x?} client={:?} encrypted={} fast_ext={} lt_ext={}", addr, remote_peer_id, client, is_encrypted, fast_ext, lt_ext);
@@ -519,6 +596,10 @@ pub async fn run(
         PeerStats::new(addr, remote_peer_id, client, is_encrypted, fast_ext)
             .with_connection(outbound, peer_id),
     );
+    let _seed_report = remote_seed.map(|out| SeedReport {
+        stats: stats.clone(),
+        out,
+    });
     // RAII: inserts into torrent.peers and bumps peers_connected;
     // removes + decrements on drop (panic-safe). A second connection to a
     // peer we already hold ends here: no ban, and no dial backoff, as the
@@ -643,6 +724,7 @@ pub async fn run(
     let mut rate_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
     let mut rate_timer_at: Option<tokio::time::Instant> = None;
     let mut connect_budget = crate::peer::holepunch::ConnectBudget::default();
+    let mut rendezvous_budget = crate::peer::holepunch::ConnectBudget::default();
     let mut pex_budget = extension::PexDialBudget::default();
 
     loop {
@@ -794,10 +876,13 @@ pub async fn run(
                 }
             }
         }
-        // Barred from downloading while interest was already declared: say so,
-        // so the peer stops holding an unchoke slot for us. Lifting the bar
-        // re-declares it through the line below.
-        if dl.am_interested && torrent.is_seed_only() {
+        // Barred from downloading while interest was already declared, or
+        // nothing left that this peer could give us: say so, so it stops
+        // holding an unchoke slot for us. Lifting the bar, or the peer
+        // gaining a piece we lack, re-declares it through the line below.
+        if dl.am_interested
+            && (torrent.is_seed_only() || dl.nothing_left_to_want(std::time::Instant::now()))
+        {
             dl.am_interested = false;
             framed.send(Message::NotInterested).await.ok();
         }
@@ -1177,34 +1262,20 @@ pub async fn run(
                                         // has and is emptied by the RAII guard
                                         // when a session ends.
                                         Some(Punch::Rendezvous(target)) => {
-                                            let (connected, supports) =
-                                                match torrent.peers.get(&target) {
-                                                    Some(e) => (
-                                                        true,
-                                                        e.supports_holepunch
-                                                            .load(Ordering::Relaxed),
-                                                    ),
-                                                    None => (false, false),
-                                                };
-                                            let reply = crate::peer::holepunch::answer_rendezvous(
-                                                addr, target, connected, supports,
+                                            let reply = crate::peer::holepunch::relay_rendezvous(
+                                                addr,
+                                                target,
+                                                &torrent.peers,
+                                                &mut rendezvous_budget,
+                                                std::time::Instant::now(),
                                             );
-                                            // BOTH sides, or neither: the asker
-                                            // dials into a closed NAT unless the
-                                            // other end punches at the same moment.
-                                            // Queued here and sent by that peer's
-                                            // own task, which owns its socket.
-                                            if matches!(reply, Punch::Connect(_)) {
-                                                if let Some(e) = torrent.peers.get(&target) {
-                                                    e.queue_punch(addr);
-                                                }
-                                            }
                                             // Their id, not ours: an extended
                                             // message is addressed with the number
                                             // the RECEIVER advertised.
-                                            if let Some(id) =
-                                                peer_ext.as_ref().and_then(|e| e.ut_holepunch_id)
-                                            {
+                                            if let (Some(reply), Some(id)) = (
+                                                reply,
+                                                peer_ext.as_ref().and_then(|e| e.ut_holepunch_id),
+                                            ) {
                                                 framed
                                                     .send(Message::Extended {
                                                         ext_id: id,
@@ -1689,5 +1760,69 @@ mod request_bounds_tests {
     fn an_empty_block_is_refused() {
         let (t, s) = seeding();
         assert!(!ask(&t, &s, 0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod outgoing_pex_tests {
+    use super::*;
+
+    fn peer(addr: &str, claims: u16, outbound: bool) -> Arc<PeerStats> {
+        let mut p = PeerStats::new(
+            addr.parse().unwrap(),
+            [0u8; 20],
+            String::new(),
+            false,
+            false,
+        );
+        p.outbound = outbound;
+        p.listen_port.store(claims, Ordering::Relaxed);
+        Arc::new(p)
+    }
+
+    fn told(recipient: &str, others: Vec<Arc<PeerStats>>) -> Vec<String> {
+        let bytes = b"d4:infod6:lengthi16384e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+        let meta = crate::torrent::metainfo::parse_torrent_bytes(bytes).unwrap();
+        let torrent = TorrentState::new(meta, std::path::PathBuf::from("/tmp"), true);
+        let to = peer(recipient, 0, false);
+        torrent.peers.insert(to.addr, to.clone());
+        for p in others {
+            torrent.peers.insert(p.addr, p);
+        }
+        let mut out: Vec<String> = pex_swarm(&torrent, &to)
+            .into_iter()
+            .map(|a| a.to_string())
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn crowd() -> Vec<Arc<PeerStats>> {
+        vec![
+            peer("127.0.0.1:40000", 9999, false),
+            peer("192.168.50.7:40001", 7777, false),
+            // One host, three connections, three claimed ports.
+            peer("8.8.8.8:40002", 80, false),
+            peer("8.8.8.8:40003", 25, false),
+            peer("8.8.8.8:40004", 443, false),
+            // Dialled: the port we reached, not the one it claims.
+            peer("1.1.1.1:6881", 22, true),
+        ]
+    }
+
+    #[test]
+    fn an_internet_peer_is_told_no_local_address_and_one_claimed_port_per_host() {
+        assert_eq!(
+            told("9.9.9.9:5000", crowd()), // leak-ok
+            ["1.1.1.1:6881", "8.8.8.8:25"]
+        );
+    }
+
+    #[test]
+    fn a_local_peer_is_still_told_of_its_neighbours() {
+        assert_eq!(
+            told("192.168.50.2:5000", crowd()),
+            ["1.1.1.1:6881", "192.168.50.7:7777", "8.8.8.8:25"]
+        );
     }
 }

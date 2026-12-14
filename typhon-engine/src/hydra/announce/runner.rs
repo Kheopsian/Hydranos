@@ -569,6 +569,7 @@ pub(super) async fn announce_one(
                 continue;
             }
             let host = override_host(tracker_url);
+            let endpoint = super::breaker::endpoint(tracker_url);
             // At most two sends to one tracker in one pass, and the second
             // only ever an event: `completed` then `stopped`, for a download
             // finished and stopped in one breath. Never an event followed by
@@ -599,7 +600,7 @@ pub(super) async fn announce_one(
                     book::Step::Send(ev) if pass == 0 || ev == "completed" || ev == "stopped" => ev,
                     _ => break,
                 };
-                if !breaker.allows(&host, std::time::Instant::now()) {
+                if !breaker.allows(&endpoint, std::time::Instant::now()) {
                     let mut book = torrent
                         .announce_book
                         .lock()
@@ -708,7 +709,7 @@ pub(super) async fn announce_one(
                             throttled: false,
                             timed_out: false,
                         });
-                        breaker.record(&host, true, std::time::Instant::now());
+                        breaker.record(&endpoint, true, std::time::Instant::now());
                         cache.count_ok(&host);
                         // UDP (BEP 15) has no `min interval`: None, not 0.
                         cache.record_interval(
@@ -720,7 +721,7 @@ pub(super) async fn announce_one(
                         if let Some(w) = &resp.warning {
                             // Accepted, with a remark. Worth an operator's eye,
                             // not an error: the announce counted.
-                            let w = redact(&scrub_url_secrets(w, &req.url));
+                            let w = loggable_warning(w, &req.url);
                             tracing::info!(tracker = %host, warning = %w, "tracker warning");
                         }
                         if event == "stopped" {
@@ -816,7 +817,7 @@ pub(super) async fn announce_one(
                         // the DHT puts its finds too, so they share one dial
                         // budget.
                         for peer in &resp.peers {
-                            typhon_engine::tracker::enqueue_dial(*peer, torrent.clone());
+                            typhon_engine::tracker::enqueue_tracker_dial(*peer, torrent.clone());
                         }
                         // Hoard: this tier has us (and, unless every tier is
                         // announced, the pass). A race stays in every swarm
@@ -853,7 +854,7 @@ pub(super) async fn announce_one(
                         // race's registration retries -- would set the whole
                         // host aside for ten minutes.
                         breaker.record(
-                            &host,
+                            &endpoint,
                             proves_alive(kind) || book::is_refusal(&e),
                             std::time::Instant::now(),
                         );
@@ -990,6 +991,28 @@ pub(super) async fn announce_one(
         registration_retry,
         hosts: results,
     }
+}
+
+/// A tracker's `warning message` as it may be logged: secrets masked, then cut
+/// to `MAX_WARNING` characters with control characters escaped. It is the
+/// tracker's text, up to the whole 1 MiB body, and it comes with every
+/// announce.
+fn loggable_warning(warning: &str, url: &str) -> String {
+    const MAX_WARNING: usize = 256;
+    // Masked before the cut: half a passkey would no longer be recognised.
+    let masked = redact(&scrub_url_secrets(warning, url));
+    let mut out = String::new();
+    for c in masked.chars().take(MAX_WARNING) {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    if masked.chars().nth(MAX_WARNING).is_some() {
+        out.push_str("...");
+    }
+    out
 }
 
 /// An error message with any URL taken out of it.
@@ -1267,6 +1290,21 @@ mod classify_tests {
             "and so is the host: {out}"
         );
         assert!(out.contains("<url>"), "replaced by a marker: {out}");
+    }
+
+    #[test]
+    fn a_tracker_warning_is_cut_and_escaped_before_it_is_logged() {
+        let url = "https://t.example/0123456789abcdef/announce";
+        let long = format!("line\nforged \u{1b}[31m{}", "x".repeat(200_000));
+        let out = loggable_warning(&long, url);
+        assert!(out.len() < 300, "{} bytes", out.len());
+        assert!(!out.chars().any(char::is_control), "{out}");
+        assert!(out.starts_with("line\\nforged"), "{out}");
+
+        // A passkey sitting across the cut is masked, not left half there.
+        let across = format!("{}0123456789abcdef", "x".repeat(250));
+        assert!(!loggable_warning(&across, url).contains("012345"));
+        assert_eq!(loggable_warning("seed more", url), "seed more");
     }
 
     #[test]
@@ -1915,7 +1953,7 @@ mod announce_one_tests {
         let (policy, breaker, cache) = parts();
 
         // Trip the breaker on this host by reporting failures against it.
-        let host = typhon_engine::rpc::dispatch::tracker_host_of(&t.url);
+        let host = super::super::breaker::endpoint(&t.url);
         for _ in 0..20 {
             breaker.record(&host, false, std::time::Instant::now());
         }

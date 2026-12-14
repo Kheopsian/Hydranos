@@ -118,6 +118,35 @@ fn the_size_in_the_summary_is_in_binary_gigabytes() {
     assert_eq!(said(1024.0 * GIB), "Some.Release added (1024.00 GiB)");
 }
 
+/// A name cannot ping a channel or disguise a link in the line a chat shows,
+/// and is still given as it is in the torrent's own fields.
+#[test]
+fn a_torrent_name_cannot_mention_or_link_in_the_summary() {
+    let name = "@everyone <!channel> <@&42> [click](https://bad.example/login)\nx";
+    let f = Facts {
+        name: name.to_string(),
+        ..facts()
+    };
+    let p = webhook_payload(&workflow(Trigger::Added), &f);
+    for key in ["content", "text", "message"] {
+        let line = p[key].as_str().unwrap();
+        for live in ["@everyone", "<", ">", "](", "\n"] {
+            assert!(!line.contains(live), "{key} still holds {live:?}: {line}");
+        }
+    }
+    assert_eq!(p["torrent"]["name"], name);
+
+    let long = Facts {
+        name: "a".repeat(5000),
+        ..facts()
+    };
+    let line = webhook_payload(&workflow(Trigger::Added), &long)["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(line.len() < 250, "{} bytes", line.len());
+}
+
 /// A figure the torrent does not have is null in the document, not a number
 /// that is not one.
 #[test]

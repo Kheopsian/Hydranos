@@ -130,10 +130,45 @@ pub fn check_new_torrent(meta: &TorrentMeta) -> Result<(), String> {
     check_new_torrent_with(meta, cfg!(windows))
 }
 
+/// The keys of the info dict that say what the torrent is.
+const INFO_KEYS: [&[u8]; 8] = [
+    b"file tree",
+    b"files",
+    b"length",
+    b"meta version",
+    b"name",
+    b"piece length",
+    b"pieces",
+    b"private",
+];
+
+/// Refused on a torrent being added: one of `INFO_KEYS` given twice. We read
+/// the last one, another client or the tracker may read the first, so the same
+/// info hash would stand for two different torrents.
+pub fn check_new_info_keys(data: &[u8]) -> Result<(), String> {
+    let info_raw = find_info_raw(data)?;
+    let mut seen: Vec<&[u8]> = Vec::new();
+    for entry in raw_entries(&info_raw) {
+        let (key, _) = entry?;
+        if !INFO_KEYS.contains(&key) {
+            continue;
+        }
+        if seen.contains(&key) {
+            return Err(format!(
+                "the info dict gives {:?} twice",
+                String::from_utf8_lossy(key)
+            ));
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
 /// `parse_torrent_bytes` plus the checks of a torrent being added.
 pub fn parse_new_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
     let meta = parse_torrent_bytes(data)?;
     check_new_torrent(&meta)?;
+    check_new_info_keys(data)?;
     Ok(meta)
 }
 
@@ -196,11 +231,7 @@ pub fn parse_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
     );
 
     // Private
-    let private = info
-        .get("private")
-        .and_then(|v| v.as_int())
-        .map(|v| v == 1)
-        .unwrap_or(false);
+    let private = is_private(&info_raw);
 
     // Files
     let (files, total_size, multi_file) = if let Some(file_list) = info.get("files") {
@@ -324,6 +355,16 @@ pub fn parse_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
         v2: false,
         renames: Default::default(),
     })
+}
+
+/// Whether the info dict marks the torrent private (BEP 27): any `private`
+/// integer but 0, in any of its entries if the key is repeated. Read strictly
+/// as `1`, or from the last entry alone, a torrent its tracker holds as private
+/// would be announced to the DHT and to peer exchange.
+fn is_private(info_raw: &[u8]) -> bool {
+    raw_entries(info_raw)
+        .map_while(Result::ok)
+        .any(|(key, value)| key == b"private" && value.first() == Some(&b'i') && value != b"i0e")
 }
 
 /// A file length from the metainfo: an integer that fits a u64.
@@ -493,7 +534,7 @@ fn parse_v2(
             .and_then(|v| v.as_bytes())
             .ok_or("missing name")?,
     );
-    let private = info.get("private").and_then(|v| v.as_int()) == Some(1);
+    let private = is_private(info_raw);
 
     let tree = v2_files(info)?;
     // One file at the top of the tree is a single-file torrent: the file sits
@@ -597,6 +638,27 @@ fn raw_string(data: &[u8], pos: usize) -> Result<(&[u8], usize), String> {
     let end = start.checked_add(len).ok_or("string past the end")?;
     let bytes = data.get(start..end).ok_or("string past the end")?;
     Ok((bytes, end))
+}
+
+/// The entries of a raw dict as (key, raw value), repeats included: the
+/// decoder's map keeps only the last of each key.
+fn raw_entries(dict: &[u8]) -> impl Iterator<Item = Result<(&[u8], &[u8]), String>> {
+    let mut i = 1;
+    std::iter::from_fn(move || {
+        if i >= dict.len() || dict[i] == b'e' {
+            return None;
+        }
+        let entry = raw_string(dict, i).and_then(|(key, at)| {
+            let end = skip_value(dict, at)?;
+            let value = dict.get(at..end).ok_or("value past the end")?;
+            i = end;
+            Ok((key, value))
+        });
+        if entry.is_err() {
+            i = dict.len();
+        }
+        Some(entry)
+    })
 }
 
 /// `piece layers`, read with its keys as the raw 32 bytes they are: the
@@ -951,22 +1013,36 @@ impl<'a> BencodeDict<'a> {
 /// data.
 const MAX_DEPTH: usize = 100;
 
+/// Most values one document may decode to. Depth does not bound breadth: an
+/// empty list is 2 bytes on the wire and 32 or more in memory, so a 64 MiB add
+/// body of them cost gigabytes. A torrent spends a handful of values per file,
+/// so this is room for several hundred thousand files.
+const MAX_VALUES: usize = 4_000_000;
+
 pub fn bencode_decode(data: &[u8]) -> Result<BencodeValue, String> {
-    let (val, _) = decode_value(data, 0, 0)?;
+    let mut left = MAX_VALUES;
+    let (val, _) = decode_value(data, 0, 0, &mut left)?;
     Ok(val)
 }
 
-fn decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, usize), String> {
+/// `left` is how many more values the document may hold.
+fn decode_value(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(BencodeValue, usize), String> {
     if depth >= MAX_DEPTH {
         return Err("bencode nested too deep".into());
     }
+    *left = left.checked_sub(1).ok_or("bencode holds too many values")?;
     if pos >= data.len() {
         return Err("unexpected end of data".into());
     }
     match data[pos] {
         b'i' => decode_int(data, pos),
-        b'l' => decode_list(data, pos, depth),
-        b'd' => decode_dict(data, pos, depth),
+        b'l' => decode_list(data, pos, depth, left),
+        b'd' => decode_dict(data, pos, depth, left),
         b'0'..=b'9' => decode_string(data, pos),
         b => Err(format!("unexpected byte '{}' at {}", b as char, pos)),
     }
@@ -998,11 +1074,16 @@ fn decode_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), Strin
     Ok((BencodeValue::Bytes(data[start..end].to_vec()), end))
 }
 
-fn decode_list(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, usize), String> {
+fn decode_list(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(BencodeValue, usize), String> {
     let mut items = Vec::new();
     let mut i = pos + 1;
     while i < data.len() && data[i] != b'e' {
-        let (val, next) = decode_value(data, i, depth + 1)?;
+        let (val, next) = decode_value(data, i, depth + 1, left)?;
         items.push(val);
         i = next;
     }
@@ -1013,7 +1094,12 @@ fn decode_list(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, u
     Ok((BencodeValue::List(items), i + 1))
 }
 
-fn decode_dict(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, usize), String> {
+fn decode_dict(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(BencodeValue, usize), String> {
     let mut items = Vec::new();
     let mut i = pos + 1;
     while i < data.len() && data[i] != b'e' {
@@ -1028,7 +1114,7 @@ fn decode_dict(data: &[u8], pos: usize, depth: usize) -> Result<(BencodeValue, u
             BencodeValue::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
             _ => return Err("dict key not string".into()),
         };
-        let (val, next2) = decode_value(data, next, depth + 1)?;
+        let (val, next2) = decode_value(data, next, depth + 1, left)?;
         items.push((key, val));
         i = next2;
     }
@@ -1065,10 +1151,71 @@ mod tests {
         assert_eq!(find_info_raw(b"d4:infod1:ai1ee").unwrap(), b"d1:ai1ee");
     }
 
+    /// Depth does not bound breadth: a flat run of empty lists is refused once
+    /// it passes the ceiling, in a list or as dict values.
+    #[test]
+    fn a_flat_run_of_values_is_capped() {
+        let list = |n: usize| format!("l{}e", "le".repeat(n)).into_bytes();
+        // The outer list is a value too.
+        assert!(bencode_decode(&list(MAX_VALUES - 1)).is_ok());
+        let e = bencode_decode(&list(MAX_VALUES)).expect_err("over the ceiling");
+        assert!(e.contains("too many values"), "{e}");
+        let dict = format!("d{}e", "0:le".repeat(MAX_VALUES)).into_bytes();
+        assert!(bencode_decode(&dict).is_err());
+    }
+
     #[test]
     fn huge_string_length_does_not_panic() {
         // A length that overflows start + len must error, not panic on slice.
         assert!(bencode_decode(b"99999999999999999999:x").is_err());
+    }
+
+    /// A torrent whose info dict ends with `extra`, entries as written.
+    fn with_info_extra(extra: &str) -> Vec<u8> {
+        format!(
+            "d4:infod6:lengthi1e4:name1:a12:piece lengthi16384e6:pieces20:AAAAAAAAAAAAAAAAAAAA{extra}ee"
+        )
+        .into_bytes()
+    }
+
+    /// Any non-zero `private` is private, and a second entry saying 0 does not
+    /// undo it.
+    #[test]
+    fn a_private_flag_other_than_zero_is_private() {
+        let private = |extra: &str| {
+            parse_torrent_bytes(&with_info_extra(extra))
+                .unwrap()
+                .private
+        };
+        for yes in [
+            "7:privatei1e",
+            "7:privatei2e",
+            "7:privatei-1e",
+            "7:privatei1e7:privatei0e",
+            "7:privatei0e7:privatei1e",
+        ] {
+            assert!(private(yes), "{yes}");
+        }
+        assert!(!private(""));
+        assert!(!private("7:privatei0e"));
+    }
+
+    /// A key that defines the torrent, given twice, is refused on an add; one
+    /// already held keeps loading, and an unknown key may repeat.
+    #[test]
+    fn a_repeated_info_key_is_refused_on_an_add_only() {
+        for twice in [
+            "7:privatei1e7:privatei0e",
+            "4:name1:b",
+            "12:piece lengthi16384e",
+        ] {
+            let t = with_info_extra(twice);
+            parse_torrent_bytes(&t).expect("a held torrent still loads");
+            let e = parse_new_torrent_bytes(&t).unwrap_err();
+            assert!(e.contains("twice"), "{e}");
+        }
+        parse_new_torrent_bytes(&with_info_extra("7:privatei1e")).unwrap();
+        parse_new_torrent_bytes(&with_info_extra("6:source1:x6:source1:y")).unwrap();
     }
 
     /// A torrent from its name and file list, lengths computed.

@@ -100,6 +100,21 @@ pub fn lsd_policy(config: &crate::config::EngineConfig) -> Discovery {
     }
 }
 
+/// The bootstrap routers to hand the DHT of a node on `device`. None leaves it
+/// to resolve their names itself, with the host's resolver, retrying until the
+/// network answers.
+///
+/// Not for a managed tunnel, whose names go to its own server, nor for any
+/// other pinned device while the host's resolver is refused
+/// (`dns_no_host_fallback`).
+async fn bootstrap_addrs(device: Option<&str>, refuse_host: bool) -> Option<Vec<String>> {
+    let device = device.map(str::trim).filter(|d| !d.is_empty())?;
+    if !refuse_host && !crate::tunneldns::is_tunnel(device) {
+        return None;
+    }
+    Some(tunnel_bootstrap(device, refuse_host).await)
+}
+
 /// The bootstrap routers as addresses, resolved by the tunnel's DNS server.
 ///
 /// The DHT resolves its routers itself with the host's resolver, which for an
@@ -107,13 +122,13 @@ pub fn lsd_policy(config: &crate::config::EngineConfig) -> Discovery {
 /// runs a DHT node. Handing it literal addresses leaves it nothing to resolve.
 /// A router the tunnel cannot resolve is dropped, never asked of the host: no
 /// router at all is a DHT that does not bootstrap, the trackers carry on.
-async fn tunnel_bootstrap(device: &str) -> Vec<String> {
+async fn tunnel_bootstrap(device: &str, refuse_host: bool) -> Vec<String> {
     let mut out = Vec::new();
     for router in librqbit_dht::DHT_BOOTSTRAP {
         let Some((host, port)) = router.rsplit_once(':') else {
             continue;
         };
-        match crate::tunneldns::resolve(device, host).await {
+        match crate::tunneldns::resolve_with(device, host, refuse_host).await {
             Ok(ips) => {
                 out.extend(ips.into_iter().map(|ip| {
                     std::net::SocketAddr::new(ip, port.parse().unwrap_or(6881)).to_string()
@@ -188,7 +203,7 @@ struct Tracked {
 
 /// Whether a torrent has nothing left to download: seed mode, or no picker
 /// (it seeds), or a complete one.
-fn is_finished(t: &TorrentState) -> bool {
+pub(crate) fn is_finished(t: &TorrentState) -> bool {
     t.seed_mode
         || t.picker
             .get()
@@ -225,10 +240,8 @@ impl DhtSession {
     pub async fn start(device: Option<&str>) -> Option<Arc<Self>> {
         let config = librqbit_dht::DhtConfig {
             bind_device: device.map(str::to_string),
-            bootstrap_addrs: match device {
-                Some(d) if crate::tunneldns::is_tunnel(d) => Some(tunnel_bootstrap(d).await),
-                _ => None,
-            },
+            bootstrap_addrs: bootstrap_addrs(device, crate::tunneldns::refuses_host_fallback())
+                .await,
             ..Default::default()
         };
         match DhtBuilder::with_config(config).await {
@@ -450,7 +463,10 @@ impl DhtSession {
                 continue;
             };
             self.peers_discovered.fetch_add(1, Ordering::Relaxed);
-            if torrent.peers.contains_key(&peer_addr) {
+            // Anyone can put an address in the DHT.
+            if !crate::tracker::may_dial_discovered(peer_addr)
+                || torrent.peers.contains_key(&peer_addr)
+            {
                 continue;
             }
             self.peers_dialed.fetch_add(1, Ordering::Relaxed);
@@ -483,6 +499,20 @@ mod tests {
 
     fn config(json: &str) -> crate::config::EngineConfig {
         serde_json::from_str(json).expect("engine config")
+    }
+
+    /// A device the operator built by hand is no managed tunnel, but with the
+    /// host's resolver refused the DHT must not be left to ask it for the
+    /// router names: it gets an empty list, nothing to resolve.
+    #[tokio::test]
+    async fn a_pinned_device_never_leaves_the_dht_to_resolve_when_the_host_is_refused() {
+        assert_eq!(
+            bootstrap_addrs(Some("wg-handbuilt"), true).await,
+            Some(Vec::new())
+        );
+        // Without the refusal, and on no device, the DHT resolves as before.
+        assert_eq!(bootstrap_addrs(Some("wg-handbuilt"), false).await, None);
+        assert_eq!(bootstrap_addrs(None, true).await, None);
     }
 
     /// ⭐ Behind the SOCKS5 proxy the DHT is off whatever `dht_enabled` says,
@@ -733,6 +763,35 @@ mod tests {
         let (port, _peers) = next_lookup_after(&mut opened, ANNOUNCE_INTERVAL).await;
         assert_eq!(port, Some(PORT));
         assert!(first.elapsed() >= ANNOUNCE_INTERVAL);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An address no peer could be at is not dialled, whatever the DHT says;
+    /// a neighbour on the LAN still is.
+    #[tokio::test]
+    async fn a_dht_address_no_peer_could_be_at_is_not_dialled() {
+        let (mgr, root) = manager("implausible");
+        let ih = healthy_seed(&mgr);
+        let session = offline_session(true, || Some(PORT)).await;
+        let torrent = mgr.get(&ih).unwrap();
+        let found: Vec<SocketAddr> = [
+            "127.0.0.1:631",
+            "[::1]:631",
+            "[::ffff:127.0.0.1]:631",
+            "169.254.1.1:80",
+            "224.0.0.1:6881",
+            "0.0.0.0:6881",
+            "192.168.99.8:0",
+            "192.168.99.7:6881",
+        ]
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+        let opened = session.port_for(&torrent);
+        let _ = session
+            .search(&torrent, futures::stream::iter(found), opened)
+            .await;
+        assert_eq!(session.peers_dialed(), 1, "only the LAN peer is dialled");
         let _ = std::fs::remove_dir_all(root);
     }
 

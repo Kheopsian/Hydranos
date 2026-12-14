@@ -69,6 +69,17 @@ pub fn parse_reply(buf: &[u8]) -> Result<Mapping, String> {
     })
 }
 
+/// Whether a datagram answers the request we sent: this version, the response
+/// opcode of what was asked, and for a grant the internal port we named. A
+/// refusal is not required to echo the port.
+fn answers(buf: &[u8], op: u8, internal: u16) -> bool {
+    if buf.len() < 4 || buf[0] != VERSION || buf[1] != 128 + op {
+        return false;
+    }
+    let refused = buf[2..4] != [0, 0];
+    refused || (buf.len() >= 10 && buf[8..10] == internal.to_be_bytes())
+}
+
 /// The gateway's own words for a refusal, so an operator is not left with a
 /// number.
 pub fn result_text(code: u16) -> &'static str {
@@ -123,9 +134,25 @@ pub async fn map_to(
             last = format!("cannot send: {e}");
             continue;
         }
-        let mut buf = [0u8; 16];
-        match tokio::time::timeout(TIMEOUT, socket.recv_from(&mut buf)).await {
-            Ok(Ok((n, _))) => return parse_reply(&buf[..n]),
+        // Anyone can send a datagram to this port. One that is not the
+        // gateway's answer to this request is skipped, and the wait goes on.
+        let reply = async {
+            let mut buf = [0u8; 16];
+            loop {
+                let (n, from) = socket.recv_from(&mut buf).await?;
+                if from == target && answers(&buf[..n], req[1], internal) {
+                    return std::io::Result::Ok((buf, n));
+                }
+            }
+        };
+        match tokio::time::timeout(TIMEOUT, reply).await {
+            Ok(Ok((buf, n))) => {
+                return parse_reply(&buf[..n]).map(|mut m| {
+                    // Never longer than asked: the lifetime sets when we renew.
+                    m.lifetime = m.lifetime.min(lifetime);
+                    m
+                });
+            }
             Ok(Err(e)) => last = format!("cannot read: {e}"),
             Err(_) => last = format!("no answer from {target} in {}s", TIMEOUT.as_secs()),
         }
@@ -356,6 +383,7 @@ mod io_tests {
     #[test]
     fn a_granted_mapping_is_asked_for_and_read_back() {
         let mut reply = [0u8; 16];
+        reply[1] = 128 + OP_MAP_TCP;
         reply[8..10].copy_from_slice(&16171u16.to_be_bytes());
         reply[10..12].copy_from_slice(&50000u16.to_be_bytes());
         reply[12..16].copy_from_slice(&7200u32.to_be_bytes());
@@ -388,6 +416,7 @@ mod io_tests {
     #[test]
     fn a_refusal_comes_back_as_the_gateways_reason() {
         let mut reply = [0u8; 16];
+        reply[1] = 128 + OP_MAP_TCP;
         reply[2..4].copy_from_slice(&2u16.to_be_bytes()); // "refuses to map for us"
         let (addr, _rx) = gateway(reply.to_vec());
 
@@ -403,6 +432,47 @@ mod io_tests {
             ))
             .expect_err("code 2 is a refusal");
         assert!(err.contains("refuses to map"), "{err}");
+    }
+
+    fn grant(version: u8, op: u8, internal: u16, external: u16, secs: u32) -> [u8; 16] {
+        let mut r = [0u8; 16];
+        r[0] = version;
+        r[1] = op;
+        r[8..10].copy_from_slice(&internal.to_be_bytes());
+        r[10..12].copy_from_slice(&external.to_be_bytes());
+        r[12..16].copy_from_slice(&secs.to_be_bytes());
+        r
+    }
+
+    /// Forged replies arrive first, from another socket and malformed from the
+    /// gateway's: only the real answer is read.
+    #[test]
+    fn a_reply_that_is_not_the_gateways_answer_is_skipped() {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let addr = sock.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let (_, from) = sock.recv_from(&mut buf).unwrap();
+            let stranger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let ok = 128 + OP_MAP_TCP;
+            stranger
+                .send_to(&grant(0, ok, 16171, 1111, 60), from)
+                .unwrap();
+            for forged in [
+                grant(2, ok, 16171, 2222, 60),
+                grant(0, 128 + OP_MAP_UDP, 16171, 3333, 60),
+                grant(0, ok, 9, 4444, 60),
+                grant(0, ok, 16171, 50000, u32::MAX),
+            ] {
+                sock.send_to(&forged, from).unwrap();
+            }
+        });
+
+        let m = rt()
+            .block_on(map_to(addr, true, 16171, 16171, VPN_LEASE, 1, None))
+            .expect("the real answer");
+        assert_eq!(m.external_port, 50000);
+        assert_eq!(m.lifetime, VPN_LEASE, "never longer than asked");
     }
 
     /// Silence is the ordinary case -- most networks have no NAT-PMP at all --

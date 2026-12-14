@@ -17,21 +17,23 @@ pub fn looks_like_key(s: &str) -> bool {
 }
 
 /// Whether the URL itself puts a key on a plain-text connection: an `http://`
-/// URL with a path segment that looks like a key (anywhere in the path), or a
-/// query parameter whose value looks like a key (the name does not matter).
+/// URL that `carries_key`.
 /// A passkey configured for the host is not in the URL, so it is not seen here.
 pub fn carries_key_in_clear(tracker_url: &str) -> bool {
-    let is_http = tracker_url
+    tracker_url
         .get(..7)
-        .map(|p| p.eq_ignore_ascii_case("http://"))
-        .unwrap_or(false);
-    if !is_http {
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        && carries_key(tracker_url)
+}
+
+/// Whether a tracker URL, of any scheme, holds a key: a path segment that looks
+/// like one (anywhere in the path), or a query parameter whose value looks like
+/// one (the name does not matter).
+pub fn carries_key(tracker_url: &str) -> bool {
+    let Some((_, rest)) = tracker_url.split_once("://") else {
         return false;
-    }
-    let (base, query) = match tracker_url[7..].split_once('?') {
-        Some((b, q)) => (b, q),
-        None => (&tracker_url[7..], ""),
     };
+    let (base, query) = rest.split_once('?').unwrap_or((rest, ""));
     let path = base.split_once('/').map(|(_, p)| p).unwrap_or("");
     path.split('/').any(looks_like_key)
         || query
@@ -299,8 +301,9 @@ pub enum DialOutcome {
     Skipped,
     /// Dialled, and no transport or handshake succeeded.
     Failed,
-    /// A session ran, and has ended.
-    SessionEnded,
+    /// A session ran, and has ended. `peer_was_seed`: the peer held every
+    /// piece by then.
+    SessionEnded { peer_was_seed: bool },
 }
 
 pub static DIAL_HANDSHAKE_OK: AtomicU64 = AtomicU64::new(0);
@@ -339,10 +342,27 @@ pub const DIAL_QUEUE_CAP: usize = 4096;
 /// Most dials the consumer takes off the queue at once to put in BEP 40 order.
 const DIAL_BATCH: usize = 256;
 
-/// Only a dial that failed is remembered. A session that ran and ended, a
-/// duplicate dropped at its start included, is not the peer's fault.
-fn records_backoff(outcome: DialOutcome) -> bool {
-    outcome == DialOutcome::Failed
+/// A dial that failed is remembered. A session that ran and ended, a
+/// duplicate dropped at its start included, is not the peer's fault, and a
+/// download dials such a peer again at once, as does a seed for a peer that
+/// still wants pieces from it. A seed leaves another seed alone for a while:
+/// the DHT names it again every minute, and it has nothing to take from us.
+fn records_backoff(outcome: DialOutcome, seeding: bool) -> bool {
+    match outcome {
+        DialOutcome::Failed => true,
+        DialOutcome::SessionEnded { peer_was_seed } => seeding && peer_was_seed,
+        DialOutcome::Skipped => false,
+    }
+}
+
+/// Whether the torrent only seeds now: complete (by its status, which a
+/// recheck that found pieces missing has taken it out of), and neither
+/// stopped nor removed, which end a session themselves and dial their peers
+/// again when started or added back.
+fn is_only_seeding(t: &TorrentState) -> bool {
+    t.status.load(AtomicOrdering::Relaxed) == crate::torrent::meta::TorrentStatus::Seeding as u8
+        && !t.is_paused.load(AtomicOrdering::Relaxed)
+        && !t.is_removed.load(AtomicOrdering::Relaxed)
 }
 
 /// Sort a batch of queued dials, best BEP 40 priority first (stable, so the
@@ -514,6 +534,26 @@ fn dial_tx_for(torrent: &TorrentState) -> Option<DialTx> {
 /// Queue a dial to a peer found by a tracker, DHT, LSD or PEX.
 pub fn enqueue_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
     enqueue(addr, torrent, DialAsk::Discovered);
+}
+
+/// Whether an address that a tracker, the DHT or a magnet link named is worth
+/// dialling: the rule PEX applies (`extension::is_plausible_peer`), with an
+/// IPv4-mapped address read as the IPv4 one it reaches. Local-network peers
+/// pass. Not asked of LSD, whose neighbours can be link-local, nor of a peer
+/// named on purpose.
+pub(crate) fn may_dial_discovered(addr: std::net::SocketAddr) -> bool {
+    let reached = std::net::SocketAddr::new(addr.ip().to_canonical(), addr.port());
+    crate::peer::extension::is_plausible_peer(&reached)
+}
+
+/// Queue a dial to a peer a tracker returned, unless no peer could be at that
+/// address (`may_dial_discovered`).
+pub fn enqueue_tracker_dial(addr: std::net::SocketAddr, torrent: Arc<TorrentState>) {
+    if !may_dial_discovered(addr) {
+        DIAL_ENQUEUE_DROPPED.fetch_add(1, AtomicOrdering::Relaxed);
+        return;
+    }
+    enqueue_dial(addr, torrent);
 }
 
 /// Queue a dial to a peer someone named on purpose. It skips the failure
@@ -766,8 +806,9 @@ pub fn start_announce_loop(
                     let port = mgr_c.announced_port(b.addr.port());
                     let backoff = backoff.clone();
                     tokio::spawn(async move {
-                        let outcome = dial_peer(addr, t, d, b.peer_id, u, port, &b.egress).await;
-                        if records_backoff(outcome) {
+                        let outcome =
+                            dial_peer(addr, t.clone(), d, b.peer_id, u, port, &b.egress).await;
+                        if records_backoff(outcome, is_only_seeding(&t)) {
                             backoff.record_failure(key, std::time::Instant::now());
                         }
                     });
@@ -1273,7 +1314,8 @@ pub async fn dial_peer(
         );
     }
     let framed = Framed::new(cs, BtCodec::new());
-    crate::peer::session::run(
+    let remote_seed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::peer::session::run_noting_seed(
         framed,
         addr,
         torrent,
@@ -1286,9 +1328,12 @@ pub async fn dial_peer(
         utp_socket,
         listen_port,
         true,
+        Some(remote_seed.clone()),
     )
     .await;
-    DialOutcome::SessionEnded
+    DialOutcome::SessionEnded {
+        peer_was_seed: remote_seed.load(AtomicOrdering::Relaxed),
+    }
 }
 
 /// ⚠️ SELF_IPS and OWN_IPS are process-wide and `cargo test` runs tests in
@@ -1614,12 +1659,120 @@ mod per_engine_dial_tests {
     }
 
     /// A duplicate dropped at the start of its session ends the dial as a
-    /// session that ran, never as a failure, so nothing is backed off.
+    /// session that ran, never as a failure, so a download backs nothing off.
     #[test]
-    fn only_a_failed_dial_is_backed_off() {
-        assert!(records_backoff(DialOutcome::Failed));
-        assert!(!records_backoff(DialOutcome::SessionEnded));
-        assert!(!records_backoff(DialOutcome::Skipped));
+    fn a_download_backs_off_only_a_failed_dial() {
+        assert!(records_backoff(DialOutcome::Failed, false));
+        for peer_was_seed in [false, true] {
+            let ended = DialOutcome::SessionEnded { peer_was_seed };
+            assert!(!records_backoff(ended, false));
+        }
+        assert!(!records_backoff(DialOutcome::Skipped, false));
+        assert!(!records_backoff(DialOutcome::Skipped, true));
+    }
+
+    /// A seed backs off a peer that was a seed itself, and no other: one still
+    /// downloading from us is dialled again at once.
+    #[test]
+    fn a_seed_backs_off_only_a_peer_that_was_a_seed() {
+        assert!(records_backoff(
+            DialOutcome::SessionEnded {
+                peer_was_seed: true
+            },
+            true
+        ));
+        assert!(!records_backoff(
+            DialOutcome::SessionEnded {
+                peer_was_seed: false
+            },
+            true
+        ));
+    }
+
+    /// Complete by status, not by `seed_mode`, which stays set after a recheck
+    /// finds pieces missing; stopped or removed torrents are not seeding.
+    #[tokio::test]
+    async fn only_a_complete_running_torrent_is_seeding() {
+        use crate::torrent::meta::TorrentStatus;
+        let limiter = engine(0.0);
+        let t = torrent_of(&limiter, 36);
+        let set = |s: TorrentStatus| t.status.store(s as u8, AtomicOrdering::Relaxed);
+        set(TorrentStatus::Downloading);
+        assert!(!is_only_seeding(&t));
+        set(TorrentStatus::Seeding);
+        assert!(is_only_seeding(&t));
+        t.is_paused.store(true, AtomicOrdering::Relaxed);
+        assert!(!is_only_seeding(&t), "stopped");
+        t.is_paused.store(false, AtomicOrdering::Relaxed);
+        t.is_removed.store(true, AtomicOrdering::Relaxed);
+        assert!(!is_only_seeding(&t), "removed");
+        t.is_removed.store(false, AtomicOrdering::Relaxed);
+        // A recheck that found pieces missing: seed_mode is left set.
+        set(TorrentStatus::Downloading);
+        assert!(!is_only_seeding(&t), "no longer complete");
+    }
+
+    /// Dials `n` as a seeding torrent, has the peer hang up after its
+    /// handshake (a bitfield first when `peer_has_all`), then dials it again.
+    /// Whether the second dial reached the peer.
+    async fn seed_redials(n: u8, peer_has_all: bool) -> bool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let limiter = engine(0.0);
+        let mut t = torrent_of(&limiter, n);
+        Arc::get_mut(&mut t).expect("not shared yet").seed_mode = true;
+        t.status.store(
+            crate::torrent::meta::TorrentStatus::Seeding as u8,
+            AtomicOrdering::Relaxed,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        enqueue_dial(addr, t.clone());
+        let (mut s, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .expect("never dialled")
+            .unwrap();
+        // A handshake, then the peer hangs up: a session that ran.
+        let mut hello = [0u8; 68];
+        s.read_exact(&mut hello).await.unwrap();
+        hello[48..].copy_from_slice(&[7; 20]);
+        s.write_all(&hello).await.unwrap();
+        if peer_has_all {
+            // One piece, and the peer has it: a seed.
+            s.write_all(&[0, 0, 0, 2, 5, 0x80]).await.unwrap();
+        }
+        // Let the engine read what was sent before the hang-up.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.shutdown().await.unwrap();
+        // Read until the engine closes its end: the session is over.
+        let mut rest = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut rest)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        enqueue_dial(addr, t.clone());
+        tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .is_ok()
+    }
+
+    /// ⭐ A seeding torrent does not dial another seed again as soon as its
+    /// session ends, however often the DHT names it.
+    #[tokio::test]
+    async fn a_seed_does_not_redial_a_seed_whose_session_just_ended() {
+        assert!(
+            !seed_redials(35, true).await,
+            "the seed was dialled again at once"
+        );
+    }
+
+    /// A peer that still lacks pieces is not one to wait on: it is dialled
+    /// again at once, as a download would.
+    #[tokio::test]
+    async fn a_seed_redials_a_peer_that_is_still_downloading() {
+        assert!(
+            seed_redials(37, false).await,
+            "a peer that still wants pieces was left alone"
+        );
     }
 
     /// The same for a peer whose dial is already in flight.

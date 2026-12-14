@@ -614,7 +614,7 @@ impl System {
         if status.success() {
             Ok(String::from_utf8_lossy(&out).into_owned())
         } else {
-            let err = String::from_utf8_lossy(&err).trim().to_string();
+            let err = without_keys(String::from_utf8_lossy(&err).trim(), stdin);
             Err(if err.is_empty() {
                 format!("exit {status}")
             } else {
@@ -622,6 +622,30 @@ impl System {
             })
         }
     }
+}
+
+/// A command's complaint, without any key it was fed on its input. `wg
+/// setconf` quotes a key it cannot read, and the complaint goes to the log and
+/// to the API: a key with one character mistyped is as good as the key.
+fn without_keys(err: &str, stdin: Option<&str>) -> String {
+    let mut out = err.to_string();
+    for line in stdin.unwrap_or_default().lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !matches!(name.trim(), "PrivateKey" | "PresharedKey") {
+            continue;
+        }
+        // As written, and as `wg` reads it: with all blanks taken out.
+        let value = value.trim();
+        let squeezed: String = value.split_whitespace().collect();
+        for secret in [value, squeezed.as_str()] {
+            if !secret.is_empty() {
+                out = out.replace(secret, "[redacted]");
+            }
+        }
+    }
+    out
 }
 
 /// How long one `ip` or `wg` call may take before it is stopped.
@@ -870,20 +894,48 @@ fn managed_path(dir: &Path) -> PathBuf {
 }
 
 /// `device table` per line; a file from before 4.5 has the device alone.
+///
+/// What a line names is deleted with NET_ADMIN, so one this module could not
+/// have written is left alone.
 pub fn read_managed(dir: &Path) -> Vec<(String, Option<u32>)> {
     std::fs::read_to_string(managed_path(dir))
         .map(|t| {
             t.lines()
                 .map(str::trim)
-                .filter(|l| l.starts_with(PREFIX))
-                .map(|l| {
-                    let mut it = l.split_whitespace();
-                    let dev = it.next().unwrap_or_default().to_string();
-                    (dev, it.next().and_then(|x| x.parse().ok()))
+                .filter(|l| !l.is_empty())
+                .filter_map(|l| {
+                    let entry = managed_entry(l);
+                    if entry.is_none() {
+                        tracing::warn!(line = %l, "wireguard: not a tunnel of ours in managed.list, ignored");
+                    }
+                    entry
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A device named as [`device_name`] names them and, when there is one, a table
+/// from our own range.
+fn managed_entry(line: &str) -> Option<(String, Option<u32>)> {
+    let mut it = line.split_whitespace();
+    let device = it.next()?;
+    let engine = device.strip_prefix(PREFIX)?;
+    let named_by_us = device.len() <= 15
+        && engine
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !named_by_us {
+        return None;
+    }
+    let table = match it.next() {
+        Some(t) => {
+            let ours = TABLE_BASE..=TABLE_BASE + 0xffff;
+            Some(t.parse().ok().filter(|t| ours.contains(t))?)
+        }
+        None => None,
+    };
+    Some((device.to_string(), table))
 }
 
 pub fn write_managed(dir: &Path, devices: &[(String, u32)]) {
@@ -1173,6 +1225,10 @@ pub async fn down_all_within<R: Runner + Send + 'static>(
 }
 
 /// Take every tunnel of this process down. Blocking.
+///
+/// Their DNS entries are marked unavailable, not forgotten: another network
+/// mode saved from the interface takes the tunnels down while the engines
+/// pinned to them still run, until the restart.
 pub fn down_all(runner: &mut dyn Runner, dir: &Path, registry: &Registry) -> usize {
     let mut devices: Vec<(String, Option<u32>)> = read_managed(dir);
     for t in registry.drain() {
@@ -1181,8 +1237,8 @@ pub fn down_all(runner: &mut dyn Runner, dir: &Path, registry: &Registry) -> usi
         }
     }
     for (d, table) in &devices {
+        typhon_engine::tunneldns::set_unavailable(d);
         let _ = execute(runner, &managed_teardown(d, *table));
-        typhon_engine::tunneldns::forget(d);
     }
     write_managed(dir, &[]);
     devices.len()
@@ -1302,7 +1358,7 @@ Endpoint = 192.0.2.10:51820
 
     /// A tunnel that comes up hands its file's DNS servers to the resolver
     /// its engine uses; one with no `DNS =` line is flagged as a name leak;
-    /// one taken down is forgotten.
+    /// one taken down keeps no server.
     #[test]
     fn a_tunnel_up_registers_its_dns_and_one_without_is_a_named_leak() {
         force_support(Some(Ok(())));
@@ -1339,11 +1395,7 @@ Endpoint = 192.0.2.10:51820
         assert_eq!(typhon_engine::tunneldns::servers(&w.device), Some(vec![]));
 
         down_all(&mut Fake::new(|_| None), &dir, &reg);
-        assert_eq!(
-            typhon_engine::tunneldns::servers(&w.device),
-            None,
-            "a tunnel taken down is forgotten"
-        );
+        assert_eq!(typhon_engine::tunneldns::servers(&w.device), Some(vec![]));
         force_support(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1377,10 +1429,39 @@ Endpoint = 192.0.2.10:51820
             "resolved by the host through a tunnel that is down: {got:?}"
         );
         down_all(&mut Fake::new(|_| None), &dir, &reg);
-        assert_eq!(
-            typhon_engine::tunneldns::servers(&w.device),
-            None,
-            "taken down means forgotten"
+        force_support(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another network mode takes the tunnels down while their engines still
+    /// run: the names those engines look up until the restart must fail, not
+    /// be handed to the host's resolver.
+    #[test]
+    fn a_tunnel_taken_down_resolves_no_name_by_the_host() {
+        force_support(Some(Ok(())));
+        let dir = std::env::temp_dir().join(format!("wgtunnel-down-dns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let reg = Registry::default();
+        let w = want("downdns");
+        let no_dns = CONF.replace("DNS = 10.2.0.1\n", "");
+        store_conf(&dir, "p.conf", no_dns.as_bytes()).expect("stored");
+        reconcile(
+            &mut Fake::new(|_| None),
+            &dir,
+            std::slice::from_ref(&w),
+            &reg,
+        );
+        assert!(reg.get("downdns").unwrap().created);
+        down_all(&mut Fake::new(|_| None), &dir, &reg);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // `localhost` is what the host's resolver answers without any network.
+        let got = rt.block_on(typhon_engine::tunneldns::resolve(&w.device, "localhost"));
+        assert!(
+            got.is_err(),
+            "resolved by the host once the tunnel was taken down: {got:?}"
         );
         force_support(None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1732,6 +1813,28 @@ Endpoint = 192.0.2.10:51820
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A line naming a table or a device that cannot be ours deletes nothing:
+    /// not the table, and not the device on the same line either.
+    #[test]
+    fn a_managed_line_we_could_not_have_written_deletes_nothing() {
+        let dir = std::env::temp_dir().join(format!("wgtunnel-tampered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_private_dir(&dir).unwrap();
+        let past = TABLE_BASE + 0x1_0000;
+        std::fs::write(
+            managed_path(&dir),
+            format!(
+                "wg-main 254\nwg-host 51820\nwg-past {past}\nwg-word main\n\
+                 eth0 {TABLE_BASE}\nwg-much-too-long-a-name\nwg-a/b\n"
+            ),
+        )
+        .unwrap();
+        let mut fake = Fake::new(|_| None);
+        reconcile(&mut fake, &dir, &[], &Registry::default());
+        assert!(fake.ran.is_empty(), "{:#?}", fake.ran);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Status text from `wg` is read field by field; no private key passes.
     #[test]
     fn the_live_status_reads_the_handshake_and_endpoint() {
@@ -1924,7 +2027,7 @@ mod down_tests {
     async fn a_teardown_whose_command_never_returns_is_given_up_on_after_its_budget() {
         let dir = std::env::temp_dir().join(format!("wgtunnel-down-stuck-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        write_managed(&dir, &[("wg-p5down".to_string(), 100)]);
+        write_managed(&dir, &[("wg-p5down".to_string(), TABLE_BASE)]);
         let (release, rx) = std::sync::mpsc::channel::<()>();
         let started = Instant::now();
         let out = tokio::time::timeout(
@@ -1953,7 +2056,7 @@ mod down_tests {
     async fn a_teardown_that_finishes_in_time_reports_its_tunnels() {
         let dir = std::env::temp_dir().join(format!("wgtunnel-down-ok-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        write_managed(&dir, &[("wg-p5down".to_string(), 100)]);
+        write_managed(&dir, &[("wg-p5down".to_string(), TABLE_BASE)]);
         let out = down_all_within(
             Duration::from_secs(10),
             Quick,
@@ -2003,5 +2106,37 @@ mod down_tests {
             out.unwrap_err().contains("no answer"),
             "the deadline was not reported"
         );
+    }
+}
+
+#[cfg(test)]
+mod key_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn a_rejected_key_is_not_repeated() {
+        let stdin = "[Interface]\nPrivateKey = oopsPrivate=\n\n[Peer]\n\
+                     PublicKey = aPublic=\nPresharedKey = oops Preshared=\n";
+        let said = "Key is not the correct length or format: `oopsPrivate='\n\
+                    Key is not the correct length or format: `oopsPreshared='";
+        let shown = without_keys(said, Some(stdin));
+        assert!(!shown.contains("oops"), "{shown}");
+        assert!(shown.contains("not the correct length"), "{shown}");
+        assert_eq!(without_keys(said, None), said);
+    }
+
+    /// Through the real runner, with a command that quotes its input the way
+    /// `wg` does.
+    #[cfg(unix)]
+    #[test]
+    fn the_runner_scrubs_what_the_command_says() {
+        let argv: Vec<String> = ["sh", "-c", "cat >&2; exit 1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let e = System
+            .run_within(&argv, Some("PrivateKey = oopsPrivate=\n"), COMMAND_DEADLINE)
+            .expect_err("exit 1");
+        assert!(!e.contains("oops"), "{e}");
     }
 }

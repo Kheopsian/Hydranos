@@ -3412,16 +3412,20 @@ impl Store {
         total_bytes: i64,
     ) -> anyhow::Result<String> {
         let now = now_secs();
+        // The second and six characters of the hash are not unique: two
+        // torrents, or two kinds of job for one, share them. The random tail
+        // is what makes the id one job's own, and an insert that still
+        // collides is an error rather than a job that silently never exists.
         let id = format!(
-            "job{}{}",
+            "job{}{}{:016x}",
             now,
-            info_hash.chars().take(6).collect::<String>()
+            info_hash.chars().take(6).collect::<String>(),
+            rand::random::<u64>()
         );
         self.conn.execute(
             "INSERT INTO jobs (id, type, state, info_hash, params, progress_bytes,
                                total_bytes, error, created_at, updated_at)
-             VALUES (?1, ?2, 'queued', ?3, ?4, 0, ?5, '', ?6, ?6)
-             ON CONFLICT(id) DO NOTHING",
+             VALUES (?1, ?2, 'queued', ?3, ?4, 0, ?5, '', ?6, ?6)",
             rusqlite::params![id, kind, info_hash, params, total_bytes, now],
         )?;
         Ok(id)
@@ -4034,20 +4038,31 @@ impl Store {
     /// read-only open, where they cannot be created, simply goes without.
     /// Only the columns the list pass reads count as a change; a write to any
     /// other column leaves the copy valid.
+    ///
+    /// The queue stops growing once it holds more than `SLIM_REREAD_MAX` rows:
+    /// from there the next list reads everything again whatever else changed,
+    /// and a deployment that never asks for the native list would otherwise
+    /// add to it for as long as it runs.
     fn track_changes(&mut self) {
-        let ddl = "
+        // The rows are only ever removed all at once or from the newest end,
+        // so the highest rowid is the number of rows.
+        let room =
+            format!("WHEN (SELECT coalesce(max(rowid), 0) FROM slim_dirty) <= {SLIM_REREAD_MAX}");
+        let ddl = format!(
+            "
             CREATE TEMP TABLE IF NOT EXISTS slim_dirty(session TEXT NOT NULL, info_hash TEXT NOT NULL);
-            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_ins AFTER INSERT ON main.torrents
+            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_ins AFTER INSERT ON main.torrents {room}
                 BEGIN INSERT INTO slim_dirty VALUES (NEW.session, NEW.info_hash); END;
-            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_del AFTER DELETE ON main.torrents
+            CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_del AFTER DELETE ON main.torrents {room}
                 BEGIN INSERT INTO slim_dirty VALUES (OLD.session, OLD.info_hash); END;
             CREATE TEMP TRIGGER IF NOT EXISTS slim_dirty_upd
-                AFTER UPDATE OF session, info_hash, category, tags, paused ON main.torrents
+                AFTER UPDATE OF session, info_hash, category, tags, paused ON main.torrents {room}
                 BEGIN
                     INSERT INTO slim_dirty VALUES (OLD.session, OLD.info_hash);
                     INSERT INTO slim_dirty VALUES (NEW.session, NEW.info_hash);
-                END;";
-        self.tracks_changes = match self.conn.execute_batch(ddl) {
+                END;"
+        );
+        self.tracks_changes = match self.conn.execute_batch(&ddl) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("list facts will be read in full on every request: {e}");
@@ -4416,7 +4431,12 @@ impl Store {
     /// (or the lack of one, which reads as the migration instant), a removed
     /// one loses its row.
     pub fn set_tags(&self, info_hash: &str, tags: &[String]) -> anyhow::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        // Its own transaction, unless the caller holds one (`in_one_commit`).
+        let own = match self.conn.is_autocommit() {
+            true => Some(self.conn.unchecked_transaction()?),
+            false => None,
+        };
+        let tx = &self.conn;
         let joined = tags.join(",");
         let before = tx
             .query_row(
@@ -4434,7 +4454,7 @@ impl Store {
         // would be an orphan.
         if n > 0 {
             retag_since(
-                &tx,
+                tx,
                 info_hash,
                 &before,
                 &split_tags(&joined),
@@ -4442,7 +4462,9 @@ impl Store {
                 now_secs(),
             )?;
         }
-        tx.commit()?;
+        if let Some(own) = own {
+            own.commit()?;
+        }
         Ok(())
     }
 
@@ -4644,6 +4666,20 @@ impl Store {
             .execute("DELETE FROM tag_since WHERE info_hash = ?1", [info_hash])?;
         self.forget_rule_since(info_hash);
         Ok(n > 0)
+    }
+
+    /// Make many writes in ONE transaction: all of them or none, and one
+    /// fsync instead of one per statement, for a verb that names every torrent
+    /// while it holds the store. `writes` must not open a transaction of its
+    /// own (`set_tags` knows not to).
+    pub fn in_one_commit(
+        &self,
+        writes: impl FnOnce(&Self) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        writes(self)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// EVERY copy. For callers that name a torrent and not an engine -- the
@@ -7894,6 +7930,33 @@ mod slim_current_tests {
         agrees(&mut s, "hoard");
     }
 
+    /// ⭐ Nobody asking for the list, the queue of changes stops just past the
+    /// point where it means "read everything", and the next list still sees
+    /// what was written after it filled up.
+    #[test]
+    fn the_queue_of_changes_stops_growing_when_it_means_a_full_read() {
+        let mut s = Store::open_in_memory().unwrap();
+        add(&s, 1, "hoard", "", "");
+        drop(s.slim_facts_current("hoard").unwrap());
+        s.conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO temp.slim_dirty SELECT 'hoard', 'x' FROM n",
+                [SLIM_REREAD_MAX as i64 + 1],
+            )
+            .unwrap();
+        let full = s.dirty_count_for_tests();
+
+        add(&s, 2, "hoard", "Later", "");
+        s.set_paused(&hash(1), "hoard", true).unwrap();
+        s.delete_torrent(&hash(2)).unwrap();
+        add(&s, 3, "hoard", "Later", "");
+        assert_eq!(s.dirty_count_for_tests(), full, "no row added");
+
+        agrees(&mut s, "hoard");
+        assert_eq!(s.dirty_count_for_tests(), 0);
+    }
+
     /// ⭐ A bulk edit counts what it changed (an edit that changes nothing says
     /// 0), patches the kept copy itself, and drops its own rows from the queue
     /// of changes so the next call does not read them again. A target the
@@ -9128,5 +9191,29 @@ mod duplicate_measurement_tests {
         })
         .unwrap();
         assert_eq!(seen, [["d", "e"]]);
+    }
+}
+
+#[cfg(test)]
+mod job_id_tests {
+    use super::*;
+
+    /// Two torrents sharing the first six characters of their hash, queued in
+    /// the same second, each get their own job.
+    #[test]
+    fn jobs_queued_in_the_same_second_do_not_share_an_id() {
+        let s = Store::open_in_memory().unwrap();
+        let (a, b) = (
+            "abcdef".to_string() + &"1".repeat(34),
+            "abcdef".to_string() + &"2".repeat(34),
+        );
+        let first = s.create_job("move", &a, "", 0).unwrap();
+        let second = s.create_job("move", &b, "", 0).unwrap();
+        let waiting = s.create_waiting_job("handoff", &a, "", 0).unwrap();
+        assert_ne!(first, second);
+        assert!(s.job_pending_for("move", &a));
+        assert!(s.job_pending_for("move", &b));
+        assert_eq!(s.job(&first).unwrap().state, "queued");
+        assert_eq!(s.job(&waiting).unwrap().state, "waiting");
     }
 }

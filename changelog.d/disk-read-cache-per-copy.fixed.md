@@ -1,0 +1,1 @@
+- Two engines holding the same torrent in different folders no longer serve each other's data from the read cache, and data cached before a torrent is moved, renamed or rechecked is no longer served. Peers could receive pieces that failed their hash check.

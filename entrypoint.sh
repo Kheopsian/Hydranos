@@ -127,15 +127,20 @@ else
            fi ;;
     esac
     if [ -n "$KEEP" ]; then
-        CAPS="cap_setuid+ep cap_setgid+ep"
         AMB=""
         for cap in $KEEP; do
-            CAPS="cap_$cap+eip $CAPS"
-            AMB="${AMB:+$AMB,}cap_$cap"
+            AMB="${AMB:+$AMB,}+$cap"
         done
         echo "hydranos: keeping$KEEP"
-        exec capsh --caps="$CAPS" --keep=1 --user="$EXIST_USR" --addamb="$AMB" \
-            -- -c 'exec hydranos "$@"' hydranos "$@"
+        # The ids are given as numbers, with PGID as the only group, as gosu
+        # does below. `capsh --user` took the groups of the account from
+        # /etc/passwd, so a PUID naming an existing one (33, www-data) ran in
+        # that account's group instead of PGID. gosu cannot keep capabilities
+        # and setpriv leaves HOME alone, hence setting it here.
+        HOME="$(getent passwd "$RUN_UID" | cut -d: -f6)"
+        export HOME
+        exec setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --groups="$RUN_GID" \
+            --inh-caps="$AMB" --ambient-caps="$AMB" hydranos "$@"
     fi
     exec gosu "$RUN_UID:$RUN_GID" hydranos "$@"
 fi

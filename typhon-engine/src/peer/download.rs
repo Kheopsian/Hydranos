@@ -116,6 +116,9 @@ pub struct DownloadState {
     /// is O(pieces) under the torrent's picker mutex, and a peer sets how
     /// often it is asked by how often it sends a message.
     empty_pick_epoch: Option<u64>,
+    /// How many pieces we held, and when, at the last look at whether this
+    /// peer still has one we lack (see `nothing_left_to_want`).
+    interest_checked: Option<(u32, Instant)>,
 }
 
 impl DownloadState {
@@ -126,6 +129,7 @@ impl DownloadState {
             peer_bitfield: Vec::new(),
             announced: false,
             am_interested: false,
+            interest_checked: None,
             peer_choking: true,
             owner: piece_picker::new_owner(),
             inflight: VecDeque::new(),
@@ -421,6 +425,36 @@ impl DownloadState {
             self.pending_block_queue.retain(|r| r.0 != piece);
         }
         cancels
+    }
+
+    /// Whether the interest we declared has to be withdrawn: we hold every
+    /// piece this peer does.
+    ///
+    /// Not the negation of `should_be_interested`, which is also false while
+    /// every piece the peer could give is being fetched from someone else.
+    ///
+    /// Looking is a walk over the pieces, so it is made only after we gained
+    /// one, once a second at most; completing the torrent answers at once.
+    pub fn nothing_left_to_want(&mut self, now: Instant) -> bool {
+        if !self.am_interested {
+            return false;
+        }
+        let Some(picker) = self.torrent.picker.get() else {
+            return false;
+        };
+        let p = picker.lock().unwrap();
+        let have = p.num_have();
+        let total = self.torrent.meta.num_pieces();
+        if have >= total {
+            return true;
+        }
+        if let Some((seen, at)) = self.interest_checked {
+            if seen == have || now.duration_since(at) < Duration::from_secs(1) {
+                return false;
+            }
+        }
+        self.interest_checked = Some((have, now));
+        !(0..total).any(|i| piece_picker::peer_has_piece(&self.peer_bitfield, i) && !p.has_piece(i))
     }
 
     /// Check if we should send Interested to this peer.
@@ -810,6 +844,18 @@ pub enum Commit {
     Failed,
 }
 
+/// Calls `PiecePicker::write_ended` for a piece when dropped.
+struct WriteEnds<'a>(&'a std::sync::Mutex<piece_picker::PiecePicker>, u32);
+
+impl Drop for WriteEnds<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write_ended(self.1);
+    }
+}
+
 async fn commit(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
@@ -820,6 +866,9 @@ async fn commit(
         Some(p) => p,
         None => return Commit::Failed,
     };
+    // The picker holds the piece back from every source until this returns,
+    // or is cancelled.
+    let _reserved = WriteEnds(picker, index);
     // A seed-only torrent keeps nothing it is sent (the flag may have been set
     // while this piece was in flight): not written, and not a disk failure.
     if torrent.is_seed_only() {
@@ -1257,6 +1306,27 @@ mod tests {
         );
     }
 
+    /// Interest is withdrawn once we hold all this peer does, and not merely
+    /// because its pieces are being fetched.
+    #[test]
+    fn interest_ends_when_we_hold_everything_the_peer_has() {
+        let t = downloading(16, 16384);
+        let mut dl = state(t.clone());
+        dl.on_bitfield(&[0xC0, 0x00]);
+        dl.am_interested = true;
+        let start = std::time::Instant::now();
+        assert!(!dl.nothing_left_to_want(start));
+        let have = |i| t.picker.get().unwrap().lock().unwrap().set_have(i);
+        have(0);
+        let later = start + std::time::Duration::from_secs(2);
+        assert!(!dl.nothing_left_to_want(later), "piece 1 is still wanted");
+        have(1);
+        let later = later + std::time::Duration::from_secs(2);
+        assert!(dl.nothing_left_to_want(later));
+        dl.am_interested = false;
+        assert!(!dl.nothing_left_to_want(later), "already withdrawn");
+    }
+
     #[test]
     fn there_is_nothing_to_want_from_a_peer_that_has_nothing() {
         let mut dl = state(downloading(16, 16384));
@@ -1567,6 +1637,28 @@ mod tests {
         assert!(!reqs.is_empty(), "it is asked to help");
         let mut seen = std::collections::HashSet::new();
         assert!(reqs.iter().all(|r| seen.insert(*r)), "no block twice");
+    }
+
+    /// A commit that stores nothing gives the piece back to the picker.
+    #[test]
+    fn a_piece_that_was_not_stored_can_be_fetched_again() {
+        let t = downloading(1, 16384);
+        t.seed_only.store(true, Ordering::Relaxed);
+        let disk = Arc::new(DiskManager::new(100));
+        let picker = t.picker.get().unwrap();
+        {
+            let mut p = picker.lock().unwrap();
+            p.start_piece(0, 16384, 16384, 1);
+            p.receive_block(0, 0, &[0u8; 16384]);
+        }
+        let data = picker.lock().unwrap().take_piece_data(0).unwrap();
+        assert!(picker.lock().unwrap().is_pending(0));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(!rt.block_on(commit_piece(&t, &disk, 0, data)));
+        assert!(!picker.lock().unwrap().is_pending(0));
     }
 
     /// A piece that was in flight when the flag was set is not kept, and the

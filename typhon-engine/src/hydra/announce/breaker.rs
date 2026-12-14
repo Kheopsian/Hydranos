@@ -6,8 +6,10 @@
 //! budget, so one dead host can eat the whole budget and starve the trackers
 //! that are actually up.
 //!
-//! Keyed by host and not by tracker URL: the passkey differs between torrents
-//! on the same tracker, the outage does not.
+//! Keyed by endpoint (scheme, host, port) and not by tracker URL: the passkey
+//! differs between torrents on the same tracker, the outage does not. Not by
+//! host alone either: a torrent listing dead ports of a tracker's host would
+//! pause the one that works for every other torrent.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -17,6 +19,22 @@ use std::time::{Duration, Instant};
 const FAIL_THRESHOLD: u32 = 5;
 /// How long it is left alone once it trips.
 const COOLDOWN: Duration = Duration::from_secs(10 * 60);
+
+/// What the breaker counts a tracker URL under: `scheme://host:port`. Empty
+/// for a URL with no host, which the breaker lets through.
+pub fn endpoint(tracker_url: &str) -> String {
+    let Ok(u) = url::Url::parse(tracker_url.trim()) else {
+        return String::new();
+    };
+    let Some(host) = u.host_str().filter(|h| !h.is_empty()) else {
+        return String::new();
+    };
+    let port = u
+        .port_or_known_default()
+        .map(|p| format!(":{p}"))
+        .unwrap_or_default();
+    format!("{}://{}{port}", u.scheme(), host.to_ascii_lowercase())
+}
 
 #[derive(Default)]
 struct State {
@@ -87,6 +105,29 @@ impl Breaker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dead ports of a tracker's host are counted against themselves.
+    #[test]
+    fn a_dead_port_does_not_pause_the_tracker_on_another() {
+        let b = Breaker::default();
+        let now = Instant::now();
+        for port in 1..=FAIL_THRESHOLD * 2 {
+            b.record(
+                &endpoint(&format!("http://t.example:{port}/announce")),
+                false,
+                now,
+            );
+        }
+        assert!(b.allows(&endpoint("https://t.example/announce"), now));
+        assert_eq!(
+            endpoint("https://T.example/a/PASSKEY"),
+            endpoint("https://t.example:443/b")
+        );
+        assert_ne!(
+            endpoint("udp://t.example:80/a"),
+            endpoint("http://t.example/a")
+        );
+    }
 
     #[test]
     fn a_host_is_spared_only_after_repeated_failures() {

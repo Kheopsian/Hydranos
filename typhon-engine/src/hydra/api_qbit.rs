@@ -670,15 +670,19 @@ pub(super) async fn qbit_set_category(
     let category = form.get("category").cloned().unwrap_or_default();
     let hashes = qbit_hashes(&state, &form);
     let store = state.store.lock().unwrap();
-    for prefix in hashes {
-        if let Some(hash) = store.resolve_hash(&prefix) {
-            // The shim has no engine to name: qBit clients send a hash and a
-            // category and nothing else. Every copy it is, deliberately.
-            if let Err(e) = store.set_category_everywhere(&hash, &category) {
-                drop(store);
-                return store_refused(&state, "setCategory", e);
+    let written = store.in_one_commit(|store| {
+        for prefix in hashes {
+            if let Some(hash) = store.resolve_hash(&prefix) {
+                // The shim has no engine to name: qBit clients send a hash and
+                // a category and nothing else. Every copy it is, deliberately.
+                store.set_category_everywhere(&hash, &category)?;
             }
         }
+        Ok(())
+    });
+    drop(store);
+    if let Err(e) = written {
+        return store_refused(&state, "setCategory", e);
     }
     qbit_ok()
 }
@@ -751,6 +755,10 @@ pub(super) async fn qbit_login(
     let throttle = &state.sessions.throttle;
 
     if !qbit_key_ok(&cfg, &password) {
+        // Held until the result is counted.
+        let Ok(_turn) = throttle.turn(who).await else {
+            return qbit_busy();
+        };
         if throttle.blocked_for(who).is_some() {
             return (
                 StatusCode::FORBIDDEN,
@@ -766,14 +774,7 @@ pub(super) async fn qbit_login(
                 tracing::warn!(username = %crate::session::loggable(&username), "qBittorrent login refused: invalid credentials");
                 return (StatusCode::OK, "Fails.").into_response();
             }
-            Err(crate::session::Busy) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(axum::http::header::RETRY_AFTER, "2")],
-                    "",
-                )
-                    .into_response();
-            }
+            Err(crate::session::Busy) => return qbit_busy(),
         }
     }
 
@@ -792,6 +793,16 @@ pub(super) async fn qbit_login(
         StatusCode::OK,
         [(axum::http::header::SET_COOKIE, cookie)],
         "Ok.",
+    )
+        .into_response()
+}
+
+/// 503 when the password cannot be checked now.
+fn qbit_busy() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(axum::http::header::RETRY_AFTER, "2")],
+        "",
     )
         .into_response()
 }
@@ -829,10 +840,13 @@ pub(super) async fn qbit_password_ok(
     username: &str,
     password: &str,
 ) -> Result<bool, crate::session::Busy> {
-    if cfg.auth.password_hash.is_empty() || username != cfg.auth.username {
-        return Ok(false);
-    }
-    crate::session::verify_password(password, &cfg.auth.password_hash).await
+    crate::session::verify_login(
+        username,
+        password,
+        &cfg.auth.username,
+        &cfg.auth.password_hash,
+    )
+    .await
 }
 
 /// End the session this request carries, and tell the client to drop it.
@@ -2770,14 +2784,14 @@ pub(super) async fn qbit_set_force_start(
     // no slot. 4.4 refused this with 409 on any engine with a queue -- the
     // hoard's default `active_downloads = 10` included -- so Sonarr's Force
     // Start did nothing on a default install.
-    {
-        let store = state.store.lock().unwrap();
+    let written = state.store.lock().unwrap().in_one_commit(|store| {
         for hash in &hashes {
-            if let Err(e) = store.set_pinned_everywhere(hash, on) {
-                drop(store);
-                return store_refused(&state, "setForceStart", e);
-            }
+            store.set_pinned_everywhere(hash, on)?;
         }
+        Ok(())
+    });
+    if let Err(e) = written {
+        return store_refused(&state, "setForceStart", e);
     }
     if !on {
         return qbit_ok();

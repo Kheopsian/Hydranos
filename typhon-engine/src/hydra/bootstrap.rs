@@ -67,7 +67,7 @@ pub fn announce_setup_code(config: &crate::config::Config) {
     *SETUP_CODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(code.clone());
     let line = format!(
         "no admin account yet: open the web UI and enter the setup code {code} \
-         (or run `hydranos reset-password <password>` on the host)"
+         (or run `hydranos reset-password` on the host)"
     );
     tracing::warn!("{line}");
     // A log filter above warn would hide the only place the code is written.
@@ -145,7 +145,7 @@ pub async fn setup_password(
             StatusCode::CONFLICT,
             Json(serde_json::json!({
                 "error": "this node is enrolled in a fleet and is managed by its controller; \
-                          run `hydranos reset-password <password>` on the host to set a password"
+                          run `hydranos reset-password` on the host to set a password"
             })),
         )
             .into_response();
@@ -155,7 +155,7 @@ pub async fn setup_password(
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
                 "error": "first-run setup only answers a local caller; \
-                          run `hydranos reset-password <password>` on the host"
+                          run `hydranos reset-password` on the host"
             })),
         )
             .into_response();
@@ -286,16 +286,23 @@ pub async fn login(
     }
     let who = crate::session::Caller::of(peer.ip());
     let throttle = &state.sessions.throttle;
+    // Held until the result is counted.
+    let Ok(_turn) = throttle.turn(who).await else {
+        return busy();
+    };
     if let Some(left) = throttle.blocked_for(who) {
         return too_many_attempts(left);
     }
-    let ok = if req.username == cfg.auth.username {
-        match crate::session::verify_password(&req.password, &cfg.auth.password_hash).await {
-            Ok(ok) => ok,
-            Err(crate::session::Busy) => return busy(),
-        }
-    } else {
-        false
+    let ok = match crate::session::verify_login(
+        &req.username,
+        &req.password,
+        &cfg.auth.username,
+        &cfg.auth.password_hash,
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(crate::session::Busy) => return busy(),
     };
     if !ok {
         throttle.failed(who);

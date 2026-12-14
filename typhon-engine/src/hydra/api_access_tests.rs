@@ -1187,3 +1187,62 @@ async fn the_uri_authority_stands_in_for_a_missing_host_header() {
         "no host and no authority: no match"
     );
 }
+
+/// A page of another origin cannot post to the login routes, so it cannot
+/// spend the owner's failed attempts. Scripts, the *arr stack and our own page
+/// behind a proxy that rewrites Host still log in.
+#[tokio::test]
+async fn another_origins_page_cannot_post_a_login() {
+    let s = state_from("login-origin", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let post = |uri: &str, headers: &[(&str, &str)]| {
+        let mut b = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("host", "hydra.lan:8199");
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        b.body(axum::body::Body::from(format!(
+            "username=hydranos&password={KEY}"
+        )))
+        .unwrap()
+    };
+    let form = ("content-type", "application/x-www-form-urlencoded");
+    let evil = ("origin", "https://evil.example");
+    let st = &s.state;
+    let status = move |req| async move { call(st, "10.0.0.7", req).await.status() };
+
+    for path in ["/api/login", "/api/v2/auth/login"] {
+        for headers in [
+            vec![form, evil],
+            vec![("content-type", "text/plain"), ("origin", "null")],
+            vec![form, evil, ("sec-fetch-site", "cross-site")],
+        ] {
+            assert_eq!(
+                status(post(path, &headers)).await,
+                StatusCode::FORBIDDEN,
+                "{path} {headers:?}"
+            );
+        }
+    }
+    for headers in [
+        // No Origin: not a page.
+        vec![form],
+        vec![form, ("origin", "http://hydra.lan:8199")],
+        // Our page, behind a proxy that rewrote Host.
+        vec![form, evil, ("sec-fetch-site", "same-origin")],
+        vec![form, evil, ("x-api-key", KEY)],
+    ] {
+        assert_eq!(
+            status(post("/api/v2/auth/login", &headers)).await,
+            StatusCode::OK,
+            "{headers:?}"
+        );
+    }
+    // The WebUI's own sign-in, JSON, reaches its handler.
+    let json = ("content-type", "application/json");
+    assert_ne!(
+        status(post("/api/login", &[json, evil])).await,
+        StatusCode::FORBIDDEN
+    );
+}

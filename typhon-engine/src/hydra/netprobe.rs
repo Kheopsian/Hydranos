@@ -31,6 +31,14 @@ const ATTEMPT: Duration = Duration::from_secs(6);
 /// One engine's network identity, in the shape the header reads.
 pub type Snapshot = Arc<tokio::sync::Mutex<(Vec<serde_json::Value>, i64)>>;
 
+/// The least time between two passes asked for over the API. `?refresh=1` is a
+/// GET, which a link on any page can send and a script can loop on, and each
+/// pass is a request to the echo service from the daemon and from every engine.
+const REFRESH_GAP: Duration = Duration::from_secs(10);
+
+/// When the last pass asked for over the API ran.
+pub type LastRefresh = Arc<tokio::sync::Mutex<Option<std::time::Instant>>>;
+
 /// What `[daemon] exit_probe` and `exit_probe_url` say, read from the live
 /// config at each pass.
 #[derive(Clone, Debug)]
@@ -72,6 +80,27 @@ pub fn spawn(
             }
         }
     });
+}
+
+/// A pass asked for by a caller: skipped when one ran less than `REFRESH_GAP`
+/// ago, whose result the caller then reads. A caller that arrives during a pass
+/// waits for it rather than starting another.
+pub async fn refresh(
+    last: &LastRefresh,
+    engines: &Arc<EngineHost>,
+    snapshot: &Snapshot,
+    public_ip: &crate::api::PublicIp,
+    probe: &Probe,
+) {
+    let mut last = last.lock().await;
+    if last.is_some_and(|at| at.elapsed() < REFRESH_GAP) {
+        return;
+    }
+    // Marked before as well as after: a caller that hangs up drops this
+    // future, and must not get a new pass for free.
+    *last = Some(std::time::Instant::now());
+    measure(engines, snapshot, public_ip, probe).await;
+    *last = Some(std::time::Instant::now());
 }
 
 /// Take one measurement pass now.
@@ -252,21 +281,42 @@ fn row(
     serde_json::Value::Object(row)
 }
 
+/// An echo service answers one address; this leaves room for a stray newline
+/// or two and nothing like a page.
+const MAX_ECHO_BODY: usize = 256;
+
+/// The address an echo service answered. Its reply is read no further than an
+/// address could need; anything else is a captive portal or an error page, and
+/// the error quotes how it starts.
+pub(crate) async fn echo_address(mut resp: reqwest::Response) -> Result<String, String> {
+    let mut body = Vec::new();
+    while body.len() <= MAX_ECHO_BODY {
+        let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? else {
+            break;
+        };
+        let room = MAX_ECHO_BODY + 1 - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    let text = String::from_utf8_lossy(&body);
+    let text = text.trim();
+    if body.len() <= MAX_ECHO_BODY && text.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(text.to_string());
+    }
+    Err(format!(
+        "the echo service did not answer an address: {text:.60}"
+    ))
+}
+
 /// Ask one echo service what address the daemon's own requests leave with.
 pub(crate) async fn echo_daemon(url: &str) -> Option<String> {
-    let body = typhon_engine::egress::client()
+    let resp = typhon_engine::egress::client()
         .ok()?
         .get(url)
         .timeout(ATTEMPT)
         .send()
         .await
-        .ok()?
-        .text()
-        .await
         .ok()?;
-    let ip = body.trim().to_string();
-    ip.parse::<std::net::IpAddr>().ok()?;
-    Some(ip)
+    echo_address(resp).await.ok()
 }
 
 /// Ask one echo service what address it saw, optionally out through `device`.
@@ -319,12 +369,7 @@ async fn echo_via(
         return None;
     }
     let client = builder.build().ok()?;
-    let body = client.get(url).send().await.ok()?.text().await.ok()?;
-    let ip = body.trim().to_string();
-    // The echo answers a bare address; anything else means we reached a captive
-    // portal or an error page, and parsing proves which.
-    ip.parse::<std::net::IpAddr>().ok()?;
-    Some(ip)
+    echo_address(client.get(url).send().await.ok()?).await.ok()
 }
 
 #[cfg(test)]
@@ -532,5 +577,37 @@ mod tests {
             assert_eq!(count.load(Ordering::SeqCst), 1, "a blocked engine is never probed");
             server.abort();
         });
+    }
+}
+
+#[cfg(test)]
+mod echo_cap_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn serve(body: String) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            while let Ok((mut sock, _)) = l.accept() {
+                let _ = sock.read(&mut [0u8; 1024]);
+                let _ = sock.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn an_oversized_echo_answer_is_not_read() {
+        let short = serve("192.0.2.7\n".into());
+        assert_eq!(echo(None, "", &short).await.as_deref(), Some("192.0.2.7"));
+        let long = serve(format!("192.0.2.7{}", " ".repeat(100_000)));
+        assert_eq!(echo(None, "", &long).await, None);
     }
 }

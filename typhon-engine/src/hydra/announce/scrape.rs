@@ -52,9 +52,10 @@ pub enum Target {
 }
 
 impl Target {
-    fn host(&self) -> String {
+    /// What the breaker knows this target as.
+    fn endpoint(&self) -> String {
         match self {
-            Target::Http(u) | Target::Udp(u) => super::overrides::override_host(u),
+            Target::Http(u) | Target::Udp(u) => super::breaker::endpoint(u),
         }
     }
 }
@@ -102,7 +103,7 @@ pub fn plan(
             .iter()
             .flatten()
             .filter_map(|u| target_for(policy, u))
-            .find(|t| allows(&t.host()));
+            .find(|t| allows(&t.endpoint()));
         if let Some(t) = target {
             out.entry(t).or_default().push(ih);
             left -= 1;
@@ -152,7 +153,7 @@ async fn pass(
         announced,
         done,
         policy,
-        |host| breaker.allows(host, now),
+        |endpoint| breaker.allows(endpoint, now),
         PER_PASS,
         now,
     );
@@ -221,7 +222,7 @@ async fn scrape_host(
         match got {
             Ok(v) => out.extend(v),
             Err(e) => {
-                tracing::debug!(tracker = %target.host(), error = %e, "scrape refused");
+                tracing::debug!(tracker = %target.endpoint(), error = %e, "scrape refused");
                 break;
             }
         }
@@ -320,7 +321,7 @@ mod tests {
                 |_| false,
                 &HashMap::new(),
                 &p,
-                |h| h != "u.example",
+                |e| e != "udp://u.example:1337",
                 100,
                 now
             )
