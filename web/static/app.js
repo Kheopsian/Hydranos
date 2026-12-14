@@ -9,13 +9,20 @@
 // server: it appears in no access log and in no Referer. What it leaves behind
 // is an entry in THIS origin's localStorage -- the same place, and the same
 // exposure, as a key typed into the login box by hand.
+//
+// Any page can link here with a fragment of its own, and nothing tells that
+// link from the fleet page's. So a key this browser already holds is replaced
+// only if the user says so.
 (function adoptKeyFromFragment() {
     try {
         const m = /(?:^|[#&])key=([^&]+)/.exec(location.hash || "");
         if (!m) return;
-        const key = decodeURIComponent(m[1]);
-        if (key) localStorage.setItem("hydra_api_key", key);
         history.replaceState(null, "", location.pathname + location.search);
+        const key = decodeURIComponent(m[1]);
+        const held = localStorage.getItem("hydra_api_key");
+        if (!key || key === held) return;
+        if (held && !confirm(t("This link carries another API key. Replace the one saved in this browser? Only accept if you opened it from your own Hydranos."))) return;
+        localStorage.setItem("hydra_api_key", key);
     } catch (e) { /* a hostile fragment must not stop the page loading */ }
 })();
 
