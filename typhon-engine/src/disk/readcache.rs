@@ -3,10 +3,10 @@
 //! takes 16 KiB at a time) come out of memory.
 //!
 //! One per process in production (`ReadCache::process`), shared by every
-//! engine: the key is the info hash, and a hash names the same bytes whichever
-//! engine reads them, so engines only share a memory budget, never data that
-//! could differ. A `DiskManager::new` keeps a private one, which is what tests
-//! want: two fixtures of the same content are the same info hash.
+//! engine, which share a memory budget, never data: two engines can hold one
+//! info hash with different files on disk, or different pieces of them, so the
+//! key also names the copy (`TorrentState::read_copy`). A `DiskManager::new`
+//! keeps a private cache, which is what tests want.
 //!
 //! What a slice holds is what the disk held when it was read. Nothing here
 //! hashes it; a piece is checked when it is written and when it is rechecked.
@@ -63,6 +63,8 @@ pub const PREFETCH_MAX: usize = 8;
 #[derive(Clone, Copy, Hash, Eq, PartialEq, Debug)]
 pub(super) struct Key {
     pub info_hash: [u8; 20],
+    /// Whose files were read: `TorrentState::read_copy`.
+    pub copy: u32,
     /// Offset of the slice in the torrent, a multiple of `SLICE`.
     pub start: u64,
 }
@@ -75,11 +77,18 @@ impl Key {
     }
 }
 
-/// The slices from `first` (a slice start) up to `end`.
-pub(super) fn keys(info_hash: [u8; 20], first: u64, end: u64) -> impl Iterator<Item = Key> {
-    (first..end)
-        .step_by(SLICE as usize)
-        .map(move |start| Key { info_hash, start })
+/// One copy's slices from `first` (a slice start) up to `end`.
+pub(super) fn keys(
+    info_hash: [u8; 20],
+    copy: u32,
+    first: u64,
+    end: u64,
+) -> impl Iterator<Item = Key> {
+    (first..end).step_by(SLICE as usize).map(move |start| Key {
+        info_hash,
+        copy,
+        start,
+    })
 }
 
 /// Where one peer's requests are going: whether each starts where the one
@@ -345,8 +354,8 @@ impl ReadCache {
 
     /// Mark the slices from `first` to `end` as written over: a read already
     /// on its way to disk for one of them will not keep what it reads.
-    pub(super) fn bump(&self, info_hash: [u8; 20], first: u64, end: u64) {
-        for key in keys(info_hash, first, end) {
+    pub(super) fn bump(&self, info_hash: [u8; 20], copy: u32, first: u64, end: u64) {
+        for key in keys(info_hash, copy, first, end) {
             self.gen[key.mix() % STRIPES].fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -354,12 +363,12 @@ impl ReadCache {
     /// Forget the slices from `first` to `end`, and the reads under way for
     /// them: a request arriving after this must read the disk again, not join
     /// a read that may have started before the write.
-    pub(super) fn invalidate(&self, info_hash: [u8; 20], first: u64, end: u64) {
-        for key in keys(info_hash, first, end) {
+    pub(super) fn invalidate(&self, info_hash: [u8; 20], copy: u32, first: u64, end: u64) {
+        for key in keys(info_hash, copy, first, end) {
             self.shard(&key).lock().pop(&key);
         }
         let mut f = self.flights.lock();
-        for key in keys(info_hash, first, end) {
+        for key in keys(info_hash, copy, first, end) {
             f.remove(&key);
         }
     }
@@ -434,6 +443,7 @@ mod tests {
     fn key(t: u8, slice: u64) -> Key {
         Key {
             info_hash: [t; 20],
+            copy: 0,
             start: slice * SLICE,
         }
     }
@@ -478,7 +488,7 @@ mod tests {
     fn a_slice_read_across_a_write_is_not_kept() {
         let c = ReadCache::new(4 * SLICE, 1);
         let seen = c.generation(&key(1, 0));
-        c.bump([1; 20], 0, SLICE);
+        c.bump([1; 20], 0, 0, SLICE);
         c.put(key(1, 0), slice_of(1), seen);
         assert!(c.get(&key(1, 0)).is_none());
     }
