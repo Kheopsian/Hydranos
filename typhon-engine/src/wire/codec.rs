@@ -19,6 +19,24 @@ impl BtCodec {
     }
 }
 
+/// What a peer connection's read and write buffers start at. `Framed::new`
+/// gives each 8 KiB up front, 16 KiB a connection, and a seedbox holds tens of
+/// thousands of connections that mostly say a handful of 17-byte messages: a
+/// buffer grows when a frame needs more (`decode` reserves a step at a time),
+/// so starting small costs a busy connection one early growth and an idle one
+/// nothing. A 16 KiB Piece is above the write backpressure boundary this also
+/// sets, as it was above the old 8 KiB, so each is still flushed before the
+/// next goes in.
+pub const PEER_FRAME_CAPACITY: usize = 1024;
+
+/// A peer connection's framing: the wire codec over `io`, with small buffers.
+pub fn peer_framed<T>(io: T) -> tokio_util::codec::Framed<T, BtCodec>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+{
+    tokio_util::codec::Framed::with_capacity(io, BtCodec::new(), PEER_FRAME_CAPACITY)
+}
+
 impl Default for BtCodec {
     fn default() -> Self {
         Self::new()

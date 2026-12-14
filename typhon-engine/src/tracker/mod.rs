@@ -1248,9 +1248,6 @@ pub async fn dial_peer(
     listen_port: u16,
     egress: &crate::netpin::Egress,
 ) -> DialOutcome {
-    use crate::wire::codec::BtCodec;
-    use tokio_util::codec::Framed;
-
     let traced = is_traced(&torrent.info_hash);
     if traced {
         info!("[dialtrace] {} dial_peer entered", addr);
@@ -1322,7 +1319,7 @@ pub async fn dial_peer(
             addr, is_encrypted
         );
     }
-    let framed = Framed::new(cs, BtCodec::new());
+    let framed = crate::wire::codec::peer_framed(cs);
     let remote_seed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     crate::peer::session::run_noting_seed(
         framed,
