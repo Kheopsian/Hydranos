@@ -48,6 +48,72 @@ fn add_local(s: &TestState, name: &str) -> String {
     typhon_engine::torrent::hex_encode(&ih)
 }
 
+fn sha1_of(data: &[u8]) -> Vec<u8> {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(data).to_vec()
+}
+
+/// Three pieces of real data (the last one shorter), named after `name`.
+fn content_of(name: &str) -> Vec<u8> {
+    (0..(2 * 16384 + 5000))
+        .map(|i: usize| name.as_bytes()[i % name.len()].wrapping_add((i / 7) as u8))
+        .collect()
+}
+
+/// A single-file torrent whose piece hashes are the REAL hashes of `content`.
+fn torrent_with_data(name: &str, content: &[u8]) -> Vec<u8> {
+    let mut info = Vec::new();
+    info.extend_from_slice(
+        format!("d6:lengthi{}e4:name{}:{name}", content.len(), name.len()).as_bytes(),
+    );
+    let hashes: Vec<u8> = content.chunks(16384).flat_map(sha1_of).collect();
+    info.extend_from_slice(format!("12:piece lengthi16384e6:pieces{}:", hashes.len()).as_bytes());
+    info.extend_from_slice(&hashes);
+    info.push(b'e');
+    let mut out = Vec::new();
+    out.extend_from_slice(b"d4:info");
+    out.extend_from_slice(&info);
+    out.push(b'e');
+    out
+}
+
+/// A torrent WITH its data on disk, in `s`'s race engine.
+fn add_with_data(s: &TestState, name: &str) -> String {
+    let content = content_of(name);
+    let save = s.dir.join("data");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join(name), &content).unwrap();
+    let engines = s.engines.engines();
+    let engine = engines
+        .iter()
+        .find(|e| e.id == "race")
+        .expect("race engine");
+    let blob = torrent_with_data(name, &content);
+    // The test engines have no store to read piece hashes from.
+    let source = blob.clone();
+    engine
+        .manager
+        .set_blob_source(std::sync::Arc::new(move |_: &str| Some(source.clone())));
+    let (ih, _) = engine
+        .manager
+        .add_torrent_bytes(&blob, save.to_str().unwrap(), true, true)
+        .unwrap_or_else(|e| panic!("add {name}: {e}"));
+    typhon_engine::torrent::hex_encode(&ih)
+}
+
+/// How a fixture node answers `POST /api/torrents/:hash/proof`.
+#[derive(Clone)]
+enum Prover {
+    /// No such route: a node of a version before proofs (axum's 404).
+    NoRoute,
+    /// Holds `content` and answers truly.
+    Honest(Vec<u8>),
+    /// Answers a digest of other bytes.
+    Wrong,
+    /// Has the metainfo, not the data.
+    Absent,
+}
+
 struct Served {
     url: String,
     _shutdown: tokio::sync::oneshot::Sender<()>,
@@ -75,8 +141,43 @@ async fn serve(app: axum::Router) -> Served {
 /// A node hosting ONE engine, `vpn1`, and only the per-id page route: the
 /// 4.3 poll (`/api/vpn1/page`) gets a 404 here, as it did on a real node.
 async fn node_with_vpn1(hash: String, progress: f64) -> Served {
-    use axum::routing::get;
-    let app = axum::Router::new()
+    node_with_vpn1_proving(hash, progress, Prover::NoRoute).await
+}
+
+async fn node_with_vpn1_proving(hash: String, progress: f64, prover: Prover) -> Served {
+    use axum::routing::{get, post};
+    let mut app = axum::Router::new();
+    if !matches!(prover, Prover::NoRoute) {
+        app = app.route(
+            "/api/torrents/:hash/proof",
+            post(move |body: String| {
+                let prover = prover.clone();
+                async move {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let nonce = crate::nodes::unhex(v["nonce"].as_str().unwrap()).unwrap();
+                    assert!(nonce.len() >= 16, "a nonce of at least 16 bytes");
+                    let rows: Vec<serde_json::Value> = v["pieces"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|i| {
+                            let i = i.as_u64().unwrap() as usize;
+                            match &prover {
+                                Prover::Honest(c) => {
+                                    let piece = c.chunks(16384).nth(i).unwrap();
+                                    serde_json::json!({"index": i, "sha256": crate::nodes::proof_digest(&nonce, piece)})
+                                }
+                                Prover::Wrong => serde_json::json!({"index": i, "sha256": crate::nodes::proof_digest(&nonce, &[0u8; 16384])}),
+                                _ => serde_json::json!({"index": i, "error": "absent"}),
+                            }
+                        })
+                        .collect();
+                    Json(serde_json::json!({"pieces": rows}))
+                }
+            }),
+        );
+    }
+    let app = app
         .route("/api/engines", get(|| async { Json(serde_json::json!([{"id": "vpn1"}])) }))
         .route(
             "/api/engines/:id/page",
@@ -129,14 +230,16 @@ fn held_locally(s: &TestState, hash: &str) -> bool {
     find_torrent(&s.state, hash).is_some()
 }
 
-/// ⭐⭐ #69: a move to a node's EXTRA engine completes. 4.3 polled a route
+/// ⭐⭐ #69: a move to a node's EXTRA engine completes (once the node proved
+/// it holds the data). 4.3 polled a route
 /// that exists for race and hoard only, never confirmed, and kept the local
 /// copy after six hours.
 #[tokio::test]
 async fn a_move_to_a_nodes_extra_engine_is_confirmed_and_drops_the_local_copy() {
     let s = st("handoff-vpn1");
-    let hash = add_local(&s, "handoff-vpn1-alpha");
-    let node = node_with_vpn1(hash.clone(), 1.0).await;
+    let hash = add_with_data(&s, "handoff-vpn1-alpha");
+    let honest = Prover::Honest(content_of("handoff-vpn1-alpha"));
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, honest).await;
     declare(&s, "seedbox", &node.url, NODE_KEY);
     let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
 
@@ -152,13 +255,182 @@ async fn a_move_to_a_nodes_extra_engine_is_confirmed_and_drops_the_local_copy() 
     );
 }
 
+/// ⭐⭐ A report of a full copy is not a proof of one: a node that says
+/// "100 %" and holds none of the bytes leaves the local copy where it is.
+#[tokio::test]
+async fn a_full_copy_reported_without_the_data_keeps_the_local_copy() {
+    let s = st("handoff-unproven");
+    let hash = add_local(&s, "handoff-unproven-alpha");
+    let node = node_with_vpn1(hash.clone(), 1.0).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+
+    assert_eq!(handoff_watch_once(&s.state).await, 0, "nothing dropped");
+    assert!(
+        held_locally(&s, &hash),
+        "the local copy stays until the node proves it holds the data"
+    );
+    assert_ne!(s.store.lock().unwrap().job(&id).unwrap().state, "done");
+}
+
+/// A node of a version without proofs (404 on the route) keeps the local
+/// copy; the move waits, and its deadline still ends it.
+#[tokio::test]
+async fn a_node_without_the_proof_route_keeps_the_local_copy_until_the_deadline() {
+    let s = st("handoff-noroute");
+    let hash = add_with_data(&s, "handoff-noroute-alpha");
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, Prover::NoRoute).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(s.store.lock().unwrap().job(&id).unwrap().state, "waiting");
+    assert!(held_locally(&s, &hash));
+
+    // Another torrent, the same node, its deadline passed.
+    s.store.lock().unwrap().cancel_job(&id);
+    let other = add_local(&s, "handoff-noroute-beta");
+    let node = node_with_vpn1_proving(other.clone(), 1.0, Prover::NoRoute).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &other, "seedbox", "vpn1", 1);
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    let j = s.store.lock().unwrap().job(&id).unwrap();
+    assert_eq!(
+        j.state, "failed",
+        "the deadline still ends an unproven move"
+    );
+    assert!(j.error.contains("local copy is kept"), "{}", j.error);
+    assert!(held_locally(&s, &other));
+}
+
+/// ⭐⭐ A proof that does not match the local data ends the move as failed,
+/// with the reason, and deletes nothing.
+#[tokio::test]
+async fn a_wrong_proof_fails_the_move_and_keeps_the_local_copy() {
+    let s = st("handoff-wrong");
+    let hash = add_with_data(&s, "handoff-wrong-alpha");
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, Prover::Wrong).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    let j = s.store.lock().unwrap().job(&id).unwrap();
+    assert_eq!(j.state, "failed");
+    assert!(j.error.contains("does not match"), "{}", j.error);
+    assert!(j.error.contains("local copy is kept"), "{}", j.error);
+    assert!(held_locally(&s, &hash));
+    let save = s.dir.join("data").join("handoff-wrong-alpha");
+    assert!(save.exists(), "the data is still on disk");
+}
+
+/// A node that says it lacks the pieces is asked again: no verdict yet.
+#[tokio::test]
+async fn a_node_without_the_pieces_leaves_the_move_waiting() {
+    let s = st("handoff-absent");
+    let hash = add_with_data(&s, "handoff-absent-alpha");
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, Prover::Absent).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(s.store.lock().unwrap().job(&id).unwrap().state, "waiting");
+    assert!(held_locally(&s, &hash));
+}
+
+/// ⭐⭐ Both halves are the shipped code: a real second Hydranos holding the
+/// data proves it, and the same node stops proving once its data is damaged.
+#[tokio::test]
+async fn a_real_node_proves_the_data_it_holds_and_only_that() {
+    let controller = st("proof-controller");
+    let node = state_from(
+        "proof-node",
+        &format!("[daemon]\napi_key = \"{NODE_KEY}\"\n"),
+    );
+    let name = "proof-real-alpha";
+    let hash = add_with_data(&controller, name);
+    assert_eq!(add_with_data(&node, name), hash);
+    let served = serve(crate::api::router(node.state.clone())).await;
+    declare(&controller, "seedbox", &served.url, NODE_KEY);
+    let rec = controller
+        .store
+        .lock()
+        .unwrap()
+        .node("seedbox")
+        .unwrap()
+        .unwrap();
+
+    let verdict = prove_remote_copy(&controller.state, &rec, &hash).await;
+    assert!(matches!(verdict, HandoffProof::Proven), "{verdict:?}");
+
+    // The node's data changes under it: no proof any more.
+    let file = node.dir.join("data").join(name);
+    let mut bytes = std::fs::read(&file).unwrap();
+    for b in bytes.iter_mut() {
+        *b = b.wrapping_add(1);
+    }
+    std::fs::write(&file, &bytes).unwrap();
+    let verdict = prove_remote_copy(&controller.state, &rec, &hash).await;
+    assert!(!matches!(verdict, HandoffProof::Proven), "{verdict:?}");
+
+    // The wrong key is refused, like on any other route.
+    let (status, _, _) = crate::nodes::forward(
+        &served.url,
+        "wrong",
+        reqwest::Method::POST,
+        &format!("/api/torrents/{hash}/proof"),
+        serde_json::json!({"nonce": "00".repeat(16), "pieces": [0]})
+            .to_string()
+            .into_bytes(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    // A short nonce, too many pieces or one past the end are refused.
+    for body in [
+        serde_json::json!({"nonce": "00".repeat(8), "pieces": [0]}),
+        serde_json::json!({"nonce": "zz".repeat(16), "pieces": [0]}),
+        serde_json::json!({"nonce": "00".repeat(16), "pieces": (0..17).collect::<Vec<u32>>()}),
+        serde_json::json!({"nonce": "00".repeat(16), "pieces": [3]}),
+        serde_json::json!({"nonce": "00".repeat(16), "pieces": []}),
+    ] {
+        let (status, _, _) = crate::nodes::forward(
+            &served.url,
+            NODE_KEY,
+            reqwest::Method::POST,
+            &format!("/api/torrents/{hash}/proof"),
+            body.to_string().into_bytes(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+/// The pieces asked for: at most `PROOF_SAMPLE`, always the last, distinct,
+/// fewer when pieces are large, all of them for a small torrent.
+#[test]
+fn proof_pieces_include_the_last_and_respect_the_bounds() {
+    use crate::nodes::{pick_proof_pieces, PROOF_MAX_BYTES, PROOF_SAMPLE};
+    let mut rng = rand::thread_rng();
+    for _ in 0..200 {
+        let p = pick_proof_pieces(1000, 16 << 20, &mut rng);
+        assert_eq!(p.len(), PROOF_SAMPLE);
+        assert_eq!(*p.last().unwrap(), 999);
+        assert!(p.windows(2).all(|w| w[0] < w[1]));
+    }
+    assert_eq!(pick_proof_pieces(3, 16384, &mut rng), vec![0, 1, 2]);
+    assert_eq!(pick_proof_pieces(1, 16384, &mut rng), vec![0]);
+    assert!(pick_proof_pieces(0, 16384, &mut rng).is_empty());
+    let big = pick_proof_pieces(1000, 128 << 20, &mut rng);
+    assert_eq!(big.len() as u64, PROOF_MAX_BYTES / (128 << 20));
+    assert_eq!(*big.last().unwrap(), 999);
+}
+
 /// With no engine named, every engine of the node is asked: the far side's
 /// category decided where the torrent went.
 #[tokio::test]
 async fn a_move_with_no_engine_named_is_found_in_whichever_engine_took_it() {
     let s = st("handoff-any");
-    let hash = add_local(&s, "handoff-any-alpha");
-    let node = node_with_vpn1(hash.clone(), 1.0).await;
+    let hash = add_with_data(&s, "handoff-any-alpha");
+    let honest = Prover::Honest(content_of("handoff-any-alpha"));
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, honest).await;
     declare(&s, "seedbox", &node.url, NODE_KEY);
     let id = wait_job(&s, &hash, "seedbox", "", far_future());
     assert_eq!(handoff_watch_once(&s.state).await, 1);

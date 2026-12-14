@@ -596,6 +596,159 @@ pub async fn remote_progress(
 }
 
 // ---------------------------------------------------------------------------
+// Proof of possession
+// ---------------------------------------------------------------------------
+//
+// A node's progress is what it says, not what it has. Before a move drops the
+// local copy, the controller asks the node for a few pieces, picked at random,
+// hashed with a fresh nonce: `SHA-256(nonce || piece)`. Only a node that reads
+// those bytes can answer, and the controller checks the answer against its own
+// copy. Same binary on both sides: `POST /api/torrents/:info_hash/proof`.
+
+/// Pieces a controller asks for in one proof (all of them when fewer).
+pub const PROOF_SAMPLE: usize = 8;
+/// Most pieces one proof request may name.
+pub const PROOF_MAX_PIECES: usize = 16;
+/// Most bytes one proof makes either side read. Pieces are read one at a time,
+/// so memory holds one piece; this bounds the disk time. Eight 16 MiB pieces
+/// fit; a torrent with larger pieces is proven with fewer of them.
+pub const PROOF_MAX_BYTES: u64 = 256 << 20;
+/// Nonce bounds, in bytes.
+pub const PROOF_NONCE_MIN: usize = 16;
+pub const PROOF_NONCE_MAX: usize = 64;
+/// Reading pieces from a spinning disk is not a status call.
+const PROOF_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `SHA-256(nonce || data)`, in lowercase hex.
+pub fn proof_digest(nonce: &[u8], data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(nonce);
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Lowercase or uppercase hex to bytes; `None` for anything else.
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Which pieces to ask for: up to `PROOF_SAMPLE`, at random, always the last
+/// one (often shorter, and the one a truncated file loses first), fewer when
+/// large pieces would exceed `PROOF_MAX_BYTES`. Sorted, distinct.
+pub fn pick_proof_pieces(num_pieces: u32, piece_len: u64, rng: &mut impl rand::Rng) -> Vec<u32> {
+    if num_pieces == 0 {
+        return Vec::new();
+    }
+    let by_bytes = (PROOF_MAX_BYTES / piece_len.max(1)).max(1) as usize;
+    let k = PROOF_SAMPLE.min(by_bytes).min(num_pieces as usize);
+    let last = num_pieces - 1;
+    let mut picked = vec![last];
+    if k > 1 {
+        let others = rand::seq::index::sample(rng, last as usize, (k - 1).min(last as usize));
+        picked.extend(others.into_iter().map(|i| i as u32));
+    }
+    picked.sort_unstable();
+    picked.dedup();
+    picked
+}
+
+/// One piece of a node's proof: its digest, or why it has none.
+pub type ProofPiece = Result<String, String>;
+
+/// Ask a node to prove it holds `pieces` of a torrent.
+///
+/// Returns what it answered per piece index; `Err` when there is no usable
+/// answer at all (unreachable, timeout, a node without the route, a body that
+/// does not parse). Checking the digests is the caller's job: only it has the
+/// data to compare with.
+pub async fn prove_pieces(
+    url: &str,
+    api_key: &str,
+    info_hash: &str,
+    pieces: &[u32],
+    nonce: &[u8],
+) -> Result<std::collections::HashMap<u32, ProofPiece>, String> {
+    let base = url.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(PROOF_TIMEOUT)
+        .build()
+        .unwrap_or_default();
+    let body = serde_json::json!({
+        "nonce": proof_hex(nonce),
+        "pieces": pieces,
+    });
+    let res = client
+        .post(format!("{base}/api/torrents/{info_hash}/proof"))
+        .header("X-API-Key", api_key)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "the node did not answer the proof in time".to_string()
+            } else {
+                "the node is unreachable".to_string()
+            }
+        })?;
+    let status = res.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+    {
+        return Err(format!(
+            "the node cannot prove it holds the data (HTTP {}: a version without proofs, or the torrent is not there)",
+            status.as_u16()
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "the node refused the proof (HTTP {})",
+            status.as_u16()
+        ));
+    }
+    let v: serde_json::Value = res
+        .json()
+        .await
+        .map_err(|_| "the node's proof did not parse".to_string())?;
+    let Some(rows) = v.get("pieces").and_then(|p| p.as_array()) else {
+        return Err("the node's proof has no pieces".into());
+    };
+    let mut out = std::collections::HashMap::new();
+    for r in rows {
+        let Some(i) = r
+            .get("index")
+            .and_then(|x| x.as_u64())
+            .and_then(|x| u32::try_from(x).ok())
+        else {
+            continue;
+        };
+        let piece = match r.get("sha256").and_then(|x| x.as_str()) {
+            Some(d) => Ok(d.to_string()),
+            None => Err(r
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("no digest")
+                .chars()
+                .take(64)
+                .collect()),
+        };
+        out.entry(i).or_insert(piece);
+    }
+    Ok(out)
+}
+
+/// Bytes to lowercase hex.
+pub fn proof_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------
 // Key rotation
 // ---------------------------------------------------------------------------
 //

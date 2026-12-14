@@ -2018,12 +2018,33 @@ fn classify_io(e: std::io::Error) -> PieceRead {
 /// worker for the whole digest. Bypasses the read cache: a one-shot cold
 /// recheck scan should not evict the hot blocks we are actively serving.
 pub async fn read_piece_on_disk(torrent: &TorrentState, piece: u32) -> PieceRead {
+    match read_piece_bytes(torrent, piece).await {
+        Ok((_, ok)) => PieceRead::Checked(ok),
+        Err(why) => why,
+    }
+}
+
+/// A piece read from disk and checked against its hash: the bytes when they
+/// match, and why not otherwise (`Checked(false)` for a mismatch). The same
+/// path as `read_piece_on_disk`, read cache bypassed, so the bytes are the
+/// disk's own.
+pub async fn read_verified_piece(torrent: &TorrentState, piece: u32) -> Result<Vec<u8>, PieceRead> {
+    match read_piece_bytes(torrent, piece).await? {
+        (data, true) => Ok(data),
+        (_, false) => Err(PieceRead::Checked(false)),
+    }
+}
+
+async fn read_piece_bytes(
+    torrent: &TorrentState,
+    piece: u32,
+) -> Result<(Vec<u8>, bool), PieceRead> {
     let plen = torrent.meta.piece_size(piece);
     if plen == 0 {
-        return PieceRead::Absent;
+        return Err(PieceRead::Absent);
     }
     let Some(check) = torrent.piece_check(piece) else {
-        return PieceRead::Absent;
+        return Err(PieceRead::Absent);
     };
     let ops = torrent.meta.map_block(piece, 0, plen);
     let save_path = torrent.save_path.read().clone();
@@ -2040,21 +2061,22 @@ pub async fn read_piece_on_disk(torrent: &TorrentState, piece: u32) -> PieceRead
                 let full_path = save_path.join(&op.path);
                 let file = match get_or_open(&full_path) {
                     Ok(f) => f,
-                    Err(e) => return classify(e),
+                    Err(e) => return Err(classify(e)),
                 };
                 let Some(buf) = data.get_mut(at..at + len) else {
-                    return PieceRead::Absent;
+                    return Err(PieceRead::Absent);
                 };
                 if let Err(e) = pread_exact(&file, buf, op.file_offset) {
-                    return classify(e);
+                    return Err(classify(e));
                 }
             }
             at += len;
         }
-        PieceRead::Checked(check.matches(&data))
+        let ok = check.matches(&data);
+        Ok((data, ok))
     })
     .await;
-    out.unwrap_or(PieceRead::Absent)
+    out.unwrap_or(Err(PieceRead::Absent))
 }
 
 /// `read_piece_on_disk` as the callers that only ask "do we have it" see it:

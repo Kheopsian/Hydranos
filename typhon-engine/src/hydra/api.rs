@@ -1302,6 +1302,32 @@ pub(crate) async fn handoff_watch_once(state: &AppState) -> usize {
         match crate::nodes::remote_progress(&node.url, &node.api_key, &job.info_hash, &engine).await
         {
             Ok(Some(progress)) if progress >= 1.0 => {
+                // A report of 100 % is the node's word. The local copy goes
+                // only once the node has PROVEN it reads the same bytes.
+                match prove_remote_copy(state, &node, &job.info_hash).await {
+                    HandoffProof::Proven => {}
+                    HandoffProof::Retry(why) => {
+                        tracing::warn!(hash = %job.info_hash, node = %node_name, why = %why, "handoff: the node reports a full copy but has not proven it; the local copy is kept, asked again next pass");
+                        let _ = state
+                            .store
+                            .lock()
+                            .unwrap()
+                            .job_progress(&job.id, job.total_bytes);
+                        fail_if_past_deadline(state, &job, &node_name, deadline);
+                        continue;
+                    }
+                    HandoffProof::Refuted(why) => {
+                        let settled = state.store.lock().unwrap().settle_waiting_job(
+                            &job.id,
+                            "failed",
+                            &format!("{why}; the local copy is kept"),
+                        );
+                        if settled {
+                            tracing::warn!(hash = %job.info_hash, node = %node_name, why = %why, "handoff: the node's proof failed; the local copy is kept");
+                        }
+                        continue;
+                    }
+                }
                 let settled = state
                     .store
                     .lock()
@@ -1331,22 +1357,194 @@ pub(crate) async fn handoff_watch_once(state: &AppState) -> usize {
             }
             Ok(None) | Err(_) => {}
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if now >= deadline {
-            let settled = state.store.lock().unwrap().settle_waiting_job(
-                &job.id,
-                "failed",
-                "the node did not report a full copy within 6 hours; the local copy is kept",
-            );
-            if settled {
-                tracing::warn!(hash = %job.info_hash, node = %node_name, "handoff not confirmed in time; the local copy is kept");
-            }
-        }
+        fail_if_past_deadline(state, &job, &node_name, deadline);
     }
     dropped
+}
+
+/// A waiting handoff with no verdict this pass: past its deadline, it ends as
+/// failed, the local copy kept.
+fn fail_if_past_deadline(
+    state: &AppState,
+    job: &crate::store::Job,
+    node_name: &str,
+    deadline: i64,
+) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now >= deadline {
+        let settled = state.store.lock().unwrap().settle_waiting_job(
+            &job.id,
+            "failed",
+            "the node did not report and prove a full copy within 6 hours; the local copy is kept",
+        );
+        if settled {
+            tracing::warn!(hash = %job.info_hash, node = %node_name, "handoff not confirmed in time; the local copy is kept");
+        }
+    }
+}
+
+/// What a node's proof of possession came to.
+#[derive(Debug)]
+enum HandoffProof {
+    /// Every piece asked for matched the local copy.
+    Proven,
+    /// No verdict (unreachable, a node without the route, a piece it does
+    /// not hold yet, a local read that failed): asked again next pass.
+    Retry(String),
+    /// A verdict against: a digest that does not match, or a local copy that
+    /// cannot serve as the reference. The move ends.
+    Refuted(String),
+}
+
+/// Ask the node to prove it holds the torrent: a few pieces at random (the
+/// last one always), a fresh nonce, `SHA-256(nonce || piece)` from the node
+/// compared with the same digest of the LOCAL copy, read from disk.
+async fn prove_remote_copy(
+    state: &AppState,
+    node: &crate::store::Node,
+    info_hash: &str,
+) -> HandoffProof {
+    let Some((_, local)) = find_torrent(state, info_hash) else {
+        return HandoffProof::Refuted(
+            "the local copy is no longer here to check the node's against".into(),
+        );
+    };
+    let (pieces, nonce) = {
+        let mut rng = rand::thread_rng();
+        let pieces = crate::nodes::pick_proof_pieces(
+            local.meta.num_pieces(),
+            local.meta.piece_length as u64,
+            &mut rng,
+        );
+        let nonce: [u8; crate::nodes::PROOF_NONCE_MIN] = rand::Rng::gen(&mut rng);
+        (pieces, nonce)
+    };
+    if pieces.is_empty() {
+        return HandoffProof::Refuted("the local copy has no pieces to check".into());
+    }
+    let answer = match crate::nodes::prove_pieces(
+        &node.url,
+        &node.api_key,
+        info_hash,
+        &pieces,
+        &nonce,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(why) => return HandoffProof::Retry(why),
+    };
+    for &i in &pieces {
+        let theirs = match answer.get(&i) {
+            Some(Ok(d)) => d,
+            Some(Err(why)) => {
+                return HandoffProof::Retry(format!("the node does not hold piece {i} ({why})"))
+            }
+            None => return HandoffProof::Retry(format!("the node's proof left out piece {i}")),
+        };
+        let ours = match typhon_engine::disk::read_verified_piece(&local, i).await {
+            Ok(data) => crate::nodes::proof_digest(&nonce, &data),
+            Err(typhon_engine::disk::PieceRead::Unreadable(_)) => {
+                return HandoffProof::Retry(format!("piece {i} of the local copy could not be read"))
+            }
+            Err(_) => {
+                return HandoffProof::Refuted(format!(
+                    "piece {i} of the local copy is missing or damaged, so the node's copy cannot be checked against it"
+                ))
+            }
+        };
+        if !theirs.eq_ignore_ascii_case(&ours) {
+            return HandoffProof::Refuted(format!(
+                "the node's proof for piece {i} does not match the local data"
+            ));
+        }
+    }
+    HandoffProof::Proven
+}
+
+/// Prove this node holds a torrent's data: `POST /api/torrents/:info_hash/proof`
+/// with `{"nonce": "<hex>", "pieces": [i, ...]}`.
+///
+/// Each piece is read from DISK (read cache bypassed), checked against its
+/// hash from the metainfo, and answered as `SHA-256(nonce || piece)`; one
+/// missing or failing its hash is answered with an `error` and no digest. The
+/// nonce is the asker's, fresh each time, so no answer can be reused.
+async fn post_torrent_proof(
+    State(state): State<AppState>,
+    Path(info_hash): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let query = query.unwrap_or_default();
+    guard!(state, headers, query);
+    let bad = |why: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": why })),
+        )
+            .into_response()
+    };
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let nonce = v
+        .get("nonce")
+        .and_then(|x| x.as_str())
+        .and_then(crate::nodes::unhex);
+    let Some(nonce) = nonce.filter(|n| {
+        (crate::nodes::PROOF_NONCE_MIN..=crate::nodes::PROOF_NONCE_MAX).contains(&n.len())
+    }) else {
+        return bad("nonce must be 16 to 64 bytes of hex");
+    };
+    let Some(list) = v.get("pieces").and_then(|x| x.as_array()) else {
+        return bad("pieces must be a list of piece indices");
+    };
+    if list.is_empty() || list.len() > crate::nodes::PROOF_MAX_PIECES {
+        return bad("pieces must name 1 to 16 pieces");
+    }
+    let mut pieces = Vec::with_capacity(list.len());
+    for p in list {
+        let Some(i) = p.as_u64().and_then(|x| u32::try_from(x).ok()) else {
+            return bad("pieces must be a list of piece indices");
+        };
+        if !pieces.contains(&i) {
+            pieces.push(i);
+        }
+    }
+    let Some((_, t)) = find_torrent(&state, &info_hash) else {
+        return not_found();
+    };
+    let n = t.meta.num_pieces();
+    if pieces.iter().any(|&i| i >= n) {
+        return bad("a piece index is past the end of the torrent");
+    }
+    let bytes: u64 = pieces.iter().map(|&i| t.meta.piece_size(i) as u64).sum();
+    if bytes > crate::nodes::PROOF_MAX_BYTES {
+        return bad("too many bytes asked for in one proof");
+    }
+    let mut rows = Vec::with_capacity(pieces.len());
+    for i in pieces {
+        // One piece at a time: memory holds one piece, never the whole ask.
+        let row = match typhon_engine::disk::read_verified_piece(&t, i).await {
+            Ok(data) => serde_json::json!({
+                "index": i,
+                "sha256": crate::nodes::proof_digest(&nonce, &data),
+            }),
+            Err(why) => serde_json::json!({
+                "index": i,
+                "error": match why {
+                    typhon_engine::disk::PieceRead::Checked(_) => "mismatch",
+                    typhon_engine::disk::PieceRead::Absent => "absent",
+                    typhon_engine::disk::PieceRead::Unreadable(_) => "unreadable",
+                },
+            }),
+        };
+        rows.push(row);
+    }
+    Json(serde_json::json!({ "info_hash": info_hash.to_lowercase(), "pieces": rows }))
+        .into_response()
 }
 
 /// The checks a node name passes, wherever it is set.
@@ -18917,6 +19115,10 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .route(
             "/api/nodes/:name/handoff",
             axum::routing::post(post_node_handoff),
+        )
+        .route(
+            "/api/torrents/:info_hash/proof",
+            axum::routing::post(post_torrent_proof),
         )
         .route(
             "/api/nodes/:name/fetch",
