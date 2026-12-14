@@ -371,6 +371,9 @@ pub struct PiecePicker {
     have_count: u32,
     availability: Vec<u16>, // how many peers have each piece (u16: le swarm ne depasse jamais 65535 copies)
     pending: HashMap<u32, PendingPiece>, // piece index -> in-flight reservation and the blocks received
+    /// Pieces taken complete and not yet written: neither held nor in flight,
+    /// and not to be fetched again until `write_ended`.
+    writing: std::collections::HashSet<u32>,
     /// Bytes of block data held across `pending`: what this picker costs.
     held_bytes: u64,
     /// Full size of the pieces in `pending`: what they will cost complete.
@@ -506,6 +509,7 @@ impl PiecePicker {
             have_count: 0,
             availability: vec![0; num_pieces as usize],
             pending: HashMap::new(),
+            writing: std::collections::HashSet::new(),
             held_bytes: 0,
             reserved_bytes: 0,
             mem: None,
@@ -611,6 +615,7 @@ impl PiecePicker {
                 self.have_count += 1;
             }
             self.drop_pending(index);
+            self.writing.remove(&index);
             // Complete, nothing more is fetched: the bans that protected the
             // download end with it. Checked only when there is one to end.
             if !self.banned.is_empty() && self.is_complete() {
@@ -674,7 +679,7 @@ impl PiecePicker {
     /// over, by anyone but that same fetcher.
     fn held_back_from_pick(&self, piece: u32, owner: Option<Owner>) -> bool {
         match self.pending.get(&piece) {
-            None => false,
+            None => self.writing.contains(&piece),
             Some(p) if self.parole.contains(&piece) => {
                 !p.idle() || owner.is_some_and(|o| p.owners.contains(&o))
             }
@@ -736,12 +741,13 @@ impl PiecePicker {
     /// path of a download with plenty to fetch.
     fn has_free_piece(&self) -> bool {
         let lacking = (self.num_pieces - self.have_count) as usize;
-        if lacking > self.pending.len() {
+        if lacking > self.pending.len() + self.writing.len() {
             return true;
         }
         let reserved_lacking = self
             .pending
             .keys()
+            .chain(&self.writing)
             .filter(|&&p| !self.have[p as usize])
             .count();
         lacking > reserved_lacking
@@ -1131,6 +1137,7 @@ impl PiecePicker {
             return None;
         }
         let p = self.drop_pending(piece)?;
+        self.writing.insert(piece);
         let mut out = Vec::with_capacity(p.piece_size as usize);
         for b in p.blocks.into_iter().flatten() {
             out.extend_from_slice(&b);
@@ -1141,6 +1148,14 @@ impl PiecePicker {
             block_size: p.block_size,
             block_src: p.block_src,
         })
+    }
+
+    /// The write of a taken piece is over, however it went: unless `set_have`
+    /// was called, it is a missing piece like any other again.
+    pub fn write_ended(&mut self, piece: u32) {
+        if self.writing.remove(&piece) {
+            self.epoch += 1;
+        }
     }
 
     /// A piece failed its hash and several peers had sent blocks of it: from
@@ -1363,7 +1378,7 @@ impl PiecePicker {
     /// only be extended forwards, so starting in the middle truncates it.
     /// Walking from the front keeps every run as long as the torrent allows.
     pub fn first_missing(&self) -> Option<u32> {
-        (0..self.num_pieces).find(|&i| !self.have[i as usize] && !self.pending.contains_key(&i))
+        (0..self.num_pieces).find(|&i| !self.have[i as usize] && !self.is_pending(i))
     }
 
     /// Is this piece already reserved by someone?
@@ -1373,7 +1388,7 @@ impl PiecePicker {
     /// another source already holds: a run is one HTTP range, and a piece in it
     /// that a peer is already filling would be fetched twice.
     pub fn is_pending(&self, index: u32) -> bool {
-        self.pending.contains_key(&index)
+        self.pending.contains_key(&index) || self.writing.contains(&index)
     }
 
     /// Do we have this specific piece?
@@ -1636,6 +1651,25 @@ mod receive_block_tests {
         assert!(!p.is_pending(3));
         p.set_have(2);
         assert!(!p.is_pending(2), "set_have clears the reservation");
+    }
+
+    /// ⭐ A complete piece stays reserved while it is hashed and written, from
+    /// the peers and from the webseed, or the last pieces are fetched twice.
+    #[test]
+    fn a_piece_being_written_is_not_offered_again() {
+        let mut p = PiecePicker::new(1);
+        p.begin_piece_for_test(0, 16, 16);
+        assert_eq!(p.receive_block(0, 0, &[1u8; 16]), Block::Complete);
+        assert!(p.take_piece(0).is_some());
+        assert_eq!(p.pick_piece(&[0x80]), None, "offered to a peer");
+        assert_eq!(p.first_missing(), None, "offered to the webseed");
+        assert!(p.is_pending(0));
+
+        // The write failed: it is missing again.
+        let before = p.epoch();
+        p.write_ended(0);
+        assert_eq!(p.pick_piece(&[0x80]), Some(0));
+        assert_ne!(p.epoch(), before, "idle sessions would not ask again");
     }
 
     /// The tail block is shorter than block_size and must still be accepted.
