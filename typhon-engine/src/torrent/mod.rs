@@ -1422,6 +1422,7 @@ impl TorrentManager {
         let seed_mode = seed_mode && !seed_only;
         let meta = metainfo::parse_torrent_bytes(bytes)?;
         metainfo::check_new_torrent(&meta)?;
+        metainfo::check_new_info_keys(bytes)?;
         meta.restore_renamed_files(renames);
         let ih = meta.info_hash;
         let name = meta.name.clone();
