@@ -545,6 +545,8 @@ Names are then resolved through that interface and never by the host's DNS, even
 
 An engine with `allow_direct = true` is measured even when the kill switch blocks the daemon's own default route. A blocked engine is never probed. An engine bound to an interface or a proxy is measured through it. `[daemon] exit_probe = false` stops all these requests.
 
+During one measurement pass, engines bound to the same interface with the same HTTP proxy setting (including no proxy) share the IPv4 and IPv6 results. If neither family answers, Hydranos retries once on that path. A second failure gives all affected engines `warn` without carrying over an old address. Each row still reports its own listening port.
+
 ### Default add folder per engine
 
 `POST /api/engines/:id/default-save-path` accepts `{"default_save_path":"/downloads/vpn1"}` (authenticated). The path must be absolute, contain no control characters, and be allowed by `download_roots`; an empty string clears the default. Unknown engines return 404; malformed bodies or relative paths return 400, forbidden folders 403. The setting is persisted in the engine's session (`[race]`, `[hoard]`, or `[engine.session]`) and read live, without restarting or moving data. Each extra engine defines its own folder; it does not inherit the Race/Hoard profile's folder.
