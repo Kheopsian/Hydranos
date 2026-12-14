@@ -286,6 +286,10 @@ pub async fn login(
     }
     let who = crate::session::Caller::of(peer.ip());
     let throttle = &state.sessions.throttle;
+    // Held until the result is counted.
+    let Ok(_turn) = throttle.turn(who).await else {
+        return busy();
+    };
     if let Some(left) = throttle.blocked_for(who) {
         return too_many_attempts(left);
     }

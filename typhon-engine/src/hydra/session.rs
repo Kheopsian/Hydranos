@@ -178,9 +178,28 @@ struct Tally {
 #[derive(Clone, Default)]
 pub struct Throttle {
     inner: Arc<Mutex<HashMap<Caller, Tally>>>,
+    /// The callers with a password check under way. See [`Throttle::turn`].
+    turns: Arc<Mutex<HashMap<Caller, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl Throttle {
+    /// This caller's turn at a password check: take it before asking
+    /// [`Throttle::blocked_for`], and hold it until the result is counted.
+    /// Without it, every login of a burst is read as "not blocked" before the
+    /// first failure is recorded, and all their guesses are checked. Only the
+    /// caller's own logins queue.
+    pub async fn turn(&self, who: Caller) -> Result<tokio::sync::OwnedMutexGuard<()>, Busy> {
+        let lock = {
+            let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+            // Forget the callers nobody is holding or waiting for.
+            turns.retain(|_, l| Arc::strong_count(l) > 1);
+            turns.entry(who).or_default().clone()
+        };
+        tokio::time::timeout(VERIFY_WAIT, lock.lock_owned())
+            .await
+            .map_err(|_| Busy)
+    }
+
     /// How long this caller is still blocked, if it is.
     pub fn blocked_for(&self, who: Caller) -> Option<Duration> {
         self.blocked_for_at(who, Instant::now())
