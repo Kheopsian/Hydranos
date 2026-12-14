@@ -343,10 +343,19 @@ pub(crate) fn complete(
     let trackers = parse(&row.uri).map(|m| m.trackers).unwrap_or_default();
     let bytes = torrent_from_dict(dict, &trackers);
     let opts = AddOptions::decode(&row.options);
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes);
+    // A v2-only torrent is known by its SHA-256, not by the SHA-1 checked
+    // above: added, it would be another torrent than the one asked for.
+    if meta.as_ref().is_ok_and(|m| m.info_hash != ih) {
+        fail(
+            state,
+            row,
+            "the metadata is a v2-only torrent, which a btih magnet cannot name; add the .torrent file instead",
+        );
+        return false;
+    }
     // The layout is only knowable now: whether the torrent is one file.
-    if opts.no_subfolder
-        && typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).is_ok_and(|m| m.multi_file)
-    {
+    if opts.no_subfolder && meta.is_ok_and(|m| m.multi_file) {
         fail(
             state,
             row,
@@ -801,6 +810,30 @@ mod flow_tests {
         assert_eq!((r.state.as_str(), r.attempts), ("resolving", 1));
         assert!(r.next_try > now, "and waits before the next try");
         assert!(r.error.contains("does not match"));
+    }
+
+    /// A v2-only info dict whose SHA-1 is the magnet's btih parses under its
+    /// SHA-256: refused, not added under a hash nobody asked for.
+    #[test]
+    fn a_v2_only_dict_behind_a_btih_magnet_is_never_added() {
+        let s = st("mag-v2only");
+        let mut dict = b"d9:file treed4:bookd0:d6:lengthi16384e11:pieces root32:".to_vec();
+        dict.extend_from_slice(&[b'R'; 32]);
+        dict.extend_from_slice(b"eee12:meta versioni2e4:name4:book12:piece lengthi16384ee");
+        let ih: [u8; 20] = Sha1::digest(&dict).into();
+        let parsed =
+            typhon_engine::torrent::metainfo::parse_torrent_bytes(&torrent_from_dict(&dict, &[]))
+                .expect("a well-formed v2 torrent");
+        assert_ne!(parsed.info_hash, ih);
+
+        let uri = format!("magnet:?xt=urn:btih:{}", hex(&ih));
+        let hash = request(&s.state, &uri, "", "/tmp", "", true, "hoard").unwrap();
+        let mut r = row(&s, &hash).unwrap();
+        assert!(!complete(&s.state, &mut r, &dict, crate::store::now_secs()));
+        assert!(crate::api::find_torrent(&s.state, &hex(&parsed.info_hash)).is_none());
+        let r = row(&s, &hash).expect("the request stays, with the reason");
+        assert_eq!(r.state, "failed");
+        assert!(r.error.contains("v2-only"), "{}", r.error);
     }
 
     /// An engine that never gets on the network cannot resolve: the request
