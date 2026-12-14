@@ -1598,17 +1598,21 @@ pub fn drain_once(
                 // OPPOSITE flag (`keep_data`), and this is the position where
                 // the two are easy to confuse: passing false would free
                 // nothing and the next tick would drain again forever.
-                match crate::api::remove_one_torrent(
+                match crate::api::remove_one_torrent_outcome(
                     state,
                     &hash,
                     &[engine_id.to_string()],
                     engine_id,
                     true,
                 ) {
-                    Ok(_) => {
-                        to_free -= size;
+                    Ok(o) => {
+                        // A file the delete kept (outside the download roots)
+                        // freed nothing: neither the budget nor the history
+                        // counts it.
+                        let gone = torrent.meta.total_size.saturating_sub(o.kept_outside_bytes);
+                        to_free -= gone as f64;
                         deleted += 1;
-                        deleted_bytes += torrent.meta.total_size;
+                        deleted_bytes += gone;
                         tracing::info!(name = %torrent.meta.name, tracker = %host, "drained");
                     }
                     Err(e) => {
@@ -3062,6 +3066,64 @@ mod decision_tests {
         );
         assert_eq!(out.deleted, 3);
         assert!(mgr.all().is_empty());
+    }
+
+    /// The daemon as it judges paths for real: no test leniency, and `roots`
+    /// as `[daemon] download_roots` (none: the rule of exclusion).
+    fn strict_roots(s: &mut TestState, roots: Vec<std::path::PathBuf>) {
+        let mut r = (*s.state.boot_roots).clone();
+        r.lenient_saves = false;
+        r.download_roots = roots;
+        s.state.boot_roots = Arc::new(r);
+    }
+
+    /// A seed added in seed mode over data under the download roots, never
+    /// rechecked, is drained with its file, and its bytes are counted.
+    #[test]
+    fn deleting_with_files_in_a_drain_takes_a_seed_mode_torrents_files() {
+        let mut s = st(
+            "dec-drain-roots-in",
+            "\n[announce_min_seed_hours]\n\"tracker.example\" = \"0\"\n",
+        );
+        let data = s.dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        strict_roots(&mut s, vec![data]);
+        let mgr = engine_manager(&s, "race");
+        let (_, t, file) = put(&s, "race", "ra", "", TRACKER, 100);
+        assert!(t.seed_mode, "added over existing data, not checked");
+        let v = volume_on(&s, NO_SUCH_MOUNT, 100_000, 90_000, 80);
+        let out = drain_once(&s.state, &mgr, &v, &s.cfg(), "race");
+        assert_eq!(out.deleted, 1);
+        assert!(!file.exists(), "its file went with it");
+        assert_eq!(history(&s)[0]["deleted_bytes"].as_i64(), Some(SIZE as i64));
+    }
+
+    /// A file the delete keeps (here in the folder of the daemon's config,
+    /// where a torrent from before the roots may still point) is not counted
+    /// as freed.
+    #[test]
+    fn deleting_with_files_in_a_drain_counts_no_byte_for_a_kept_file() {
+        let mut s = st(
+            "dec-drain-roots-out",
+            "\n[announce_min_seed_hours]\n\"tracker.example\" = \"0\"\n",
+        );
+        let mgr = engine_manager(&s, "race");
+        let (hash, _, file) = put(&s, "race", "rb", "", TRACKER, 100);
+        strict_roots(&mut s, Vec::new());
+        let v = volume_on(&s, NO_SUCH_MOUNT, 100_000, 90_000, 80);
+        let out = drain_once(&s.state, &mgr, &v, &s.cfg(), "race");
+        assert!(
+            mgr.get(&typhon_engine::torrent::hex_decode(&hash).unwrap())
+                .is_none(),
+            "the torrent itself is removed"
+        );
+        assert_eq!(out.deleted, 1);
+        assert!(file.exists(), "a file in the daemon's folders stays");
+        assert_eq!(
+            history(&s)[0]["deleted_bytes"].as_i64(),
+            Some(0),
+            "nothing was freed"
+        );
     }
 
     /// The torrents of another disk are not candidates, however full this

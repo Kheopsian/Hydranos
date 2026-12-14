@@ -15165,14 +15165,82 @@ pub(crate) fn remove_one_torrent(
     want: &str,
     delete_files: bool,
 ) -> Result<usize, String> {
-    remove_one_torrent_timed(
-        state,
-        hash,
-        sessions,
-        want,
-        delete_files,
-        DeleteTimings::start(),
-    )
+    remove_one_torrent_outcome(state, hash, sessions, want, delete_files).map(|o| o.dropped)
+}
+
+/// `remove_one_torrent`, answering also which files a delete with files kept
+/// because they lie outside the download roots: the race drain counts no byte
+/// of them as freed, a workflow says so in its activity.
+pub(crate) fn remove_one_torrent_outcome(
+    state: &AppState,
+    hash: &str,
+    sessions: &[String],
+    want: &str,
+    delete_files: bool,
+) -> Result<RemoveOutcome, String> {
+    let mut tm = DeleteTimings::start();
+    let r = remove_one_inner(state, hash, sessions, want, delete_files, &mut tm);
+    tm.report(hash);
+    r
+}
+
+/// Why a delete with files left files on disk that the torrent names: the
+/// line in the log and the detail in a workflow's activity. No path.
+pub(crate) const KEPT_OUTSIDE_ROOTS: &str = "files kept on disk: they lie outside [daemon] \
+download_roots or in the daemon's own folders";
+
+/// What a removal did, besides dropping the torrent.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RemoveOutcome {
+    /// How many copies were dropped.
+    pub(crate) dropped: usize,
+    /// Files a delete with files kept because they are not under the
+    /// download roots, and their declared size.
+    pub(crate) kept_outside: usize,
+    pub(crate) kept_outside_bytes: u64,
+}
+
+/// The files of `t` that a delete with files must leave on disk because they
+/// do not lie under the download roots, with their declared size.
+///
+/// The same rule as every path a caller names (`pathroots::within_roots`):
+/// under `[daemon] download_roots`, or with none, outside the daemon's own
+/// folders. A save path is judged when it is set, but a torrent may have been
+/// given its own before the roots existed, so a delete judges again.
+///
+/// Each file by the folder that holds it, resolved, plus its name, the file
+/// itself not followed: deleting a link removes the link and never its
+/// target, so a link under the roots goes wherever it points, while a linked
+/// folder is judged by where it leads. Only files that exist are judged.
+fn files_outside_roots(
+    state: &AppState,
+    t: &typhon_engine::torrent::meta::TorrentState,
+) -> (std::collections::HashSet<std::path::PathBuf>, u64) {
+    let mut kept = std::collections::HashSet::new();
+    let mut bytes = 0u64;
+    #[cfg(test)]
+    if state.boot_roots.lenient_saves && state.boot_roots.explicit().is_empty() {
+        return (kept, bytes);
+    }
+    let root = t.save_path.read().clone();
+    let mut folders: std::collections::HashMap<std::path::PathBuf, bool> = Default::default();
+    for (i, f) in t.meta.files.iter().enumerate() {
+        let path = t.meta.disk_path(&root, i);
+        if std::fs::symlink_metadata(&path).is_err() {
+            continue;
+        }
+        let allowed = match (path.parent(), path.file_name()) {
+            (Some(dir), Some(_)) => *folders.entry(dir.to_path_buf()).or_insert_with(|| {
+                crate::pathroots::within_roots(state, &dir.to_string_lossy()).is_ok()
+            }),
+            _ => false,
+        };
+        if !allowed {
+            bytes += f.length;
+            kept.insert(path);
+        }
+    }
+    (kept, bytes)
 }
 
 /// `remove_one_torrent`, continuing a `DeleteTimings` the caller started, so
@@ -15187,7 +15255,7 @@ pub(crate) fn remove_one_torrent_timed(
 ) -> Result<usize, String> {
     let r = remove_one_inner(state, hash, sessions, want, delete_files, &mut tm);
     tm.report(hash);
-    r
+    r.map(|o| o.dropped)
 }
 
 fn remove_one_inner(
@@ -15197,12 +15265,12 @@ fn remove_one_inner(
     want: &str,
     delete_files: bool,
     tm: &mut DeleteTimings,
-) -> Result<usize, String> {
+) -> Result<RemoveOutcome, String> {
     use std::time::Instant;
     // The engine first: dropping the store row alone leaves a torrent that
     // still seeds, still announces, and comes back at the next restart from the
     // engine's own state -- present to the network, invisible to the interface.
-    let mut dropped = 0usize;
+    let mut out = RemoveOutcome::default();
     // The first thing the store refused: the engines have let go by then, so
     // the rest of the copies still go, and the answer says what did not.
     let mut refused: Option<String> = None;
@@ -15226,10 +15294,20 @@ fn remove_one_inner(
         // payloads, and "files go with the last copy" kept the race one for a
         // hoard copy that never read it -- 58 of the 62 orphans /race gathered
         // on 2026-10-06.
+        //
+        // And only files under the download roots go at all.
         let spare = if keep {
             Default::default()
         } else {
-            crate::jobsrun::files_read_by_others(state, &torrent)
+            let mut spare = crate::jobsrun::files_read_by_others(state, &torrent);
+            let (outside, bytes) = files_outside_roots(state, &torrent);
+            if !outside.is_empty() {
+                tracing::warn!(hash = %hash, session, kept = outside.len(), "{KEPT_OUTSIDE_ROOTS}");
+                out.kept_outside += outside.len();
+                out.kept_outside_bytes += bytes;
+                spare.extend(outside);
+            }
+            spare
         };
         // Before the engine lets go: the departure needs the torrent's own
         // book and counters, and nothing else would tell the trackers.
@@ -15260,7 +15338,7 @@ fn remove_one_inner(
         tm.absorb_total += stage.elapsed();
         tm.absorb_wait += w;
         tm.absorb_hold += h;
-        dropped += 1;
+        out.dropped += 1;
     }
 
     let deleted = timed_store(state, &mut tm.final_wait, &mut tm.final_hold, |store| {
@@ -15279,7 +15357,7 @@ fn remove_one_inner(
             "removed from the engine, but the store refused: {e}"
         ));
     }
-    Ok(dropped)
+    Ok(out)
 }
 
 /// Seed the same torrent from a SECOND engine of this node.
@@ -15854,7 +15932,13 @@ fn remove_torrent_everywhere(
                 let spare = if keep_data {
                     Default::default()
                 } else {
-                    crate::jobsrun::files_read_by_other_hashes(state, &copy)
+                    let mut spare = crate::jobsrun::files_read_by_other_hashes(state, &copy);
+                    let (outside, _) = files_outside_roots(state, &copy);
+                    if !outside.is_empty() {
+                        tracing::warn!(hash = %hash, session = %engine.id, kept = outside.len(), "{KEPT_OUTSIDE_ROOTS}");
+                        spare.extend(outside);
+                    }
+                    spare
                 };
                 state.engines.spawn_departure(&engine.id, copy.clone());
                 if let Err(e) = engine

@@ -175,3 +175,177 @@ fn a_move_is_refused_only_when_another_copy_reads_the_same_path() {
         "the hoard copy reads its own payload"
     );
 }
+
+/// The daemon as it judges paths for real: no test leniency, and `roots` as
+/// `[daemon] download_roots` (none: the rule of exclusion).
+fn strict_roots(s: &mut TestState, roots: Vec<std::path::PathBuf>) {
+    let mut r = (*s.state.boot_roots).clone();
+    r.lenient_saves = false;
+    r.download_roots = roots;
+    s.state.boot_roots = std::sync::Arc::new(r);
+}
+
+/// `torrent_bytes(false)` added under `dir`, in pause, over a `book.epub`
+/// already there. Nothing was downloaded nor checked.
+fn paused_over_existing(s: &TestState, dir: &std::path::Path) -> (String, std::path::PathBuf) {
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("book.epub");
+    std::fs::write(&file, vec![7u8; 16384]).unwrap();
+    let (hash, _) = add_torrent_bytes(
+        &s.state,
+        &torrent_bytes(false),
+        "",
+        &dir.to_string_lossy(),
+        "",
+        true,
+        false,
+        "hoard",
+    )
+    .expect("added");
+    (hash, file)
+}
+
+fn held(s: &TestState, hash: &str) -> bool {
+    find_copy(&s.state, "hoard", hash).is_some()
+}
+
+/// With no download roots, the folders the daemon opens itself (here the
+/// folder of its config file) are never a place a delete with files reaches,
+/// whatever save path a torrent was given before the roots existed.
+// A runtime: an add that is not in seed mode queues a check.
+#[tokio::test]
+async fn deleting_with_files_keeps_a_file_in_the_daemon_folders() {
+    let mut s = state("delete-files-daemon-dir");
+    let (hash, file) = paused_over_existing(&s, &s.dir.join("data"));
+    strict_roots(&mut s, Vec::new());
+
+    remove_one_torrent(&s.state, &hash, &["hoard".to_string()], "", true)
+        .expect("the torrent itself is removed");
+    assert!(!held(&s, &hash), "the torrent is gone");
+    assert!(
+        file.exists(),
+        "a file in the config folder is never deleted with a torrent"
+    );
+}
+
+/// With download roots, a file outside them stays, also when the save path
+/// only reaches it through a linked folder under the roots.
+#[cfg(unix)]
+// A runtime: an add that is not in seed mode queues a check.
+#[tokio::test]
+async fn deleting_with_files_keeps_a_file_outside_the_download_roots() {
+    let mut s = state("delete-files-outside");
+    let (roots, elsewhere) = (s.dir.join("downloads"), s.dir.join("elsewhere"));
+    std::fs::create_dir_all(&roots).unwrap();
+    let (out_hash, out_file) = paused_over_existing(&s, &elsewhere.join("plain"));
+
+    let target = elsewhere.join("linked");
+    let linked = roots.join("linked");
+    std::fs::create_dir_all(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+    std::fs::write(target.join("book.epub"), vec![7u8; 16384]).unwrap();
+    // Another info hash, the same file name: a second torrent.
+    let (link_hash, _) = add_torrent_bytes(
+        &s.state,
+        &torrent_bytes(true),
+        "",
+        &linked.to_string_lossy(),
+        "",
+        true,
+        false,
+        "hoard",
+    )
+    .expect("added");
+    strict_roots(&mut s, vec![roots.clone()]);
+
+    let sessions = vec!["hoard".to_string()];
+    remove_one_torrent(&s.state, &out_hash, &sessions, "", true).expect("removed");
+    assert!(!held(&s, &out_hash));
+    assert!(out_file.exists(), "outside the roots: kept");
+
+    remove_one_torrent(&s.state, &link_hash, &sessions, "", true).expect("removed");
+    assert!(!held(&s, &link_hash));
+    assert!(
+        target.join("book.epub").exists(),
+        "under the roots by name only, outside once the folder link is resolved: kept"
+    );
+}
+
+/// A data file that is itself a link (a cross-seed in symlink mode) under the
+/// roots goes: deleting it removes the link, never what it points to, even
+/// when that lies outside the roots.
+#[cfg(unix)]
+#[test]
+fn deleting_with_files_takes_a_link_under_the_roots_not_its_target() {
+    let mut s = state("delete-files-link");
+    let (roots, elsewhere) = (s.dir.join("downloads"), s.dir.join("elsewhere"));
+    std::fs::create_dir_all(&roots).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let target = elsewhere.join("book.epub");
+    std::fs::write(&target, vec![7u8; 16384]).unwrap();
+    let link = roots.join("book.epub");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (hash, _) = add_torrent_bytes(
+        &s.state,
+        &torrent_bytes(false),
+        "",
+        &roots.to_string_lossy(),
+        "",
+        true,
+        true,
+        "hoard",
+    )
+    .expect("added");
+    strict_roots(&mut s, vec![roots.clone()]);
+
+    remove_one_torrent(&s.state, &hash, &["hoard".to_string()], "", true).expect("removed");
+    assert!(
+        std::fs::symlink_metadata(&link).is_err(),
+        "the link under the roots is deleted"
+    );
+    assert!(target.exists(), "its target is not");
+}
+
+/// The usual case is unchanged: a torrent added in seed mode over data under
+/// the roots, never rechecked, still takes its files with it.
+// A runtime: an add that is not in seed mode queues a check.
+#[tokio::test]
+async fn deleting_with_files_takes_a_seed_mode_torrents_files_under_the_roots() {
+    let mut s = state("delete-files-seed-mode");
+    let roots = s.dir.join("downloads");
+    strict_roots(&mut s, vec![roots.clone()]);
+    std::fs::create_dir_all(&roots).unwrap();
+    let file = roots.join("book.epub");
+    std::fs::write(&file, vec![7u8; 16384]).unwrap();
+    let (hash, _) = add_torrent_bytes(
+        &s.state,
+        &torrent_bytes(false),
+        "",
+        &roots.to_string_lossy(),
+        "",
+        false,
+        true,
+        "hoard",
+    )
+    .expect("added");
+
+    remove_one_torrent(&s.state, &hash, &["hoard".to_string()], "", true).expect("removed");
+    assert!(!file.exists(), "its files go with it");
+
+    // Every copy at once (the handoff path) follows the same rule.
+    let (hash, file) = paused_over_existing(&s, &roots.join("again"));
+    let _ = remove_torrent_everywhere(&s.state, &hash, true);
+    assert!(!file.exists());
+}
+
+/// Removing every copy at once keeps a file outside the roots too.
+// A runtime: an add that is not in seed mode queues a check.
+#[tokio::test]
+async fn deleting_with_files_everywhere_keeps_a_file_in_the_daemon_folders() {
+    let mut s = state("delete-files-everywhere-dir");
+    let (hash, file) = paused_over_existing(&s, &s.dir.join("data"));
+    strict_roots(&mut s, Vec::new());
+    let _ = remove_torrent_everywhere(&s.state, &hash, true);
+    assert!(!held(&s, &hash));
+    assert!(file.exists());
+}

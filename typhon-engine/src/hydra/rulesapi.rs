@@ -985,11 +985,22 @@ fn apply_matches_with(
     let hook = |engine: &str, hash: &str, paused: bool| {
         crate::api::apply_automatic_pause_to_engine(state, engine, hash, paused);
     };
+    // What the delete kept on disk, said in the activity of the torrent.
+    let note = std::cell::RefCell::new(String::new());
     // Same reasoning for delete, and it matters more: this is the path that
     // folds a removed torrent's lifetime bytes into the durable counters.
     let delete_hook = |engine: &str, hash: &str, with_files: bool| {
-        crate::api::remove_one_torrent(state, hash, &[engine.to_string()], engine, with_files)
-            .map(|_| ())
+        let o = crate::api::remove_one_torrent_outcome(
+            state,
+            hash,
+            &[engine.to_string()],
+            engine,
+            with_files,
+        )?;
+        if o.kept_outside > 0 {
+            *note.borrow_mut() = format!("{} ({})", crate::api::KEPT_OUTSIDE_ROOTS, o.kept_outside);
+        }
+        Ok(())
     };
     // Moves and tracker edits too: the job "Set location..." queues, the edit
     // the tracker editor makes.
@@ -1045,11 +1056,13 @@ fn apply_matches_with(
         ) {
             Ok(()) => {
                 report.applied += 1;
+                let detail = note.take();
                 let store = state.store.lock().unwrap();
-                rulesrun::log(&store, w, m, &action_name, "applied", "");
+                rulesrun::log(&store, w, m, &action_name, "applied", &detail);
             }
             Err(e) => {
                 report.failed += 1;
+                note.take();
                 let store = state.store.lock().unwrap();
                 rulesrun::log(&store, w, m, &action_name, "failed", &e);
             }
@@ -3750,3 +3763,7 @@ mod lot6_tests;
 #[cfg(test)]
 #[path = "rulesapi_graduate_cap_tests.rs"]
 mod graduate_cap_tests;
+
+#[cfg(test)]
+#[path = "rulesapi_delete_files_tests.rs"]
+mod delete_files_tests;
