@@ -185,6 +185,23 @@ fn file_url(base: &str, meta: &TorrentMeta, f: &FileEntry) -> String {
     }
 }
 
+/// A mirror URL as an error may name it: scheme, host and port. Some sites put
+/// a per-user key in the path, the query or the user name, and these errors
+/// are logged.
+fn shown_url(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) => {
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!(
+                "{}://{}{port}",
+                u.scheme(),
+                u.host_str().unwrap_or_default()
+            )
+        }
+        Err(_) => "<webseed url>".into(),
+    }
+}
+
 /// GET one byte range. `to` is inclusive, as in the HTTP header.
 ///
 /// A server that ignores `Range` answers 200 with the whole file. Accepting
@@ -198,32 +215,32 @@ async fn fetch_range(
     file_len: u64,
 ) -> Result<Vec<u8>, String> {
     let want = (to - from + 1) as usize;
+    let shown = shown_url(url);
     let resp = client
         .get(url)
         .header("Range", format!("bytes={}-{}", from, to))
         .send()
         .await
-        .map_err(|e| format!("GET {}: {}", url, e))?;
+        .map_err(|e| {
+            // reqwest's own text repeats the URL.
+            let why = crate::tracker::http::fmt_err_chain(&e.without_url());
+            format!("GET {shown}: {why}")
+        })?;
 
     let status = resp.status();
     let whole_file = from == 0 && to + 1 >= file_len;
     if status.as_u16() != 206 && !(status.is_success() && whole_file) {
-        return Err(format!(
-            "{} answered {} for bytes={}-{}",
-            url, status, from, to
-        ));
+        return Err(format!("{shown} answered {status} for bytes={from}-{to}"));
     }
     // Never more than the range asked for: a mirror that keeps sending is cut
     // off at `want` bytes, not read to the end of the 120 s timeout.
     let body = crate::tracker::http::read_capped(resp, want)
         .await
-        .map_err(|e| format!("body {}: {}", url, e))?;
+        .map_err(|e| format!("body {shown}: {e}"))?;
     if body.len() != want {
         return Err(format!(
-            "{} returned {} bytes for a {}-byte range",
-            url,
-            body.len(),
-            want
+            "{shown} returned {} bytes for a {want}-byte range",
+            body.len()
         ));
     }
     Ok(body)
@@ -1091,6 +1108,9 @@ fn build_client_hosts(
 ) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder()
         .user_agent(cfg.user_agent.clone())
+        // A redirect to another host would otherwise be told the whole URL it
+        // came from, key and all.
+        .referer(false)
         .timeout(Duration::from_secs(120))
         .connect_timeout(Duration::from_secs(20))
         .pool_idle_timeout(Duration::from_secs(90))
@@ -2047,5 +2067,31 @@ mod hostless_mirror_tests {
             assert!(mirror_allowed(base, true).is_err(), "{base:?}");
         }
         assert!(mirror_allowed("https://mirror.example/d/", false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod url_masking_tests {
+    use super::*;
+
+    const URL: &str = "http://user:hunter2@127.0.0.1:1/SECRETPATH/f?passkey=SECRETQUERY";
+
+    #[test]
+    fn a_mirror_is_named_by_its_scheme_host_and_port() {
+        assert_eq!(shown_url(URL), "http://127.0.0.1:1");
+        assert_eq!(shown_url("https://m.example/k/f"), "https://m.example");
+        assert_eq!(shown_url("nonsense SECRETPATH"), "<webseed url>");
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_does_not_repeat_the_url() {
+        let client = reqwest::Client::new();
+        let e = fetch_range(&client, URL, 0, 3, 4)
+            .await
+            .expect_err("nothing listens on port 1");
+        for secret in ["hunter2", "SECRETPATH", "SECRETQUERY"] {
+            assert!(!e.contains(secret), "{e}");
+        }
+        assert!(e.contains("127.0.0.1:1"), "{e}");
     }
 }

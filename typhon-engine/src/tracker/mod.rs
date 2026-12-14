@@ -17,13 +17,13 @@ pub fn looks_like_key(s: &str) -> bool {
 }
 
 /// Whether the URL itself puts a key on a plain-text connection: an `http://`
-/// URL that `carries_key`.
+/// or `udp://` URL (BEP 41 sends a UDP tracker's path and query as they are)
+/// that `carries_key`.
 /// A passkey configured for the host is not in the URL, so it is not seen here.
 pub fn carries_key_in_clear(tracker_url: &str) -> bool {
-    tracker_url
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        && carries_key(tracker_url)
+    tracker_url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("udp")
+    }) && carries_key(tracker_url)
 }
 
 /// Whether a tracker URL, of any scheme, holds a key: a path segment that looks
