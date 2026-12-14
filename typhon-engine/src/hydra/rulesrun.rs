@@ -1583,19 +1583,46 @@ pub fn evaluate_with(
     Ok((out, report))
 }
 
+/// A torrent name as it may be written into the line a chat receiver renders.
+///
+/// Whoever made the torrent chose the name. A zero-width space after `@` stops
+/// `@everyone` and `@here`; `<` and `>` become look-alikes, which ends Slack's
+/// `<!channel>` and Discord's `<@&role>`; a space in `](` unmakes a markdown
+/// link that would hide where it goes. Cut to 200 characters.
+fn chat_safe(name: &str) -> String {
+    const MAX: usize = 200;
+    let mut out: String = name
+        .chars()
+        .take(MAX)
+        .map(|c| match c {
+            '<' => '\u{2039}',
+            '>' => '\u{203a}',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    out = out.replace('@', "@\u{200b}").replace("](", "] (");
+    if name.chars().nth(MAX).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 /// The document a webhook receives.
 ///
 /// Our fields under `torrent`, plus the same one-line summary under the three
 /// names the common receivers read -- `content` (Discord), `text` (Slack,
 /// Mattermost), `message` (Gotify) -- so pointing a workflow at one of them
-/// works with nothing in between.
+/// works with nothing in between. The name is made safe in that line only;
+/// `torrent.name` is the data, as it is.
 pub fn webhook_payload(w: &Workflow, f: &Facts) -> serde_json::Value {
     let event = w.trigger.event_name();
     let gib = f.total_size / (1024.0 * 1024.0 * 1024.0);
+    let name = chat_safe(&f.name);
     let line = match w.trigger {
-        rules::Trigger::Completed => format!("{} finished downloading ({gib:.2} GiB)", f.name),
-        rules::Trigger::Added => format!("{} added ({gib:.2} GiB)", f.name),
-        rules::Trigger::Schedule => format!("{}: {} ({gib:.2} GiB)", w.name, f.name),
+        rules::Trigger::Completed => format!("{name} finished downloading ({gib:.2} GiB)"),
+        rules::Trigger::Added => format!("{name} added ({gib:.2} GiB)"),
+        rules::Trigger::Schedule => format!("{}: {name} ({gib:.2} GiB)", w.name),
     };
     let num = |x: f64| {
         if x.is_finite() {
