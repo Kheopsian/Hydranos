@@ -523,9 +523,9 @@ fn bucket_floor(start: f64, end: f64, bucket: f64) -> f64 {
 
 impl BenchDb {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        if crate::privfiles::enabled() {
-            crate::privfiles::precreate(path);
-        }
+        // Owner-only whatever `private_files` says: it keeps the addresses
+        // and client names of the peers of every race.
+        crate::privfiles::precreate(path);
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -533,10 +533,9 @@ impl BenchDb {
         prefer_wal(&conn, path);
         conn.execute_batch(SCHEMA)?;
         add_missing_columns(&conn)?;
-        if crate::privfiles::enabled() {
-            for p in crate::privfiles::store_files(path) {
-                crate::privfiles::tighten(&p);
-            }
+        // One an earlier version left readable, and its side files.
+        for p in crate::privfiles::store_files(path) {
+            crate::privfiles::tighten(&p);
         }
         Ok(Self { conn })
     }

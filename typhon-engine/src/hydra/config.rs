@@ -128,7 +128,8 @@ pub struct Daemon {
     /// .4), this config file, hydra.db and bench.db, each with its -wal, -shm
     /// and -journal. NOT covered: categories.json (a 3.x file the daemon only
     /// reads) and everything downloaded. Default off: another account on the
-    /// host (a backup job, a reader of the config) keeps reading them. Unix only.
+    /// host (a backup job, a reader of the config) keeps reading them, except
+    /// bench.db, which holds peer addresses and is always 0600. Unix only.
     #[serde(default)]
     pub private_files: bool,
     /// Resident-memory ceiling for the whole daemon, in MiB. Past it the daemon
