@@ -289,13 +289,16 @@ pub async fn login(
     if let Some(left) = throttle.blocked_for(who) {
         return too_many_attempts(left);
     }
-    let ok = if req.username == cfg.auth.username {
-        match crate::session::verify_password(&req.password, &cfg.auth.password_hash).await {
-            Ok(ok) => ok,
-            Err(crate::session::Busy) => return busy(),
-        }
-    } else {
-        false
+    let ok = match crate::session::verify_login(
+        &req.username,
+        &req.password,
+        &cfg.auth.username,
+        &cfg.auth.password_hash,
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(crate::session::Busy) => return busy(),
     };
     if !ok {
         throttle.failed(who);
