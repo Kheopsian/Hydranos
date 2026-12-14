@@ -6,6 +6,8 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
+use crate::peer::extension::is_plausible_peer;
+
 /// A magnet link, read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Magnet {
@@ -139,8 +141,14 @@ pub fn parse(uri: &str) -> Result<Magnet, String> {
                 }
             }
             "x" if k.eq_ignore_ascii_case("x.pe") => {
-                if let Ok(a) = v.parse() {
-                    if m.peers.len() < MAX_MAGNET_PEERS {
+                if let Ok(a) = v.parse::<SocketAddr>() {
+                    // Whoever wrote the link chose these, and they are dialled
+                    // as they are: held to the same rule as a PEX peer.
+                    let a = SocketAddr::new(a.ip().to_canonical(), a.port());
+                    if m.peers.len() < MAX_MAGNET_PEERS
+                        && is_plausible_peer(&a)
+                        && !m.peers.contains(&a)
+                    {
                         m.peers.push(a);
                     }
                 }
@@ -184,6 +192,32 @@ mod tests {
         }
         assert!(mid.len() < MAX_MAGNET_LEN);
         assert_eq!(parse(&mid).unwrap().trackers.len(), MAX_MAGNET_TRACKERS);
+    }
+
+    /// A peer hint nobody could be listening on is not dialled, and a repeated
+    /// one is dialled once. A LAN address stays: it is a real peer.
+    #[test]
+    fn peer_hints_are_filtered_and_deduplicated() {
+        let mut uri = format!("magnet:?xt=urn:btih:{H}");
+        for bad in [
+            "127.0.0.1:631",
+            "0.0.0.0:6881",
+            "169.254.169.254:80",
+            "224.0.0.1:6881",
+            "10.0.0.2:0",
+            "[::1]:6881",
+            "[::ffff:127.0.0.1]:6881",
+            "[fe80::1]:6881",
+        ] {
+            uri.push_str(&format!("&x.pe={bad}"));
+        }
+        for _ in 0..3 {
+            uri.push_str("&x.pe=10.0.0.5:6881&x.pe=[::ffff:10.0.0.5]:6881");
+        }
+        assert_eq!(
+            parse(&uri).unwrap().peers,
+            vec!["10.0.0.5:6881".parse().unwrap()]
+        );
     }
 
     #[test]

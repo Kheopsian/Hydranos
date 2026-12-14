@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,18 @@ pub enum JobState {
 struct Job {
     state: JobState,
     started: Instant,
+    /// Which `start` this is: a task writes only to its own job.
+    id: u64,
+    /// The resolving task, stopped when its job is forgotten or replaced.
+    task: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
 }
 
 /// The magnet resolutions in flight for ONE engine.
@@ -66,20 +79,21 @@ pub struct MagnetJobs {
     /// The engine's peer policy, so the peers a resolution dials follow
     /// `peer_encryption` like the torrent's own dials do.
     policy: Arc<crate::peer::extension::PeerPolicy>,
+    next_id: AtomicU64,
 }
 
 impl MagnetJobs {
     /// Jobs whose peer dials follow `policy` (the engine's).
     pub fn with_policy(policy: Arc<crate::peer::extension::PeerPolicy>) -> Self {
         Self {
-            map: Mutex::new(HashMap::new()),
             policy,
+            ..Default::default()
         }
     }
 
-    fn set_state(&self, info_hash: [u8; 20], state: JobState) {
+    fn set_state(&self, info_hash: [u8; 20], id: u64, state: JobState) {
         if let Ok(mut map) = self.map.lock() {
-            if let Some(job) = map.get_mut(&info_hash) {
+            if let Some(job) = map.get_mut(&info_hash).filter(|j| j.id == id) {
                 job.state = state;
             }
         }
@@ -118,6 +132,7 @@ impl MagnetJobs {
         // through the node of the engine it was added to.
         dht: Option<librqbit_dht::Dht>,
     ) -> bool {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut map = match self.map.lock() {
                 Ok(m) => m,
@@ -135,6 +150,8 @@ impl MagnetJobs {
                 Job {
                     state: JobState::Resolving,
                     started: Instant::now(),
+                    id,
+                    task: None,
                 },
             );
         }
@@ -158,6 +175,7 @@ impl MagnetJobs {
             None => {
                 self.set_state(
                     info_hash,
+                    id,
                     JobState::Failed("no usable network binding".into()),
                 );
                 return true;
@@ -175,7 +193,7 @@ impl MagnetJobs {
             .eq_ignore_ascii_case("refuse");
         let jobs = self.clone();
         let policy = self.policy.clone();
-        tokio::spawn(async move {
+        let resolve = async move {
             // Rounds until the budget runs out, not one. A peer that is still
             // checking the torrent refuses the connection (libtorrent does, for
             // seconds after an add), a tracker answers late, the DHT fills in
@@ -243,7 +261,7 @@ impl MagnetJobs {
                                 dict.len(),
                                 round
                             );
-                            jobs.set_state(info_hash, JobState::Done(dict));
+                            jobs.set_state(info_hash, id, JobState::Done(dict));
                             return;
                         }
                         Err(e) => last = e,
@@ -257,8 +275,26 @@ impl MagnetJobs {
                 round,
                 last
             );
-            jobs.set_state(info_hash, JobState::Failed(last));
-        });
+            jobs.set_state(info_hash, id, JobState::Failed(last));
+        };
+        let jobs = self.clone();
+        // RESOLVE_BUDGET only stops new rounds from starting; a round with many
+        // slow trackers or peers is cut here.
+        let task = tokio::spawn(async move {
+            if tokio::time::timeout(JOB_TIMEOUT, resolve).await.is_err() {
+                let timed_out = JobState::Failed("resolution timed out".into());
+                jobs.set_state(info_hash, id, timed_out);
+            }
+        })
+        .abort_handle();
+        match self.map.lock() {
+            Ok(mut map) => match map.get_mut(&info_hash).filter(|j| j.id == id) {
+                Some(job) => job.task = Some(task),
+                // Forgotten while it was being spawned.
+                None => task.abort(),
+            },
+            Err(_) => task.abort(),
+        }
         true
     }
 }
@@ -445,6 +481,8 @@ mod tests {
             Job {
                 state,
                 started: Instant::now() - age,
+                id: 0,
+                task: None,
             },
         );
         jobs
@@ -517,8 +555,37 @@ mod tests {
     fn setting_the_state_of_a_forgotten_job_does_not_recreate_it() {
         let jobs = jobs_with(JobState::Resolving, Duration::from_secs(0));
         jobs.forget(&ih(1));
-        jobs.set_state(ih(1), JobState::Done(vec![9]));
+        jobs.set_state(ih(1), 0, JobState::Done(vec![9]));
         assert!(jobs.state_of(&ih(1)).is_none());
+    }
+
+    /// A task whose job was replaced must not write over the new one.
+    #[test]
+    fn a_superseded_task_cannot_write_to_the_new_job() {
+        let jobs = jobs_with(JobState::Resolving, Duration::from_secs(0));
+        jobs.set_state(ih(1), 7, JobState::Failed("stale".into()));
+        assert!(matches!(jobs.state_of(&ih(1)), Some(JobState::Resolving)));
+    }
+
+    /// Forgetting a job stops its task, so nothing keeps dialling for it.
+    #[tokio::test]
+    async fn forgetting_a_job_stops_its_task() {
+        let jobs = Arc::new(MagnetJobs::default());
+        let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = peer.local_addr().unwrap();
+        assert!(jobs.start(ih(3), vec![], vec![addr], &test_config(), None, None));
+        let task = jobs.map.lock().unwrap()[&ih(3)]
+            .task
+            .clone()
+            .expect("the job holds its task");
+        jobs.forget(&ih(3));
+        for _ in 0..100 {
+            if task.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(task.is_finished(), "the forgotten task is still running");
     }
 
     /// Two engines in one process share no job map, but within ONE engine a
