@@ -43,8 +43,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.triggering_actor }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # KEEP is typed by hand on a manual run: digits only, checked before
+          # any arithmetic, which would evaluate whatever else it holds. The
+          # floor is the one ghcr_prune.py applies to the images.
+          if ! [[ "$KEEP" =~ ^[0-9]{1,4}$ ]] || (( 10#$KEEP < 5 )); then
+            echo "refused: keep must be a whole number from 5 to 9999" >&2
+            exit 1
+          fi
+          KEEP=$((10#$KEEP))
+
+          # A manual deletion only by the repository owner, as in prune-images:
+          # anyone with write access can start a workflow, and a deletion has
+          # no undo.
+          if [ "$EVENT" != "push" ] && [ "$DRY" != "true" ] && [ "$ACTOR" != "$OWNER" ]; then
+            echo "refused: only $OWNER can run this with dry_run off" >&2
+            exit 1
+          fi
           # Newest first by SEMANTIC VERSION, not by date. Rebuilding an old tag
           # republishes its release and bumps publishedAt, which would push
           # ancient versions into the retention window and evict current ones.
