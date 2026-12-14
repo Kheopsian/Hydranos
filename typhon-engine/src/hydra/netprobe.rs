@@ -3,8 +3,8 @@
 //! The header shows an exit address per engine. Measuring it once for the
 //! process would report the default route for every engine, so an engine
 //! leaking outside its tunnel would look exactly like one inside it -- which is
-//! the failure this measurement exists to catch. Each engine is therefore
-//! probed through its own binding.
+//! the failure this measurement exists to catch. Bound engines share a measurement
+//! only within one pass and only for the same interface and proxy.
 //!
 //! Nothing here ever publishes a guess: an engine whose probe did not answer
 //! reports no address at all, because a stale or borrowed address on this row
@@ -20,12 +20,10 @@ use crate::engines::EngineHost;
 /// address the engine never announces.
 const ECHO_V6: &str = "https://api6.ipify.org/";
 
-/// How often the exits are re-measured. Each pass costs one request per engine
-/// per family, so this is a background timer and never a per-request probe.
+/// How often the exits are re-measured. Run in the background, not per request.
 const INTERVAL: Duration = Duration::from_secs(180);
 
-/// Bounds one measurement, so a whole pass stays inside its budget however many
-/// engines the node runs.
+/// Timeout for one echo request.
 const ATTEMPT: Duration = Duration::from_secs(6);
 
 /// One engine's network identity, in the shape the header reads.
@@ -33,7 +31,7 @@ pub type Snapshot = Arc<tokio::sync::Mutex<(Vec<serde_json::Value>, i64)>>;
 
 /// The least time between two passes asked for over the API. `?refresh=1` is a
 /// GET, which a link on any page can send and a script can loop on, and each
-/// pass is a request to the echo service from the daemon and from every engine.
+/// pass is a request to the echo service for each measured path.
 const REFRESH_GAP: Duration = Duration::from_secs(10);
 
 /// When the last pass asked for over the API ran.
@@ -137,9 +135,11 @@ pub async fn measure(
         }
     }
 
+    // Keep failures too. A new pass starts empty, even after a successful probe.
+    let mut bound_exits = std::collections::HashMap::<_, (Option<String>, Option<String>)>::new();
     let mut rows = Vec::new();
     for engine in engines.engines() {
-        let iface = engine.bind_interface.clone();
+        let iface = &engine.bind_interface;
         let bound = if iface.is_empty() {
             None
         } else {
@@ -174,10 +174,16 @@ pub async fn measure(
                 echo(None, &proxy, &probe.v4).await,
                 echo_v6(None, &proxy, probe).await,
             ),
-            Some(_) => (
-                echo(bound, &proxy, &probe.v4).await,
-                echo_v6(bound, &proxy, probe).await,
-            ),
+            Some(device) => {
+                let key = (device, proxy);
+                if let Some(result) = bound_exits.get(&key) {
+                    result.clone()
+                } else {
+                    let result = bound_exit(device, &key.1, probe).await;
+                    bound_exits.insert(key, result.clone());
+                    result
+                }
+            }
         };
 
         let mut r = row(engine, bound.is_some(), v4, v6);
@@ -202,6 +208,21 @@ fn mark_unknown(row: &mut serde_json::Value) {
     row["state"] = "unknown".into();
     row["exit_probe"] = "off".into();
     row["detail"] = "exit address unknown: [daemon] exit_probe = false".into();
+}
+
+// Retry once on the same path only when neither family answered. Missing
+// IPv6 on an IPv4-only tunnel must not trigger a second round of requests.
+async fn bound_exit(device: &str, proxy: &str, probe: &Probe) -> (Option<String>, Option<String>) {
+    let attempt = || async {
+        (
+            echo(Some(device), proxy, &probe.v4).await,
+            echo_v6(Some(device), proxy, probe).await,
+        )
+    };
+    match attempt().await {
+        (None, None) => attempt().await,
+        result => result,
+    }
 }
 
 async fn echo_v6(device: Option<&str>, proxy: &str, probe: &Probe) -> Option<String> {
@@ -374,6 +395,80 @@ async fn echo_via(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bound_engines_share_only_this_pass_and_proxy_including_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Script the proxy responses so duplicate requests cannot go unnoticed.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0; 2048]).await.unwrap();
+                let body = match seen.fetch_add(1, Ordering::SeqCst) {
+                    0 => "203.0.113.1",
+                    4 => "203.0.113.2",
+                    _ => "invalid",
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let config = format!(
+            r#"
+            [race]
+            bind_interface = "lo"
+            announce_proxy = "{proxy}"
+            listen_port = 16171
+            [hoard]
+            bind_interface = "lo"
+            announce_proxy = "{proxy}"
+            listen_port = 16172
+        "#
+        );
+        let s = crate::api::testing::state_from("netprobe-shared", &config);
+        let probe = super::Probe {
+            enabled: true,
+            network_mode: "direct".into(),
+            v4: "http://127.0.0.1:0/".into(),
+            v6: None,
+        };
+        let snapshot: super::Snapshot = Default::default();
+        let public_ip = Default::default();
+        for (count, ip) in [
+            (1, Some("203.0.113.1")),
+            (3, None),
+            (5, Some("203.0.113.2")),
+        ] {
+            super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+            let rows = snapshot.lock().await.0.clone();
+            assert_eq!(calls.load(Ordering::SeqCst), count, "{rows:?}");
+            for (name, port) in [("race", 16171), ("hoard", 16172)] {
+                let row = rows.iter().find(|r| r["engine"] == name).unwrap();
+                assert_eq!(row["listen_port"], port);
+                assert_eq!(row["exit_ip"].as_str(), ip);
+                assert_eq!(row["state"], if ip.is_some() { "ok" } else { "warn" });
+            }
+        }
+
+        let other = super::echo_cap_tests::serve("203.0.113.3".into());
+        let split = config.replacen(&proxy, other.trim_end_matches('/'), 1);
+        let s = crate::api::testing::state_from("netprobe-split", &split);
+        super::measure(&s.state.engines, &snapshot, &public_ip, &probe).await;
+        let rows = snapshot.lock().await.0.clone();
+        let race = rows.iter().find(|r| r["engine"] == "race").unwrap();
+        let hoard = rows.iter().find(|r| r["engine"] == "hoard").unwrap();
+        assert_eq!(race["exit_ip"], "203.0.113.3");
+        assert_eq!(hoard["state"], "warn");
+    }
+
     #[test]
     fn route_labels_follow_configuration_not_interface_names() {
         let mut session = crate::config::Session::default();
@@ -585,7 +680,7 @@ mod echo_cap_tests {
     use super::*;
     use std::io::{Read, Write};
 
-    fn serve(body: String) -> String {
+    pub(super) fn serve(body: String) -> String {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", l.local_addr().unwrap());
         std::thread::spawn(move || {

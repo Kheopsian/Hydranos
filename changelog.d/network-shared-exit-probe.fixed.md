@@ -1,0 +1,1 @@
+- Engines using the same interface and proxy now share one exit measurement per pass, so a failed request cannot leave them showing conflicting results. Hydranos retries once if neither address family answers.
