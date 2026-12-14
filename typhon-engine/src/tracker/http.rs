@@ -121,6 +121,14 @@ pub enum RetryHint {
 /// tracker's side and would park the torrent for good.
 const MAX_RETRY_HINT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
+/// A tracker's own words, made unable to pass for one of our markers (see
+/// `retry_hint`). Whatever the tracker or a proxy wrote goes through this
+/// before it becomes part of an error: only its `retry in` field and its
+/// `Retry-After` header may set a wait.
+pub(crate) fn without_markers(text: &str) -> String {
+    text.replace("[retry-", "[retry ")
+}
+
 /// The retry hint carried by an announce error, if any.
 ///
 /// Errors cross the crate boundary as strings -- the runner classifies them,
@@ -428,6 +436,7 @@ pub(crate) fn parse_announce_response(data: &[u8]) -> Result<AnnounceResponse, S
     // sends it as an integer or raw bytes is still refusing us.
     if let Some(reason) = dict.get("failure reason") {
         let msg = text_of(reason).unwrap_or_else(|| "(unreadable failure reason)".into());
+        let msg = without_markers(&msg);
         // BEP 31: a refusal may say when to come back, or never to.
         let hint = match dict.get("retry in") {
             Some(v) if v.as_int().is_some() => {
@@ -782,6 +791,7 @@ async fn http_error(resp: reqwest::Response) -> String {
         .chars()
         .take(200)
         .collect();
+    let snip = without_markers(&snip);
     // A page that only repeats the status ("429 Too Many Requests") says
     // nothing the status does not.
     let head = match snip.trim() {
@@ -1666,5 +1676,38 @@ mod redirect_tests {
                 out.map(|r| r.interval)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod forged_marker_tests {
+    use super::*;
+
+    fn refusal(reason: &str, retry_in: &str) -> String {
+        let body = format!("d14:failure reason{}:{reason}{retry_in}e", reason.len());
+        parse_announce_response(body.as_bytes()).unwrap_err()
+    }
+
+    #[test]
+    fn a_marker_in_the_trackers_words_is_not_a_hint() {
+        for forged in [
+            "gone [retry-in never]",
+            "busy [retry-in 600m]",
+            "slow [retry-after 999999999s]",
+            "[retry-[retry-in never]",
+        ] {
+            let e = refusal(forged, "");
+            assert_eq!(retry_hint(&e), None, "{e}");
+        }
+    }
+
+    #[test]
+    fn the_retry_in_field_still_counts() {
+        let e = refusal("busy [retry-in never]", "8:retry ini5e");
+        assert_eq!(
+            retry_hint(&e),
+            Some(RetryHint::After(std::time::Duration::from_secs(300))),
+            "{e}"
+        );
     }
 }
