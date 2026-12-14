@@ -1005,3 +1005,95 @@ fn a_peer_blocked_during_its_handshake_is_not_kept() {
     });
     assert_eq!(f::DROPPED.load(Ordering::Relaxed), dropped + 1);
 }
+
+/// An incomplete torrent, as a download that was added and never run: a picker,
+/// nothing held, `Downloading`.
+fn incomplete(num_pieces: u32, seed_only: bool) -> Arc<TorrentState> {
+    let t = Arc::new(TorrentState::new(
+        meta(num_pieces),
+        PathBuf::from("/tmp"),
+        false,
+    ));
+    t.status
+        .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+    t.seed_only.store(seed_only, Ordering::Relaxed);
+    t
+}
+
+async fn released(torrent: &Arc<TorrentState>) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while torrent.peers_connected.load(Ordering::Relaxed) != 0 {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// A seed-only torrent never asks for a piece, and a peer that holds every one
+/// wants nothing from it: the connection is dead both ways, and is dropped as
+/// it is for a complete torrent. The torrent stays `Downloading` while it is
+/// incomplete, so the status alone used to keep the socket for ever.
+#[test]
+fn a_seed_only_torrent_drops_a_peer_that_has_everything() {
+    rt().block_on(async {
+        let torrent = incomplete(64, true);
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), true, ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(Message::HaveAll).await.expect("have all");
+        assert!(
+            released(&torrent).await,
+            "a seed kept on a seed-only torrent"
+        );
+    });
+}
+
+/// The same with a bitfield, for a peer that did not negotiate the fast extension.
+#[test]
+fn a_seed_only_torrent_drops_a_full_bitfield_too() {
+    rt().block_on(async {
+        let torrent = incomplete(64, true);
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), false, ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(Message::Bitfield {
+            data: bytes::Bytes::from(vec![0xFFu8; 8]),
+        })
+        .await
+        .expect("bitfield");
+        assert!(
+            released(&torrent).await,
+            "a seed kept on a seed-only torrent"
+        );
+    });
+}
+
+/// A torrent that does download keeps the seeds: they are where it gets its pieces.
+#[test]
+fn a_downloading_torrent_keeps_a_peer_that_has_everything() {
+    rt().block_on(async {
+        let torrent = incomplete(64, false);
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), true, ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(Message::HaveAll).await.expect("have all");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(torrent.peers_connected.load(Ordering::Relaxed), 1);
+    });
+}
+
+/// A seed-only torrent still serves a peer that is missing pieces.
+#[test]
+fn a_seed_only_torrent_keeps_a_peer_that_lacks_pieces() {
+    rt().block_on(async {
+        let torrent = incomplete(64, true);
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), true, ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(Message::HaveNone).await.expect("have none");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(torrent.peers_connected.load(Ordering::Relaxed), 1);
+    });
+}

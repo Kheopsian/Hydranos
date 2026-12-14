@@ -70,8 +70,14 @@ fn pex_swarm(torrent: &TorrentState, to: &Arc<PeerStats>) -> std::collections::H
     reached
 }
 
+/// Can this torrent take nothing from a peer that holds every piece: it is
+/// complete, or it is seed-only and so never asks for a piece whatever it holds.
+/// Such a peer is a dead connection both ways. A seed-only torrent is left
+/// `Downloading` while it is incomplete, so the status alone missed it: on a
+/// node with several hundred of them, each kept every seed its trackers and the
+/// DHT handed it, tens of thousands of sockets that never moved a byte.
 fn we_are_complete(t: &std::sync::Arc<crate::torrent::meta::TorrentState>) -> bool {
-    t.status.load(Ordering::Relaxed) == TorrentStatus::Seeding as u8
+    t.status.load(Ordering::Relaxed) == TorrentStatus::Seeding as u8 || t.is_seed_only()
 }
 
 /// Does this frame count as the peer being alive, for the idle timeout?
