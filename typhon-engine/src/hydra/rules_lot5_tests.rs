@@ -172,7 +172,8 @@ fn only_a_tree_that_reads_a_link_fact_needs_the_link_scan() {
             "link_count",
             "external_links",
             "freeable_bytes",
-            "data_missing"
+            "data_missing",
+            "shared_blocks"
         ]
     );
 }

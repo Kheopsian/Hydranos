@@ -7629,6 +7629,8 @@ fn status_payload(state: &AppState) -> serde_json::Value {
             "shared_bytes": disk.map(|d| d.0.shared_bytes),
             "missing_files": disk.map(|d| d.0.missing_files),
             "measured_torrents": disk.map(|d| d.0.torrents),
+            "cloned_files": disk.map(|d| d.0.cloned_files),
+            "clone_unmeasurable_files": disk.map(|d| d.0.clone_unmeasurable_files),
             "measured_at": disk.map(|d| d.1),
         },
         // Process-wide peer counters. These live in atomics that only

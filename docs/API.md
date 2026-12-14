@@ -430,7 +430,7 @@ A forgotten password is reset on the host with `hydranos reset-password - [confi
 | `race.session_uploaded`, `race.session_ratio` | **All engines** since start. |
 | `race.total_upload_rate`, `.total_download_rate`, `.total_peers`, `.torrents`, `.active_seeds`, `.active_downloads`, `.torrents_with_peers` | Race, live. |
 | `hoard.seed_size`, `race.seed_size`, `storage.seeded_bytes` | Last tracker pass (≤ 30 s); a cross-seed counts per tracker. `null` before. |
-| `storage.data_bytes`, `.shared_bytes`, `.missing_files`, `.measured_torrents`, `.measured_at` | Link scan (≤ 1 day old). `null` before. |
+| `storage.data_bytes`, `.shared_bytes`, `.missing_files`, `.measured_torrents`, `.cloned_files`, `.clone_unmeasurable_files`, `.measured_at` | Link scan (≤ 1 day old). `null` before. |
 | `engine_counters.*` | Peer-wire diagnostics. |
 | `hoard.running`, `.stagger_complete`, `race.session_grabbed`, `tunnels` | Constants. |
 

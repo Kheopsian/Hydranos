@@ -437,6 +437,20 @@ trait Io {
     fn measured_ids(&self) -> Option<Vec<Id>>;
     /// Publish the list's summary and the catalogue's space on disk.
     fn publish_summary(&self);
+    /// Does an enabled workflow read `shared_blocks`? Only then are the files
+    /// opened for the clone question; otherwise the walk only `stat`s, as it
+    /// always did, and nothing wakes a sleeping disk.
+    fn wants_shared_blocks(&self) -> bool;
+}
+
+/// Does any enabled workflow of these read `shared_blocks`? A body that does
+/// not parse reads nothing.
+pub fn workflows_read_shared_blocks(stored: &[crate::store::StoredWorkflow]) -> bool {
+    stored.iter().any(|s| {
+        s.enabled
+            && serde_json::from_str::<crate::rules::Workflow>(&s.body)
+                .is_ok_and(|w| crate::rules::uses_field(&w.when, "shared_blocks"))
+    })
 }
 
 /// Engines an `Id` can name.
@@ -586,6 +600,13 @@ impl Io for Live<'_> {
         refresh_summary(self.engines, self.store);
     }
 
+    fn wants_shared_blocks(&self) -> bool {
+        let Ok(store) = self.store.read() else {
+            return false;
+        };
+        workflows_read_shared_blocks(&store.workflows().unwrap_or_default())
+    }
+
     fn put_rows(&self, rows: &[LinkRow]) -> Option<bool> {
         match self.store.lock() {
             Ok(s) => Some(match s.put_link_rows(rows) {
@@ -635,7 +656,11 @@ fn look(io: &dyn Io, progress: &Progress, ids: &[Id], tally: Option<&mut Tally>)
     let measured = if plan.is_empty() {
         Vec::new()
     } else {
-        rulesrun::stat_plan_with(plan, rulesrun::scan_threads())
+        // Asked per packet, so a workflow added or switched off is seen by
+        // the next one; a torrent already measured gets its blocks measured
+        // when the walk next comes by it.
+        let blocks = io.wants_shared_blocks();
+        rulesrun::stat_plan_with(plan, rulesrun::scan_threads(), blocks)
     };
     let mut files = 0usize;
     let new_rows: Vec<LinkRow> = live
@@ -1143,6 +1168,10 @@ mod tests {
         puts: Cell<usize>,
         overflow: Cell<bool>,
         published: Cell<usize>,
+        /// Whether an enabled workflow reads `shared_blocks`, and how often
+        /// the walk asked.
+        wants: Cell<bool>,
+        wants_calls: Cell<usize>,
     }
 
     impl Fake {
@@ -1256,6 +1285,11 @@ mod tests {
             self.published.set(self.published.get() + 1);
         }
 
+        fn wants_shared_blocks(&self) -> bool {
+            self.wants_calls.set(self.wants_calls.get() + 1);
+            self.wants.get()
+        }
+
         fn put_rows(&self, rows: &[LinkRow]) -> Option<bool> {
             self.puts.set(self.puts.get() + 1);
             for r in rows {
@@ -1265,6 +1299,72 @@ mod tests {
             }
             Some(true)
         }
+    }
+
+    fn stored(enabled: bool, field: &str) -> crate::store::StoredWorkflow {
+        use crate::rules::{Cond, Node, Op, Trigger, Workflow};
+        let w = Workflow {
+            id: "w".into(),
+            name: "w".into(),
+            enabled,
+            position: 0,
+            trigger: Trigger::Schedule,
+            interval_secs: 3600,
+            when: Node::Cond(Cond {
+                field: field.into(),
+                op: Op::Eq,
+                value: "false".into(),
+                hold: None,
+                tag: None,
+            }),
+            then: Vec::new(),
+            cap: 10,
+        };
+        crate::store::StoredWorkflow {
+            id: "w".into(),
+            name: "w".into(),
+            body: serde_json::to_string(&w).unwrap(),
+            enabled,
+            position: 0,
+            interval_secs: 3600,
+            last_run: 0,
+        }
+    }
+
+    /// The scan opens files for the clone question only while an ENABLED
+    /// workflow reads the field.
+    #[test]
+    fn reflink_only_an_enabled_workflow_reading_the_field_asks_for_blocks() {
+        assert!(!workflows_read_shared_blocks(&[]));
+        assert!(!workflows_read_shared_blocks(&[stored(
+            true,
+            "data_missing"
+        )]));
+        assert!(
+            !workflows_read_shared_blocks(&[stored(false, "shared_blocks")]),
+            "a disabled workflow measures nothing"
+        );
+        assert!(workflows_read_shared_blocks(&[
+            stored(true, "data_missing"),
+            stored(true, "shared_blocks")
+        ]));
+        let broken = crate::store::StoredWorkflow {
+            body: "{".into(),
+            ..stored(true, "shared_blocks")
+        };
+        assert!(!workflows_read_shared_blocks(&[broken]));
+    }
+
+    /// The walk asks, packet by packet, and the answer is the Io's.
+    #[test]
+    fn reflink_the_walk_asks_whether_blocks_are_wanted() {
+        let io = Fake::new(250);
+        let mut sc = Scanner::new(progress());
+        walk_cycle(&mut sc, &io);
+        assert!(
+            io.wants_calls.get() >= 1,
+            "every packet that measures asks first"
+        );
     }
 
     /// Steps of the walk until a cycle ends (and never more than a sane number).

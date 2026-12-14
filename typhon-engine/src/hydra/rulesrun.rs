@@ -218,6 +218,7 @@ pub fn link_facts_one(host: &EngineHost, store: &Store, engine_id: &str, f: &mut
     if let Some(c) = host.link_summary().get(&raw) {
         f.link_count = c.link_count as f64;
         f.external_links = c.external_links as f64;
+        f.shared_blocks = c.shared_blocks;
     }
     f.data_missing = missing >= files;
 }
@@ -361,6 +362,7 @@ fn facts_of(
         external_links: l.map(|x| x.external_links as f64).unwrap_or(rules::NEVER),
         freeable_bytes: l.map(|x| x.freeable_bytes as f64).unwrap_or(rules::NEVER),
         data_missing: l.is_some_and(|x| x.data_missing),
+        shared_blocks: l.and_then(|x| x.shared_blocks),
         // Filled by `fill_tag_ages`, and only for a rule that reads it.
         tag_ages: Vec::new(),
         // ⚠️⚠️ NO `..Default::default()` here, deliberately. It is what
@@ -737,6 +739,7 @@ pub fn link_summary(
                 external_links: f.external_links,
                 link_count: f.link_count,
                 measured_at: at,
+                shared_blocks: f.shared_blocks,
             },
         );
     }
@@ -793,9 +796,15 @@ pub fn scan_threads() -> usize {
 ///
 /// The result comes back in plan order: a measurement whose shape depends on
 /// thread scheduling is one nobody can reproduce from a log.
+///
+/// `blocks`: also ask whether each file shares blocks with another (one open
+/// and a FIEMAP pass per file, see `platform::block_sharing`). False when no
+/// enabled workflow reads `shared_blocks`: then this is the plain `stat` it has
+/// always been, nothing is opened, and every file stays `Unmeasured`.
 pub fn stat_plan_with(
     plan: Vec<(String, Vec<std::path::PathBuf>)>,
     threads: usize,
+    blocks: bool,
 ) -> Vec<linkindex::Entry> {
     let planned = plan.len();
     let threads = threads.max(1).min(planned.max(1));
@@ -808,6 +817,9 @@ pub fn stat_plan_with(
                 let queue = &queue;
                 scope.spawn(move || {
                     let mut mine: Vec<(usize, linkindex::Entry)> = Vec::new();
+                    // One FIEMAP buffer (and per-volume filesystem answers)
+                    // for every file this thread measures.
+                    let mut buf = crate::platform::FiemapBuf::new();
                     loop {
                         // Locked only to hand out the next item, never across
                         // the syscalls that follow.
@@ -818,7 +830,11 @@ pub fn stat_plan_with(
                         let stats = paths
                             .into_iter()
                             .map(|p| {
-                                let id = crate::platform::file_id(&p);
+                                let id = if blocks {
+                                    crate::platform::file_id_measured(&p, &mut buf)
+                                } else {
+                                    crate::platform::file_id(&p)
+                                };
                                 (p, id)
                             })
                             .collect();
@@ -856,6 +872,7 @@ pub fn patch_link_facts(
         f.external_links = l.map(|x| x.external_links as f64).unwrap_or(rules::NEVER);
         f.freeable_bytes = l.map(|x| x.freeable_bytes as f64).unwrap_or(rules::NEVER);
         f.data_missing = l.is_some_and(|x| x.data_missing);
+        f.shared_blocks = l.and_then(|x| x.shared_blocks);
     }
 }
 
@@ -1762,6 +1779,23 @@ pub fn is_due(w: &crate::store::StoredWorkflow, now: i64) -> bool {
 /// have stopped holding for a dozen reasons between the pass and the action;
 /// this guards the one whose cost is irreversible.
 pub fn link_guard(host: &EngineHost, m: &Match, cached: &LinkFacts) -> Result<(), String> {
+    let (files, base) = guard_files(host, m)?;
+    linkindex::guard(&files, &base, cached)
+}
+
+/// The guard of a deletion decided on `shared_blocks`: the files are measured
+/// again, now, and anything but "no file shares blocks" refuses -- a clone made
+/// since the scan, or a filesystem that cannot say.
+pub fn shared_blocks_guard(host: &EngineHost, m: &Match) -> Result<(), String> {
+    let (files, _) = guard_files(host, m)?;
+    linkindex::guard_shared_blocks(&files)
+}
+
+/// The torrent's files on disk, and its save path, for the guards.
+fn guard_files(
+    host: &EngineHost,
+    m: &Match,
+) -> Result<(Vec<std::path::PathBuf>, std::path::PathBuf), String> {
     let Some(engine) = host.engines().iter().find(|e| e.id == m.engine) else {
         return Err(format!("engine {} is not running here", m.engine));
     };
@@ -1784,7 +1818,7 @@ pub fn link_guard(host: &EngineHost, m: &Match, cached: &LinkFacts) -> Result<()
         .filter(|&i| t.meta.files[i].length > 0)
         .map(|i| t.meta.disk_path(base, i))
         .collect();
-    linkindex::guard(&files, base, cached)
+    Ok((files, base.to_path_buf()))
 }
 
 /// Record what happened, including what did not.
@@ -1854,7 +1888,7 @@ impl GraduationBudget {
 pub fn apply(
     host: &EngineHost,
     store: &Arc<crate::store::StoreLock>,
-    _w: &Workflow,
+    w: &Workflow,
     m: &Match,
     pause_hook: &dyn Fn(&str, &str, bool),
     delete_hook: &dyn Fn(&str, &str, bool) -> Result<(), String>,
@@ -1934,6 +1968,12 @@ pub fn apply(
                 // No store lock: the guard reads the engine and the disk only.
                 if let Some(cached) = link_facts {
                     link_guard(host, m, cached)?;
+                }
+                // A rule that reads `shared_blocks` is only as good as that
+                // fact: measure it again, and refuse on anything but a proven
+                // "no". Only for the workflows that use it.
+                if rules::uses_field(&w.when, "shared_blocks") {
+                    shared_blocks_guard(host, m)?;
                 }
                 // Through the hook, which is the route a human click takes:
                 // calling `manager.remove_torrent` and dropping the row here
@@ -2086,7 +2126,7 @@ mod tests {
     /// The measurement and the arithmetic in one call, as the scanner and a
     /// pass chain them.
     fn run_scan_with(plan: Vec<(String, Vec<std::path::PathBuf>)>, threads: usize) -> HashMapFacts {
-        linkindex::compute(&stat_plan_with(plan, threads))
+        linkindex::compute(&stat_plan_with(plan, threads, false))
     }
 
     fn cat(hash: &str, session: &str, save_path: &str, paths: &[&str]) -> CatalogueEntry {
@@ -2117,7 +2157,42 @@ mod tests {
             index,
             links,
             size: 10,
+            sharing: Default::default(),
         })
+    }
+
+    /// ⭐ No FIEMAP, and no file opened, unless the caller says a workflow
+    /// reads `shared_blocks`: every file stays `Unmeasured`, as before.
+    #[test]
+    fn reflink_nothing_is_measured_for_blocks_unless_asked() {
+        let dir = std::env::temp_dir().join(format!("hyd-noblocks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<_> = (0..4)
+            .map(|i| {
+                let p = dir.join(format!("f{i}"));
+                std::fs::write(&p, b"data").unwrap();
+                p
+            })
+            .collect();
+        let plan = || vec![("t".to_string(), files.clone())];
+        let sharing = |blocks| {
+            stat_plan_with(plan(), 2, blocks)[0]
+                .1
+                .iter()
+                .map(|(_, st)| st.unwrap().sharing)
+                .collect::<Vec<_>>()
+        };
+        use crate::platform::BlockSharing::Unmeasured;
+        assert!(
+            sharing(false).iter().all(|s| *s == Unmeasured),
+            "no workflow reads the field: plain stat"
+        );
+        assert!(
+            sharing(true).iter().all(|s| *s != Unmeasured),
+            "asked: every file was looked at"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a row that describes the files the torrent has NOW is used.
@@ -2202,6 +2277,7 @@ mod tests {
             link_count: ext + 1,
             freeable_bytes: 0,
             data_missing: false,
+            shared_blocks: None,
         };
         let mut facts = facts(3);
         let h: Vec<String> = facts.iter().map(|f| f.info_hash.clone()).collect();
@@ -2271,7 +2347,7 @@ mod tests {
             .iter()
             .map(|c| (c.info_hash.clone(), c.paths().unwrap()))
             .collect();
-        let measured = stat_plan_with(plan, 4);
+        let measured = stat_plan_with(plan, 4, false);
         let direct = linkindex::compute(&measured);
 
         let mut rows = Vec::new();
@@ -2744,6 +2820,7 @@ mod tests {
             freeable_bytes: 0,
             link_count: links,
             data_missing: false,
+            shared_blocks: None,
         }
     }
 
@@ -3415,6 +3492,7 @@ mod tests {
             freeable_bytes: 4096,
             link_count: 3,
             data_missing: true,
+            shared_blocks: None,
         };
         let f = facts_of(
             &t,

@@ -84,6 +84,12 @@ pub struct Facts {
     /// Not one of the torrent's files could be read. A seeding torrent in this
     /// state announces data it cannot serve.
     pub data_missing: bool,
+    /// Does one of the torrent's files share blocks with another file (a
+    /// reflink clone)? `None` is "cannot tell": a filesystem that does not
+    /// report it (ZFS, ...), a failed `statfs`, not measured yet, a measurement
+    /// from before this existed. NEVER a default `false`: a condition on it
+    /// must not match what nobody measured.
+    pub shared_blocks: Option<bool>,
     /// Seconds since each tag the torrent wears was set, `(tag, age)`. Filled
     /// only for the tags a condition on `tag_age` names, and only when one
     /// exists (see `tag_ages_used`): reading the dates is a store query a pass
@@ -563,6 +569,7 @@ pub const FIELDS: &[(&str, Kind)] = &[
     ("external_links", Kind::Number),
     ("freeable_bytes", Kind::Size),
     ("data_missing", Kind::Bool),
+    ("shared_blocks", Kind::Bool),
     // How long ago a tag was set on the torrent. The one field that takes an
     // argument: the tag, in `Cond::tag`. Its date comes from `tag_since`.
     ("tag_age", Kind::Duration),
@@ -606,6 +613,7 @@ pub const LINK_FIELDS: &[&str] = &[
     "external_links",
     "freeable_bytes",
     "data_missing",
+    "shared_blocks",
 ];
 
 /// Does this condition tree ask anything that needs the link scan?
@@ -789,6 +797,9 @@ fn bool_of(f: &Facts, field: &str) -> Option<bool> {
         // here: in 4.3 the condition never matched, and NOT of it matched
         // every torrent.
         "data_missing" => f.data_missing,
+        // The one flag that can be unknown: `None` flows out as "cannot
+        // tell", which no `=`, `!=` nor `not` turns into a match.
+        "shared_blocks" => return f.shared_blocks,
         _ => return None,
     })
 }
@@ -1530,6 +1541,70 @@ mod tests {
             of: vec![seeded(), linked()],
         };
         assert!(holds(&either, &unmeasured));
+    }
+
+    /// `shared_blocks` is a flag that can be UNKNOWN (ZFS, not measured, an
+    /// old measurement). Whatever is asked of it, unknown is "cannot tell":
+    /// `= false`, `!= true` and `not(= true)` do not match, and a deletion
+    /// rule that requires "no shared blocks" selects nothing.
+    #[test]
+    fn reflink_shared_blocks_unknown_never_matches_in_any_spelling() {
+        let cond = |field: &str, op: Op, value: &str| {
+            Node::Cond(Cond {
+                field: field.into(),
+                op,
+                value: value.into(),
+                hold: None,
+                tag: None,
+            })
+        };
+        let judge = |n: &Node, f: &Facts| judge_in(n, None).unwrap()(f);
+        let unknown = Facts {
+            external_links: 0.0,
+            shared_blocks: None,
+            ..Facts::default()
+        };
+        let yes = Facts {
+            shared_blocks: Some(true),
+            ..unknown.clone()
+        };
+        let no = Facts {
+            shared_blocks: Some(false),
+            ..unknown.clone()
+        };
+        let is = |v: &str| cond("shared_blocks", Op::Eq, v);
+        let not_true = cond("shared_blocks", Op::Ne, "true");
+        let not_of_true = Node::Not {
+            of: Box::new(is("true")),
+        };
+        for n in [&is("false"), &is("true"), &not_true, &not_of_true] {
+            assert_eq!(judge(n, &unknown), None, "{n:?} on an unknown value");
+        }
+        assert_eq!(judge(&is("true"), &yes), Some(true));
+        assert_eq!(judge(&is("false"), &yes), Some(false));
+        assert_eq!(judge(&is("false"), &no), Some(true));
+        assert_eq!(judge(&not_true, &no), Some(true));
+        assert_eq!(judge(&not_of_true, &no), Some(true));
+        assert_eq!(judge(&not_of_true, &yes), Some(false));
+
+        // The deletion rule: nobody else holds a name AND no shared blocks.
+        let delete_rule = Node::All {
+            of: vec![cond("external_links", Op::Eq, "0"), is("false")],
+        };
+        let m = compile(&delete_rule).unwrap();
+        assert!(!m(&unknown), "unknown selects nothing");
+        assert!(!m(&yes), "shared blocks are kept");
+        assert!(m(&no), "measured unshared is selected");
+        assert!(uses_field(&delete_rule, "shared_blocks"));
+        assert!(needs_link_scan(&delete_rule));
+        assert_eq!(
+            current_value(&unknown, "shared_blocks", None),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            current_value(&yes, "shared_blocks", None),
+            serde_json::Value::Bool(true)
+        );
     }
 
     /// `data_missing` is read like every other flag: 4.3 offered it and

@@ -223,6 +223,7 @@ fn the_scanners_answer_reaches_one_torrent_only_when_its_row_is_current() {
             external_links: 2,
             link_count: 3,
             measured_at: 1,
+            shared_blocks: Some(true),
         },
     );
     s.engines.publish_link_summary(summary);

@@ -945,11 +945,15 @@ async fn status_reports_disk_usage_only_once_counted() {
         shared_bytes: 3000,
         missing_files: 1,
         torrents: 9,
+        cloned_files: 2,
+        clone_unmeasurable_files: 7,
     };
     s.state.engines.publish_catalogue_usage(usage, 1234);
     let after = status_payload(&s.state);
     assert_eq!(after["storage"]["data_bytes"], 5000, "got {after}");
     assert_eq!(after["storage"]["shared_bytes"], 3000);
+    assert_eq!(after["storage"]["cloned_files"], 2);
+    assert_eq!(after["storage"]["clone_unmeasurable_files"], 7);
     assert_eq!(after["storage"]["measured_at"], 1234);
 }
 

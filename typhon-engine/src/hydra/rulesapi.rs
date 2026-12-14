@@ -188,6 +188,7 @@ pub async fn fields(
                     "external_links" => "0 means only Hydranos points at these files, so deleting them loses nothing",
                     "freeable_bytes" => "only files nothing else points at; deleting a shared one frees nothing",
                     "data_missing" => "the torrent is seeding data it cannot read",
+                    "shared_blocks" => "true when one of its files shares disk blocks with another file (a clone made by cp --reflink or a copy-on-write copy) on btrfs or XFS. Hydranos cannot tell whose clone it is: clones made by Hydranos itself or between cross-seeds count as shared, and on btrfs with snapshots almost every file reads as shared. It is measured only while an enabled workflow uses this condition: until the link scan next comes by a torrent after one is added (within a day) it is unknown. This condition is never true where blocks cannot be measured (ZFS, tmpfs, ...) nor while the value is unknown, whatever the comparison (= true, = false, != true, or inside a not)",
                     "tracker_error_class" => "dead only when every tracker it announces to answered that the torrent is unregistered or deleted; a tracker not heard from yet or still retrying counts as alive, and one that cannot be reached is never dead",
                     "tag_age" => "how long ago the chosen tag was set on the torrent; a torrent without that tag never matches. A tag set before dates were kept counts from the day they began",
                     "seeding_time" => "time actually spent seeding since the torrent completed; stopped time is not counted",
@@ -235,9 +236,8 @@ fn field_group(name: &str) -> &'static str {
         "ratio" | "total_uploaded" | "total_downloaded" | "upload_rate" | "download_rate"
         | "num_peers" | "swarm_seeds" | "swarm_leechers" => "Transfer",
         "added_age" | "completed_age" | "seeding_time" | "tag_age" => "Time",
-        "total_size" | "free_space" | "link_count" | "external_links" | "freeable_bytes" => {
-            "Disk & hardlinks"
-        }
+        "total_size" | "free_space" | "link_count" | "external_links" | "freeable_bytes"
+        | "shared_blocks" => "Disk & hardlinks",
         _ => "Other",
     }
 }
@@ -285,6 +285,7 @@ fn field_label(name: &str) -> String {
         "external_links" => "hardlinks from outside Hydranos",
         "freeable_bytes" => "space deleting would really free",
         "data_missing" => "its files are missing from disk",
+        "shared_blocks" => "blocks shared with another file (reflink)",
         "tag_age" => "time since a tag was set",
         // A field added to FIELDS without a label still works; it
         // just reads as the engine spells it.
@@ -707,7 +708,11 @@ fn decide(state: &AppState, w: &Workflow, persist: bool) -> Result<Decision, Str
         .filter(|&i| want.contains(&entries[i].0))
         .filter_map(|i| Some((i, (entries[i].0.clone(), cat[origin[i]].paths()?))))
         .unzip();
-    let fresh = rulesrun::stat_plan_with(plan, rulesrun::scan_threads());
+    let fresh = rulesrun::stat_plan_with(
+        plan,
+        rulesrun::scan_threads(),
+        rules::uses_field(&w.when, "shared_blocks"),
+    );
     let mut rows = Vec::with_capacity(picked.len());
     for (&i, e) in picked.iter().zip(fresh) {
         let stats: Vec<_> = e.1.iter().map(|(_, st)| *st).collect();
@@ -3472,7 +3477,7 @@ mod one_number_tests {
                 .iter()
                 .map(|c| (c.info_hash.clone(), c.paths().unwrap()))
                 .collect();
-            let measured = rulesrun::stat_plan_with(plan, 2);
+            let measured = rulesrun::stat_plan_with(plan, 2, false);
             let rows: Vec<_> = cat
                 .iter()
                 .zip(&measured)
@@ -3651,7 +3656,7 @@ mod one_number_tests {
                 .iter()
                 .map(|e| (e.info_hash.clone(), e.paths().unwrap()))
                 .collect();
-            let measured = rulesrun::stat_plan_with(plan, 1);
+            let measured = rulesrun::stat_plan_with(plan, 1, false);
             let rows: Vec<_> = cat
                 .iter()
                 .zip(&measured)

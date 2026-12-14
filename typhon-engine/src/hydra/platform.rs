@@ -160,6 +160,29 @@ pub struct FileId {
     pub index: u64,
     pub links: u64,
     pub size: u64,
+    /// Whether another file shares this one's blocks (a clone). `file_id`
+    /// leaves it `Unmeasured`; `file_id_measured` fills it in.
+    pub sharing: BlockSharing,
+}
+
+/// Does the file share on-disk blocks with another file?
+///
+/// `nlink` only counts names. A file the media library obtained by cloning
+/// blocks (`cp --reflink`, `FICLONE`: btrfs, XFS) keeps `nlink = 1` while its
+/// bytes are held by somebody else, so it needs its own question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlockSharing {
+    /// Nobody asked (a measurement stored before this existed, or `file_id`
+    /// alone). Read exactly as before: no clone is claimed.
+    #[default]
+    Unmeasured,
+    /// The filesystem answered and no extent is shared.
+    NotShared,
+    /// At least one extent is shared, or the answer failed on a filesystem
+    /// that does support the question (the cautious side).
+    Shared,
+    /// The filesystem cannot say (ZFS, tmpfs, ...), or this is not Linux.
+    Unsupported,
 }
 
 /// Identify the file a path names, WITHOUT following a symlink.
@@ -183,6 +206,7 @@ pub fn file_id(p: &Path) -> Option<FileId> {
         index: m.ino(),
         links: m.nlink(),
         size: m.size(),
+        sharing: BlockSharing::Unmeasured,
     })
 }
 
@@ -231,7 +255,217 @@ pub fn file_id(p: &Path) -> Option<FileId> {
         index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
         links: info.nNumberOfLinks.max(1) as u64,
         size: ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64,
+        sharing: BlockSharing::Unmeasured,
     })
+}
+
+/// `file_id`, plus the clone question (see `block_sharing`). One stat, and at
+/// most one open plus the FIEMAP calls for a file on a filesystem that answers.
+pub fn file_id_measured(p: &Path, buf: &mut FiemapBuf) -> Option<FileId> {
+    let mut id = file_id(p)?;
+    id.sharing = block_sharing(p, id.volume, buf);
+    Some(id)
+}
+
+/// Extents read per ioctl.
+#[cfg(target_os = "linux")]
+const FIEMAP_EXTENTS: usize = 64;
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FiemapExtent {
+    logical: u64,
+    physical: u64,
+    length: u64,
+    reserved64: [u64; 2],
+    flags: u32,
+    reserved: [u32; 3],
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct FiemapReq {
+    start: u64,
+    length: u64,
+    flags: u32,
+    mapped_extents: u32,
+    extent_count: u32,
+    reserved: u32,
+    extents: [FiemapExtent; FIEMAP_EXTENTS],
+}
+
+/// The state one scanning thread keeps across files: the buffer a FIEMAP call
+/// fills (allocated once, no allocation per file nor per extent) and what each
+/// volume was found to support (one `statfs` per volume, not per file).
+#[cfg(target_os = "linux")]
+pub struct FiemapBuf {
+    req: Box<FiemapReq>,
+    /// `st_dev` -> does that filesystem get FIEMAP asked at all.
+    volumes: std::collections::HashMap<u64, bool>,
+    /// For tests: how many times the kernel was asked.
+    pub ioctl_calls: u64,
+    pub statfs_calls: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl FiemapBuf {
+    pub fn new() -> Self {
+        FiemapBuf {
+            // SAFETY: plain integers; all-zero is a valid value.
+            req: Box::new(unsafe { std::mem::zeroed() }),
+            volumes: std::collections::HashMap::new(),
+            ioctl_calls: 0,
+            statfs_calls: 0,
+        }
+    }
+
+    /// Test seam: declare what a volume supports without asking the kernel.
+    #[cfg(test)]
+    pub fn set_volume_supported(&mut self, volume: u64, supported: bool) {
+        self.volumes.insert(volume, supported);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct FiemapBuf;
+
+#[cfg(not(target_os = "linux"))]
+impl FiemapBuf {
+    pub fn new() -> Self {
+        FiemapBuf
+    }
+}
+
+impl Default for FiemapBuf {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The filesystems whose clones this module looks for: XFS and btrfs, the two
+/// that reflink and report it. Everything else is `Unsupported` WITHOUT a
+/// FIEMAP call (ZFS block cloning is not visible there, and a call on a
+/// filesystem that does not know it is only cost).
+#[cfg(target_os = "linux")]
+fn fs_type_supports_fiemap_sharing(f_type: i64) -> bool {
+    const XFS_SUPER_MAGIC: i64 = 0x5846_5342;
+    const BTRFS_SUPER_MAGIC: i64 = 0x9123_683E;
+    f_type == XFS_SUPER_MAGIC || f_type == BTRFS_SUPER_MAGIC
+}
+
+/// `Some(supported)`, `None` when the filesystem could not even be identified.
+#[cfg(target_os = "linux")]
+fn volume_supported(p: &Path, volume: u64, buf: &mut FiemapBuf) -> Option<bool> {
+    if let Some(&s) = buf.volumes.get(&volume) {
+        return Some(s);
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    buf.statfs_calls += 1;
+    // SAFETY: zeroed `statfs` is a valid out-parameter; `c` is NUL-terminated.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let s = fs_type_supports_fiemap_sharing(st.f_type as i64);
+    buf.volumes.insert(volume, s);
+    Some(s)
+}
+
+/// Is any block of this file shared with another file?
+///
+/// Only asked on XFS and btrfs (decided by `statfs`, cached per `volume`);
+/// elsewhere `Unsupported`, with no FIEMAP call. Then FIEMAP without
+/// `FIEMAP_FLAG_SYNC` (no flush of somebody else's dirty data), reading the
+/// whole extent list and stopping at the first shared one.
+///
+/// ⚠️ It says THAT an extent is shared, never with how many files nor with
+/// whom. A clone of one of our own cross-seeds reads the same as a clone in
+/// the media library, so the caller must take every `Shared` as held from
+/// outside.
+///
+/// Failure goes the cautious way: an error on a filesystem that does answer
+/// FIEMAP, or a file that cannot be opened, is `Shared`. Only the three
+/// "no such call" errors on the first call are `Unsupported`.
+#[cfg(target_os = "linux")]
+pub fn block_sharing(p: &Path, volume: u64, buf: &mut FiemapBuf) -> BlockSharing {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const FS_IOC_FIEMAP: u64 = 0xC020_660B;
+    const FIEMAP_EXTENT_LAST: u32 = 0x1;
+    const FIEMAP_EXTENT_SHARED: u32 = 0x2000;
+
+    match volume_supported(p, volume, buf) {
+        Some(true) => {}
+        Some(false) => return BlockSharing::Unsupported,
+        None => return BlockSharing::Shared,
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(p)
+    else {
+        return BlockSharing::Shared;
+    };
+    let fd = file.as_raw_fd();
+    let mut calls = 0;
+    let out = 'scan: {
+        let req = &mut *buf.req;
+        let mut start = 0u64;
+        let mut first = true;
+        loop {
+            req.start = start;
+            req.length = u64::MAX - start;
+            req.flags = 0;
+            req.mapped_extents = 0;
+            req.extent_count = FIEMAP_EXTENTS as u32;
+            calls += 1;
+            // SAFETY: `req` is a live `struct fiemap` followed by room for
+            // `extent_count` extents.
+            let rc = unsafe { libc::ioctl(fd, FS_IOC_FIEMAP as _, req as *mut FiemapReq) };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                if err == libc::EINTR {
+                    continue;
+                }
+                break 'scan if first
+                    && matches!(err, libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL)
+                {
+                    BlockSharing::Unsupported
+                } else {
+                    BlockSharing::Shared
+                };
+            }
+            first = false;
+            let n = (req.mapped_extents as usize).min(FIEMAP_EXTENTS);
+            if n == 0 {
+                break 'scan BlockSharing::NotShared;
+            }
+            let got = &req.extents[..n];
+            if got.iter().any(|e| e.flags & FIEMAP_EXTENT_SHARED != 0) {
+                break 'scan BlockSharing::Shared;
+            }
+            if got.iter().any(|e| e.flags & FIEMAP_EXTENT_LAST != 0) {
+                break 'scan BlockSharing::NotShared;
+            }
+            let last = &got[n - 1];
+            let next = last.logical.saturating_add(last.length);
+            if next <= start {
+                // No progress: the rest cannot be proven unshared.
+                break 'scan BlockSharing::Shared;
+            }
+            start = next;
+        }
+    };
+    buf.ioctl_calls += calls;
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn block_sharing(_p: &Path, _volume: u64, _buf: &mut FiemapBuf) -> BlockSharing {
+    BlockSharing::Unsupported
 }
 
 // ---------------------------------------------------------------------------
@@ -630,5 +864,214 @@ mod tests {
     fn a_path_that_is_not_there_answers_none() {
         let missing = std::env::temp_dir().join("hydranos-no-such-file-4a9f2e");
         assert!(file_id(&missing).is_none());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod reflink_tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn reflink_only_xfs_and_btrfs_are_asked() {
+        assert!(fs_type_supports_fiemap_sharing(0x5846_5342));
+        assert!(fs_type_supports_fiemap_sharing(0x9123_683E));
+        // ZFS, tmpfs, ext4, overlayfs, NFS.
+        for t in [0x2FC1_2FC1, 0x0102_1994, 0xEF53, 0x794C_7630, 0x6969] {
+            assert!(!fs_type_supports_fiemap_sharing(t), "{t:#x}");
+        }
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("hydranos-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("a writable temp dir");
+        d
+    }
+
+    /// A filesystem that does not take the question gets NO FIEMAP call, and
+    /// no `statfs` either once the volume is known.
+    #[test]
+    fn reflink_unsupported_filesystem_gets_no_fiemap_call() {
+        let dir = scratch("reflink-unsup");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"y").unwrap();
+        let mut buf = FiemapBuf::new();
+        let vol = file_id(&a).unwrap().volume;
+        buf.set_volume_supported(vol, false);
+        for p in [&a, &b] {
+            let id = file_id_measured(p, &mut buf).unwrap();
+            assert_eq!(id.sharing, BlockSharing::Unsupported);
+        }
+        assert_eq!(buf.ioctl_calls, 0, "no FIEMAP on an unsupported volume");
+        assert_eq!(buf.statfs_calls, 0, "the volume was already known");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reflink_one_statfs_per_volume_not_per_file() {
+        let dir = scratch("reflink-statfs");
+        let mut buf = FiemapBuf::new();
+        for i in 0..5 {
+            let p = dir.join(format!("f{i}"));
+            std::fs::write(&p, b"x").unwrap();
+            file_id_measured(&p, &mut buf).unwrap();
+        }
+        assert_eq!(buf.statfs_calls, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ficlone(dst: &std::fs::File, src: &std::fs::File) -> std::io::Result<()> {
+        const FICLONE: u64 = 0x4004_9409;
+        let rc = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE as _, src.as_raw_fd()) };
+        if rc < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn ficlone_range(
+        dst: &std::fs::File,
+        src: &std::fs::File,
+        off: u64,
+        len: u64,
+    ) -> std::io::Result<()> {
+        const FICLONERANGE: u64 = 0x4020_940D;
+        #[repr(C)]
+        struct Range {
+            src_fd: i64,
+            src_offset: u64,
+            src_length: u64,
+            dest_offset: u64,
+        }
+        let r = Range {
+            src_fd: src.as_raw_fd() as i64,
+            src_offset: off,
+            src_length: len,
+            dest_offset: off,
+        };
+        let rc = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONERANGE as _, &r as *const Range) };
+        if rc < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn written(path: &std::path::Path, blocks: usize) -> std::fs::File {
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        let block: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        for _ in 0..blocks {
+            f.write_all(&block).unwrap();
+        }
+        f.sync_all().unwrap();
+        f
+    }
+
+    fn sharing_of(p: &std::path::Path, buf: &mut FiemapBuf) -> BlockSharing {
+        file_id_measured(p, buf).unwrap().sharing
+    }
+
+    /// On a real reflink filesystem (XFS, btrfs), or not at all. Set
+    /// `FIEMAP_TEST_DIR` to a directory on one; unset, this says so and
+    /// returns, and if it is set the test FAILS when a clone cannot be made.
+    #[test]
+    fn reflink_real_filesystem() {
+        let Some(base) = std::env::var_os("FIEMAP_TEST_DIR") else {
+            eprintln!("reflink_real_filesystem: SKIPPED (FIEMAP_TEST_DIR not set)");
+            return;
+        };
+        let dir = std::path::Path::new(&base).join(format!("reflink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("FIEMAP_TEST_DIR is writable");
+        let mut buf = FiemapBuf::new();
+
+        // Whole-file clone.
+        let (a, b, alone) = (dir.join("a"), dir.join("b"), dir.join("alone"));
+        let fa = written(&a, 256);
+        let _fl = written(&alone, 256);
+        assert_eq!(sharing_of(&a, &mut buf), BlockSharing::NotShared);
+        let fb = std::fs::File::create(&b).unwrap();
+        ficlone(&fb, &fa).expect("FICLONE failed: FIEMAP_TEST_DIR must be XFS reflink=1 or btrfs");
+        fb.sync_all().unwrap();
+        assert_eq!(sharing_of(&a, &mut buf), BlockSharing::Shared, "the source");
+        assert_eq!(sharing_of(&b, &mut buf), BlockSharing::Shared, "the clone");
+        assert_eq!(sharing_of(&alone, &mut buf), BlockSharing::NotShared);
+
+        // A clone of one range only.
+        let (c, d) = (dir.join("c"), dir.join("d"));
+        let fc = written(&c, 2048);
+        let fd = written(&d, 2048);
+        assert_eq!(sharing_of(&c, &mut buf), BlockSharing::NotShared);
+        ficlone_range(&fd, &fc, 4096 * 1024, 4096 * 64).expect("FICLONERANGE failed");
+        fd.sync_all().unwrap();
+        assert_eq!(
+            sharing_of(&c, &mut buf),
+            BlockSharing::Shared,
+            "partial source"
+        );
+        assert_eq!(
+            sharing_of(&d, &mut buf),
+            BlockSharing::Shared,
+            "partial clone"
+        );
+
+        // The shared extent is far past the first FIEMAP buffer: the list has
+        // to be read to its end.
+        let (e, f) = (dir.join("e"), dir.join("f"));
+        let fe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&e)
+            .unwrap();
+        let block = vec![7u8; 4096];
+        for i in 0..300u64 {
+            std::os::unix::fs::FileExt::write_all_at(&fe, &block, i * 8192).unwrap();
+        }
+        fe.sync_all().unwrap();
+        let ff = std::fs::File::create(&f).unwrap();
+        let before = buf.ioctl_calls;
+        assert_eq!(sharing_of(&e, &mut buf), BlockSharing::NotShared);
+        assert!(
+            buf.ioctl_calls - before > 1,
+            "300 extents need several calls"
+        );
+        ficlone_range(&ff, &fe, 299 * 8192, 4096).expect("FICLONERANGE (last block) failed");
+        ff.sync_all().unwrap();
+        let before = buf.ioctl_calls;
+        assert_eq!(
+            sharing_of(&e, &mut buf),
+            BlockSharing::Shared,
+            "late extent"
+        );
+        assert!(buf.ioctl_calls - before > 1, "found past the first buffer");
+
+        // The guard of a `shared_blocks` rule sees a clone made after the scan.
+        let g = dir.join("g");
+        let fg = written(&g, 16);
+        assert!(crate::linkindex::guard_shared_blocks(std::slice::from_ref(&g)).is_ok());
+        let fh = std::fs::File::create(dir.join("h")).unwrap();
+        ficlone(&fh, &fg).expect("FICLONE failed");
+        fh.sync_all().unwrap();
+        let refused = crate::linkindex::guard_shared_blocks(std::slice::from_ref(&g));
+        assert!(refused.is_err(), "a file cloned since the scan must refuse");
+        // The existing links guard is not concerned with blocks: unchanged.
+        let cached = crate::linkindex::LinkFacts {
+            external_links: 0,
+            link_count: 1,
+            freeable_bytes: 4096 * 16,
+            data_missing: false,
+            shared_blocks: None,
+        };
+        assert!(crate::linkindex::guard(&[g], &dir, &cached).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
