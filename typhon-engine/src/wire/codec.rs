@@ -1,6 +1,6 @@
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
-use tokio_util::codec::{Decoder, Encoder};
+use tokio_util::codec::{Decoder, Encoder, Framed, FramedParts};
 
 use crate::peer::message::Message;
 
@@ -40,6 +40,50 @@ impl BtCodec {
             src.reserve(BULK_READ.saturating_sub(src.len()));
         }
     }
+}
+
+/// What a peer connection's read and write buffers start at. `Framed::new`
+/// gives each 8 KiB up front, 16 KiB a connection, and a seedbox holds tens of
+/// thousands of connections that mostly say a handful of 17-byte messages: a
+/// buffer grows when a frame needs more (`decode` reserves a step at a time),
+/// so starting small costs a busy connection one early growth and an idle one
+/// nothing.
+pub const PEER_FRAME_CAPACITY: usize = 1024;
+
+/// How much is gathered before it is written, the same as with `Framed::new`.
+/// `with_capacity` would lower it with the buffers, and cut the batches of
+/// requests a fast peer gets into many small writes.
+const PEER_WRITE_BATCH: usize = 8 * 1024;
+
+/// A peer connection's framing: the wire codec over `io`, with small buffers.
+pub fn peer_framed<T>(io: T) -> Framed<T, BtCodec>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+{
+    let mut framed = Framed::with_capacity(io, BtCodec::new(), PEER_FRAME_CAPACITY);
+    framed.set_backpressure_boundary(PEER_WRITE_BATCH);
+    framed
+}
+
+/// `peer_framed`, with bytes already taken from the peer: they are decoded
+/// before `io` is read.
+pub fn peer_framed_after<T>(io: T, early: &[u8]) -> Framed<T, BtCodec>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+{
+    if early.is_empty() {
+        return peer_framed(io);
+    }
+    let mut parts = FramedParts::new(io, BtCodec::new());
+    parts.read_buf.extend_from_slice(early);
+    // Only `from_parts` marks the bytes as ready to decode, and it grows both
+    // buffers to 8 KiB: put small ones back.
+    let mut framed = Framed::from_parts(parts);
+    let mut read = BytesMut::with_capacity(PEER_FRAME_CAPACITY.max(early.len()));
+    read.extend_from_slice(early);
+    *framed.read_buffer_mut() = read;
+    *framed.write_buffer_mut() = BytesMut::with_capacity(PEER_FRAME_CAPACITY);
+    framed
 }
 
 impl Default for BtCodec {
@@ -366,5 +410,21 @@ mod tests {
         buf.extend_from_slice(&[0u8, 0, 0, 0]);
         let out = codec.decode(&mut buf).expect("decode must not error");
         assert!(matches!(out, Some(Message::KeepAlive)));
+    }
+
+    /// Bytes taken with the handshake are decoded though the peer sends nothing
+    /// more, and the connection still starts small.
+    #[tokio::test]
+    async fn early_bytes_are_decoded_before_the_stream_is_read() {
+        use futures::StreamExt;
+        let (ours, _peer) = tokio::io::duplex(64);
+        // An Unchoke, then the start of a message that is still to come.
+        let mut framed = peer_framed_after(ours, &[0, 0, 0, 1, 1, 0, 0]);
+        assert!(framed.read_buffer().capacity() <= PEER_FRAME_CAPACITY);
+        assert!(framed.write_buffer().capacity() <= PEER_FRAME_CAPACITY);
+        assert_eq!(framed.backpressure_boundary(), PEER_WRITE_BATCH);
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), framed.next()).await;
+        assert!(matches!(first, Ok(Some(Ok(Message::Unchoke)))));
+        assert_eq!(&framed.read_buffer()[..], [0, 0]);
     }
 }
