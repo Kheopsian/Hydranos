@@ -37,6 +37,11 @@ if [ "$1" = "--inside-net-admin" ]; then
     printf '#!/bin/sh\namb=$(grep ^CapAmb /proc/self/status | cut -f2)\necho "$(id -u):$(id -g) amb=$(( 0x$amb >> 12 & 1 ))"\n' > /usr/local/bin/hydranos
     check "NET_ADMIN granted, no PUID/PGID: kept" "1000:1000 amb=1" "$(run)"
     check "NET_ADMIN granted, HYDRANOS_CAP_NET_ADMIN=0: dropped" "1000:1000 amb=0" "$(run HYDRANOS_CAP_NET_ADMIN=0)"
+    # A PUID naming an account of the image (33, www-data) still runs in PGID,
+    # and in none of that account's groups.
+    # shellcheck disable=SC2016 # expanded by the stand-in when it runs, not here
+    printf '#!/bin/sh\necho "$(id -u):$(id -g) groups=$(id -G)"\n' > /usr/local/bin/hydranos
+    check "NET_ADMIN, PUID of an existing account: PGID honoured" "33:9999 groups=9999" "$(run PUID=33 PGID=9999)"
     exit $fail
 fi
 
