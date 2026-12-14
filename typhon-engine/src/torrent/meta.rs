@@ -604,6 +604,9 @@ pub struct PeerStats {
     /// timer at all, so without a wake it would drain the queue at its next
     /// scrap of traffic -- long after the hole at the other end has closed.
     pub punch_wake: tokio::sync::Notify,
+    /// How many introductions this peer has been sent lately. The outbox is
+    /// emptied as fast as it fills, so it bounds nothing over time.
+    pub punches_sent: std::sync::Mutex<crate::peer::holepunch::ConnectBudget>,
     /// Set once this session is on its way out: asked to close to make room
     /// for a new peer at the connection ceiling (`peer::turnover`), or its
     /// guard already dropped. Whoever flips it first decides; a session is
@@ -651,6 +654,7 @@ impl PeerStats {
             listen_port: std::sync::atomic::AtomicU16::new(0),
             punch_outbox: std::sync::Mutex::new(Vec::new()),
             punch_wake: tokio::sync::Notify::new(),
+            punches_sent: Default::default(),
             closing: AtomicBool::new(false),
             evict_wake: tokio::sync::Notify::new(),
         }
