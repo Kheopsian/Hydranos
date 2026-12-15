@@ -474,3 +474,30 @@ fn an_idle_torrent_in_the_catalogue_costs() {
         drop(keep);
     });
 }
+
+/// An incomplete torrent keeps a picker; at rest, with no peer connected, it
+/// should cost availability (2 B a piece) and one bit a piece for what we hold.
+/// It was a byte, so 3 B a piece.
+#[test]
+fn a_picker_holds_one_bit_a_piece_for_what_we_have() {
+    use typhon_engine::torrent::piece_picker::PiecePicker;
+    let _one = exclusive();
+    const PIECES: u32 = 80_000;
+    let (b0, _) = snapshot();
+    let p = PiecePicker::new(PIECES);
+    let (b1, _) = snapshot();
+    let held: isize = (0..40).map(|c| b1[c] - b0[c]).sum();
+    println!(
+        "{} B for {} pieces = {:.2} B a piece",
+        held,
+        PIECES,
+        held as f64 / PIECES as f64
+    );
+    assert!(
+        held <= PIECES as isize * 2 + PIECES as isize / 8 + 1_024,
+        "a picker holds {} B for {} pieces",
+        held,
+        PIECES
+    );
+    drop(p);
+}
