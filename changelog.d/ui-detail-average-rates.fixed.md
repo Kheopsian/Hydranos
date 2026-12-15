@@ -1,0 +1,1 @@
+- The torrent detail panel shows real Avg Download and Avg Upload figures (lifetime bytes over the time since the torrent was added, as in the qBittorrent API) instead of a constant 0.

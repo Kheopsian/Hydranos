@@ -1459,16 +1459,9 @@ pub(super) async fn qbit_torrent_properties(
         .map(crate::qbitrow::metainfo_extras)
         .unwrap_or((None, String::new(), String::new()));
     let int = |k: &str| native.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
-    let elapsed = (now - added).max(0);
-    // qBittorrent's averages: what moved, over the time the torrent has been
-    // here. Lifetime bytes over time since added, so a restart does not reset
-    // them to the session's.
+    // qBittorrent's averages, shared with the detail panel.
     let avg = |bytes: &serde_json::Value| {
-        if elapsed > 0 {
-            bytes.as_i64().unwrap_or(0) / elapsed
-        } else {
-            0
-        }
+        crate::row::average_rate(bytes.as_i64().unwrap_or(0), added, now)
     };
     // Connected peers are one count in this engine (seeds and leechers are not
     // told apart once connected): all of them are `peers`, and `seeds` -- the

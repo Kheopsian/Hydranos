@@ -39,6 +39,18 @@ pub struct StoreFacts {
     pub content_folder: Option<bool>,
 }
 
+/// A torrent's average rate the way qBittorrent reports it: lifetime bytes
+/// over the seconds since it was added, so a restart does not reset it to the
+/// session's. 0 before a full second has passed.
+pub fn average_rate(bytes: i64, added: i64, now: i64) -> i64 {
+    let elapsed = now - added;
+    if elapsed > 0 {
+        bytes.max(0) / elapsed
+    } else {
+        0
+    }
+}
+
 /// Go emits a float64 the way encoding/json does: an integral value prints
 /// without a decimal point. serde_json would print 1.0 where Go prints 1, which
 /// changes the bytes of every row.

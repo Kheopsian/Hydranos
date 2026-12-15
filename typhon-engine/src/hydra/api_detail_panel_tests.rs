@@ -527,6 +527,9 @@ async fn both(
         "isolated_from",
         "checking_progress",
         "check_queued",
+        // A constant 0 in the frozen copy; checked on their own below.
+        "avg_download_rate",
+        "avg_upload_rate",
     ] {
         before[k] = now[k].clone();
     }
@@ -707,6 +710,56 @@ async fn the_fast_panel_of_a_live_torrent_is_the_panel_it_replaced() {
         "the new panel differs from the old one"
     );
     assert_sources(&now, &t, &hash, "alpha", "movies", true);
+}
+
+/// The panel's average rates are the torrent's lifetime bytes over the time
+/// since it was added, the same figures as the qBittorrent properties. They
+/// were a constant 0.
+#[tokio::test]
+async fn the_panel_averages_are_lifetime_bytes_over_the_time_since_added() {
+    use std::sync::atomic::Ordering;
+    let s = state_from(
+        "detail-averages",
+        &format!("[daemon]\napi_key = \"{KEY}\"\n"),
+    );
+    let (hash, t, _peers) = fixture(&s, "hoard", "alpha", "movies", true).await;
+    // Large enough that the averages over the years since STORE_ADDED are
+    // well above zero.
+    t.total_uploaded
+        .store(3_000_000_000_000_000, Ordering::Relaxed);
+    t.total_downloaded
+        .store(200_000_000_000_000, Ordering::Relaxed);
+    let p = get(&s, &format!("/api/hoard/torrents/{hash}")).await;
+    let q = get(&s, &format!("/api/v2/torrents/properties?hash={hash}")).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    for (avg, total, qbit) in [
+        ("avg_upload_rate", "total_upload", "up_speed_avg"),
+        ("avg_download_rate", "total_download", "dl_speed_avg"),
+    ] {
+        let got = p[avg].as_i64().unwrap_or(0);
+        let want = p[total].as_i64().unwrap() / (now - STORE_ADDED);
+        assert!(want > 0, "{total}: the fixture must make a visible average");
+        assert!(
+            (got - want).abs() <= want / 1000 + 1,
+            "{avg}: {got}, expected about {want}"
+        );
+        let from_qbit = q[qbit].as_i64().unwrap();
+        assert!(
+            (got - from_qbit).abs() <= from_qbit / 1000 + 1,
+            "{avg} {got} vs qBittorrent {qbit} {from_qbit}"
+        );
+    }
+}
+
+#[test]
+fn an_average_rate_is_zero_before_a_second_has_passed() {
+    assert_eq!(crate::row::average_rate(1_000, 100, 100), 0);
+    assert_eq!(crate::row::average_rate(1_000, 100, 90), 0, "clock behind");
+    assert_eq!(crate::row::average_rate(1_000, 100, 110), 100);
+    assert_eq!(crate::row::average_rate(-5, 100, 110), 0);
 }
 
 /// The detail carries the date of each tag as `tag_since`, and adds

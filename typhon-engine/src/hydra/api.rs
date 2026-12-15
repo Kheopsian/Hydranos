@@ -14206,6 +14206,10 @@ fn detail_payload(
     let ratio = row.get("ratio").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
     let (pieces_have, pieces_total) = typhon_engine::rpc::dispatch::pieces_held(torrent);
+    // The same averages as the qBittorrent properties: lifetime bytes over the
+    // time since added. They were a constant 0 here, a leftover of 3.x.
+    let added = i(&row, "added_time");
+    let now = now_secs();
 
     serde_json::json!({
         // 0, not the engine's real figure: 3.x fills this from its IPC status,
@@ -14213,9 +14217,9 @@ fn detail_payload(
         // true value would be an improvement AND a difference -- one to make on
         // purpose later, not here.
         "active_time": 0,
-        "added_time": i(&row, "added_time"),
-        "avg_download_rate": 0,
-        "avg_upload_rate": 0,
+        "added_time": added,
+        "avg_download_rate": crate::row::average_rate(total_download, added, now),
+        "avg_upload_rate": crate::row::average_rate(total_upload, added, now),
         "category": row.get("category").cloned().unwrap_or_else(|| "".into()),
         "completed_time": i(&row, "completed_time"),
         "connections_limit": 0,
