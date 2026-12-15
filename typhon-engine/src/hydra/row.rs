@@ -339,6 +339,19 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
     row.insert("state".into(), state.into());
     row.insert("swarm_leechers".into(), i(engine, "list_peers").into());
     row.insert("swarm_seeds".into(), i(engine, "list_seeds").into());
+    // The DHT's own estimate (BEP 33), beside the tracker figures and never in
+    // them. Only when the engine has a fresh one: the key is absent otherwise,
+    // so the rows of an engine without a DHT are what they were.
+    for key in [
+        "dht_swarm_seeds",
+        "dht_swarm_leechers",
+        "dht_swarm_saturated",
+        "swarm_counted",
+    ] {
+        if let Some(v) = engine.get(key) {
+            row.insert(key.into(), v.clone());
+        }
+    }
     row.insert(
         "tags".into(),
         if facts.tags.is_empty() {

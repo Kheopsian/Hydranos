@@ -3411,6 +3411,66 @@ mod tests {
         assert!(dead(&facts_now(&t, store_row())));
     }
 
+    // ⭐ A workflow rule reads the trackers' swarm and never the DHT's estimate
+    // (BEP 33): a torrent with an estimate and no tracker answer is still a swarm
+    // nobody measured, and `swarm_seeds` is the tracker's count when there is one.
+    #[tokio::test]
+    async fn a_rule_on_swarm_seeds_never_sees_the_dht_estimate() {
+        let s = guard_state("rule-dht-estimate");
+        let hash = guard_add(&s, "hoard", &guard_torrent("a.bin", 40000, &[]));
+        let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+        let t = s
+            .state
+            .engines
+            .get("hoard")
+            .unwrap()
+            .manager
+            .get(&ih)
+            .unwrap();
+        t.record_dht_swarm(
+            typhon_engine::dht::SwarmEstimate {
+                seeds: 1225,
+                leechers: 40,
+                saturated: false,
+            },
+            std::time::Instant::now(),
+        );
+        assert!(
+            t.dht_swarm(std::time::Instant::now()).is_some(),
+            "the fixture: an estimate is held"
+        );
+        let on = |field: &str, value: &str| {
+            crate::rules::compile(&Node::Cond(Cond {
+                field: field.into(),
+                op: Op::Eq,
+                value: value.into(),
+                hold: None,
+                tag: None,
+            }))
+            .unwrap()
+        };
+        let f = facts_now(&t, store_row());
+        assert!(f.swarm_seeds.is_nan() && f.swarm_leechers.is_nan() && f.num_seeds.is_nan());
+        for (field, value) in [
+            ("swarm_seeds", "1225"),
+            ("swarm_seeds", "0"),
+            ("swarm_leechers", "40"),
+            ("num_seeds", "1225"),
+        ] {
+            assert!(
+                !on(field, value)(&f),
+                "{field} == {value} matched the DHT estimate"
+            );
+        }
+
+        t.scrape_seeders.store(3, Relaxed);
+        t.scrape_leechers.store(5, Relaxed);
+        t.scrape_known.store(true, Relaxed);
+        let f = facts_now(&t, store_row());
+        assert_eq!((f.swarm_seeds, f.swarm_leechers), (3.0, 5.0));
+        assert!(on("swarm_seeds", "3")(&f) && !on("swarm_seeds", "1225")(&f));
+    }
+
     #[test]
     fn the_counters_and_the_seeding_time_are_read_as_they_stand() {
         let t = held(&guard_torrent("a.bin", 40000, &[]), None);

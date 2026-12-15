@@ -1250,6 +1250,9 @@ pub struct ManagerLink {
     /// Something `update_rates` only learns from a full sweep has changed (a
     /// torrent came or went, a state changed): the next tick sweeps.
     pub(crate) dirty: AtomicBool,
+    /// What this engine's DHT estimated of each swarm (BEP 33), for display.
+    /// Empty on an engine without a DHT.
+    pub dht_swarm: crate::dht::SwarmCache,
 }
 
 /// A torrent's tracker tiers, with a change signal.
@@ -1871,6 +1874,23 @@ impl TorrentState {
             have = have.saturating_sub(plen - self.meta.piece_size(n - 1) as u64);
         }
         self.meta.total_size.saturating_sub(have)
+    }
+
+    /// Keep the DHT's latest estimate of this torrent's swarm (BEP 33), for
+    /// display, replacing the last one. Nothing when the torrent is outside a
+    /// manager.
+    pub fn record_dht_swarm(&self, estimate: crate::dht::SwarmEstimate, now: std::time::Instant) {
+        if let Some(link) = self.live_trackers.link() {
+            link.dht_swarm.put(self.info_hash, estimate, now);
+        }
+    }
+
+    /// The DHT's estimate of this torrent's swarm, if one is fresh at `now`
+    /// (see `dht::SWARM_ESTIMATE_TTL`). Never the trackers' counts.
+    pub fn dht_swarm(&self, now: std::time::Instant) -> Option<crate::dht::SwarmEstimate> {
+        self.live_trackers
+            .link()
+            .and_then(|l| l.dht_swarm.get(&self.info_hash, now))
     }
 
     /// Is this torrent barred from downloading? See `seed_only`.

@@ -527,6 +527,12 @@ async fn both(
         "isolated_from",
         "checking_progress",
         "check_queued",
+        // Added after the copy was frozen: the DHT estimate and the flag that
+        // says whether a tracker has counted. Their own test is below.
+        "dht_swarm_seeds",
+        "dht_swarm_leechers",
+        "dht_swarm_saturated",
+        "swarm_counted",
         // A constant 0 in the frozen copy; checked on their own below.
         "avg_download_rate",
         "avg_upload_rate",
@@ -950,4 +956,134 @@ async fn the_fast_panel_of_a_second_hoard_engine_differs_only_by_its_row() {
 #[tokio::test]
 async fn the_fast_panel_of_a_second_race_engine_differs_only_by_its_row() {
     a_second_engine_differs_only_by_its_row("race", "vpn1", "delta", "Race").await;
+}
+
+/// ⭐⭐ The DHT's estimate of the swarm is in the panel under fields of its
+/// own, and the tracker figures beside it are the trackers'. null, not 0,
+/// when there is no estimate; a tracker that answered 0 is `swarm_counted`.
+#[tokio::test]
+async fn the_panel_carries_the_dht_estimate_apart_from_the_tracker_counts() {
+    use std::sync::atomic::Ordering;
+    let s = state_from(
+        "detail-dht-estimate",
+        &format!("[daemon]\napi_key = \"{KEY}\"\n"),
+    );
+    let (hash, t, _peers) = fixture(&s, "hoard", "alpha", "movies", true).await;
+    let uri = format!("/api/hoard/torrents/{hash}");
+
+    let none = get(&s, &uri).await;
+    assert!(none["dht_swarm_seeds"].is_null() && none["dht_swarm_leechers"].is_null());
+    assert_eq!(none["dht_swarm_saturated"], false);
+    assert_eq!(none["swarm_counted"], false, "no tracker has counted");
+
+    t.scrape_seeders.store(3, Ordering::Relaxed);
+    t.scrape_leechers.store(0, Ordering::Relaxed);
+    t.scrape_known.store(true, Ordering::Relaxed);
+    t.record_dht_swarm(
+        typhon_engine::dht::SwarmEstimate {
+            seeds: 1225,
+            leechers: 40,
+            saturated: true,
+        },
+        std::time::Instant::now(),
+    );
+    let p = get(&s, &uri).await;
+    assert_eq!(p["dht_swarm_seeds"], 1225);
+    assert_eq!(p["dht_swarm_leechers"], 40);
+    assert_eq!(p["dht_swarm_saturated"], true);
+    assert_eq!(p["swarm_counted"], true);
+    assert_eq!(p["swarm_seeds"], 3, "the tracker's, not the DHT's");
+    assert_eq!(p["swarm_leechers"], 0, "a tracker's 0 is its own");
+
+    // The list row has the same fields, and its swarm_seeds is the tracker's.
+    let rows = get(&s, "/api/hoard/torrents").await;
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["info_hash"] == hash.as_str())
+        .expect("the row");
+    assert_eq!(row["dht_swarm_seeds"], 1225);
+    assert_eq!(row["dht_swarm_saturated"], true);
+    assert_eq!(row["swarm_counted"], true);
+    assert_eq!(row["swarm_seeds"], 3);
+}
+
+/// A torrent with no estimate has a row with none of the new keys: a list of
+/// a million of them grows by nothing.
+#[tokio::test]
+async fn a_row_without_an_estimate_carries_no_dht_key() {
+    let s = state_from(
+        "list-no-dht-keys",
+        &format!("[daemon]\napi_key = \"{KEY}\"\n"),
+    );
+    let (hash, _t, _peers) = fixture(&s, "hoard", "alpha", "movies", true).await;
+    let rows = get(&s, "/api/hoard/torrents").await;
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["info_hash"] == hash.as_str())
+        .expect("the row");
+    let keys: Vec<&String> = row
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|k| k.contains("dht_") || *k == "swarm_counted")
+        .collect();
+    assert!(keys.is_empty(), "{keys:?}");
+}
+
+/// ⭐⭐ qBittorrent's `properties` and `info` render the same fields, with the
+/// same values, for a torrent that has a DHT estimate as for one that has
+/// not: `seeds_total`, `peers_total` and `last_seen` are the trackers'.
+#[tokio::test]
+async fn the_qbit_api_is_the_same_with_or_without_a_dht_estimate() {
+    use std::sync::atomic::Ordering;
+    let s = state_from(
+        "qbit-dht-estimate",
+        &format!("[daemon]\napi_key = \"{KEY}\"\n"),
+    );
+    let (hash, t, _peers) = fixture(&s, "hoard", "alpha", "movies", true).await;
+    t.scrape_seeders.store(0, Ordering::Relaxed);
+    t.scrape_leechers.store(0, Ordering::Relaxed);
+    t.scrape_known.store(false, Ordering::Relaxed);
+    let props = format!("/api/v2/torrents/properties?hash={hash}");
+    let info = format!("/api/v2/torrents/info?hashes={hash}");
+    let (p0, i0) = (get(&s, &props).await, get(&s, &info).await);
+
+    t.record_dht_swarm(
+        typhon_engine::dht::SwarmEstimate {
+            seeds: 1225,
+            leechers: 40,
+            saturated: false,
+        },
+        std::time::Instant::now(),
+    );
+    let (p1, i1) = (get(&s, &props).await, get(&s, &info).await);
+
+    let same = |a: &serde_json::Value, b: &serde_json::Value, what: &str| {
+        let keys = |v: &serde_json::Value| -> Vec<String> {
+            v.as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(keys(a), keys(b), "{what}: the fields changed");
+        for k in [
+            "seeds_total",
+            "peers_total",
+            "last_seen",
+            "seeds",
+            "peers",
+            "num_complete",
+            "num_incomplete",
+            "num_seeds",
+            "num_leechs",
+        ] {
+            assert_eq!(a.get(k), b.get(k), "{what}: {k} moved");
+        }
+        assert!(a.as_object().unwrap().keys().all(|k| !k.contains("dht")));
+    };
+    same(&p0, &p1, "properties");
+    same(&i0[0], &i1[0], "info");
+    assert_eq!(p1["seeds_total"], 0, "the tracker's, not the DHT's 1225");
+    assert_eq!(p1["peers_total"], 0);
 }

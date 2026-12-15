@@ -30,16 +30,65 @@
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use futures::StreamExt;
-use librqbit_dht::{Dht, DhtBuilder, Id20};
+pub use librqbit_dht::SwarmEstimate;
+use librqbit_dht::{Dht, DhtBuilder, Id20, SCRAPE_INTERVAL};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tracing::{info, warn};
 
 use crate::torrent::meta::{InfoHash, TorrentState, TorrentStatus};
+
+/// How long an estimate of a swarm stays readable: two scrape cycles. A torrent
+/// that stopped, or whose scrape nobody answered, reads as unmeasured after it
+/// rather than keeping a number nobody refreshes.
+pub const SWARM_ESTIMATE_TTL: Duration = Duration::from_secs(2 * SCRAPE_INTERVAL.as_secs());
+
+/// The latest BEP 33 estimate of each swarm an engine's DHT scraped, with the
+/// moment it was made. One entry per torrent, replaced by each scrape, so it
+/// holds at most one per tracked torrent. Display only: the panel and the list
+/// read it, nothing decides on it. The clock is passed in.
+#[derive(Default)]
+pub struct SwarmCache {
+    map: DashMap<InfoHash, (SwarmEstimate, Instant)>,
+}
+
+impl SwarmCache {
+    pub fn put(&self, info_hash: InfoHash, estimate: SwarmEstimate, now: Instant) {
+        self.map.insert(info_hash, (estimate, now));
+    }
+
+    /// The estimate, unless it is older than `SWARM_ESTIMATE_TTL`; a stale one
+    /// is dropped on the way.
+    pub fn get(&self, info_hash: &InfoHash, now: Instant) -> Option<SwarmEstimate> {
+        // Hoard has no DHT: its cache is empty, and a list of a million rows
+        // must not pay a hash and a shard lock each to learn it.
+        if self.map.is_empty() {
+            return None;
+        }
+        let (estimate, at) = *self.map.get(info_hash)?;
+        if now.saturating_duration_since(at) > SWARM_ESTIMATE_TTL {
+            self.map.remove_if(info_hash, |_, (_, seen)| *seen == at);
+            return None;
+        }
+        Some(estimate)
+    }
+
+    pub fn remove(&self, info_hash: &InfoHash) {
+        self.map.remove(info_hash);
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
 
 /// Whether an engine may run a DHT node, and why not when it may not.
 ///
@@ -337,7 +386,17 @@ impl DhtSession {
             return;
         }
         let dht = self.dht.clone();
-        self.track_with(torrent, move |port| dht.get_peers(Id20::new(ih), port));
+        let weak = Arc::downgrade(&torrent);
+        self.track_with(torrent, move |port| {
+            // The estimate goes to the cache of the engine that holds the
+            // torrent; a torrent gone by then takes nothing with it.
+            let weak = weak.clone();
+            dht.get_peers_scrape(Id20::new(ih), port, move |estimate| {
+                if let Some(t) = weak.upgrade() {
+                    t.record_dht_swarm(estimate, Instant::now());
+                }
+            })
+        });
     }
 
     /// The body of `track_torrent`, over any lookup: `lookup(port)` opens a
@@ -1074,5 +1133,134 @@ mod tests {
             .await
             .expect("no lookup was opened")
             .expect("the task is gone")
+    }
+
+    fn estimate(seeds: u64, leechers: u64, saturated: bool) -> SwarmEstimate {
+        SwarmEstimate {
+            seeds,
+            leechers,
+            saturated,
+        }
+    }
+
+    // An estimate is read while it is fresh and is gone after two scrape
+    // cycles. The clock is the test's.
+    #[test]
+    fn an_estimate_is_exposed_while_fresh_and_gone_when_too_old() {
+        let cache = SwarmCache::default();
+        let t0 = Instant::now();
+        let ih = [1u8; 20];
+        assert_eq!(cache.get(&ih, t0), None, "nothing scraped yet");
+        cache.put(ih, estimate(1225, 40, false), t0);
+        assert_eq!(cache.get(&ih, t0), Some(estimate(1225, 40, false)));
+        assert_eq!(
+            cache.get(&ih, t0 + SWARM_ESTIMATE_TTL),
+            Some(estimate(1225, 40, false)),
+            "exactly two cycles old is still fresh"
+        );
+        assert_eq!(
+            cache.get(&ih, t0 + SWARM_ESTIMATE_TTL + Duration::from_secs(1)),
+            None
+        );
+        assert!(cache.is_empty(), "a stale entry does not stay");
+        assert_eq!(SWARM_ESTIMATE_TTL, SCRAPE_INTERVAL * 2);
+    }
+
+    // One estimate per torrent: a new scrape replaces it, it does not add one.
+    #[test]
+    fn a_new_scrape_replaces_the_estimate() {
+        let cache = SwarmCache::default();
+        let t0 = Instant::now();
+        cache.put([1; 20], estimate(10, 1, false), t0);
+        cache.put(
+            [1; 20],
+            estimate(20, 2, true),
+            t0 + Duration::from_secs(600),
+        );
+        cache.put([2; 20], estimate(5, 5, false), t0);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(
+            cache.get(&[1; 20], t0 + Duration::from_secs(601)),
+            Some(estimate(20, 2, true))
+        );
+    }
+
+    // ⭐ The torrent's row carries the estimate under keys of its own. The
+    // tracker's figures stay the tracker's, a 0 from a tracker included, and a
+    // torrent without an estimate carries none of the new keys at all.
+    #[test]
+    fn the_estimate_is_in_its_own_keys_and_the_tracker_figures_do_not_move() {
+        let (mgr, root) = manager("estimate-row");
+        let ih = healthy_seed(&mgr);
+        let t = mgr.get(&ih).unwrap();
+        t.scrape_seeders.store(3, Ordering::Relaxed);
+        t.scrape_leechers.store(5, Ordering::Relaxed);
+        t.scrape_known.store(true, Ordering::Relaxed);
+
+        let before = crate::rpc::dispatch::torrent_to_json(&t);
+        for key in [
+            "dht_swarm_seeds",
+            "dht_swarm_leechers",
+            "dht_swarm_saturated",
+            "swarm_counted",
+        ] {
+            assert!(before.get(key).is_none(), "{key} without an estimate");
+        }
+
+        let link = t
+            .live_trackers
+            .link()
+            .expect("a torrent in a manager has its link");
+        let now = Instant::now();
+        link.dht_swarm
+            .put(t.info_hash, estimate(1225, 40, true), now);
+        let after = crate::rpc::dispatch::torrent_to_json(&t);
+        assert_eq!(after["dht_swarm_seeds"], 1225);
+        assert_eq!(after["dht_swarm_leechers"], 40);
+        assert_eq!(after["dht_swarm_saturated"], true);
+        assert_eq!(after["swarm_counted"], true);
+        // The tracker's figures are what they were.
+        for key in ["list_seeds", "num_seeds", "list_peers"] {
+            assert_eq!(after[key], before[key], "{key} moved");
+        }
+        assert_eq!(
+            (after["list_seeds"].as_u64(), after["list_peers"].as_u64()),
+            (Some(3), Some(5))
+        );
+
+        // Too old, it is not in the row.
+        let mut row = before.clone();
+        crate::rpc::dispatch::dht_swarm_into(&mut row, &t, now + SWARM_ESTIMATE_TTL * 2);
+        assert!(row.get("dht_swarm_seeds").is_none());
+
+        // (The stale read dropped it: a scrape brings it back.)
+        t.record_dht_swarm(estimate(1225, 40, true), Instant::now());
+        // The tracker said 0: a real zero (counted), whatever the DHT thinks.
+        t.scrape_seeders.store(0, Ordering::Relaxed);
+        let zero = crate::rpc::dispatch::torrent_to_json(&t);
+        assert_eq!(zero["list_seeds"], 0);
+        assert_eq!(zero["swarm_counted"], true);
+        // No tracker has answered: the row says so.
+        t.scrape_known.store(false, Ordering::Relaxed);
+        assert_eq!(
+            crate::rpc::dispatch::torrent_to_json(&t)["swarm_counted"],
+            false
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // A torrent that is removed takes its estimate with it.
+    #[test]
+    fn a_removed_torrent_leaves_no_estimate_behind() {
+        let (mgr, root) = manager("estimate-removed");
+        let ih = healthy_seed(&mgr);
+        let t = mgr.get(&ih).unwrap();
+        let link = t.live_trackers.link().unwrap();
+        link.dht_swarm
+            .put(t.info_hash, estimate(7, 7, false), Instant::now());
+        assert_eq!(link.dht_swarm.len(), 1);
+        mgr.remove_torrent(&ih, true).unwrap();
+        assert!(link.dht_swarm.is_empty(), "the entry outlived its torrent");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

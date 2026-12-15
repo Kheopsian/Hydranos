@@ -691,6 +691,7 @@ impl TorrentManager {
     }
 
     fn untrack_in_dht(&self, info_hash: &InfoHash) {
+        self.link.dht_swarm.remove(info_hash);
         if let Some(dht) = self.dht.get() {
             dht.untrack_torrent(info_hash);
         }

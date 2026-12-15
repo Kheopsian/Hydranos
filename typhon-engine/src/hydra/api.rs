@@ -4818,6 +4818,8 @@ fn enforce_error_class(
 const NUMERIC_ROW_FIELDS: &[&str] = &[
     "swarm_seeds",
     "swarm_leechers",
+    "dht_swarm_seeds",
+    "dht_swarm_leechers",
     "progress",
     "total_download",
     "total_upload",
@@ -14269,6 +14271,16 @@ fn detail_payload(
         "state": row.get("state").cloned().unwrap_or_else(|| "".into()),
         "swarm_leechers": i(&row, "swarm_leechers"),
         "swarm_seeds": i(&row, "swarm_seeds"),
+        // The DHT's estimate of the swarm (BEP 33), for display only: its own
+        // fields, never folded into the tracker figures above. null when the
+        // engine has no fresh estimate (no DHT, a private torrent, none yet).
+        "dht_swarm_seeds": row.get("dht_swarm_seeds").cloned().unwrap_or(serde_json::Value::Null),
+        "dht_swarm_leechers": row.get("dht_swarm_leechers").cloned().unwrap_or(serde_json::Value::Null),
+        // The estimate is a floor ("at least") when a filter is full.
+        "dht_swarm_saturated": row.get("dht_swarm_saturated").cloned().unwrap_or(serde_json::Value::Bool(false)),
+        // A tracker has answered with a count: swarm_seeds / swarm_leechers
+        // above are then a measure, 0 included, and not "nobody asked".
+        "swarm_counted": torrent.scrape_known.load(std::sync::atomic::Ordering::Relaxed),
         "torrent_error": row.get("torrent_error").cloned().unwrap_or(serde_json::Value::Bool(false)),
         // The panel prints it under the error badge; without it every error
         // read "unknown error", the path that would fix it included.

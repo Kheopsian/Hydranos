@@ -340,7 +340,7 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
         .unwrap_or_default();
     let error_msg = t.error_msg.lock().map(|g| g.clone()).unwrap_or_default();
 
-    json!({
+    let mut row = json!({
         "info_hash": hex_encode(&t.info_hash),
         "name": t.meta.content_name(),
         "state": state,
@@ -381,7 +381,35 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
         "tracker_error_msg": tracker_error,
         "tracker_error_class": t.tracker_error_class(),
         "error_msg": error_msg,
-    })
+    });
+    dht_swarm_into(&mut row, t, std::time::Instant::now());
+    row
+}
+
+/// Add the DHT's estimate of this torrent's swarm (BEP 33), when there is a
+/// fresh one: `dht_swarm_seeds`, `dht_swarm_leechers`, `dht_swarm_saturated`,
+/// and `swarm_counted`, whether a tracker has answered with a count. Keys of
+/// their own, display only: `num_seeds`, `list_seeds` and `list_peers` stay the
+/// trackers' figures, and a torrent without an estimate (every one on an
+/// engine without a DHT) carries none of these keys, so a list of a million
+/// rows grows by nothing.
+pub fn dht_swarm_into(
+    row: &mut Value,
+    t: &crate::torrent::meta::TorrentState,
+    now: std::time::Instant,
+) {
+    let Some(e) = t.dht_swarm(now) else {
+        return;
+    };
+    if let Some(o) = row.as_object_mut() {
+        o.insert("dht_swarm_seeds".into(), e.seeds.into());
+        o.insert("dht_swarm_leechers".into(), e.leechers.into());
+        o.insert("dht_swarm_saturated".into(), e.saturated.into());
+        o.insert(
+            "swarm_counted".into(),
+            t.scrape_known.load(Ordering::Relaxed).into(),
+        );
+    }
 }
 
 #[cfg(test)]
