@@ -80,6 +80,46 @@ const THEIR_ID: [u8; 20] = *b"-qB5220-bbbbbbbbbbbb";
 #[test]
 fn an_idle_seeding_peer_costs() {
     let _one = exclusive();
+    let (per_peer, _) = idle_seeding_peer(300, 200, false);
+    // Measured 7.5 KiB when this was written: two 1 KiB buffers, the
+    // session's own state, and the client ends' read buffers. Before the
+    // buffers started small it was 8 KiB more. Raise it on purpose.
+    assert!(
+        per_peer <= 10_000,
+        "an idle connection holds {} bytes",
+        per_peer
+    );
+}
+
+/// What the remote peer's bitfield adds to a connection, by piece count.
+/// `with_picker` is the state of a torrent that is still downloading.
+#[test]
+fn a_remote_bitfield_costs_a_connection_one_bit_per_piece() {
+    let _one = exclusive();
+    let base = idle_seeding_peer(300, 100, false).0;
+    for pieces in [4_096u32, 30_000, 200_000] {
+        let (cost, _) = idle_seeding_peer(pieces, 100, false);
+        println!(
+            "{:>8} pieces: {:>8} B per peer ({:+} over 300 pieces; bitfield itself {} B)",
+            pieces,
+            cost,
+            cost - base,
+            pieces.div_ceil(8)
+        );
+        // Measured: about twice the bitfield (the copy kept, and the read
+        // buffer that grew to take it). Bound it so a third copy shows.
+        assert!(
+            cost - base <= 3 * pieces.div_ceil(8) as isize + 2_000,
+            "{} pieces cost {} B over the base",
+            pieces,
+            cost - base
+        );
+    }
+}
+
+/// Returns (bytes per peer, peers connected).
+#[allow(non_snake_case)]
+fn idle_seeding_peer(num_pieces: u32, n: usize, _with_picker: bool) -> (isize, usize) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -89,9 +129,9 @@ fn an_idle_seeding_peer_costs() {
         let mut m = TorrentMeta::default();
         m.info_hash = [0x5A; 20];
         m.name = "t".into();
-        m.num_pieces = 300;
+        m.num_pieces = num_pieces;
         m.piece_length = 262144;
-        m.total_size = 300 * 262144;
+        m.total_size = num_pieces as u64 * 262144;
         let t = Arc::new(TorrentState::new(m, PathBuf::from("/tmp"), true));
         t.status
             .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
@@ -99,7 +139,7 @@ fn an_idle_seeding_peer_costs() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
 
-        const N: usize = 200;
+        let N: usize = n;
         let mut theirs = Vec::new();
         let mut ours = Vec::new();
         for _ in 0..N {
@@ -136,7 +176,7 @@ fn an_idle_seeding_peer_costs() {
         for c in theirs.iter_mut() {
             let _ = c
                 .send(Message::Bitfield {
-                    data: bytes::Bytes::from(vec![0x0Fu8; 38]),
+                    data: bytes::Bytes::from(vec![0x0Fu8; (num_pieces as usize).div_ceil(8)]),
                 })
                 .await;
             let _ = c.send(Message::Interested).await;
@@ -166,15 +206,8 @@ fn an_idle_seeding_peer_costs() {
             t.peers_connected.load(Ordering::Relaxed)
         );
         assert_eq!(t.peers_connected.load(Ordering::Relaxed), N as usize);
-        // Measured 7.5 KiB when this was written: two 1 KiB buffers, the
-        // session's own state, and the client ends' read buffers. Before the
-        // buffers started small it was 8 KiB more. Raise it on purpose.
-        assert!(
-            total / (N as isize) <= 10_000,
-            "an idle connection holds {} bytes",
-            total / N as isize
-        );
-    });
+        (total / N as isize, N)
+    })
 }
 
 /// The size of the futures a connection's task holds for its whole life: a
@@ -324,5 +357,120 @@ fn a_lean_utp_connection_still_carries_data() {
         assert!(got == data, "the bytes arrived changed");
         s.write_all(&vec![7u8; 1024]).await.unwrap();
         assert_eq!(writer.await.unwrap(), vec![7u8; 1024]);
+    });
+}
+
+/// What an idle torrent in the catalogue holds: no peers, no session, only the
+/// state the manager keeps for it. Printed by size class so a heavy field is
+/// visible; the bound is on the total.
+#[test]
+fn an_idle_torrent_in_the_catalogue_costs() {
+    use typhon_engine::torrent::meta::FileEntry;
+    use typhon_engine::torrent::TorrentManager;
+    let _one = exclusive();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let disk = Arc::new(DiskManager::new(16));
+        let mgr = TorrentManager::new("/tmp/data".into(), "/tmp/resume".into(), disk);
+        let build = |i: u32, paused: bool| {
+            let picker = paused;
+            let mut m = TorrentMeta::default();
+            let mut h = [0u8; 20];
+            h[..4].copy_from_slice(&i.to_be_bytes());
+            h[4] = paused as u8;
+            m.info_hash = h;
+            m.name = format!("Some.Release.Name.{:06}.1080p.WEB-DL.x264-GROUP", i);
+            m.num_pieces = 1500;
+            m.piece_length = 1 << 20;
+            m.total_size = 1500 << 20;
+            m.multi_file = true;
+            m.files = (0..4)
+                .map(|f| FileEntry {
+                    path: PathBuf::from(format!("{}/file.{}.mkv", m.name, f)),
+                    offset: f as u64 * 400 << 20,
+                    length: 400 << 20,
+                })
+                .collect();
+            let t = Arc::new(TorrentState::new_with_times(
+                m,
+                PathBuf::from("/data/hoard"),
+                false,
+                None,
+                None,
+                picker,
+            ));
+            if paused {
+                t.is_paused.store(true, Ordering::Relaxed);
+                t.status
+                    .store(TorrentStatus::Stopped as u8, Ordering::Relaxed);
+            } else {
+                t.status
+                    .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
+            }
+            t
+        };
+        for (label, paused) in [
+            ("seeding, complete", false),
+            ("paused, incomplete (picker)", true),
+        ] {
+            const N: u32 = 5_000;
+            // Built first so only what the manager adds is counted.
+            let built: Vec<_> = (0..N).map(|i| build(i, paused)).collect();
+            let (b0, n0) = snapshot();
+            for t in built {
+                mgr.insert_prebuilt(t);
+            }
+            let (b1, n1) = snapshot();
+            let mut total = 0isize;
+            for c in 0..40 {
+                let db = b1[c] - b0[c];
+                total += db;
+                if (n1[c] - n0[c]).abs() >= (N as isize) / 2 {
+                    println!(
+                        "{label}: class 2^{:<2}: {:>5.2} blocks/torrent, {:>8.1} B/torrent",
+                        c - 1,
+                        (n1[c] - n0[c]) as f64 / N as f64,
+                        db as f64 / N as f64
+                    );
+                }
+            }
+            println!(
+                "{label}: the manager adds {:.0} B per torrent",
+                total as f64 / N as f64
+            );
+        }
+        // What the state itself weighs, counted around its construction.
+        let (b0, _) = snapshot();
+        let keep: Vec<_> = (0..2_000).map(|i| build(100_000 + i, false)).collect();
+        let (b1, _) = snapshot();
+        let (_, n1) = snapshot();
+        let _ = n1;
+        let sum: isize = (0..40).map(|c| b1[c] - b0[c]).sum();
+        for c in 0..40 {
+            if b1[c] - b0[c] != 0 {
+                println!(
+                    "  state class 2^{:<2}: {:>8.1} B/torrent",
+                    c - 1,
+                    (b1[c] - b0[c]) as f64 / 2000.0
+                );
+            }
+        }
+        println!(
+            "a seeding torrent's own state: {:.0} B (size_of TorrentState = {})",
+            sum as f64 / 2000.0,
+            std::mem::size_of::<TorrentState>()
+        );
+        // Measured 1.7 KB for 4 files and a 56-character name; the picker
+        // (5 B per piece) is what an incomplete torrent adds on top.
+        assert!(
+            sum / 2000 <= 2_500,
+            "a complete torrent's state holds {} B",
+            sum / 2000
+        );
+        drop(keep);
     });
 }
