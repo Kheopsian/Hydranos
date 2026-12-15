@@ -29,7 +29,15 @@ fn seed(s: &TestState, engine: &str, name: &str, dir: &std::path::Path) -> Strin
     std::fs::write(dir.join(name), vec![5u8; SIZE as usize]).unwrap();
     add_torrent_bytes(
         &s.state,
-        &torrent_bytes(name),
+        &if s.engines.get(engine).unwrap().swarm_network_i2p {
+            crate::export::with_trackers(
+                &torrent_bytes(name),
+                &[vec!["http://tracker.i2p/announce".into()]],
+            )
+            .unwrap()
+        } else {
+            torrent_bytes(name)
+        },
         "",
         dir.to_str().unwrap(),
         "",
@@ -319,4 +327,56 @@ async fn the_shims_delete_takes_the_files_only_when_asked() {
         (StatusCode::OK, ""),
         "a hash it never had"
     );
+}
+
+#[tokio::test]
+async fn i2p_torrents_move_inside_i2p_but_do_not_cross_to_a_standard_engine() {
+    let s = state_from(
+        "i2p-boundary",
+        &format!(
+            r#"
+[daemon]
+api_key="{KEY}"
+[[engine]]
+name="i2p-race"
+role="race"
+[engine.session]
+i2p_sam="127.0.0.1:7656"
+[[engine]]
+name="i2p-hoard"
+role="hoard"
+[engine.session]
+i2p_sam="127.0.0.1:7656"
+"#
+        ),
+    );
+    let hash = seed(&s, "i2p-race", "sample.bin", &s.dir.join("payload"));
+    let (code, body) = to_engine(&s, &hash, "engine=i2p-race", r#"{"engine":"hoard"}"#).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("I2P"));
+    assert_eq!(sessions(&s, &hash), ["i2p-race"]);
+    let resp = post_torrent_copy(
+        State(s.state.clone()),
+        Path(hash.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        r#"{"engine":"hoard"}"#.into(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(crate::jobsrun::queue_graduation(
+        &s.state,
+        &hash,
+        "sample.bin",
+        "i2p-race",
+        "hoard",
+        "",
+        s.dir.join("destination").to_str().unwrap(),
+        SIZE as i64
+    )
+    .is_none());
+    let (code, body) = to_engine(&s, &hash, "engine=i2p-race", r#"{"engine":"i2p-hoard"}"#).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(sessions(&s, &hash), ["i2p-hoard"]);
+    assert!(s.dir.join("payload/sample.bin").exists());
 }

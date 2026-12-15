@@ -64,7 +64,7 @@ impl Target {
 pub fn target_for(policy: &Policy, tracker_url: &str) -> Option<Target> {
     // `announce_cleartext_passkey = "refuse"`: the announce is not made, and
     // a scrape of the same tracker is not either, a udp:// one included.
-    if refused_for_cleartext(policy, tracker_url) {
+    if !policy.tracker_route_available() || refused_for_cleartext(policy, tracker_url) {
         return None;
     }
     if typhon_engine::tracker::udp::is_udp(tracker_url) {

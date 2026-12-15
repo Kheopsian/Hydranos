@@ -111,10 +111,9 @@ async fn an_explicit_engine_overrides_the_category() {
     assert_eq!(engine_holding(&s, "alpha").as_deref(), Some("hoard"));
 }
 
-/// An override naming no engine of this node must not place the torrent
-/// nowhere: it falls back rather than being obeyed.
+/// Without I2P, a disappeared engine keeps the historical Race fallback.
 #[tokio::test]
-async fn an_override_naming_no_engine_falls_back() {
+async fn an_override_naming_no_engine_keeps_the_standard_fallback() {
     let s = st("add-badoverride");
     add_torrent_bytes(
         &s.state,
@@ -126,12 +125,8 @@ async fn an_override_naming_no_engine_falls_back() {
         true,
         "no-such-engine",
     )
-    .expect("accepted");
-    let landed = engine_holding(&s, "alpha");
-    assert!(
-        landed.as_deref() == Some("race") || landed.as_deref() == Some("hoard"),
-        "a bogus override falls back to a real engine, got {landed:?}"
-    );
+    .unwrap();
+    assert_eq!(engine_holding(&s, "alpha").as_deref(), Some("race"));
 }
 
 /// The same torrent added twice to the same engine is refused rather than

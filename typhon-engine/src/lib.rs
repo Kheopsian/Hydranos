@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod dht;
 pub mod disk;
 pub mod egress;
+pub mod i2p;
 pub mod ipfilter;
 pub mod lsd;
 pub mod magnet;

@@ -220,8 +220,13 @@ pub fn ever_renamed() -> Vec<InfoHash> {
 }
 
 impl TorrentMeta {
-    /// The tiers this metainfo lists, handed over. For metainfo just parsed:
-    /// a live torrent's are in `TorrentState::live_trackers`.
+    /// Read tiers from freshly parsed metainfo before network admission.
+    /// Live torrents keep their current tiers in `TorrentState::live_trackers`.
+    pub fn tracker_tiers(&self) -> &[Vec<String>] {
+        &self.trackers
+    }
+
+    /// Hand over the parsed tracker tiers.
     pub fn into_trackers(self) -> Vec<Vec<String>> {
         self.trackers
     }

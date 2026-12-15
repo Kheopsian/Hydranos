@@ -211,6 +211,13 @@ impl Exits {
     /// may differ from the peers'), else `TYPHON_ANNOUNCE_PROXY` as the
     /// tracker client falls back to it.
     pub fn of(&self, state: &AppState, engine: &str) -> Result<(Route, String), String> {
+        if state
+            .engines
+            .get(engine)
+            .is_some_and(|e| e.swarm_network_i2p)
+        {
+            return Err("RSS to I2P engines is unsupported; add a .torrent file".into());
+        }
         if let Some(why) = state.engines.get(engine).and_then(|e| e.blocked.get()) {
             return Err(format!(
                 "engine {engine} is blocked by the kill switch ({why})"

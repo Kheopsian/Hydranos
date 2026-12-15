@@ -3071,6 +3071,9 @@ mod tests {
             async move {
                 let pq = uri.path_and_query().map(|p| p.to_string()).unwrap_or_default();
                 log.lock().unwrap().push((method.to_string(), pq.clone(), body));
+                if pq == "/api/engines" {
+                    return Json(json!([{"id":"race","network":"standard"},{"id":"hoard","network":"standard"}])).into_response();
+                }
                 if pq.starts_with("/api/hoard/page") {
                     let h = "aa".repeat(20);
                     return (StatusCode::OK, Json(json!({

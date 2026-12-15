@@ -12,6 +12,15 @@ use std::time::Duration;
 use super::overrides::{longest_override_key, override_host};
 use super::url::{self, Announce};
 
+impl Policy {
+    /// An empty proxy normally allows direct traffic or an environment proxy.
+    /// Neither is a valid fallback for a dedicated I2P engine.
+    pub fn tracker_route_available(&self) -> bool {
+        !self.i2p_only
+            || typhon_engine::i2p::for_proxy(&self.proxy).is_some_and(|session| !session.stopped())
+    }
+}
+
 /// Everything the announcer knows about how to talk to trackers.
 #[derive(Debug, Default, Clone)]
 pub struct Policy {
@@ -38,6 +47,8 @@ pub struct Policy {
     /// `TYPHON_ANNOUNCE_PROXY` fallback, or direct. Per engine, like `device`:
     /// one engine can announce through a VPS while the other goes direct.
     pub proxy: String,
+    /// Fixed at engine startup, independent of the current proxy URL.
+    pub i2p_only: bool,
     /// The engine's `enable_ipv6 = false`: every tracker is announced over
     /// IPv4 only (4.3 announced `auto` trackers over both regardless). Named
     /// for what it does when set, like `skip_udp`, so a default policy keeps
@@ -357,7 +368,7 @@ pub fn prepare(
     numwant_override: Option<u32>,
     tracker_id: Option<&str>,
 ) -> Option<Request> {
-    if refused_for_cleartext(policy, tracker_url) {
+    if !policy.tracker_route_available() || refused_for_cleartext(policy, tracker_url) {
         return None;
     }
     if policy.cleartext_passkey == CleartextPasskey::Warn
