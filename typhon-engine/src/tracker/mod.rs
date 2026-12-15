@@ -360,7 +360,8 @@ fn records_backoff(outcome: DialOutcome, seeding: bool) -> bool {
 /// stopped nor removed, which end a session themselves and dial their peers
 /// again when started or added back.
 fn is_only_seeding(t: &TorrentState) -> bool {
-    t.status.load(AtomicOrdering::Relaxed) == crate::torrent::meta::TorrentStatus::Seeding as u8
+    (t.status.load(AtomicOrdering::Relaxed) == crate::torrent::meta::TorrentStatus::Seeding as u8
+        || t.is_seed_only())
         && !t.is_paused.load(AtomicOrdering::Relaxed)
         && !t.is_removed.load(AtomicOrdering::Relaxed)
 }
@@ -1705,6 +1706,11 @@ mod per_engine_dial_tests {
         let set = |s: TorrentStatus| t.status.store(s as u8, AtomicOrdering::Relaxed);
         set(TorrentStatus::Downloading);
         assert!(!is_only_seeding(&t));
+        // A seed-only torrent never asks for a piece, complete or not: it is
+        // `Downloading` while it is incomplete, and takes nothing from a seed.
+        t.seed_only.store(true, AtomicOrdering::Relaxed);
+        assert!(is_only_seeding(&t), "seed-only, incomplete");
+        t.seed_only.store(false, AtomicOrdering::Relaxed);
         set(TorrentStatus::Seeding);
         assert!(is_only_seeding(&t));
         t.is_paused.store(true, AtomicOrdering::Relaxed);
