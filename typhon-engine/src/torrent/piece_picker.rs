@@ -368,9 +368,76 @@ const MAX_BAN_ADDRS: usize = 4096;
 const BAN_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// Rarest-first piece picker for download mode.
+/// The pieces we hold, one bit each. It was a `Vec<bool>`, a byte per piece
+/// on every incomplete torrent in the catalogue, paused or not.
+///
+/// Indexed like the slice it replaced: out of range is a panic, `get` is the
+/// one that answers false.
+struct HaveBits {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl HaveBits {
+    fn new(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(64)],
+            len,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn get(&self, i: usize) -> bool {
+        i < self.len && self.words[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// Set a bit; true when it was clear (and in range).
+    fn set(&mut self, i: usize) -> bool {
+        if i >= self.len || self.get(i) {
+            return false;
+        }
+        self.words[i / 64] |= 1 << (i % 64);
+        true
+    }
+
+    /// Clear a bit; true when it was set.
+    fn unset(&mut self, i: usize) -> bool {
+        if !self.get(i) {
+            return false;
+        }
+        self.words[i / 64] &= !(1 << (i % 64));
+        true
+    }
+
+    fn clear_all(&mut self) {
+        self.words.fill(0);
+    }
+
+    fn all(&self) -> bool {
+        let full = self.len / 64;
+        self.words[..full].iter().all(|&w| w == u64::MAX)
+            && (self.len.is_multiple_of(64) || self.words[full] == (1u64 << (self.len % 64)) - 1)
+    }
+}
+
+impl std::ops::Index<usize> for HaveBits {
+    type Output = bool;
+    fn index(&self, i: usize) -> &bool {
+        assert!(i < self.len, "piece {} of {}", i, self.len);
+        if self.get(i) {
+            &true
+        } else {
+            &false
+        }
+    }
+}
+
 pub struct PiecePicker {
     num_pieces: u32,
-    have: Vec<bool>, // pieces we have
+    have: HaveBits, // pieces we have
     /// How many `have` bits are set, kept by every writer of `have`, so the
     /// endgame test and `num_have` cost nothing instead of a walk.
     have_count: u32,
@@ -514,7 +581,7 @@ impl PiecePicker {
     pub fn new(num_pieces: u32) -> Self {
         Self {
             num_pieces,
-            have: vec![false; num_pieces as usize],
+            have: HaveBits::new(num_pieces as usize),
             have_count: 0,
             availability: vec![0; num_pieces as usize],
             pending: HashMap::new(),
@@ -610,9 +677,7 @@ impl PiecePicker {
     /// a piece that has since become corrupt/missing.
     pub fn reset_have(&mut self) {
         self.epoch += 1;
-        for h in self.have.iter_mut() {
-            *h = false;
-        }
+        self.have.clear_all();
         self.have_count = 0;
     }
 
@@ -620,8 +685,7 @@ impl PiecePicker {
     pub fn set_have(&mut self, index: u32) {
         self.epoch += 1;
         if (index as usize) < self.have.len() {
-            if !self.have[index as usize] {
-                self.have[index as usize] = true;
+            if self.have.set(index as usize) {
                 self.have_count += 1;
             }
             self.drop_pending(index);
@@ -632,11 +696,8 @@ impl PiecePicker {
     /// Stop counting a piece as held: its bytes are not known to be on disk.
     pub fn clear_have(&mut self, index: u32) {
         self.epoch += 1;
-        if let Some(h) = self.have.get_mut(index as usize) {
-            if *h {
-                self.have_count -= 1;
-            }
-            *h = false;
+        if self.have.unset(index as usize) {
+            self.have_count -= 1;
         }
     }
 
@@ -924,8 +985,8 @@ impl PiecePicker {
         let num = self.num_pieces as usize;
         let byte_len = num.div_ceil(8);
         let mut bf = vec![0u8; byte_len];
-        for (i, &h) in self.have.iter().enumerate() {
-            if h {
+        for i in 0..self.have.len() {
+            if self.have[i] {
                 bf[i / 8] |= 1 << (7 - (i % 8));
             }
         }
@@ -936,11 +997,13 @@ impl PiecePicker {
     pub fn import_bitfield(&mut self, bitfield: &[u8]) {
         self.epoch += 1;
         let num = self.num_pieces as usize;
-        for (i, have) in self.have.iter_mut().enumerate().take(num) {
+        for i in 0..self.have.len().min(num) {
             let byte_idx = i / 8;
             let bit_idx = 7 - (i % 8);
-            if byte_idx < bitfield.len() && (bitfield[byte_idx] >> bit_idx) & 1 == 1 && !*have {
-                *have = true;
+            if byte_idx < bitfield.len()
+                && (bitfield[byte_idx] >> bit_idx) & 1 == 1
+                && self.have.set(i)
+            {
                 self.have_count += 1;
             }
         }
@@ -1422,7 +1485,7 @@ impl PiecePicker {
 
     /// Are we complete?
     pub fn is_complete(&self) -> bool {
-        self.have.iter().all(|&h| h)
+        self.have.all()
     }
 
     /// Lowest-indexed piece we neither hold nor have reserved.
@@ -1449,7 +1512,7 @@ impl PiecePicker {
 
     /// Do we have this specific piece?
     pub fn has_piece(&self, index: u32) -> bool {
-        self.have.get(index as usize).copied().unwrap_or(false)
+        self.have.get(index as usize)
     }
 }
 
@@ -2440,5 +2503,115 @@ mod ceiling_tests {
         );
         assert_eq!(memory_ceiling_at(&root), Some(3 * GIB));
         done(&root);
+    }
+}
+
+#[cfg(test)]
+mod have_map_tests {
+    use super::*;
+
+    /// Lengths either side of the 64-bit word the bits are packed in.
+    const LENGTHS: [u32; 7] = [1, 7, 8, 63, 64, 65, 130];
+
+    #[test]
+    fn a_piece_is_held_once_set_and_not_before() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            for i in 0..n {
+                assert!(!p.has_piece(i));
+            }
+            p.set_have(n - 1);
+            assert!(p.has_piece(n - 1), "n={n}");
+            assert_eq!(p.num_have(), 1);
+            p.set_have(n - 1);
+            assert_eq!(p.num_have(), 1, "setting twice counts once (n={n})");
+            assert!(n == 1 || !p.has_piece(0));
+        }
+    }
+
+    #[test]
+    fn a_piece_out_of_range_is_ignored_and_not_held() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            p.set_have(n);
+            p.set_have(n + 63);
+            p.clear_have(n);
+            assert_eq!(p.num_have(), 0, "n={n}");
+            assert!(!p.has_piece(n));
+            assert!(!p.has_piece(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn clearing_a_piece_takes_it_back_once() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            p.set_have(0);
+            p.clear_have(0);
+            p.clear_have(0);
+            assert_eq!(p.num_have(), 0, "n={n}");
+            assert!(!p.has_piece(0));
+        }
+    }
+
+    #[test]
+    fn complete_means_every_piece_and_no_padding_bit_counts() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            assert!(!p.is_complete(), "n={n}");
+            for i in 0..n - 1 {
+                p.set_have(i);
+            }
+            assert!(!p.is_complete(), "one short (n={n})");
+            p.set_have(n - 1);
+            assert!(p.is_complete(), "n={n}");
+            assert_eq!(p.num_have(), n);
+            p.clear_have(n / 2);
+            assert!(!p.is_complete(), "a piece taken back (n={n})");
+        }
+    }
+
+    #[test]
+    fn a_bitfield_goes_in_and_comes_out_the_same() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            let bytes = (n as usize).div_ceil(8);
+            let mut bf = vec![0u8; bytes];
+            for i in (0..n as usize).step_by(3) {
+                bf[i / 8] |= 1 << (7 - i % 8);
+            }
+            p.import_bitfield(&bf);
+            assert_eq!(p.export_bitfield(), bf, "n={n}");
+            assert_eq!(p.num_have() as usize, (0..n as usize).step_by(3).count());
+            p.import_bitfield(&bf);
+            assert_eq!(
+                p.num_have() as usize,
+                (0..n as usize).step_by(3).count(),
+                "twice"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bitfield_longer_than_the_torrent_sets_nothing_past_it() {
+        let mut p = PiecePicker::new(10);
+        p.import_bitfield(&[0xFF, 0xFF, 0xFF]);
+        assert_eq!(p.num_have(), 10);
+        assert!(p.is_complete());
+        assert_eq!(p.export_bitfield(), vec![0xFF, 0b1100_0000]);
+    }
+
+    #[test]
+    fn a_reset_forgets_everything() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            for i in 0..n {
+                p.set_have(i);
+            }
+            p.reset_have();
+            assert_eq!(p.num_have(), 0, "n={n}");
+            assert!(!p.has_piece(0));
+            assert!(!p.is_complete());
+        }
     }
 }

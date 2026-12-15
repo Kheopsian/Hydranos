@@ -1,0 +1,1 @@
+- An incomplete torrent's piece picker keeps the pieces it holds as one bit each instead of one byte, which takes about 2.6 KB off a torrent of 3,000 pieces that is still downloading, paused or not. A complete torrent has no picker and is unchanged.
