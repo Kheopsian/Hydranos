@@ -1843,3 +1843,196 @@ mod i2p_override_tests {
         );
     }
 }
+
+/// An install with no `i2p_sam` is the install it was before the I2P engines:
+/// the I2P block of `local_engines`, the network mode, the kill switch's verdict
+/// and the exit probe leave it alone.
+#[cfg(test)]
+mod i2p_absent_tests {
+    use super::*;
+    use crate::killswitch::Coverage;
+
+    const SOCKS: &str = "[network]\nmode = \"socks5\"\n[daemon]\nkill_switch = true\n\
+        [race]\nlisten_port = 16171\nsocks5_outbound_host = \"10.0.0.1\"\n\
+        announce_proxy = \"http://10.0.0.1:8080\"\nenable_dht = true\nenable_pex = true\n\
+        enable_lsd = true\nenable_webseed = true\n\
+        [hoard]\nlisten_port = 16172\nsocks5_outbound_host = \"10.0.0.1\"\n\
+        enable_dht = true\nenable_pex = true\nenable_lsd = true\nenable_webseed = true\n";
+    const WIREGUARD: &str = "[network]\nmode = \"wireguard\"\n\
+        [race]\nlisten_port = 16171\nwireguard_enabled = true\nwireguard_config = \"a.conf\"\n\
+        enable_dht = true\nenable_pex = true\nenable_lsd = true\nenable_webseed = true\n\
+        [hoard]\nlisten_port = 16172\nallow_direct = true\n\
+        enable_dht = true\nenable_pex = true\nenable_lsd = true\nenable_webseed = true\n";
+    const PLAIN: &str = "[daemon]\nkill_switch = true\n\
+        [race]\nlisten_port = 16171\nbind_interface = \"eth0\"\nenable_dht = true\n\
+        enable_pex = true\nenable_lsd = true\nenable_webseed = true\n\
+        [hoard]\nlisten_port = 16172\nallow_direct = true\n\
+        enable_dht = true\nenable_pex = true\nenable_lsd = true\nenable_webseed = true\n";
+
+    fn cases() -> Vec<(&'static str, String)> {
+        vec![
+            ("empty", String::new()),
+            (
+                "default.toml",
+                include_str!("../../../configs/default.toml").to_string(),
+            ),
+            ("plain", PLAIN.into()),
+            ("socks5", SOCKS.into()),
+            ("wireguard", WIREGUARD.into()),
+        ]
+    }
+
+    #[test]
+    fn no_i2p_sam_by_default_and_the_i2p_block_does_not_touch_the_engines() {
+        for (name, text) in cases() {
+            let cfg: Config = toml::from_str(&text).unwrap();
+            assert!(cfg.race.i2p_sam.is_empty(), "{name}: race");
+            assert!(cfg.hoard.i2p_sam.is_empty(), "{name}: hoard");
+
+            // What `local_engines` made of a file before the I2P block existed:
+            // the engines as written, with the tunnel's device applied.
+            let mut before = cfg.local_engines_as_written();
+            crate::wgtunnel::apply(crate::netmode::current(&cfg), &mut before);
+            let after = cfg.local_engines();
+            assert_eq!(before.len(), after.len(), "{name}");
+            for (b, a) in before.iter().zip(&after) {
+                assert!(a.session.i2p_sam.is_empty(), "{name}: {}", a.id);
+                let (mut b_json, mut a_json) = (
+                    serde_json::to_value(&b.session).unwrap(),
+                    serde_json::to_value(&a.session).unwrap(),
+                );
+                // The only thing resolved after the block: a missing or taken port.
+                b_json["listen_port"] = 0.into();
+                a_json["listen_port"] = 0.into();
+                assert_eq!(b_json, a_json, "{name}: {} is not what was written", a.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_settings_that_the_i2p_block_forces_stay_as_written() {
+        let engines = |text: &str| toml::from_str::<Config>(text).unwrap().local_engines();
+        // The block would turn all of these off and empty the interface and proxies.
+        for text in [PLAIN, SOCKS, WIREGUARD] {
+            for e in engines(text) {
+                let s = &e.session;
+                assert!(s.enable_dht && s.enable_pex && s.enable_webseed, "{}", e.id);
+                assert_eq!(s.enable_lsd, Some(true), "{}", e.id);
+            }
+        }
+        let plain = engines(PLAIN);
+        assert_eq!(plain[0].session.bind_interface, "eth0");
+        assert!(plain[1].session.bind_interface.is_empty());
+        assert!(plain
+            .iter()
+            .all(|e| !e.session.wireguard_enabled.unwrap_or(false)));
+        assert!(!plain[0].session.allow_direct && plain[1].session.allow_direct);
+        let socks = engines(SOCKS);
+        assert!(socks
+            .iter()
+            .all(|e| e.session.socks5_outbound_host == "10.0.0.1"));
+        assert_eq!(socks[0].session.announce_proxy, "http://10.0.0.1:8080");
+        let wg = engines(WIREGUARD);
+        assert_eq!(wg[0].session.wireguard_enabled, Some(true));
+        assert_eq!(wg[0].session.wireguard_config, "a.conf");
+        // Pinned to the tunnel's device, not emptied.
+        assert_eq!(wg[0].session.bind_interface, "wg-race");
+        assert!(wg[1].session.allow_direct);
+        assert!(wg[1].session.bind_interface.is_empty());
+    }
+
+    #[test]
+    fn network_mode_kill_switch_and_exit_probe_are_those_of_an_install_without_i2p() {
+        // (config, mode, armed, race, hoard): the values the rules gave
+        // before the I2P engines, read from the rules rather than the code.
+        // No mode and no kill switch: direct, disarmed, nothing blocked. A
+        // proxy or a tunnel in force: covered. A pinned interface: covered.
+        // `allow_direct` under an armed switch: the default route on purpose.
+        let expected = [
+            ("empty", "direct", false, Coverage::Direct, Coverage::Direct),
+            (
+                "default.toml",
+                "direct",
+                false,
+                Coverage::Direct,
+                Coverage::Direct,
+            ),
+            ("plain", "direct", true, Coverage::Covered, Coverage::Direct),
+            (
+                "socks5",
+                "socks5",
+                true,
+                Coverage::Covered,
+                Coverage::Covered,
+            ),
+            (
+                "wireguard",
+                "wireguard",
+                true,
+                Coverage::Covered,
+                Coverage::Direct,
+            ),
+        ];
+        for ((name, text), (n2, mode, armed, race, hoard)) in cases().into_iter().zip(expected) {
+            assert_eq!(name, n2);
+            let cfg: Config = toml::from_str(&text).unwrap();
+            assert_eq!(crate::netmode::current(&cfg), mode, "{name}");
+            let plan = crate::killswitch::plan_with(&cfg, &|_| None, Some("eth0"));
+            assert_eq!((plan.mode.as_str(), plan.armed), (mode, armed), "{name}");
+            let state = |id: &str| plan.verdict(id).unwrap().state.clone();
+            assert_eq!(state("race"), race, "{name}: race");
+            assert_eq!(state("hoard"), hoard, "{name}: hoard");
+            for id in ["race", "hoard"] {
+                let v = plan.verdict(id).unwrap();
+                assert!(plan.blocked(id).is_none(), "{name}: {id}");
+                assert!(!v.how.contains("I2P"), "{name}: {}", v.how);
+                assert!(
+                    v.exit
+                        .route
+                        .as_ref()
+                        .is_none_or(|r| !r.refusal.contains("I2P")),
+                    "{name}"
+                );
+                assert!(!v.gaps.iter().any(|g| g.contains("SAM")), "{name}");
+            }
+            assert!(
+                crate::killswitch::home_mapping_refusal(
+                    mode,
+                    &cfg.local_engines()[0].session,
+                    false,
+                    Some("eth0")
+                )
+                .is_none_or(|r| !r.contains("I2P")),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_exit_probe_rows_of_engines_without_sam_are_ordinary_rows() {
+        for (name, route_kind) in [("empty", "direct"), ("socks5", "proxy")] {
+            let text = cases().into_iter().find(|c| c.0 == name).unwrap().1;
+            let cfg: Config = toml::from_str(&text).unwrap();
+            let s = crate::api::testing::state_from(&format!("i2p-absent-{name}"), &text);
+            // Probe off: no echo request is sent, rows are still produced.
+            let mut probe = crate::netprobe::Probe::from_config(&cfg);
+            probe.enabled = false;
+            let snapshot: crate::netprobe::Snapshot = Default::default();
+            let ip: crate::api::PublicIp = Default::default();
+            crate::netprobe::measure(&s.state.engines, &snapshot, &ip, &probe).await;
+            let rows = snapshot.lock().await.0.clone();
+            assert_eq!(rows.len(), 2, "{name}: {rows:?}");
+            for r in &rows {
+                assert!(
+                    r.get("network").is_none() && r.get("i2p_sam").is_none(),
+                    "{name}: {r}"
+                );
+                assert_eq!(r["route_kind"], route_kind, "{name}: {r}");
+                assert_ne!(
+                    r["detail"], "I2P SAM session; no Internet IP probe",
+                    "{name}"
+                );
+            }
+        }
+    }
+}
