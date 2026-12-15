@@ -39,15 +39,25 @@ pub struct StoreFacts {
     pub content_folder: Option<bool>,
 }
 
-/// A torrent's average rate the way qBittorrent reports it: lifetime bytes
-/// over the seconds since it was added, so a restart does not reset it to the
-/// session's. 0 before a full second has passed.
-pub fn average_rate(bytes: i64, added: i64, now: i64) -> i64 {
-    let elapsed = now - added;
+/// Lifetime bytes over the seconds from `from` to `to`, so a restart does not
+/// reset it to the session's. 0 before a full second has passed.
+pub fn average_rate(bytes: i64, from: i64, to: i64) -> i64 {
+    let elapsed = to - from;
     if elapsed > 0 {
         bytes.max(0) / elapsed
     } else {
         0
+    }
+}
+
+/// When the download stopped counting: at completion for a finished torrent,
+/// so one fetched in ten minutes a year ago does not average near zero; now
+/// for one still downloading (or never seen complete).
+pub fn download_end(added: i64, completed: i64, now: i64) -> i64 {
+    if completed > added {
+        completed
+    } else {
+        now
     }
 }
 

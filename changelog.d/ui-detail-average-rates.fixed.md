@@ -1,1 +1,1 @@
-- The torrent detail panel shows real Avg Download and Avg Upload figures (lifetime bytes over the time since the torrent was added, as in the qBittorrent API) instead of a constant 0.
+- The torrent detail panel shows real Avg Download and Avg Upload figures instead of a constant 0: upload over the time since the torrent was added, download over the time it took to complete. The qBittorrent API reports the same averages.

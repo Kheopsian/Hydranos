@@ -714,9 +714,10 @@ async fn the_fast_panel_of_a_live_torrent_is_the_panel_it_replaced() {
 
 /// The panel's average rates are the torrent's lifetime bytes over the time
 /// since it was added, the same figures as the qBittorrent properties. They
-/// were a constant 0.
+/// were a constant 0. The download average stops at completion: a torrent
+/// fetched quickly long ago must not average near zero.
 #[tokio::test]
-async fn the_panel_averages_are_lifetime_bytes_over_the_time_since_added() {
+async fn the_panel_averages_are_lifetime_bytes_over_their_window() {
     use std::sync::atomic::Ordering;
     let s = state_from(
         "detail-averages",
@@ -735,12 +736,22 @@ async fn the_panel_averages_are_lifetime_bytes_over_the_time_since_added() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    for (avg, total, qbit) in [
-        ("avg_upload_rate", "total_upload", "up_speed_avg"),
-        ("avg_download_rate", "total_download", "dl_speed_avg"),
+    for (avg, total, qbit, window) in [
+        (
+            "avg_upload_rate",
+            "total_upload",
+            "up_speed_avg",
+            now - STORE_ADDED,
+        ),
+        (
+            "avg_download_rate",
+            "total_download",
+            "dl_speed_avg",
+            STORE_COMPLETED - STORE_ADDED,
+        ),
     ] {
         let got = p[avg].as_i64().unwrap_or(0);
-        let want = p[total].as_i64().unwrap() / (now - STORE_ADDED);
+        let want = p[total].as_i64().unwrap() / window;
         assert!(want > 0, "{total}: the fixture must make a visible average");
         assert!(
             (got - want).abs() <= want / 1000 + 1,
@@ -760,6 +771,13 @@ fn an_average_rate_is_zero_before_a_second_has_passed() {
     assert_eq!(crate::row::average_rate(1_000, 100, 90), 0, "clock behind");
     assert_eq!(crate::row::average_rate(1_000, 100, 110), 100);
     assert_eq!(crate::row::average_rate(-5, 100, 110), 0);
+    assert_eq!(crate::row::download_end(100, 150, 900), 150, "finished");
+    assert_eq!(crate::row::download_end(100, 0, 900), 900, "not finished");
+    assert_eq!(
+        crate::row::download_end(100, 50, 900),
+        900,
+        "bogus completion"
+    );
 }
 
 /// The detail carries the date of each tag as `tag_since`, and adds

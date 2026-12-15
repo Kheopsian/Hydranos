@@ -1459,9 +1459,11 @@ pub(super) async fn qbit_torrent_properties(
         .map(crate::qbitrow::metainfo_extras)
         .unwrap_or((None, String::new(), String::new()));
     let int = |k: &str| native.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
-    // qBittorrent's averages, shared with the detail panel.
-    let avg = |bytes: &serde_json::Value| {
-        crate::row::average_rate(bytes.as_i64().unwrap_or(0), added, now)
+    // The averages, computed as in the detail panel: upload over the time
+    // since added, download over the time until completion.
+    let dl_end = crate::row::download_end(added, int("completed_time"), now);
+    let avg = |bytes: &serde_json::Value, end: i64| {
+        crate::row::average_rate(bytes.as_i64().unwrap_or(0), added, end)
     };
     // Connected peers are one count in this engine (seeds and leechers are not
     // told apart once connected): all of them are `peers`, and `seeds` -- the
@@ -1488,7 +1490,7 @@ pub(super) async fn qbit_torrent_properties(
         "creation_date": created.unwrap_or(-1),
         "dl_limit": qbit_limit_field(torrent.rate_limits().1),
         "dl_speed": native.get("download_rate").and_then(|v| v.as_i64()).unwrap_or(0),
-        "dl_speed_avg": avg(&listed["downloaded"]),
+        "dl_speed_avg": avg(&listed["downloaded"], dl_end),
         "eta": listed["eta"].clone(),
         "last_seen": last_seen,
         "nb_connections": connected,
@@ -1509,7 +1511,7 @@ pub(super) async fn qbit_torrent_properties(
         "total_wasted": 0,
         "up_limit": qbit_limit_field(torrent.rate_limits().0),
         "up_speed": native.get("upload_rate").and_then(|v| v.as_i64()).unwrap_or(0),
-        "up_speed_avg": avg(&listed["uploaded"]),
+        "up_speed_avg": avg(&listed["uploaded"], now),
     });
     if let (Some(obj), serde_json::Value::Object(fields)) = (props.as_object_mut(), share) {
         obj.extend(fields);
