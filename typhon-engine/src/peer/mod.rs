@@ -451,12 +451,14 @@ impl UtpMemory {
     }
 
     fn with_overrides(base: Self, env: impl Fn(&str) -> Option<String>) -> Self {
+        // A figure that is not a number, or too large to be bytes, is not a
+        // setting: it leaves the profile as it was.
         let kib = |key: &str, was: Option<usize>| match env(key)
             .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.checked_mul(1024).map(|b| (b != 0).then_some(b)))
         {
-            Some(0) => None,
-            Some(n) => Some(n * 1024),
-            None => was,
+            Some(Some(set)) => set,
+            _ => was,
         };
         Self {
             rx_window: kib("TYPHON_UTP_RX_WINDOW_KIB", base.rx_window),
