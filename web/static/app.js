@@ -2867,6 +2867,8 @@ async function refreshDetail() {
         document.getElementById("detail-seeds-count").textContent = d.num_seeds;
         document.getElementById("detail-swarm-seeds").textContent = d.swarm_seeds || 0;
         document.getElementById("detail-swarm-leechers").textContent = d.swarm_leechers || 0;
+        document.getElementById("detail-dht-seeds").textContent = _dhtEstimateText(d.dht_swarm_seeds, d.dht_swarm_saturated);
+        document.getElementById("detail-dht-leechers").textContent = _dhtEstimateText(d.dht_swarm_leechers, d.dht_swarm_saturated);
         document.getElementById("detail-pieces").textContent = d.num_pieces;
         document.getElementById("detail-piece-size").textContent = formatBytes(d.piece_length);
         document.getElementById("detail-active-time").textContent = _addedAgo(d.added_time);
@@ -11800,6 +11802,26 @@ function PEER_COLS() {
         { id: "ban", label: "Ban", sort: null, render: p => `<td><button class="btn-small" title="${esc(t("Ban this address: disconnected now, refused from now on"))}" data-ip="${esc(p.ip)}" data-on-click="banPeer(this.dataset.ip)">${esc(t("Ban"))}</button></td>` },
     ];
 }
+// The DHT's estimate of a swarm (BEP 33): "-" when there is none, "≥ N" when
+// the filter is full and N is only a floor.
+function _dhtEstimateText(n, saturated) {
+    if (n === null || n === undefined) return "\u2014";
+    return (saturated ? "\u2265 " : "") + n;
+}
+
+// A Seeds / Leechers cell of the torrent list. The trackers' figure, always;
+// the DHT's estimate only when no tracker has answered with a count (a tracker
+// that said 0 is a real 0), marked with an asterisk, "≥2000*" when saturated.
+// The sort stays on the trackers' figures.
+function _swarmCell(t, which) {
+    const own = t["swarm_" + which];
+    const est = t["dht_swarm_" + which];
+    if (est !== null && est !== undefined && t.swarm_counted === false) {
+        return `<td title="DHT estimate (no tracker count)">${esc((t.dht_swarm_saturated ? "\u2265" : "") + est)}*</td>`;
+    }
+    return `<td>${esc(own ?? "-")}</td>`;
+}
+
 const TABLE_COLS = {
     "hoard-table": [
         { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.torrent_error ? (t.torrent_error_msg || 'Torrent error') : (t.tracker_error ? trackerErrorText(t.tracker_error_msg || 'Tracker error') : t.info_hash))}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn">!</span>' : ''}${t.torrent_error ? ' <span class="torrent-err-badge">ERR</span>' : ''}${(() => {
@@ -11811,8 +11833,8 @@ const TABLE_COLS = {
         { id: "total_size", label: "Size", sort: "total_size", render: t => `<td>${t.total_size ? formatBytes(t.total_size) : "-"}</td>` },
         { id: "state", label: "State", sort: "state", mobile: true, render: t => { const d = displayState(t); return `<td><span class="state-badge ${d.cls}" title="${esc(d.title)}">${d.label}</span></td>`; } },
         { id: "progress", label: "Progress", sort: "progress", mobile: true, render: t => { const pct = _pctText(_barProgress(t)); return `<td><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div><div class="progress-text">${pct}%</div></td>`; } },
-        { id: "swarm_seeds", label: "Seeds", sort: "swarm_seeds", render: t => `<td>${esc(t.swarm_seeds ?? "-")}</td>` },
-        { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => `<td>${esc(t.swarm_leechers ?? "-")}</td>` },
+        { id: "swarm_seeds", label: "Seeds", sort: "swarm_seeds", render: t => _swarmCell(t, "seeds") },
+        { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => _swarmCell(t, "leechers") },
         { id: "download_rate", label: "Down", sort: "download_rate", render: t => `<td>${formatSpeed(t.download_rate ?? 0)}</td>` },
         { id: "upload_rate", label: "Up", sort: "upload_rate", mobile: true, render: t => `<td>${formatSpeed(t.upload_rate)}</td>` },
         { id: "ratio", label: "Ratio", sort: "ratio", render: t => `<td>${displayRatio(t).toFixed(2)}</td>` },
@@ -11844,8 +11866,8 @@ const TABLE_COLS = {
         { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.info_hash)}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn" title="Tracker error">!</span>' : ''}${t.injected_peers ? ` <span class="uploader-badge ${t.injection_hit ? 'injection-hit' : ''}" title="Uploader: ${t.uploader} - ${t.injected_peers} peers injected${t.injection_hit ? ' HIT' : ''}">${t.injection_hit ? '&#9889;&#10003;' : '&#9889;'}${t.injected_peers}</span>` : ''}</td>` },
         { id: "total_size", label: "Size", sort: "total_size", render: t => `<td>${t.total_size ? formatBytes(t.total_size) : "-"}</td>` },
         { id: "progress", label: "Progress", sort: "progress", mobile: true, render: t => { const pct = _pctText(_barProgress(t)); return `<td><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div><div class="progress-text">${pct}%</div></td>`; } },
-        { id: "swarm_seeds", label: "Seeds", sort: "swarm_seeds", render: t => `<td>${esc(t.swarm_seeds ?? "-")}</td>` },
-        { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => `<td>${esc(t.swarm_leechers ?? "-")}</td>` },
+        { id: "swarm_seeds", label: "Seeds", sort: "swarm_seeds", render: t => _swarmCell(t, "seeds") },
+        { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => _swarmCell(t, "leechers") },
         { id: "download_rate", label: "Down", sort: "download_rate", mobile: true, render: t => `<td>${formatSpeed(t.download_rate)}</td>` },
         { id: "upload_rate", label: "Up", sort: "upload_rate", mobile: true, render: t => `<td>${formatSpeed(t.upload_rate)}</td>` },
         { id: "ratio", label: "Ratio", sort: "ratio", render: t => `<td>${displayRatio(t).toFixed(2)}</td>` },
