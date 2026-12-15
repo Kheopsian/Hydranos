@@ -3674,3 +3674,88 @@ mod i2p_source_tests {
         assert!(super::source_is_shared("127.0.0.1".parse().unwrap()));
     }
 }
+
+#[cfg(test)]
+mod utp_memory_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn with_no_variable_set_the_profile_is_the_base() {
+        assert_eq!(
+            UtpMemory::with_overrides(UtpMemory::LEAN, env(&[])),
+            UtpMemory::LEAN
+        );
+        assert_eq!(
+            UtpMemory::with_overrides(UtpMemory::LIBRARY, env(&[])),
+            UtpMemory::LIBRARY
+        );
+    }
+
+    #[test]
+    fn a_variable_sets_its_figure_in_kib() {
+        let m = UtpMemory::with_overrides(
+            UtpMemory::LIBRARY,
+            env(&[
+                ("TYPHON_UTP_RX_WINDOW_KIB", "512"),
+                ("TYPHON_UTP_TX_INITIAL_KIB", " 16 "),
+            ]),
+        );
+        assert_eq!(m.rx_window, Some(512 * 1024));
+        assert_eq!(m.tx_initial, Some(16 * 1024), "spaces around it are fine");
+    }
+
+    #[test]
+    fn zero_means_the_library_figure_even_on_a_lean_engine() {
+        let m = UtpMemory::with_overrides(
+            UtpMemory::LEAN,
+            env(&[
+                ("TYPHON_UTP_RX_WINDOW_KIB", "0"),
+                ("TYPHON_UTP_TX_INITIAL_KIB", "0"),
+            ]),
+        );
+        assert_eq!(m, UtpMemory::LIBRARY);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_is_ignored_not_trusted() {
+        for bad in ["", "abc", "-5", "1.5", "12k", "99999999999999999999999"] {
+            let m = UtpMemory::with_overrides(
+                UtpMemory::LEAN,
+                env(&[("TYPHON_UTP_RX_WINDOW_KIB", bad)]),
+            );
+            assert_eq!(m, UtpMemory::LEAN, "{bad:?} changed the profile");
+        }
+    }
+
+    /// A figure that parses but is absurd must not overflow the multiplication
+    /// into kibibytes: it is ignored like any other value that is not usable.
+    #[test]
+    fn a_figure_too_large_for_the_arithmetic_is_ignored() {
+        let huge = usize::MAX.to_string();
+        let m = UtpMemory::with_overrides(
+            UtpMemory::LEAN,
+            env(&[
+                ("TYPHON_UTP_RX_WINDOW_KIB", huge.as_str()),
+                ("TYPHON_UTP_TX_INITIAL_KIB", huge.as_str()),
+            ]),
+        );
+        assert_eq!(m, UtpMemory::LEAN);
+    }
+
+    #[test]
+    fn each_variable_moves_only_its_own_figure() {
+        let m =
+            UtpMemory::with_overrides(UtpMemory::LEAN, env(&[("TYPHON_UTP_TX_INITIAL_KIB", "64")]));
+        assert_eq!(m.rx_window, UtpMemory::LEAN.rx_window);
+        assert_eq!(m.tx_initial, Some(64 * 1024));
+    }
+}

@@ -1097,3 +1097,50 @@ fn a_seed_only_torrent_keeps_a_peer_that_lacks_pieces() {
         assert_eq!(torrent.peers_connected.load(Ordering::Relaxed), 1);
     });
 }
+
+/// CHARACTERISATION of a flag changed under a live connection. The drop is
+/// decided when a peer says what it holds (or finishes piece by piece), so a
+/// seed kept while the torrent still downloaded is not cut by the flag
+/// alone: it goes the next time it announces something that completes it.
+/// A torrent that is made seed-only keeps its seeds until then. If that is
+/// ever changed to drop them at once, this is the test that says so.
+#[test]
+fn a_seed_kept_before_the_flag_was_set_is_not_cut_by_the_flag_alone() {
+    rt().block_on(async {
+        let torrent = incomplete(64, false);
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), true, ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(Message::HaveAll).await.expect("have all");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(torrent.peers_connected.load(Ordering::Relaxed), 1, "kept");
+        torrent.seed_only.store(true, Ordering::Relaxed);
+        // Something that says nothing new: the peer already holds everything.
+        peer.send(Message::KeepAlive).await.expect("keep alive");
+        peer.send(Message::Have { piece: 3 }).await.expect("have");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            torrent.peers_connected.load(Ordering::Relaxed),
+            1,
+            "the flag alone cut a connection that said nothing new"
+        );
+    });
+}
+
+/// And a seed that is announced after the flag is on is dropped, whatever the
+/// connection did before: a peer that opened with nothing and then finishes
+/// piece by piece reaches the same state by another road.
+#[test]
+fn a_peer_that_becomes_a_seed_after_the_flag_was_set_is_dropped() {
+    rt().block_on(async {
+        let torrent = incomplete(8, true);
+        let (ours, theirs) = pair().await;
+        let mut peer = start(torrent.clone(), true, ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(Message::HaveNone).await.expect("have none");
+        for piece in 0..8u32 {
+            peer.send(Message::Have { piece }).await.expect("have");
+        }
+        assert!(released(&torrent).await, "the finished peer was kept");
+    });
+}
