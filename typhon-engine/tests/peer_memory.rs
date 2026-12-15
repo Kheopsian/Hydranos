@@ -205,7 +205,7 @@ fn idle_seeding_peer(num_pieces: u32, n: usize, _with_picker: bool) -> (isize, u
             total as f64 / N as f64,
             t.peers_connected.load(Ordering::Relaxed)
         );
-        assert_eq!(t.peers_connected.load(Ordering::Relaxed), N as usize);
+        assert_eq!(t.peers_connected.load(Ordering::Relaxed), N);
         (total / N as isize, N)
     })
 }
@@ -391,7 +391,7 @@ fn an_idle_torrent_in_the_catalogue_costs() {
             m.files = (0..4)
                 .map(|f| FileEntry {
                     path: PathBuf::from(format!("{}/file.{}.mkv", m.name, f)),
-                    offset: f as u64 * 400 << 20,
+                    offset: (f as u64 * 400) << 20,
                     length: 400 << 20,
                 })
                 .collect();
@@ -476,8 +476,8 @@ fn an_idle_torrent_in_the_catalogue_costs() {
 }
 
 /// An incomplete torrent keeps a picker; at rest, with no peer connected, it
-/// should cost availability (2 B a piece) and one bit a piece for what we hold.
-/// It was a byte, so 3 B a piece.
+/// should cost one bit a piece for what we hold and nothing for the counts of
+/// what peers hold. It was 3 B a piece.
 #[test]
 fn a_picker_holds_one_bit_a_piece_for_what_we_have() {
     use typhon_engine::torrent::piece_picker::PiecePicker;
@@ -494,10 +494,42 @@ fn a_picker_holds_one_bit_a_piece_for_what_we_have() {
         held as f64 / PIECES as f64
     );
     assert!(
-        held <= PIECES as isize * 2 + PIECES as isize / 8 + 1_024,
+        held <= PIECES as isize / 8 + 1_024,
         "a picker holds {} B for {} pieces",
         held,
         PIECES
     );
     drop(p);
+}
+
+/// The counts come with the first peer and go with the last.
+#[test]
+fn a_picker_holds_the_peer_counts_only_while_a_peer_is_there() {
+    use typhon_engine::torrent::piece_picker::PiecePicker;
+    let _one = exclusive();
+    const PIECES: u32 = 80_000;
+    let mut p = PiecePicker::new(PIECES);
+    let bf = vec![0xFFu8; (PIECES as usize).div_ceil(8)];
+    let held = |p: &PiecePicker| {
+        let _ = p;
+        let (b, _) = snapshot();
+        b.iter().sum::<isize>()
+    };
+    let idle = held(&p);
+    p.add_bitfield(&bf);
+    let with_peer = held(&p);
+    p.remove_bitfield(&bf);
+    let after = held(&p);
+    println!("idle {idle}, with a peer {with_peer}, after it left {after}");
+    assert!(
+        with_peer - idle >= PIECES as isize * 2 - 1_024,
+        "the counts exist while a peer is there"
+    );
+    // The totals are the process's, so other threads add noise; the counts
+    // are 2 B a piece (160 KB here) and a leak of them is far above this.
+    assert!(
+        after - idle <= PIECES as isize / 2,
+        "and are released when it leaves ({} B still held)",
+        after - idle
+    );
 }
