@@ -3,12 +3,14 @@ mod dht;
 mod peer_store;
 mod persistence;
 mod routing_table;
+mod scrape;
 mod utils;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 pub use crate::dht::DhtStats;
+pub use crate::scrape::{SwarmEstimate, SCRAPE_INTERVAL};
 pub use crate::dht::{DhtConfig, DhtState, RequestPeersStream};
 pub use librqbit_core::hash_id::Id20;
 pub use persistence::{PersistentDht, PersistentDhtConfig};

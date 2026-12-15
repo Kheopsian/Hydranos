@@ -17,6 +17,7 @@ use crate::{
     },
     peer_store::PeerStore,
     routing_table::{InsertResult, NodeStatus, RoutingTable},
+    scrape::{ScrapeUnion, SwarmEstimate, SCRAPE_INTERVAL, SCRAPE_NODES},
     INACTIVITY_TIMEOUT, REQUERY_INTERVAL, RESPONSE_TIMEOUT,
 };
 use anyhow::{bail, Context};
@@ -105,6 +106,51 @@ struct RecursiveRequestCallbacksGetPeers {
     // Id20::from_str("00000fffffffffffffffffffffffffffffffffff").unwrap()
     min_distance_to_announce: Id20,
     announce_port: Option<u16>,
+    /// Where a BEP 33 scrape of the closest nodes is reported. None: the
+    /// search never scrapes.
+    scrape_sink: Option<ScrapeSink>,
+}
+
+/// Receives the swarm estimate of each scrape (`DhtState::get_peers_scrape`).
+type ScrapeSink = Arc<dyn Fn(SwarmEstimate) + Send + Sync>;
+
+/// Aborts its task when dropped, so a scrape in flight ends with the search.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// When a search scrapes: once its first cycle has gone by, then at most once
+/// per `SCRAPE_INTERVAL`, and never while the last scrape is still out.
+#[derive(Default)]
+struct ScrapeSchedule {
+    last: Option<Instant>,
+    running: Option<AbortOnDrop>,
+}
+
+impl ScrapeSchedule {
+    fn due(&self, now: Instant) -> bool {
+        self.running.as_ref().is_none_or(|t| t.0.is_finished())
+            && self
+                .last
+                .is_none_or(|last| now.saturating_duration_since(last) >= SCRAPE_INTERVAL)
+    }
+}
+
+/// The addresses of the (at most `SCRAPE_NODES`) nodes of a search that
+/// answered and are closest to the info hash.
+fn closest_responders(nodes: &[MaybeUsefulNode], info_hash: Id20) -> Vec<SocketAddr> {
+    let mut found: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.last_response.is_some() && n.errors_in_a_row == 0)
+        .map(|n| (n.id.distance(&info_hash), n.addr))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.truncate(SCRAPE_NODES);
+    found.into_iter().map(|(_, addr)| addr).collect()
 }
 
 impl RecursiveRequestCallbacks for RecursiveRequestCallbacksGetPeers {
@@ -209,7 +255,12 @@ pub struct RequestPeersStream {
 }
 
 impl RequestPeersStream {
-    fn new(dht: Arc<DhtState>, info_hash: Id20, announce_port: Option<u16>) -> Self {
+    fn new(
+        dht: Arc<DhtState>,
+        info_hash: Id20,
+        announce_port: Option<u16>,
+        scrape_sink: Option<ScrapeSink>,
+    ) -> Self {
         let (peer_tx, peer_rx) = unbounded_channel();
         let (node_tx, node_rx) = channel(MAX_QUEUED_NODES);
         let rp = Arc::new(RecursiveRequest {
@@ -227,6 +278,7 @@ impl RequestPeersStream {
                 )
                 .unwrap(),
                 announce_port,
+                scrape_sink,
             },
         });
         let join_handle = rp.request_peers_forever(node_rx);
@@ -346,8 +398,12 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                 let looper = {
                     async move {
                         let mut iteration = 0;
+                        let mut scrape = ScrapeSchedule::default();
                         loop {
                             trace!("iteration {}", iteration);
+                            if iteration > 0 && this.callbacks.scrape_sink.is_some() {
+                                this.start_scrape(&mut scrape);
+                            }
                             let sleep = match this.get_peers_root() {
                                 Ok(0) => Duration::from_secs(1),
                                 Ok(n) if n < 8 => REQUERY_INTERVAL / 8 * (n as u32),
@@ -383,6 +439,34 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                 }
             },
         )
+    }
+
+    /// Scrape the closest nodes that answered, in the background, when the
+    /// schedule says so. The queries are separate from the search's own, which
+    /// never ask for a scrape: libtorrent answers one with filters *instead of*
+    /// the peers.
+    fn start_scrape(self: &Arc<Self>, schedule: &mut ScrapeSchedule) {
+        let now = Instant::now();
+        if !schedule.due(now) {
+            return;
+        }
+        let targets = closest_responders(&self.useful_nodes.read(), self.info_hash);
+        if targets.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        schedule.last = Some(now);
+        schedule.running = Some(AbortOnDrop(spawn(
+            debug_span!(parent: None, "scrape", info_hash = format!("{:?}", self.info_hash)),
+            async move {
+                if let Some(estimate) = this.dht.scrape_nodes(this.info_hash, &targets).await {
+                    if let Some(sink) = &this.callbacks.scrape_sink {
+                        sink(estimate);
+                    }
+                }
+                Ok(())
+            },
+        )));
     }
 
     fn get_peers_root(&self) -> anyhow::Result<usize> {
@@ -639,6 +723,17 @@ impl DhtState {
                 kind: MessageKind::GetPeersRequest(GetPeersRequest {
                     id: self.id,
                     info_hash,
+                    scrape: None,
+                }),
+            },
+            Request::Scrape(info_hash) => Message {
+                transaction_id: ByteBufOwned::from(transaction_id_buf.as_ref()),
+                version: None,
+                ip: None,
+                kind: MessageKind::GetPeersRequest(GetPeersRequest {
+                    id: self.id,
+                    info_hash,
+                    scrape: Some(1),
                 }),
             },
             Request::FindNode(target) => Message {
@@ -793,6 +888,7 @@ impl DhtState {
                         token: Some(ByteBufOwned::from(
                             &self.peer_store.gen_token_for(req.id, addr)[..],
                         )),
+                        ..Default::default()
                     }),
                 };
                 self.worker_sender.send(WorkerSendRequest {
@@ -838,6 +934,8 @@ impl DhtState {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Request {
     GetPeers(Id20),
+    /// A get_peers that asks for BEP 33 filters. Sent apart from the search.
+    Scrape(Id20),
     FindNode(Id20),
     Announce {
         info_hash: Id20,
@@ -1271,7 +1369,50 @@ impl DhtState {
         info_hash: Id20,
         announce_port: Option<u16>,
     ) -> RequestPeersStream {
-        RequestPeersStream::new(self.clone(), info_hash, announce_port)
+        RequestPeersStream::new(self.clone(), info_hash, announce_port, None)
+    }
+
+    /// `get_peers`, and BEP 33 estimates of the swarm reported to `sink`:
+    /// after the search's first cycle, then at most every `SCRAPE_INTERVAL`,
+    /// separate queries go to the (at most 8) nodes closest to the info hash
+    /// that answered. The search itself asks and walks exactly as `get_peers`
+    /// does. Dropping the stream ends the scrapes.
+    pub fn get_peers_scrape(
+        self: &Arc<Self>,
+        info_hash: Id20,
+        announce_port: Option<u16>,
+        sink: impl Fn(SwarmEstimate) + Send + Sync + 'static,
+    ) -> RequestPeersStream {
+        RequestPeersStream::new(self.clone(), info_hash, announce_port, Some(Arc::new(sink)))
+    }
+
+    /// Ask `addrs` for BEP 33 filters of `info_hash` (a get_peers with
+    /// `scrape`), and estimate the swarm from the union of what comes back.
+    /// None when no node returned usable filters. A node that does not know
+    /// BEP 33, errors, or times out is left out; so is a filter that is not
+    /// 256 bytes.
+    pub(crate) async fn scrape_nodes(
+        &self,
+        info_hash: Id20,
+        addrs: &[SocketAddr],
+    ) -> Option<SwarmEstimate> {
+        let answers = futures::future::join_all(
+            addrs
+                .iter()
+                .take(SCRAPE_NODES)
+                .map(|addr| self.request(Request::Scrape(info_hash), *addr)),
+        )
+        .await;
+        let mut union = ScrapeUnion::default();
+        for answer in answers {
+            if let Ok(ResponseOrError::Response(r)) = answer {
+                union.add(
+                    r.bf_sd.as_ref().map(|b| b.as_ref()),
+                    r.bf_pe.as_ref().map(|b| b.as_ref()),
+                );
+            }
+        }
+        union.estimate()
     }
 
     pub fn listen_addr(&self) -> SocketAddr {
@@ -1325,5 +1466,151 @@ mod tests {
             node.cancellation_token().cancel();
         }
         assert!(starts.len() > 1, "every node started its tid counter at {starts:?}");
+    }
+
+    fn node_at(id_first_byte: u8, port: u16, answered: bool, errors: usize) -> MaybeUsefulNode {
+        let mut id = [0u8; 20];
+        id[0] = id_first_byte;
+        MaybeUsefulNode {
+            id: Id20::new(id),
+            addr: SocketAddr::from(([10, 0, 0, 1], port)),
+            last_request: Instant::now(),
+            last_response: answered.then(Instant::now),
+            errors_in_a_row: errors,
+            returned_peers: false,
+        }
+    }
+
+    // The scrape goes to the closest nodes that answered, 8 at most.
+    #[test]
+    fn the_scrape_targets_are_the_closest_nodes_that_answered() {
+        let ih = Id20::new([0u8; 20]);
+        let mut nodes: Vec<_> = (1..=12u8).map(|i| node_at(i, i as u16, true, 0)).collect();
+        nodes.push(node_at(0, 100, false, 0)); // closest, never answered
+        nodes.push(node_at(0, 101, true, 2)); // closest, failing
+        let ports: Vec<u16> = closest_responders(&nodes, ih).iter().map(|a| a.port()).collect();
+        assert_eq!(ports, (1..=8).collect::<Vec<u16>>());
+    }
+
+    // A scrape is due after the first cycle, then at most once per interval,
+    // and not while the last one is still out.
+    #[tokio::test]
+    async fn a_scrape_is_due_once_per_interval_and_never_twice_at_a_time() {
+        let t0 = Instant::now();
+        let mut s = ScrapeSchedule::default();
+        assert!(s.due(t0), "nothing sent yet");
+        s.last = Some(t0);
+        assert!(!s.due(t0 + SCRAPE_INTERVAL - Duration::from_secs(1)));
+        assert!(s.due(t0 + SCRAPE_INTERVAL));
+        s.running = Some(AbortOnDrop(tokio::spawn(std::future::pending::<()>())));
+        assert!(!s.due(t0 + SCRAPE_INTERVAL * 2), "the last scrape has not ended");
+    }
+
+    // The search's own get_peers never carries `scrape`: libtorrent answers a
+    // scrape with filters instead of the peers.
+    #[tokio::test]
+    async fn the_search_request_carries_no_scrape_and_the_scrape_request_does() {
+        let node = local_node().await;
+        let ih = Id20::new([7u8; 20]);
+        let encode = |req: Request| {
+            let (_, m) = node.create_request(req);
+            let mut buf = Vec::new();
+            bprotocol::serialize_message(&mut buf, m.transaction_id, m.version, m.ip, m.kind)
+                .unwrap();
+            buf
+        };
+        let search = encode(Request::GetPeers(ih));
+        assert!(!String::from_utf8_lossy(&search).contains("scrape"), "{search:?}");
+        let scrape = encode(Request::Scrape(ih));
+        assert!(
+            String::from_utf8_lossy(&scrape).contains("6:scrapei1e"),
+            "{scrape:?}"
+        );
+        node.cancellation_token().cancel();
+    }
+
+    /// A UDP node that answers every get_peers like a BEP 33 node: with
+    /// filters when asked to scrape, with `values` otherwise. Counts both.
+    async fn fake_bep33_node(
+        bf_sd: Vec<u8>,
+        bf_pe: Vec<u8>,
+    ) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let scrapes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = scrapes.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf).await else { return };
+                let Ok(msg) = bprotocol::deserialize_message::<ByteBufOwned>(&buf[..n]) else {
+                    continue;
+                };
+                let mut resp = bprotocol::Response::<ByteBufOwned> {
+                    id: Id20::new([9u8; 20]),
+                    ..Default::default()
+                };
+                // Bootstrap pings and find_nodes get a plain answer.
+                let scrape = match &msg.kind {
+                    MessageKind::GetPeersRequest(req) => req.scrape,
+                    _ => None,
+                };
+                if !matches!(msg.kind, MessageKind::GetPeersRequest(_)) {
+                    resp.nodes = Some(bprotocol::CompactNodeInfo { nodes: vec![] });
+                } else if scrape == Some(1) {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    resp.bf_sd = Some(ByteBufOwned::from(&bf_sd[..]));
+                    resp.bf_pe = Some(ByteBufOwned::from(&bf_pe[..]));
+                } else {
+                    resp.values = Some(vec![]);
+                }
+                let mut out = Vec::new();
+                bprotocol::serialize_message(
+                    &mut out,
+                    msg.transaction_id,
+                    None,
+                    None,
+                    MessageKind::Response(resp),
+                )
+                .unwrap();
+                let _ = sock.send_to(&out, from).await;
+            }
+        });
+        (addr, scrapes)
+    }
+
+    // Two nodes, one with an empty seed filter: the union is read and the
+    // estimate comes out; a node with no filters is ignored without error.
+    #[tokio::test]
+    async fn a_scrape_unions_the_filters_of_the_nodes_that_answer() {
+        let mut seeds = vec![0u8; 256];
+        seeds[0] = 0b0000_0001;
+        let mut other = vec![0u8; 256];
+        other[1] = 0b0000_0001;
+        let (a, hits_a) = fake_bep33_node(seeds, vec![0u8; 256]).await;
+        let (b, hits_b) = fake_bep33_node(other, vec![0u8; 256]).await;
+        let (wrong, _) = fake_bep33_node(vec![0u8; 100], vec![0u8; 100]).await;
+        // The node bootstraps through the first fake one: without a
+        // bootstrap that answers, its worker stops at once.
+        let node = DhtState::with_config(DhtConfig {
+            listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+            bootstrap_addrs: Some(vec![a.to_string()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let est = node
+            .scrape_nodes(Id20::new([1u8; 20]), &[a, b, wrong])
+            .await
+            .expect("two nodes answered with filters");
+        // 2 bits set in the seed union: about one address.
+        assert_eq!((est.seeds, est.leechers, est.saturated), (1, 0, false));
+        assert_eq!(hits_a.load(Ordering::Relaxed), 1);
+        assert_eq!(hits_b.load(Ordering::Relaxed), 1);
+
+        // Nobody usable: no estimate.
+        let none = node.scrape_nodes(Id20::new([1u8; 20]), &[wrong]).await;
+        assert!(none.is_none());
+        node.cancellation_token().cancel();
     }
 }
