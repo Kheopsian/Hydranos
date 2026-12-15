@@ -17,7 +17,7 @@ use crate::{
     },
     peer_store::PeerStore,
     routing_table::{InsertResult, NodeStatus, RoutingTable},
-    scrape::{ScrapeUnion, SwarmEstimate, SCRAPE_INTERVAL, SCRAPE_NODES},
+    scrape::{ScrapeBudget, ScrapeUnion, SwarmEstimate, SCRAPE_INTERVAL, SCRAPE_NODES},
     INACTIVITY_TIMEOUT, REQUERY_INTERVAL, RESPONSE_TIMEOUT,
 };
 use anyhow::{bail, Context};
@@ -106,13 +106,17 @@ struct RecursiveRequestCallbacksGetPeers {
     // Id20::from_str("00000fffffffffffffffffffffffffffffffffff").unwrap()
     min_distance_to_announce: Id20,
     announce_port: Option<u16>,
-    /// Where a BEP 33 scrape of the closest nodes is reported. None: the
-    /// search never scrapes.
-    scrape_sink: Option<ScrapeSink>,
+    /// BEP 33 scrape of the closest nodes. None: the search never scrapes.
+    scrape: Option<ScrapeHooks>,
 }
 
-/// Receives the swarm estimate of each scrape (`DhtState::get_peers_scrape`).
-type ScrapeSink = Arc<dyn Fn(SwarmEstimate) + Send + Sync>;
+/// What the caller of `DhtState::get_peers_scrape` hands over.
+struct ScrapeHooks {
+    /// Asked before each scrape: false skips it (and costs nothing).
+    wanted: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Receives the swarm estimate of each scrape.
+    sink: Box<dyn Fn(SwarmEstimate) + Send + Sync>,
+}
 
 /// Aborts its task when dropped, so a scrape in flight ends with the search.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -259,7 +263,7 @@ impl RequestPeersStream {
         dht: Arc<DhtState>,
         info_hash: Id20,
         announce_port: Option<u16>,
-        scrape_sink: Option<ScrapeSink>,
+        scrape: Option<ScrapeHooks>,
     ) -> Self {
         let (peer_tx, peer_rx) = unbounded_channel();
         let (node_tx, node_rx) = channel(MAX_QUEUED_NODES);
@@ -278,7 +282,7 @@ impl RequestPeersStream {
                 )
                 .unwrap(),
                 announce_port,
-                scrape_sink,
+                scrape,
             },
         });
         let join_handle = rp.request_peers_forever(node_rx);
@@ -401,7 +405,7 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                         let mut scrape = ScrapeSchedule::default();
                         loop {
                             trace!("iteration {}", iteration);
-                            if iteration > 0 && this.callbacks.scrape_sink.is_some() {
+                            if iteration > 0 && this.callbacks.scrape.is_some() {
                                 this.start_scrape(&mut scrape);
                             }
                             let sleep = match this.get_peers_root() {
@@ -450,8 +454,18 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
         if !schedule.due(now) {
             return;
         }
+        let Some(hooks) = &self.callbacks.scrape else {
+            return;
+        };
+        if !(hooks.wanted)() {
+            return;
+        }
         let targets = closest_responders(&self.useful_nodes.read(), self.info_hash);
         if targets.is_empty() {
+            return;
+        }
+        // Last, so that a torrent that would not scrape takes no room from one that would.
+        if !self.dht.scrape_budget.lock().take(now) {
             return;
         }
         let this = self.clone();
@@ -460,8 +474,8 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
             debug_span!(parent: None, "scrape", info_hash = format!("{:?}", self.info_hash)),
             async move {
                 if let Some(estimate) = this.dht.scrape_nodes(this.info_hash, &targets).await {
-                    if let Some(sink) = &this.callbacks.scrape_sink {
-                        sink(estimate);
+                    if let Some(hooks) = &this.callbacks.scrape {
+                        (hooks.sink)(estimate);
                     }
                 }
                 Ok(())
@@ -648,6 +662,9 @@ pub struct DhtState {
     cancellation_token: CancellationToken,
 
     pub(crate) peer_store: PeerStore,
+
+    /// Scrapes started in the current minute, for the whole node.
+    scrape_budget: parking_lot::Mutex<ScrapeBudget>,
 }
 
 impl DhtState {
@@ -672,6 +689,7 @@ impl DhtState {
             rate_limiter: make_rate_limiter(),
             peer_store,
             cancellation_token,
+            scrape_budget: Default::default(),
         }
     }
 
@@ -1375,15 +1393,27 @@ impl DhtState {
     /// `get_peers`, and BEP 33 estimates of the swarm reported to `sink`:
     /// after the search's first cycle, then at most every `SCRAPE_INTERVAL`,
     /// separate queries go to the (at most 8) nodes closest to the info hash
-    /// that answered. The search itself asks and walks exactly as `get_peers`
-    /// does. Dropping the stream ends the scrapes.
+    /// that answered. `wanted` is asked before each one and says whether this
+    /// swarm needs it. The whole node starts at most `MAX_SCRAPES_PER_WINDOW`
+    /// a minute; a search that finds no room tries again at its next cycle.
+    /// The search itself asks and walks exactly as `get_peers` does. Dropping
+    /// the stream ends the scrapes.
     pub fn get_peers_scrape(
         self: &Arc<Self>,
         info_hash: Id20,
         announce_port: Option<u16>,
+        wanted: impl Fn() -> bool + Send + Sync + 'static,
         sink: impl Fn(SwarmEstimate) + Send + Sync + 'static,
     ) -> RequestPeersStream {
-        RequestPeersStream::new(self.clone(), info_hash, announce_port, Some(Arc::new(sink)))
+        RequestPeersStream::new(
+            self.clone(),
+            info_hash,
+            announce_port,
+            Some(ScrapeHooks {
+                wanted: Box::new(wanted),
+                sink: Box::new(sink),
+            }),
+        )
     }
 
     /// Ask `addrs` for BEP 33 filters of `info_hash` (a get_peers with
@@ -1611,6 +1641,111 @@ mod tests {
         // Nobody usable: no estimate.
         let none = node.scrape_nodes(Id20::new([1u8; 20]), &[wrong]).await;
         assert!(none.is_none());
+        node.cancellation_token().cancel();
+    }
+
+    /// A DHT node bootstrapped through a fake BEP 33 node, and a function that
+    /// opens a search of that node over the fake one, as a responder, with
+    /// `wanted` as the caller's answer.
+    async fn node_over_fake() -> (
+        Arc<DhtState>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        impl Fn(Arc<std::sync::atomic::AtomicBool>) -> Arc<RecursiveRequest<RecursiveRequestCallbacksGetPeers>>,
+    ) {
+        let (fake, scrapes) = fake_bep33_node(vec![0u8; 256], vec![0u8; 256]).await;
+        let node = DhtState::with_config(DhtConfig {
+            listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+            bootstrap_addrs: Some(vec![fake.to_string()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let dht = node.clone();
+        let open = move |wanted: Arc<std::sync::atomic::AtomicBool>| {
+            let (peer_tx, _peer_rx) = unbounded_channel();
+            let (node_tx, _node_rx) = channel(1);
+            Arc::new(RecursiveRequest {
+                max_depth: 4,
+                info_hash: Id20::new([5u8; 20]),
+                useful_nodes_limit: 256,
+                request: Request::GetPeers(Id20::new([5u8; 20])),
+                dht: dht.clone(),
+                useful_nodes: RwLock::new(vec![MaybeUsefulNode {
+                    id: Id20::new([9u8; 20]),
+                    addr: fake,
+                    last_request: Instant::now(),
+                    last_response: Some(Instant::now()),
+                    errors_in_a_row: 0,
+                    returned_peers: false,
+                }]),
+                peer_tx,
+                node_tx,
+                callbacks: RecursiveRequestCallbacksGetPeers {
+                    min_distance_to_announce: Id20::new([0xff; 20]),
+                    announce_port: None,
+                    scrape: Some(ScrapeHooks {
+                        wanted: Box::new(move || wanted.load(Ordering::Relaxed)),
+                        sink: Box::new(|_| {}),
+                    }),
+                },
+            })
+        };
+        (node, scrapes, open)
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+
+    // A torrent a tracker has counted is not scraped; one that has none is.
+    #[tokio::test]
+    async fn a_swarm_that_is_not_wanted_sends_no_scrape() {
+        use std::sync::atomic::AtomicBool;
+        let (node, scrapes, open) = node_over_fake().await;
+        let counted = Arc::new(AtomicBool::new(false));
+        let rp = open(counted.clone());
+        let mut schedule = ScrapeSchedule::default();
+        rp.start_scrape(&mut schedule);
+        settle().await;
+        assert_eq!(scrapes.load(Ordering::Relaxed), 0, "a scrape went out");
+        assert!(schedule.running.is_none() && schedule.last.is_none());
+
+        counted.store(true, Ordering::Relaxed);
+        rp.start_scrape(&mut schedule);
+        settle().await;
+        assert_eq!(scrapes.load(Ordering::Relaxed), 1);
+        node.cancellation_token().cancel();
+    }
+
+    // Many torrents over one node: the node starts 60 scrapes a minute and no more,
+    // and those that found no room are not queued (they try again at their cycle).
+    #[tokio::test]
+    async fn a_node_starts_at_most_sixty_scrapes_a_minute() {
+        use std::sync::atomic::AtomicBool;
+        let (node, scrapes, open) = node_over_fake().await;
+        let wanted = Arc::new(AtomicBool::new(true));
+        let mut searches: Vec<_> = (0..150)
+            .map(|_| (open(wanted.clone()), ScrapeSchedule::default()))
+            .collect();
+        for (rp, schedule) in searches.iter_mut() {
+            rp.start_scrape(schedule);
+        }
+        settle().await;
+        assert_eq!(
+            scrapes.load(Ordering::Relaxed),
+            crate::scrape::MAX_SCRAPES_PER_WINDOW as usize
+        );
+        let waiting = searches.iter().filter(|(_, s)| s.last.is_none()).count();
+        assert_eq!(waiting, 150 - crate::scrape::MAX_SCRAPES_PER_WINDOW as usize);
+        // A second pass in the same minute starts none.
+        for (rp, schedule) in searches.iter_mut() {
+            rp.start_scrape(schedule);
+        }
+        settle().await;
+        assert_eq!(
+            scrapes.load(Ordering::Relaxed),
+            crate::scrape::MAX_SCRAPES_PER_WINDOW as usize
+        );
         node.cancellation_token().cancel();
     }
 }

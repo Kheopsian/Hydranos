@@ -3,7 +3,7 @@
 //!
 //! Display only. Nothing here decides who to dial or whom to ask.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bytes in a BEP 33 filter. A filter of any other size is not one.
 pub const BLOOM_BYTES: usize = 256;
@@ -15,6 +15,38 @@ pub const SCRAPE_NODES: usize = 8;
 /// The least time between two scrapes of one info hash. A scrape is a burst of
 /// `SCRAPE_NODES` extra queries, so it is rare next to the 60 s search cycle.
 pub const SCRAPE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Scrapes a whole node may start in one `SCRAPE_WINDOW`: 60 a minute is about
+/// 8 packets a second. A torrent that finds no room waits for its next cycle;
+/// nothing queues.
+pub const MAX_SCRAPES_PER_WINDOW: u32 = 60;
+pub const SCRAPE_WINDOW: Duration = Duration::from_secs(60);
+
+/// How many scrapes a node has started in the current window. The clock is
+/// passed in.
+#[derive(Default)]
+pub struct ScrapeBudget {
+    window_start: Option<Instant>,
+    used: u32,
+}
+
+impl ScrapeBudget {
+    /// Take one scrape out of the window `now` falls in; false when it is spent.
+    pub fn take(&mut self, now: Instant) -> bool {
+        match self.window_start {
+            Some(start) if now.saturating_duration_since(start) < SCRAPE_WINDOW => {}
+            _ => {
+                self.window_start = Some(now);
+                self.used = 0;
+            }
+        }
+        if self.used >= MAX_SCRAPES_PER_WINDOW {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}
 
 /// A BEP 33 Bloom filter: 2048 bits, 2 indices per address.
 #[derive(Clone, PartialEq, Eq)]
@@ -146,6 +178,19 @@ mod tests {
 
     fn bep_filter() -> BloomFilter {
         BloomFilter::from_bytes(&hex::decode(BEP_FILTER).unwrap()).unwrap()
+    }
+
+    // At most 60 scrapes a minute for the whole node; the window then opens again.
+    #[test]
+    fn the_budget_allows_sixty_scrapes_a_minute() {
+        let t0 = Instant::now();
+        let mut b = ScrapeBudget::default();
+        let granted = (0..500).filter(|i| b.take(t0 + Duration::from_millis(*i))).count();
+        assert_eq!(granted as u32, MAX_SCRAPES_PER_WINDOW);
+        assert!(!b.take(t0 + SCRAPE_WINDOW - Duration::from_secs(1)));
+        assert!(b.take(t0 + SCRAPE_WINDOW), "a new window");
+        let again = (0..500).filter(|_| b.take(t0 + SCRAPE_WINDOW)).count();
+        assert_eq!(again as u32, MAX_SCRAPES_PER_WINDOW - 1);
     }
 
     #[test]

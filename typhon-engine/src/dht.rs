@@ -42,6 +42,17 @@ use tracing::{info, warn};
 
 use crate::torrent::meta::{InfoHash, TorrentState, TorrentStatus};
 
+/// Whether a scrape of this torrent's swarm is worth its packets: only while no
+/// tracker has answered with a count, the one case where the estimate is shown.
+/// False once the torrent is gone.
+fn scrape_wanted_by(torrent: std::sync::Weak<TorrentState>) -> impl Fn() -> bool + Send + Sync {
+    move || {
+        torrent
+            .upgrade()
+            .is_some_and(|t| !t.scrape_known.load(Ordering::Relaxed))
+    }
+}
+
 /// How long an estimate of a swarm stays readable: two scrape cycles. A torrent
 /// that stopped, or whose scrape nobody answered, reads as unmeasured after it
 /// rather than keeping a number nobody refreshes.
@@ -391,11 +402,17 @@ impl DhtSession {
             // The estimate goes to the cache of the engine that holds the
             // torrent; a torrent gone by then takes nothing with it.
             let weak = weak.clone();
-            dht.get_peers_scrape(Id20::new(ih), port, move |estimate| {
-                if let Some(t) = weak.upgrade() {
-                    t.record_dht_swarm(estimate, Instant::now());
-                }
-            })
+            let sink = weak.clone();
+            dht.get_peers_scrape(
+                Id20::new(ih),
+                port,
+                scrape_wanted_by(weak),
+                move |estimate| {
+                    if let Some(t) = sink.upgrade() {
+                        t.record_dht_swarm(estimate, Instant::now());
+                    }
+                },
+            )
         });
     }
 
@@ -1135,6 +1152,25 @@ mod tests {
             .expect("the task is gone")
     }
 
+    // The DHT is asked about a swarm only while no tracker has counted it, and
+    // not any more once one does.
+    #[test]
+    fn a_swarm_a_tracker_has_counted_is_not_scraped() {
+        let (mgr, root) = manager("scrape-wanted");
+        let ih = healthy_seed(&mgr);
+        let t = mgr.get(&ih).unwrap();
+        let wanted = scrape_wanted_by(Arc::downgrade(&t));
+        assert!(wanted(), "no tracker has answered");
+        t.scrape_known.store(true, Ordering::Relaxed);
+        assert!(!wanted(), "a tracker gave a count (a 0 is one)");
+        t.scrape_known.store(false, Ordering::Relaxed);
+        assert!(wanted());
+        drop(t);
+        mgr.remove_torrent(&ih, true).unwrap();
+        assert!(!wanted(), "a torrent that is gone is not scraped");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn estimate(seeds: u64, leechers: u64, saturated: bool) -> SwarmEstimate {
         SwarmEstimate {
             seeds,
@@ -1246,6 +1282,20 @@ mod tests {
             crate::rpc::dispatch::torrent_to_json(&t)["swarm_counted"],
             false
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // A scrape that ends after the torrent was removed puts nothing back.
+    #[test]
+    fn a_scrape_that_ends_after_the_removal_leaves_no_entry() {
+        let (mgr, root) = manager("estimate-late");
+        let ih = healthy_seed(&mgr);
+        let t = mgr.get(&ih).unwrap();
+        mgr.remove_torrent(&ih, true).unwrap();
+        // The search's task still holds the torrent (a Weak that resolves).
+        t.record_dht_swarm(estimate(9, 9, false), Instant::now());
+        assert!(t.live_trackers.link().unwrap().dht_swarm.is_empty());
+        assert_eq!(t.dht_swarm(Instant::now()), None);
         let _ = std::fs::remove_dir_all(root);
     }
 

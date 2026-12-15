@@ -1878,8 +1878,13 @@ impl TorrentState {
 
     /// Keep the DHT's latest estimate of this torrent's swarm (BEP 33), for
     /// display, replacing the last one. Nothing when the torrent is outside a
-    /// manager.
+    /// manager or has been removed.
     pub fn record_dht_swarm(&self, estimate: crate::dht::SwarmEstimate, now: std::time::Instant) {
+        // A scrape that ends after the torrent was removed must not put its
+        // entry back: the removal has already emptied the cache.
+        if self.is_removed.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if let Some(link) = self.live_trackers.link() {
             link.dht_swarm.put(self.info_hash, estimate, now);
         }
