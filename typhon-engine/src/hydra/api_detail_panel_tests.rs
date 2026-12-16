@@ -1070,7 +1070,6 @@ async fn the_qbit_api_is_the_same_with_or_without_a_dht_estimate() {
         for k in [
             "seeds_total",
             "peers_total",
-            "last_seen",
             "seeds",
             "peers",
             "num_complete",
@@ -1079,6 +1078,13 @@ async fn the_qbit_api_is_the_same_with_or_without_a_dht_estimate() {
             "num_leechs",
         ] {
             assert_eq!(a.get(k), b.get(k), "{what}: {k} moved");
+        }
+        // A clock reading of its own (now, for a torrent with peers): the two
+        // requests may fall on either side of a second.
+        let secs = |v: &serde_json::Value| v.get("last_seen").and_then(|x| x.as_i64());
+        assert_eq!(secs(a).is_some(), secs(b).is_some(), "{what}: last_seen");
+        if let (Some(x), Some(y)) = (secs(a), secs(b)) {
+            assert!((x - y).abs() <= 2, "{what}: last_seen moved {x} -> {y}");
         }
         assert!(a.as_object().unwrap().keys().all(|k| !k.contains("dht")));
     };
