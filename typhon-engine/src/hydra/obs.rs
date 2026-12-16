@@ -30,8 +30,9 @@ pub struct EngineStats {
     pub id: String,
     pub role: String,
     pub torrents: usize,
-    /// Keyed by `STATE_NAMES`. `paused` overlaps the others: a paused torrent
-    /// is also counted under its status.
+    /// Keyed by `STATE_NAMES`, plus `seed_only`: the incomplete torrents barred
+    /// from downloading, taken out of `downloading`. `paused` overlaps the
+    /// others: a paused torrent is also counted under its status.
     pub states: std::collections::BTreeMap<&'static str, usize>,
     pub upload_rate: u64,
     pub download_rate: u64,

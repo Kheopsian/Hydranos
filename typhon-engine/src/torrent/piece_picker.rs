@@ -456,7 +456,6 @@ struct LostPieces {
     at: HashMap<u32, u64>,
 }
 
-/// Rarest-first piece picker for download mode.
 /// How many connected peers hold each piece: two bytes a piece, for as long
 /// as any peer holds anything.
 ///
@@ -592,6 +591,7 @@ impl std::ops::Index<usize> for HaveBits {
     }
 }
 
+/// Rarest-first piece picker for download mode.
 pub struct PiecePicker {
     num_pieces: u32,
     have: HaveBits, // pieces we have
