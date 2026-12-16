@@ -491,7 +491,7 @@ const MAX_LIST_BODY: usize = 1 << 30;
 
 /// Why a body was not read whole.
 #[derive(Debug)]
-enum BodyError {
+pub(crate) enum BodyError {
     Network(reqwest::Error),
     TooLarge(usize),
 }
@@ -507,7 +507,10 @@ impl std::fmt::Display for BodyError {
 
 /// A body of at most `max` bytes: the other end is whatever answers at the
 /// address typed in, and nothing past the cap is held.
-async fn body_within(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, BodyError> {
+pub(crate) async fn body_within(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, BodyError> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err(BodyError::TooLarge(max));
     }

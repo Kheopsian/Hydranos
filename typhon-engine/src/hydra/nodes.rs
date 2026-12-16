@@ -80,6 +80,46 @@ fn client_with(timeout: Duration) -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// Most bytes of a JSON answer from a node (status, engine list, a page of
+/// rows, a proof). Generous: the largest is a page of rows, far below this.
+const MAX_NODE_JSON: usize = 16 << 20;
+/// Most bytes of an answer relayed whole (a listing of a node's catalogue).
+const MAX_NODE_RELAY: usize = 1 << 30;
+/// Most bytes of a .torrent fetched from a node.
+const MAX_NODE_METAINFO: usize = 128 << 20;
+
+/// Why a node's answer was not read.
+enum NodeBodyError {
+    /// Past the cap: said as such, never silently cut.
+    TooLarge(usize),
+    /// Cut short, or not what was expected.
+    Unreadable,
+}
+
+impl NodeBodyError {
+    /// The operator's wording for an answer that is too big.
+    fn message(max: usize) -> String {
+        format!("the node's answer is larger than {} MiB", max >> 20)
+    }
+}
+
+/// A node's answer body, at most `max` bytes: the other end is whatever sits
+/// at the declared address, and nothing past the cap is held.
+async fn body_of(res: reqwest::Response, max: usize) -> Result<Vec<u8>, NodeBodyError> {
+    crate::importer::body_within(res, max)
+        .await
+        .map_err(|e| match e {
+            crate::importer::BodyError::TooLarge(m) => NodeBodyError::TooLarge(m),
+            crate::importer::BodyError::Network(_) => NodeBodyError::Unreadable,
+        })
+}
+
+/// A node's JSON answer, read within `MAX_NODE_JSON`.
+async fn json_of(res: reqwest::Response) -> Result<serde_json::Value, NodeBodyError> {
+    let body = body_of(res, MAX_NODE_JSON).await?;
+    serde_json::from_slice(&body).map_err(|_| NodeBodyError::Unreadable)
+}
+
 /// Ask a node what it is. Never fails: an error IS the answer.
 pub async fn probe(url: &str, api_key: &str) -> Health {
     let target = format!("{}/api/status", url.trim_end_matches('/'));
@@ -123,9 +163,16 @@ pub async fn probe(url: &str, api_key: &str) -> Health {
             ..Default::default()
         };
     }
-    let body: serde_json::Value = match res.json().await {
+    let body: serde_json::Value = match json_of(res).await {
         Ok(v) => v,
-        Err(_) => {
+        Err(NodeBodyError::TooLarge(_)) => {
+            return Health {
+                online: false,
+                error: "reponse trop grosse".into(),
+                ..Default::default()
+            };
+        }
+        Err(NodeBodyError::Unreadable) => {
             // A 200 that is not our JSON means something else is on that port.
             return Health {
                 online: false,
@@ -145,7 +192,7 @@ pub async fn probe(url: &str, api_key: &str) -> Health {
         .send()
         .await
     {
-        if let Ok(list) = r.json::<serde_json::Value>().await {
+        if let Ok(list) = json_of(r).await {
             if let Some(arr) = list.as_array() {
                 engines = arr
                     .iter()
@@ -208,6 +255,18 @@ pub async fn forward(
     path_and_query: &str,
     body: Vec<u8>,
 ) -> Result<(reqwest::StatusCode, Vec<u8>, String), String> {
+    forward_within(url, api_key, method, path_and_query, body, MAX_NODE_RELAY).await
+}
+
+/// `forward`, with the answer held to `max` bytes.
+async fn forward_within(
+    url: &str,
+    api_key: &str,
+    method: reqwest::Method,
+    path_and_query: &str,
+    body: Vec<u8>,
+    max: usize,
+) -> Result<(reqwest::StatusCode, Vec<u8>, String), String> {
     let target = format!(
         "{}/{}",
         url.trim_end_matches('/'),
@@ -237,11 +296,11 @@ pub async fn forward(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/json")
         .to_string();
-    let bytes = res
-        .bytes()
-        .await
-        .map_err(|_| "corps illisible".to_string())?;
-    Ok((status, bytes.to_vec(), ctype))
+    let bytes = body_of(res, max).await.map_err(|e| match e {
+        NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+        NodeBodyError::Unreadable => "corps illisible".to_string(),
+    })?;
+    Ok((status, bytes, ctype))
 }
 
 #[cfg(test)]
@@ -314,17 +373,21 @@ pub async fn handoff(
 
     // Cross-node I2P peering is unsupported. Verify the destination before
     // uploading metadata or starting any announce on the other network.
-    let engines: serde_json::Value = client()
-        .get(format!("{base}/api/engines"))
-        .header("X-API-Key", api_key)
-        .send()
-        .await
-        .map_err(|_| "cannot verify remote engine networks")?
-        .error_for_status()
-        .map_err(|_| "cannot verify remote engine networks")?
-        .json()
-        .await
-        .map_err(|_| "invalid remote engine list")?;
+    let engines: serde_json::Value = json_of(
+        client()
+            .get(format!("{base}/api/engines"))
+            .header("X-API-Key", api_key)
+            .send()
+            .await
+            .map_err(|_| "cannot verify remote engine networks")?
+            .error_for_status()
+            .map_err(|_| "cannot verify remote engine networks")?,
+    )
+    .await
+    .map_err(|e| match e {
+        NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+        NodeBodyError::Unreadable => "invalid remote engine list".to_string(),
+    })?;
     let list = engines.as_array().ok_or("invalid remote engine list")?;
     let is_i2p = |e: &serde_json::Value| {
         e["network"] == "i2p" || e["i2p_sam"].as_str().is_some_and(|s| !s.trim().is_empty())
@@ -361,7 +424,7 @@ pub async fn handoff(
             .send()
             .await
         {
-            if let Ok(list) = r.json::<serde_json::Value>().await {
+            if let Ok(list) = json_of(r).await {
                 if let Some(arr) = list.as_array() {
                     let names: Vec<&str> = arr
                         .iter()
@@ -418,7 +481,7 @@ pub async fn handoff(
         .send()
         .await
         .map_err(|_| "the node took the torrent but not the peer".to_string())?;
-    let queued: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
+    let queued: serde_json::Value = json_of(res).await.unwrap_or(serde_json::Value::Null);
 
     Ok(serde_json::json!({
         "status": "ok",
@@ -517,7 +580,13 @@ pub async fn add_torrent(
         Err(_) => return RemoteOutcome::Refused("the node did not answer".into()),
     };
     let status = res.status();
-    let body = res.bytes().await.unwrap_or_default();
+    let body = match body_of(res, MAX_NODE_JSON).await {
+        Ok(b) => b,
+        Err(NodeBodyError::TooLarge(m)) => {
+            return RemoteOutcome::Refused(NodeBodyError::message(m))
+        }
+        Err(NodeBodyError::Unreadable) => Vec::new(),
+    };
     if status.is_success() {
         return match serde_json::from_slice(&body) {
             Ok(v) => RemoteOutcome::Added(v),
@@ -598,15 +667,19 @@ pub async fn remote_progress(
 ) -> Result<Option<f64>, String> {
     let base = url.trim_end_matches('/');
     let engines: Vec<String> = if engine.is_empty() {
-        let list: serde_json::Value = client()
-            .get(format!("{base}/api/engines"))
-            .header("X-API-Key", api_key)
-            .send()
-            .await
-            .map_err(|_| "the node is unreachable".to_string())?
-            .json()
-            .await
-            .map_err(|_| "the node's engine list did not parse".to_string())?;
+        let list: serde_json::Value = json_of(
+            client()
+                .get(format!("{base}/api/engines"))
+                .header("X-API-Key", api_key)
+                .send()
+                .await
+                .map_err(|_| "the node is unreachable".to_string())?,
+        )
+        .await
+        .map_err(|e| match e {
+            NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+            NodeBodyError::Unreadable => "the node's engine list did not parse".to_string(),
+        })?;
         list.as_array()
             .map(|a| {
                 a.iter()
@@ -632,7 +705,7 @@ pub async fn remote_progress(
         if !res.status().is_success() {
             continue;
         }
-        let Ok(body) = res.json::<serde_json::Value>().await else {
+        let Ok(body) = json_of(res).await else {
             continue;
         };
         answered = true;
@@ -771,10 +844,10 @@ pub async fn prove_pieces(
             status.as_u16()
         ));
     }
-    let v: serde_json::Value = res
-        .json()
-        .await
-        .map_err(|_| "the node's proof did not parse".to_string())?;
+    let v: serde_json::Value = json_of(res).await.map_err(|e| match e {
+        NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+        NodeBodyError::Unreadable => "the node's proof did not parse".to_string(),
+    })?;
     let Some(rows) = v.get("pieces").and_then(|p| p.as_array()) else {
         return Err("the node's proof has no pieces".into());
     };
@@ -874,10 +947,10 @@ pub async fn rotate_key(url: &str, old_key: &str) -> Result<String, String> {
         404 | 405 => return Err("the node is too old to rotate its key (needs 4.4)".into()),
         s => return Err(format!("the node refused the rotation: HTTP {s}")),
     }
-    let v: serde_json::Value = res
-        .json()
-        .await
-        .map_err(|_| "the node's answer did not parse".to_string())?;
+    let v: serde_json::Value = json_of(res).await.map_err(|e| match e {
+        NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+        NodeBodyError::Unreadable => "the node's answer did not parse".to_string(),
+    })?;
     let new_key = v
         .get("pending_key")
         .and_then(|k| k.as_str())
@@ -932,11 +1005,10 @@ pub async fn fetch_metainfo(
             res.status().as_u16()
         ));
     }
-    let blob = res
-        .bytes()
-        .await
-        .map_err(|_| "the .torrent could not be read".to_string())?
-        .to_vec();
+    let blob = body_of(res, MAX_NODE_METAINFO).await.map_err(|e| match e {
+        NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+        NodeBodyError::Unreadable => "the .torrent could not be read".to_string(),
+    })?;
 
     // Which port to dial. Read from the node rather than assumed: an engine on
     // its own tunnel listens where its own session says, and guessing 16372
@@ -947,10 +1019,10 @@ pub async fn fetch_metainfo(
         .send()
         .await
         .map_err(|_| "the node stopped answering".to_string())?;
-    let list: serde_json::Value = res
-        .json()
-        .await
-        .map_err(|_| "the node's engine list did not parse".to_string())?;
+    let list: serde_json::Value = json_of(res).await.map_err(|e| match e {
+        NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+        NodeBodyError::Unreadable => "the node's engine list did not parse".to_string(),
+    })?;
     if list.as_array().into_iter().flatten().any(|e| {
         e["id"] == from_engine
             && (e["network"] == "i2p"
@@ -1293,6 +1365,53 @@ mod relay_tests {
         let h = probe(&node.url, "key").await;
         assert!(h.online, "{h:?}");
         assert_eq!(h.version, "4.30.0");
+    }
+
+    /// A status answer past the cap is refused with a reason, not held whole.
+    #[tokio::test]
+    async fn a_status_answer_past_the_cap_is_an_error_not_an_allocation() {
+        let big = "a".repeat(16 * 1024 * 1024 + 1);
+        let app = Router::new().route(
+            "/api/status",
+            get(move || {
+                let big = big.clone();
+                async move { axum::Json(serde_json::json!({"version": "4.30.0", "pad": big})) }
+            }),
+        );
+        let node = fake_node(app).await;
+        let h = probe(&node.url, "key").await;
+        assert!(!h.online, "an answer past the cap is not read: {h:?}");
+        assert_eq!(h.error, "reponse trop grosse");
+    }
+
+    /// A relayed answer is held to its cap, and the refusal says so; one
+    /// within the cap comes back whole.
+    #[tokio::test]
+    async fn a_relayed_answer_past_its_cap_is_refused_with_a_reason() {
+        let app = Router::new().route("/api/big", get(|| async { "x".repeat(2048) }));
+        let node = fake_node(app).await;
+        let ok = forward_within(
+            &node.url,
+            "k",
+            reqwest::Method::GET,
+            "/api/big",
+            vec![],
+            4096,
+        )
+        .await
+        .expect("within the cap");
+        assert_eq!(ok.1.len(), 2048);
+        let err = forward_within(
+            &node.url,
+            "k",
+            reqwest::Method::GET,
+            "/api/big",
+            vec![],
+            1024,
+        )
+        .await
+        .expect_err("past the cap");
+        assert!(err.contains("larger than"), "{err}");
     }
 
     /// The node's own engine list wins over the shape of /api/status, and it
