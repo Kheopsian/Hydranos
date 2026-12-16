@@ -834,6 +834,58 @@ pub fn client_resolving(
     b.build().map_err(|e| format!("http client: {e}"))
 }
 
+/// Where a fetch of `url` began when it is judged by `origin`, the URL that
+/// vouches for it (an article's feed: the article's own URL is the feed's to
+/// choose and says nothing of where the fetch is allowed to go). The origin's
+/// host is resolved here the way [`client_resolving`] would, so a name counts
+/// as internal only when every address it has is one; a host that cannot be
+/// resolved stays undecided, which counts as public. Behind a proxy the proxy
+/// resolves names, not us: only a host written as an address is judged.
+pub async fn start_guard_from(
+    route: &Route,
+    origin: &str,
+    fixed: &[(&str, std::net::IpAddr)],
+    is_internal: fn(std::net::IpAddr) -> bool,
+) -> crate::webseed::StartGuard {
+    let guard = crate::webseed::StartGuard::for_url(origin);
+    if !guard.is_undecided() || !route.proxy.is_empty() {
+        return guard;
+    }
+    let host = match reqwest::Url::parse(origin)
+        .ok()
+        .and_then(|u| u.host().map(|h| h.to_owned()))
+    {
+        Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
+        _ => return guard,
+    };
+    let addrs: Vec<std::net::IpAddr> = {
+        let pinned: Vec<std::net::IpAddr> = fixed
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case(&host))
+            .map(|(_, ip)| *ip)
+            .collect();
+        if !pinned.is_empty() {
+            pinned
+        } else if !route.interface.is_empty() {
+            crate::tunneldns::resolve(&route.interface, &host)
+                .await
+                .unwrap_or_default()
+        } else {
+            tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map(|it| it.map(|a| a.ip()).collect())
+                .unwrap_or_default()
+        }
+    };
+    guard.decide(
+        !addrs.is_empty()
+            && addrs
+                .iter()
+                .all(|ip| is_internal(*ip) && !crate::webseed::is_refused_only(*ip)),
+    );
+    guard
+}
+
 /// The blocking twin of [`client_resolving`], for the callers that run on a
 /// plain thread (same rules, same route).
 pub fn blocking_client_resolving(

@@ -288,12 +288,45 @@ pub async fn fetch(route: &Route, url: &str, max: usize) -> Result<Vec<u8>, Stri
     fetch_via(route, url, max, &[], typhon_engine::webseed::is_internal_ip).await
 }
 
+/// `fetch` of an article's link, judged by the FEED's URL: the link is the
+/// feed's to write, so it says nothing of where the fetch may go. A feed on an
+/// internal host (a Prowlarr by its Docker name) keeps its internal links; a
+/// public feed cannot send the client to an internal address.
+pub async fn fetch_from(
+    route: &Route,
+    url: &str,
+    feed_url: &str,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    fetch_from_via(
+        route,
+        url,
+        Some(feed_url),
+        max,
+        &[],
+        typhon_engine::webseed::is_internal_ip,
+    )
+    .await
+}
+
 /// `fetch` with `hosts` names resolved to fixed addresses instead of by DNS,
 /// and `is_internal` deciding which addresses count as internal (tests give a
 /// name a local address and say which local addresses are the internal ones).
 pub(crate) async fn fetch_via(
     route: &Route,
     url: &str,
+    max: usize,
+    hosts: &[(&str, std::net::IpAddr)],
+    is_internal: fn(std::net::IpAddr) -> bool,
+) -> Result<Vec<u8>, String> {
+    fetch_from_via(route, url, None, max, hosts, is_internal).await
+}
+
+/// `fetch_via`, the start judged by `origin` when there is one, else by `url`.
+pub(crate) async fn fetch_from_via(
+    route: &Route,
+    url: &str,
+    origin: Option<&str>,
     max: usize,
     hosts: &[(&str, std::net::IpAddr)],
     is_internal: fn(std::net::IpAddr) -> bool,
@@ -307,7 +340,28 @@ pub(crate) async fn fetch_via(
     // host is listed in `[daemon] bypass`: a feed on the LAN cannot be reached
     // through a tunnel, so it is fetched by the host's default route.
     let route = &typhon_engine::egress::route_for(route, url);
-    let guard = std::sync::Arc::new(typhon_engine::webseed::StartGuard::for_url(url));
+    let guard = std::sync::Arc::new(match origin {
+        Some(o) => typhon_engine::egress::start_guard_from(route, o, hosts, is_internal).await,
+        None => typhon_engine::webseed::StartGuard::for_url(url),
+    });
+    // A start that is public does not reach an address written out: the
+    // resolver only sees names.
+    if origin.is_some() && !guard.began_internal() {
+        let written = reqwest::Url::parse(url).ok().and_then(|u| match u.host() {
+            Some(url::Host::Ipv4(ip)) => Some(std::net::IpAddr::V4(ip)),
+            Some(url::Host::Ipv6(ip)) => Some(std::net::IpAddr::V6(ip)),
+            _ => None,
+        });
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        if typhon_engine::webseed::is_internal_host(&host) || written.is_some_and(is_internal) {
+            return Err(format!(
+                "{shown}: refused, an internal address from a public feed"
+            ));
+        }
+    }
     let client = typhon_engine::egress::client_resolving(route, hosts, guard, is_internal)?;
     let mut resp = client
         .get(url)
@@ -1166,7 +1220,16 @@ pub async fn add_article(
             "not fetched: the way out of engine {engine} is closed ({why})"
         ))
     })?;
-    let bytes = fetch(&route, &url, MAX_TORRENT_BYTES)
+    // The link is the feed's to write: the fetch is judged by the feed's URL.
+    let feed_url = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.rss_feeds().ok())
+        .and_then(|fs| fs.into_iter().find(|f| f.id == a.feed_id))
+        .map(|f| f.url)
+        .ok_or_else(|| AddError::Refused("the article's feed is gone".into()))?;
+    let bytes = fetch_from(&route, &url, &feed_url, MAX_TORRENT_BYTES)
         .await
         .map_err(AddError::Transient)?;
     if let Err(e) = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes) {

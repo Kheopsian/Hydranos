@@ -1180,6 +1180,7 @@ async fn a_spread_category_downloads_by_the_exit_of_the_chosen_target() {
         guid: "g".into(),
         title: "t".into(),
         torrent_url: fake.url("/a.torrent"),
+        feed_id: feed_row(&s, &fake.url("/feed")),
         ..Default::default()
     };
 
@@ -1257,6 +1258,7 @@ async fn a_spread_category_does_not_add_an_article_an_engine_already_holds() {
         guid: "g".into(),
         title: "t".into(),
         torrent_url: fake.url("/a.torrent"),
+        feed_id: feed_row(&s, &fake.url("/feed")),
         ..Default::default()
     };
     let res = add_article(&s, &Exits::new(&s), &article, "c", &dir, "", true, None).await;
@@ -1270,6 +1272,102 @@ async fn a_spread_category_does_not_add_an_article_an_engine_already_holds() {
         (count(&s, "vpn1"), count(&s, "vpn2"), count(&s, "race")),
         (1, 0, 0),
         "no second copy"
+    );
+}
+
+/// A feed of the store at `url`: the row an article's `feed_id` names, whose
+/// URL judges where the article's link may lead.
+fn feed_row(s: &TestState, url: &str) -> i64 {
+    s.store
+        .lock()
+        .unwrap()
+        .rss_feed_insert(&crate::store::RssFeedRow {
+            uid: url.into(),
+            path: url.into(),
+            url: url.into(),
+            refresh_secs: 3600,
+            ..Default::default()
+        })
+        .unwrap()
+}
+
+/// A feed on a public address cannot make the client fetch from an address of
+/// the machine or its LAN by the link of one of its articles; a feed that is
+/// itself internal keeps its internal links.
+#[tokio::test]
+async fn an_article_of_a_public_feed_is_not_fetched_from_an_internal_address() {
+    let s = st("rss-article-guard", "");
+    let dir = s.dir.join("fast").display().to_string();
+    let fake = Fake::start().await;
+    fake.serve("/a.torrent", 200, torrent_bytes("guard-one"));
+    let mut article = crate::store::RssArticleRow {
+        guid: "g".into(),
+        title: "t".into(),
+        torrent_url: fake.url("/a.torrent"),
+        // 203.0.113.0/24 is documentation space: public, never contacted here.
+        feed_id: feed_row(&s, "http://203.0.113.7/feed"),
+        ..Default::default()
+    };
+    let res = add_article(&s, &Exits::new(&s), &article, "", &dir, "", true, None).await;
+    assert!(
+        res.is_err(),
+        "the link of a public feed reached the machine"
+    );
+    assert_eq!(fake.hits("/a.torrent"), 0, "the internal server was asked");
+
+    article.feed_id = feed_row(&s, &fake.url("/feed"));
+    let res = add_article(&s, &Exits::new(&s), &article, "", &dir, "", true, None).await;
+    assert!(
+        res.is_ok(),
+        "{:?}",
+        res.err().map(|e| e.message().to_string())
+    );
+    assert_eq!(
+        fake.hits("/a.torrent"),
+        1,
+        "an internal feed keeps its link"
+    );
+}
+
+/// The same by names: a feed whose name resolves to a public address does not
+/// send the fetch to a name that resolves to an internal one, nor to an
+/// address written out; an internal feed does.
+#[tokio::test]
+async fn a_public_feed_name_vouches_for_no_internal_article_link() {
+    let hosts = [
+        ("feed.example", PUBLIC),
+        ("svc.example", INNER),
+        ("rebind.example", INNER),
+    ];
+    for link in ["127.0.0.2", "rebind.example"] {
+        let (inner, hit) = serve_raw("127.0.0.2", ok_reply(b"x")).await;
+        let url = format!("http://{link}:{inner}/a.torrent");
+        let r = fetch_from_via(
+            &Route::default(),
+            &url,
+            Some("http://feed.example/feed"),
+            1024,
+            &hosts,
+            only_inner,
+        )
+        .await;
+        assert!(r.is_err(), "{link}: {r:?}");
+        assert!(!hit.load(std::sync::atomic::Ordering::SeqCst), "{link}");
+    }
+    let (inner, _) = serve_raw("127.0.0.2", ok_reply(b"x")).await;
+    let r = fetch_from_via(
+        &Route::default(),
+        &format!("http://127.0.0.2:{inner}/a.torrent"),
+        Some("http://svc.example/feed"),
+        1024,
+        &hosts,
+        only_inner,
+    )
+    .await;
+    assert_eq!(
+        r.unwrap(),
+        b"x",
+        "an internal feed keeps its internal links"
     );
 }
 
