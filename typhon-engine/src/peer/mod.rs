@@ -440,7 +440,8 @@ impl UtpMemory {
     /// (0 = no ceiling): lean from 8000 up, which is a seedbox's hoard, and
     /// the library's own below, which is a race engine that downloads fast
     /// from few peers. `TYPHON_UTP_RX_WINDOW_KIB` and `TYPHON_UTP_TX_INITIAL_KIB`
-    /// set either figure outright, 0 meaning the library's.
+    /// set either figure outright, for every engine of the process, 0 meaning
+    /// the library's.
     pub fn for_connections(max_connections: usize) -> Self {
         let base = if max_connections == 0 || max_connections >= LEAN_UTP_FROM_CONNECTIONS {
             Self::LEAN
