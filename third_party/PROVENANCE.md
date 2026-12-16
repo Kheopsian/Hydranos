@@ -9,7 +9,7 @@ below; anything a diff shows beyond this list is not ours.
 
 - Upstream: https://static.crates.io/crates/librqbit-dht/librqbit-dht-5.3.1.crate
 - sha256 of the .crate: `c7cc129194337771a86b0399956c4d9bf1cd97c5f24d14a50be38e170f76a54b`
-- `Cargo.toml`: `windows-sys` 0.59 under `cfg(windows)`.
+- `Cargo.toml`, `Cargo.lock`: `windows-sys` 0.59 under `cfg(windows)`, and its line in the lock.
 - `src/bprotocol.rs`: a KRPC datagram nested deeper than 100 levels is refused before decoding.
 - `src/dht.rs`: the queue of nodes to contact is bounded (1024); a node is dropped when it is full.
 - `src/dht.rs`: at most 256 `get_peers` requests in flight.
@@ -38,8 +38,13 @@ From the repository root:
 mkdir -p /tmp/prov && for p in librqbit-dht-5.3.1 librqbit-dualstack-sockets-0.7.0; do
   curl -fsSL "https://static.crates.io/crates/${p%-*}/$p.crate" -o "/tmp/prov/$p.crate"
   sha256sum "/tmp/prov/$p.crate" && tar xzf "/tmp/prov/$p.crate" -C /tmp/prov
-  diff -ru -x target -x .git -x Cargo.lock "/tmp/prov/$p" "third_party/${p%-*}"
+  diff -ru -x target -x .git "/tmp/prov/$p" "third_party/${p%-*}"
 done
 ```
 
-A change to either crate updates this file in the same commit.
+A change to either crate updates this file in the same commit. CI checks it
+(`.github/scripts/vendored_guard.py`, job `vendored`): the `.crate` must have the
+sha256 above, a file that differs from it must be listed here, and the files
+that differ are pinned by content in `third_party/vendored.sha256`
+(`python3 .github/scripts/vendored_guard.py --update` rewrites it after a
+deliberate patch). The commands above are the same check by hand.

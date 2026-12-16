@@ -96,6 +96,24 @@ jobs:
       - name: Version, changelog and tags agree
         run: python3 .github/scripts/version_guard.py
 
+  # third_party/ replaces two crates through [patch.crates-io], and Cargo.lock
+  # says nothing about the content of a path source: this is the only check of
+  # it. Upstream .crate by pinned hash, plus the patches PROVENANCE.md lists.
+  vendored:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Self-test the guard
+        run: python3 .github/scripts/vendored_guard.py --self-test
+      - name: third_party/ is upstream plus the listed patches
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/vendored_guard.py
+      - name: third_party/ is upstream plus the listed patches, and PROVENANCE.md moves with it
+        if: github.event_name == 'pull_request'
+        run: python3 .github/scripts/vendored_guard.py --base "${{ github.event.pull_request.base.sha }}"
+
   # Known vulnerabilities in the locked dependencies, from the RustSec
   # database as it is on the day of the run: an advisory published tomorrow
   # turns this red with no change here, which is the point. An advisory that
@@ -133,6 +151,11 @@ jobs:
       - name: cargo audit
         working-directory: typhon-engine
         run: cargo audit
+      # fuzz/ is its own workspace with its own lock, which the audit above
+      # never reads. Same database and the same ignore list.
+      - name: cargo audit (fuzz workspace)
+        working-directory: typhon-engine
+        run: cargo audit --file ../fuzz/Cargo.lock
 
   # entrypoint.sh is the first thing every container runs and it is not covered
   # by any Go test: a syntax error in it turns into a container that exits
