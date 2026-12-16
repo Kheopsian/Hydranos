@@ -19865,7 +19865,14 @@ fn login_from_another_page(
 /// reverse proxy that rewrites Host forwards the page's own), or the
 /// authority of `[daemon] public_url`. A page of another origin sets none of
 /// these: Origin is the browser's, and a form cannot add a header. A default
-/// port counts as none (`https://h` is `h:443`).
+/// port counts as none (`https://h` is `h:443`), a trailing dot on the host
+/// too, and case never matters.
+///
+/// The scheme is compared when the deployment's is known: the first
+/// `X-Forwarded-Proto` a proxy sends, else the scheme of `public_url` when the
+/// request was sent to that very authority. An `http` page does not pass for
+/// an `https` deployment, nor the reverse. Unknown, the scheme is not looked
+/// at (what it always was).
 fn same_origin(
     headers: &HeaderMap,
     uri_authority: Option<&axum::http::uri::Authority>,
@@ -19877,32 +19884,59 @@ fn same_origin(
     let Some((scheme, named)) = origin.to_str().ok().and_then(|o| o.split_once("://")) else {
         return false;
     };
-    let bare = |authority: &str| -> String {
+    let scheme = scheme.trim().to_ascii_lowercase();
+    // Host, lower case, no default port of `of`, no trailing dot.
+    let canon = |authority: &str, of: &str| -> String {
         let a = authority.trim().to_ascii_lowercase();
-        let default = if scheme.eq_ignore_ascii_case("https") {
-            ":443"
-        } else {
-            ":80"
-        };
-        a.strip_suffix(default).map(str::to_string).unwrap_or(a)
+        let default = if of == "https" { ":443" } else { ":80" };
+        let a = a.strip_suffix(default).map(str::to_string).unwrap_or(a);
+        match a.rsplit_once(':') {
+            Some((host, port)) if !port.contains(']') => {
+                format!("{}:{port}", host.trim_end_matches('.'))
+            }
+            _ => a.trim_end_matches('.').to_string(),
+        }
     };
+    let bare = |authority: &str| canon(authority, &scheme);
     let named = bare(named);
     let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok());
+    let host = header("host").map(str::to_string);
+    let public = public_url.split_once("://");
+    let public_authority = public
+        .and_then(|(_, rest)| rest.split('/').next())
+        .map(str::to_string);
     let candidates = [
-        header("host").map(str::to_string),
+        host.clone(),
         uri_authority.map(|a| a.as_str().to_string()),
         header("x-forwarded-host")
             .and_then(|f| f.split(',').next())
             .map(str::to_string),
-        public_url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.split('/').next())
-            .map(str::to_string),
+        public_authority.clone(),
     ];
-    candidates
+    let matches = candidates
         .iter()
         .flatten()
-        .any(|c| !c.trim().is_empty() && bare(c) == named)
+        .any(|c| !c.trim().is_empty() && bare(c) == named);
+    if !matches {
+        return false;
+    }
+    let forwarded = header("x-forwarded-proto")
+        .and_then(|p| p.split(',').next())
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| p == "http" || p == "https");
+    let known = forwarded.or_else(|| {
+        let (pscheme, _) = public?;
+        let pscheme = pscheme.trim().to_ascii_lowercase();
+        let pa = public_authority.filter(|a| !a.trim().is_empty())?;
+        let to = canon(&pa, &pscheme);
+        let reached = [host, uri_authority.map(|a| a.as_str().to_string())];
+        let on_public = reached
+            .iter()
+            .flatten()
+            .any(|h| !h.trim().is_empty() && canon(h, &pscheme) == to);
+        (on_public && (pscheme == "http" || pscheme == "https")).then_some(pscheme)
+    });
+    known.is_none_or(|k| k == scheme)
 }
 
 #[cfg(test)]

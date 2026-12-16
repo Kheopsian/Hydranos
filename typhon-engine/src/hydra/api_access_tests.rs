@@ -1357,3 +1357,110 @@ async fn a_cookie_session_cannot_change_the_credentials_unasked() {
     .await;
     assert_eq!(r.status(), StatusCode::OK, "the key still rotates");
 }
+
+fn write_from(
+    host: &str,
+    origin: &str,
+    headers: &[(&str, &str)],
+    cookie: &str,
+) -> axum::http::Request<axum::body::Body> {
+    let mut b = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/hoard/pause-all")
+        .header("host", host)
+        .header("origin", origin)
+        .header("cookie", cookie);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    b.body(axum::body::Body::empty()).unwrap()
+}
+
+/// The scheme of the page counts when the deployment's is known: what the
+/// proxy forwards, or `public_url` when the request came to that very
+/// authority. An http page does not pass for an https deployment. Unknown,
+/// it is not looked at, and a default port, a trailing dot or capitals still
+/// name the same host.
+#[tokio::test]
+async fn a_cookie_write_from_another_scheme_is_refused_when_the_scheme_is_known() {
+    let s = state_from("origin-scheme", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let cookie = cookie_of(&s.state);
+    let go = |req| call(&s.state, "10.0.0.7", req);
+    let fwd = [
+        ("x-forwarded-host", "hydra.example.net"),
+        ("x-forwarded-proto", "https"),
+    ];
+    let r = go(write_from(
+        "hydranos:8080",
+        "http://hydra.example.net",
+        &fwd,
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "http page, https proxy");
+    let r = go(write_from(
+        "hydranos:8080",
+        "https://hydra.example.net",
+        &fwd,
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK, "the proxy's own scheme");
+    let r = go(write_from(
+        "hydranos:8080",
+        "https://hydra.example.net",
+        &[
+            ("x-forwarded-host", "hydra.example.net"),
+            ("x-forwarded-proto", "http"),
+        ],
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "https page, http proxy");
+    // No scheme known: as before.
+    let r = go(write_from(
+        "hydranos:8080",
+        "http://hydra.example.net",
+        &[("x-forwarded-host", "hydra.example.net")],
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK, "scheme unknown");
+    // Same host, written another way.
+    let r = go(write_from("h:443", "HTTPS://H.", &[], &cookie)).await;
+    assert_eq!(r.status(), StatusCode::OK, "case, trailing dot, port");
+
+    let s = state_from(
+        "origin-scheme-public",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\npublic_url = \"https://hydra.example.net:9443/\"\n"
+        ),
+    );
+    let cookie = cookie_of(&s.state);
+    let go = |req| call(&s.state, "10.0.0.7", req);
+    let r = go(write_from(
+        "hydra.example.net:9443",
+        "http://hydra.example.net:9443",
+        &[],
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "public_url is https");
+    let r = go(write_from(
+        "hydra.example.net:9443",
+        "https://hydra.example.net:9443",
+        &[],
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // Reached by another name, the public scheme is not known to apply.
+    let r = go(write_from(
+        "hydranos:8080",
+        "http://hydra.example.net:9443",
+        &[],
+        &cookie,
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK, "host is not public_url's");
+}
