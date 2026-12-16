@@ -1246,3 +1246,114 @@ async fn another_origins_page_cannot_post_a_login() {
         StatusCode::FORBIDDEN
     );
 }
+
+fn json_post(
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: serde_json::Value,
+) -> axum::http::Request<axum::body::Body> {
+    let mut b = axum::http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json");
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    b.body(axum::body::Body::from(body.to_string())).unwrap()
+}
+
+/// A session cookie, with no key, does not change the credentials: the
+/// password takes the current one, and the settings route does not write the
+/// key or the login. The key does both as before, and the cookie still edits
+/// every other setting.
+#[tokio::test]
+async fn a_cookie_session_cannot_change_the_credentials_unasked() {
+    let old = bcrypt::hash("old-password", 4).unwrap();
+    let s = state_from(
+        "cred-cookie",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\n\n[auth]\nusername = \"admin\"\npassword_hash = \"{old}\"\n"
+        ),
+    );
+    let cookie = cookie_of(&s.state);
+    let by_cookie = [("cookie", cookie.as_str())];
+    let go = |req| call(&s.state, "10.0.0.7", req);
+
+    // Password: no old password, no change.
+    let r = go(json_post(
+        "/api/auth/password",
+        &by_cookie,
+        serde_json::json!({"password": "attacker-password"}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(bcrypt::verify("old-password", &s.state.cfg().auth.password_hash).unwrap());
+
+    // Settings: neither the key nor the login.
+    for (section, key, value) in [
+        ("daemon", "api_key", "attackers-own-key-0123456789abcdef"),
+        ("auth", "username", "attacker"),
+        ("auth", "password_hash", "x"),
+    ] {
+        let r = go(json_post(
+            "/api/settings",
+            &by_cookie,
+            serde_json::json!({"changes": [{"section": section, "key": key, "value": value}]}),
+        ))
+        .await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{section}.{key}");
+    }
+    // Rotation: a pending key is not handed to a cookie.
+    let r = go(json_post(
+        "/api/auth/api-key/rotate",
+        &by_cookie,
+        serde_json::json!({}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "rotate by cookie");
+    assert_eq!(s.state.cfg().daemon.api_key, KEY);
+    assert_eq!(s.state.cfg().auth.username, "admin");
+    // The mask stands for "unchanged" and is not a change.
+    let r = go(json_post(
+        "/api/settings",
+        &by_cookie,
+        serde_json::json!({"changes": [{"section": "daemon", "key": "api_key", "value": "********"}]}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // With the current password, the cookie changes it.
+    let r = go(json_post(
+        "/api/auth/password",
+        &by_cookie,
+        serde_json::json!({"password": "new-password", "old_password": "old-password"}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(bcrypt::verify("new-password", &s.state.cfg().auth.password_hash).unwrap());
+
+    // The key keeps both, without a password.
+    let by_key = [("x-api-key", KEY)];
+    let r = go(json_post(
+        "/api/auth/password",
+        &by_key,
+        serde_json::json!({"password": "key-password"}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = go(json_post(
+        "/api/settings",
+        &by_key,
+        serde_json::json!({"changes": [{"section": "auth", "key": "username", "value": "root"}]}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(s.state.cfg().auth.username, "root");
+    let r = go(json_post(
+        "/api/auth/api-key/rotate",
+        &by_key,
+        serde_json::json!({}),
+    ))
+    .await;
+    assert_eq!(r.status(), StatusCode::OK, "the key still rotates");
+}

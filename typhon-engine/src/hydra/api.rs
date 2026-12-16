@@ -1749,6 +1749,15 @@ async fn post_api_key_rotate(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
+    // The pending key becomes the control-plane key once confirmed: minting
+    // one is changing the credentials, which a session cookie does not do.
+    if !key_authorised(&state, &headers, &query) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "credentials are changed with the API key"})),
+        )
+            .into_response();
+    }
     let key = crate::nodes::begin_local_rotation();
     Json(serde_json::json!({
         "pending_key": key,
@@ -12452,6 +12461,24 @@ async fn post_settings(
             .into_response();
     }
 
+    // The credentials are the key's to change. A session cookie reads the
+    // settings and edits the rest of them, but sets neither the control-plane
+    // key nor the login: that takes the key, or the password route.
+    if !key_authorised(&state, &headers, &query)
+        && req.changes.iter().any(|c| {
+            !is_kept_secret(&c.key, &c.value)
+                && ((c.section == "daemon" && c.key == "api_key")
+                    || c.section == "auth"
+                    || c.section.starts_with("auth."))
+        })
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "credentials are changed with the API key"})),
+        )
+            .into_response();
+    }
+
     let writer = crate::cfgfile::lock();
     let Ok(mut doc) = std::fs::read_to_string(&state.config_path) else {
         return (
@@ -17668,6 +17695,15 @@ async fn post_password_route(
                 .and_then(|p| p.as_str())
                 .map(str::to_string)
         });
+    // A session cookie alone is not the key: it proves a login, and a login
+    // changing the password must say the current one.
+    if old.is_none() && !key_authorised(&state, &headers, &q) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "old_password is required with a session"})),
+        )
+            .into_response();
+    }
     if let Some(old) = old {
         let who = crate::session::Caller::of(peer.ip());
         let throttle = &state.sessions.throttle;
