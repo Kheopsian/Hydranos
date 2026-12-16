@@ -148,6 +148,22 @@ impl Cidr {
                 .filter(|p| *p <= max)
                 .ok_or_else(|| format!("{text:?}: the prefix length must be 0 to {max}"))?,
         };
+        // An IPv4 address written in its mapped form is the IPv4 range: a v4
+        // source is matched as v4, so `::ffff:192.0.2.0/120` would otherwise
+        // never match anything. The prefix counts from the v6 width.
+        if let IpAddr::V6(v6) = ip {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                if prefix < 96 {
+                    return Err(format!(
+                        "{text:?}: a v4-mapped range needs a prefix length of 96 to 128"
+                    ));
+                }
+                return Ok(Cidr {
+                    ip: IpAddr::V4(v4),
+                    prefix: prefix - 96,
+                });
+            }
+        }
         Ok(Cidr { ip, prefix })
     }
 
@@ -269,6 +285,27 @@ mod tests {
         // A v4 range matches the v4-mapped form of its addresses, not v6 ones.
         assert!(c("192.0.2.0/24").contains(ip("::ffff:192.0.2.9")));
         assert!(!c("192.0.2.0/24").contains(ip("2001:db8::1")));
+    }
+
+    #[test]
+    fn a_v4_mapped_range_is_the_v4_range() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let c = Cidr::parse("::ffff:192.0.2.0/120").unwrap();
+        assert!(c.contains(ip("192.0.2.9")));
+        assert!(c.contains(ip("::ffff:192.0.2.200")));
+        assert!(!c.contains(ip("198.51.100.1")));
+        let one = Cidr::parse("::ffff:192.0.2.7").unwrap();
+        assert!(one.contains(ip("192.0.2.7")) && !one.contains(ip("192.0.2.8")));
+        assert!(Cidr::parse("::ffff:0.0.0.0/96")
+            .unwrap()
+            .contains(ip("203.0.113.1")));
+        // Below /96 it would reach past the v4 space.
+        assert!(Cidr::parse("::ffff:192.0.2.0/95").is_err());
+        assert!(Cidr::parse("::ffff:192.0.2.0/0").is_err());
+        // A real v6 range is untouched.
+        assert!(Cidr::parse("2001:db8::/32")
+            .unwrap()
+            .contains(ip("2001:db8::1")));
     }
 
     #[test]

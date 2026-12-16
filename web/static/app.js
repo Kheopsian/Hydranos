@@ -12451,6 +12451,8 @@ const NET_MODES = [
 ];
 
 let _netState = null;
+// `trusted_proxies` as the daemon's file holds it: null (absent), [] or a list.
+let _netTrustedFile = null;
 
 // The daemon's own words (tracker::udp::UDP_PROXIED_REFUSAL), byte for byte:
 // the Network tab warns with them when a proxy is saved, and the Trackers tab
@@ -12462,7 +12464,7 @@ const UDP_PROXIED_MSG = "UDP trackers do not go through a SOCKS5 proxy (no UDP A
 // keys of the modes not chosen. Ports, IPv6 and interfaces belong to all.
 const _NET_MODE_FIELDS = {
     socks: ["socks5_host", "socks5_port", "socks5_user", "socks5_pass", "announce_proxy", "announce_ip"],
-    proxy_v2: ["race_proxy_v2_port", "hoard_proxy_v2_port", "proxy_v2_listen_addr", "proxy_v2_trusted_sources"],
+    proxy_v2: ["race_proxy_v2_port", "hoard_proxy_v2_port", "proxy_v2_listen_addr", "proxy_v2_trusted_sources", "trusted_proxies"],
     gluetun: ["gluetun_port_forward", "gluetun_url", "gluetun_api_key", "gluetun_port_engine"],
 };
 function _netOwnedFields(mode, fields) {
@@ -12617,6 +12619,7 @@ async function netModeInit() {
         body.innerHTML = `<div class="result-msg error">${esc(t("Error: {msg}", { msg: e.message }))}</div>`;
         return;
     }
+    _netTrustedFile = _netState.fields.trusted_proxies || null;
     _netOrig = _stableJson({ mode: _netState.mode, fields: _netOwnedFields(_netState.mode, _netState.fields) });
     netModeRender();
 }
@@ -12700,6 +12703,7 @@ function netModeRender() {
             ${_netField("net-hoard-pv2", "Hoard PROXY-v2 port", "number", f.hoard_proxy_v2_port || "", "")}
             ${_netField("net-pv2-addr", "Bind address", "text", f.proxy_v2_listen_addr, "Empty means every address.")}
             ${_netField("net-pv2-trusted", "Trusted sources", "text", (f.proxy_v2_trusted_sources || []).join(", "), "Addresses allowed to send PROXY-v2 headers, comma separated. Loopback and private ranges are always trusted; a relay on a public address must be listed, or every peer it forwards is refused.")}
+            ${_netField("net-pv2-trusted-proxies", "Trusted proxies (exclusive)", "text", (f.trusted_proxies || []).join(", "), "Addresses or ranges (192.0.2.0/24), comma separated. Empty: the list above and the private ranges apply, as before. When filled, only these sources are believed and the private ranges no longer are. A file that says trusted_proxies = [] (trust no one) stays so until you change this box.")}
         </div>`;
     }
     const wgAuto = mode === "wireguard" ? _wgAgentsWithProviderPort() : {};
@@ -12950,6 +12954,15 @@ function netModeCollect() {
         proxy_v2_trusted_sources: document.getElementById("net-pv2-trusted")
             ? str("net-pv2-trusted").split(",").map(s => s.trim()).filter(Boolean)
             : (prev.proxy_v2_trusted_sources || []),
+        // The stored value (null, [] or a list) comes back untouched while the
+        // box still says what it said: only a typed change replaces it.
+        trusted_proxies: (function () {
+            const el = document.getElementById("net-pv2-trusted-proxies");
+            if (!el) return prev.trusted_proxies === undefined ? null : prev.trusted_proxies;
+            const list = el.value.split(",").map(x => x.trim()).filter(Boolean);
+            const was = prev.trusted_proxies || [];
+            return JSON.stringify(list) === JSON.stringify(was) ? (prev.trusted_proxies === undefined ? null : prev.trusted_proxies) : list;
+        })(),
     };
 }
 
@@ -12983,16 +12996,26 @@ async function netModeSave(opts) {
     // survive a switch to Direct.
     const fields = _netOwnedFields(_netState.mode, collected);
     _netState.fields = fields;
+    // Left out when unchanged: the daemon then keeps the key as the file has
+    // it (absent, or an explicit empty list), instead of rewriting it.
+    const sentFields = Object.assign({}, fields);
+    if (_netState.mode !== "proxy_v2" || _stableJson(fields.trusted_proxies) === _stableJson(_netTrustedFile)) delete sentFields.trusted_proxies;
     const extra_engines = netModeCollectExtras();
     _netState.extra_engines = extra_engines;
     try {
         const r = await api("/api/network/mode", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode: _netState.mode, fields, extra_engines }),
+            body: JSON.stringify({ mode: _netState.mode, fields: sentFields, extra_engines }),
         });
         let extra = "";
         for (const w of (r.warnings || [])) extra += `<div class="result-msg info" style="margin:.3em 0">${esc(t(w))}</div>`;
         _netState.warnings = r.warnings || [];
+        if ("trusted_proxies" in sentFields) {
+            // What the daemon now holds: an emptied box removed the key.
+            const was = sentFields.trusted_proxies && sentFields.trusted_proxies.length ? sentFields.trusted_proxies : null;
+            _netTrustedFile = was;
+            fields.trusted_proxies = was;
+        }
         _netOrig = _stableJson({ mode: _netState.mode, fields: fields });
         // The daemon compares the file with what each engine was started
         // with, so this is exact: every key on this page is read when an

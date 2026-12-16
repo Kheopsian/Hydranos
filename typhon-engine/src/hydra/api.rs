@@ -6842,6 +6842,8 @@ struct NetworkFields<'a> {
     hoard_proxy_v2_port: u16,
     proxy_v2_listen_addr: &'a str,
     proxy_v2_trusted_sources: &'a [String],
+    /// `null` when the file has no `trusted_proxies`; `[]` means none.
+    trusted_proxies: Option<&'a [String]>,
     gluetun_port_forward: bool,
     gluetun_url: &'a str,
     gluetun_api_key: &'a str,
@@ -6875,6 +6877,7 @@ fn network_fields(cfg: &Config) -> NetworkFields<'_> {
         hoard_proxy_v2_port: hoard.listen_port_proxy_v2,
         proxy_v2_listen_addr: &race.listen_addr_proxy_v2,
         proxy_v2_trusted_sources: &race.proxy_v2_trusted_sources,
+        trusted_proxies: race.trusted_proxies.as_deref(),
         gluetun_port_forward: gluetun.gluetun_port_forward,
         gluetun_url: &gluetun.gluetun_url,
         gluetun_api_key: &gluetun.gluetun_api_key,
@@ -17885,6 +17888,13 @@ async fn post_network_mode(
     // 0 / "" / false, so a client sending only the keys it changes (anything
     // but the tab, which sends them all) wiped the rest -- or was refused,
     // a race listen port of 0 being out of range.
+    // `trusted_proxies` is written only when the client sends it: the file may
+    // hold `[]` (trust no one), which a form that shows an empty box must not
+    // turn into "key removed" by saving something else.
+    let sent_trusted = parsed
+        .get("fields")
+        .and_then(|f| f.get("trusted_proxies"))
+        .cloned();
     let mut merged = serde_json::to_value(network_fields(&cfg)).unwrap_or_default();
     if let (Some(m), Some(sent)) = (
         merged.as_object_mut(),
@@ -18054,6 +18064,30 @@ async fn post_network_mode(
         }
     }
     let trusted = trusted_list.join(", ");
+    // The `trusted_proxies` the form sent: Some(list) to write, an empty list
+    // when the box was emptied (the key is removed, never written as `[]`).
+    let mut trusted_proxies_write: Option<Vec<String>> = None;
+    let mut trusted_proxies_drop = false;
+    if mode == "proxy_v2" {
+        if let Some(v) = &sent_trusted {
+            let list: Vec<String> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect();
+            if list.is_empty() {
+                trusted_proxies_drop = true;
+            } else {
+                if let Err(e) = typhon_engine::peer::proxy_protocol::parse_trusted_proxies(&list) {
+                    return bad(e);
+                }
+                trusted_proxies_write = Some(list);
+            }
+        }
+    }
 
     // What every mode writes, then what THIS mode owns. The keys of the other
     // modes are not carried along: they are removed below, which is what
@@ -18080,6 +18114,10 @@ async fn post_network_mode(
                 q(txt("proxy_v2_listen_addr").trim()),
             ));
             kv.push(("proxy_v2_trusted_sources".into(), format!("[{trusted}]")));
+            if let Some(list) = &trusted_proxies_write {
+                let items: Vec<String> = list.iter().map(|x| q(x)).collect();
+                kv.push(("trusted_proxies".into(), format!("[{}]", items.join(", "))));
+            }
         }
         kv
     };
@@ -18100,7 +18138,10 @@ async fn post_network_mode(
             kv.push(("gluetun_api_key".into(), q(&txt("gluetun_api_key"))));
         }
     }
-    let cleared = crate::netmode::cleared_keys(&mode);
+    let mut cleared = crate::netmode::cleared_keys(&mode);
+    if trusted_proxies_drop {
+        cleared.push("trusted_proxies");
+    }
 
     let extras: Vec<serde_json::Value> = parsed
         .get("extra_engines")

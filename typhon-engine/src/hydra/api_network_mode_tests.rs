@@ -675,3 +675,89 @@ async fn a_settings_reset_keeps_an_armed_kill_switch_armed() {
     assert!(!crate::killswitch::armed(&s.cfg()));
     assert!(answer.get("note").is_none(), "{answer}");
 }
+
+/// `trusted_proxies` in the PROXY-v2 card: a list is written to both engines
+/// and read back, an emptied box removes the key (never `[]`), a form that
+/// does not send it leaves it alone, and a bad entry is refused with nothing
+/// written.
+#[tokio::test]
+async fn the_trusted_proxies_field_is_written_removed_and_checked() {
+    let s = state_from("netmode-trusted-proxies", DIRECT_FILE);
+    let pv2 = |extra: serde_json::Value| {
+        let mut f = serde_json::json!({"race_proxy_v2_port": 16271});
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    // Absent: the page reads null, as before.
+    assert!(load(&s).await["fields"]["trusted_proxies"].is_null());
+
+    let (st, body) = save(
+        &s,
+        form(
+            "proxy_v2",
+            pv2(serde_json::json!({"trusted_proxies": ["192.0.2.1", "198.51.100.0/24"]})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(&s.config_path).unwrap();
+    assert_eq!(text.matches("trusted_proxies").count(), 2, "{text}");
+    assert_eq!(
+        load(&s).await["fields"]["trusted_proxies"],
+        serde_json::json!(["192.0.2.1", "198.51.100.0/24"])
+    );
+
+    // Not sent: untouched.
+    let (st, _) = save(&s, form("proxy_v2", pv2(serde_json::json!({})))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        load(&s).await["fields"]["trusted_proxies"],
+        serde_json::json!(["192.0.2.1", "198.51.100.0/24"])
+    );
+
+    // A bad entry: refused, file unchanged.
+    let before = std::fs::read_to_string(&s.config_path).unwrap();
+    let (st, body) = save(
+        &s,
+        form(
+            "proxy_v2",
+            pv2(serde_json::json!({"trusted_proxies": ["192.0.2.0/33"]})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(std::fs::read_to_string(&s.config_path).unwrap(), before);
+
+    // Emptied: the key goes, it is not written as [].
+    let (st, body) = save(
+        &s,
+        form("proxy_v2", pv2(serde_json::json!({"trusted_proxies": []}))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(&s.config_path).unwrap();
+    assert!(!text.contains("trusted_proxies"), "{text}");
+    assert!(s.cfg().race.trusted_proxies.is_none());
+    assert!(load(&s).await["fields"]["trusted_proxies"].is_null());
+}
+
+/// A file that says `trusted_proxies = []` (trust no one) keeps it through a
+/// save that does not send the field.
+#[tokio::test]
+async fn an_explicit_empty_trusted_proxies_survives_a_save_that_omits_it() {
+    let file = format!("{DIRECT_FILE}trusted_proxies = []\nlisten_port_proxy_v2 = 16271\n");
+    let s = state_from("netmode-trusted-empty", &file);
+    assert_eq!(s.cfg().hoard.trusted_proxies, Some(vec![]));
+    let (st, body) = save(
+        &s,
+        form(
+            "proxy_v2",
+            serde_json::json!({"hoard_proxy_v2_port": 16271, "race_proxy_v2_port": 16272}),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(s.cfg().hoard.trusted_proxies, Some(vec![]));
+}
