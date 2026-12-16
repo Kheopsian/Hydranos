@@ -18,6 +18,8 @@ below; anything a diff shows beyond this list is not ours.
 - `src/dht.rs`: `SIO_UDP_CONNRESET` off on the DHT socket (Windows).
 - `src/dht.rs`: `DhtConfig::bind_device` pins the socket with `SO_BINDTODEVICE`, and fails where that is not supported.
 - `src/dht.rs`: the node id is 20 random bytes (no client prefix), and the transaction id counter starts at a random value instead of 0.
+- `src/routing_table.rs`, `src/dht.rs`: the routing table keeps one non-bad node per IP address; a node that answers a find_node or a ping under another id than the one it was listed with is removed, and gets no announce after a get_peers.
+- `src/dht.rs`: a query to a node found by a lookup is sent once (it was sent twice, the first answer unused).
 - `src/peer_store.rs`: announced peers expire after 30 minutes (`garbage_collect_peers` is implemented, it was `todo!()`), one info-hash keeps at most 100 (the oldest makes room), and a `get_peers` reply carries at most the 50 most recent.
 - `src/scrape.rs` (new), `src/bprotocol.rs`, `src/dht.rs`, `src/lib.rs`: BEP 33 scrape. `get_peers` carries an optional `scrape`, a response the optional `BFsd` / `BFpe` filters; `DhtState::get_peers_scrape` runs the usual search and, apart from it, asks the eight closest answering nodes for filters (at most every 10 minutes per search, 60 a minute per node, only when the caller says the swarm needs it) and reports the estimate to a callback. The search's own requests never carry `scrape`; an incoming `scrape` that is not an integer 0-255 reads as absent.
 

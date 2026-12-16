@@ -248,6 +248,21 @@ impl BucketTree {
         }
     }
 
+    fn remove(&mut self, id: &Id20) -> bool {
+        let idx = self.get_leaf(id);
+        match &mut self.data[idx].data {
+            BucketTreeNodeData::Leaf(leaf) => match leaf.nodes.iter().position(|n| n.id == *id) {
+                Some(i) => {
+                    leaf.nodes.remove(i);
+                    self.size = self.size.saturating_sub(1);
+                    true
+                }
+                None => false,
+            },
+            BucketTreeNodeData::LeftRight(_, _) => unreachable!(),
+        }
+    }
+
     pub fn add_node(&mut self, self_id: &Id20, id: Id20, addr: SocketAddr) -> InsertResult {
         let idx = self.get_leaf(&id);
         self.insert_into_leaf(idx, self_id, id, addr)
@@ -259,6 +274,20 @@ impl BucketTree {
         id: Id20,
         addr: SocketAddr,
     ) -> InsertResult {
+        // One address, one node: ids are claimed by whoever sends them, so a
+        // host that names many of its own would fill every bucket it can reach.
+        // A node that has failed twice does not hold its address.
+        {
+            let now = Instant::now();
+            let ip = addr.ip();
+            if self
+                .iter()
+                .any(|n| n.id != id && n.addr.ip() == ip && !matches!(n.status(now), NodeStatus::Bad))
+            {
+                trace!("routing table: {ip} already has a node");
+                return InsertResult::Ignored;
+            }
+        }
         // The loop here is for this case:
         // in case we split a node into two, and it degenerates into all the leaves
         // being on one side, we'll need to split again "recursively" until there's space
@@ -540,6 +569,16 @@ impl RoutingTable {
         }
         res
     }
+    /// Forgets a node, e.g. one that answered with another id than the one
+    /// it was listed under.
+    pub fn remove_node(&mut self, id: &Id20) -> bool {
+        let removed = self.buckets.remove(id);
+        if removed {
+            self.size = self.size.saturating_sub(1);
+        }
+        removed
+    }
+
     pub fn mark_outgoing_request(&mut self, id: &Id20) -> bool {
         let r = match self.buckets.get_mut(id, false) {
             Some(r) => r,
@@ -708,5 +747,51 @@ mod tests {
             let id = dbg!(generate_random_id(&start, bits));
             assert!(id >= start && id <= end, "{:?}", id);
         }
+    }
+
+    fn addr(ip: [u8; 4], port: u16) -> SocketAddr {
+        SocketAddrV4::new(Ipv4Addr::from(ip), port).into()
+    }
+
+    // One address is one node, whatever ids it claims.
+    #[test]
+    fn one_address_holds_one_node() {
+        let mut table = RoutingTable::new(random_id_20(), None);
+        for port in 1..=300u16 {
+            table.add_node(random_id_20(), addr([192, 0, 2, 7], port));
+        }
+        let held = table
+            .iter()
+            .filter(|n| n.addr().ip() == addr([192, 0, 2, 7], 0).ip())
+            .count();
+        assert_eq!(held, 1, "one address holds {held} nodes");
+        assert_eq!(table.len(), 1);
+        // Another address is unaffected.
+        table.add_node(random_id_20(), addr([198, 51, 100, 7], 6881));
+        assert_eq!(table.len(), 2);
+    }
+
+    // A node that failed twice no longer holds its address.
+    #[test]
+    fn a_bad_node_gives_its_address_up() {
+        let mut table = RoutingTable::new(random_id_20(), None);
+        let (a, b) = (random_id_20(), random_id_20());
+        table.add_node(a, addr([192, 0, 2, 7], 1000));
+        table.mark_outgoing_request(&a);
+        table.mark_error(&a);
+        table.mark_error(&a);
+        table.add_node(b, addr([192, 0, 2, 7], 2000));
+        assert!(table.iter().any(|n| n.id() == b));
+    }
+
+    #[test]
+    fn a_removed_node_is_gone() {
+        let mut table = RoutingTable::new(random_id_20(), None);
+        let a = random_id_20();
+        table.add_node(a, addr([192, 0, 2, 7], 1000));
+        assert!(table.remove_node(&a));
+        assert!(!table.remove_node(&a));
+        assert_eq!(table.len(), 0);
+        assert_eq!(table.iter().count(), 0);
     }
 }

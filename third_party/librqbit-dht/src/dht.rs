@@ -179,6 +179,10 @@ impl RecursiveRequestCallbacks for RecursiveRequestCallbacksGetPeers {
             Some(token) => token,
             None => return,
         };
+        if resp.id != target_node {
+            trace!("not announcing, {addr} answered as {:?}", resp.id);
+            return;
+        }
         if req.info_hash.distance(&target_node) > self.min_distance_to_announce {
             trace!(
                 "not announcing, {:?} is too far from {:?}",
@@ -221,10 +225,19 @@ impl RecursiveRequestCallbacks for RecursiveRequestCallbacksFindNodes {
         resp: &anyhow::Result<ResponseOrError>,
     ) {
         let mut table = req.dht.routing_table.write();
-        if resp.is_ok() {
-            table.mark_response(&target_node);
-        } else {
-            table.mark_error(&target_node);
+        match resp {
+            // The id it was listed under is the one it answers with, or it is
+            // not that node: one host cannot be many.
+            Ok(ResponseOrError::Response(r)) if r.id != target_node => {
+                trace!("{_addr} answered as {:?}, not {target_node:?}", r.id);
+                table.remove_node(&target_node);
+            }
+            Ok(_) => {
+                table.mark_response(&target_node);
+            }
+            Err(_) => {
+                table.mark_error(&target_node);
+            }
         }
     }
 }
@@ -525,7 +538,7 @@ impl<C: RecursiveRequestCallbacks> RecursiveRequest<C> {
             self.callbacks.on_request_end(self, id, addr, &response);
         }
 
-        let response = match self.dht.request(self.request.clone(), addr).await {
+        let response = match response {
             Ok(ResponseOrError::Response(r)) => r,
             Ok(ResponseOrError::Error(e)) => bail!("error response: {:?}", e),
             Err(e) => {
@@ -1128,6 +1141,9 @@ impl DhtWorker {
                     futs.push(async move {
                         self.dht.routing_table.write().mark_outgoing_request(&id);
                         match self.dht.request(Request::Ping, addr).await {
+                            Ok(ResponseOrError::Response(r)) if r.id != id => {
+                                self.dht.routing_table.write().remove_node(&id);
+                            },
                             Ok(_) => {
                                 self.dht.routing_table.write().mark_response(&id);
                             },
@@ -1691,6 +1707,97 @@ mod tests {
             })
         };
         (node, scrapes, open)
+    }
+
+    /// A UDP node with one id that answers every query with `listed` other
+    /// ids, all at its own address. Counts the queries it gets.
+    async fn fake_one_host_many_ids(
+        listed: u8,
+    ) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(me) = sock.local_addr().unwrap() else { unreachable!() };
+        let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = queries.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf).await else { return };
+                let Ok(msg) = bprotocol::deserialize_message::<ByteBufOwned>(&buf[..n]) else {
+                    continue;
+                };
+                counted.fetch_add(1, Ordering::Relaxed);
+                let nodes = (1..=listed)
+                    .map(|i| bprotocol::Node { id: Id20::new([i; 20]), addr: me })
+                    .collect();
+                let resp = bprotocol::Response::<ByteBufOwned> {
+                    id: Id20::new([0xee; 20]),
+                    nodes: Some(bprotocol::CompactNodeInfo { nodes }),
+                    ..Default::default()
+                };
+                let mut out = Vec::new();
+                bprotocol::serialize_message(
+                    &mut out,
+                    msg.transaction_id,
+                    None,
+                    None,
+                    MessageKind::Response(resp),
+                )
+                .unwrap();
+                let _ = sock.send_to(&out, from).await;
+            }
+        });
+        (SocketAddr::V4(me), queries)
+    }
+
+    // A host that lists many ids at its own address, and answers under none
+    // of them, ends up with no node in the routing table.
+    #[tokio::test]
+    async fn a_node_that_answers_under_another_id_is_not_kept() {
+        let (fake, _) = fake_one_host_many_ids(40).await;
+        let node = DhtState::with_config(DhtConfig {
+            listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+            bootstrap_addrs: Some(vec![fake.to_string()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let (len, claimed) = node.with_routing_table(|t| {
+            (t.len(), t.iter().filter(|n| n.id() != Id20::new([0xee; 20])).count())
+        });
+        assert_eq!(claimed, 0, "{claimed} ids the host claimed are in the table (len {len})");
+        node.cancellation_token().cancel();
+    }
+
+    // Each node a reply names is asked once.
+    #[tokio::test]
+    async fn a_listed_node_is_queried_once() {
+        let (listed, hits) = fake_one_host_many_ids(0).await;
+        let (boot, _) = fake_one_host_many_ids(0).await;
+        // `boot` lists nothing; ask `listed` through the recursion directly.
+        let node = DhtState::with_config(DhtConfig {
+            listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+            bootstrap_addrs: Some(vec![boot.to_string()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (peer_tx, _peer_rx) = unbounded_channel();
+        let (node_tx, _node_rx) = channel(1);
+        let req = RecursiveRequest {
+            max_depth: 1,
+            info_hash: Id20::new([5u8; 20]),
+            useful_nodes_limit: 8,
+            request: Request::FindNode(Id20::new([5u8; 20])),
+            dht: node.clone(),
+            useful_nodes: RwLock::new(vec![]),
+            peer_tx,
+            node_tx,
+            callbacks: RecursiveRequestCallbacksFindNodes {},
+        };
+        let _ = req.request_one(None, listed, 0).await;
+        assert_eq!(hits.load(Ordering::Relaxed), 1, "the node was asked more than once");
+        node.cancellation_token().cancel();
     }
 
     async fn settle() {
