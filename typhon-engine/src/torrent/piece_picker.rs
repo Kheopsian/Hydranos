@@ -367,7 +367,6 @@ const MAX_BAN_ADDRS: usize = 4096;
 /// How long a ban, or a strike, is held against an address.
 const BAN_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// Rarest-first piece picker for download mode.
 /// How many connected peers hold each piece: two bytes a piece, for as long
 /// as any peer holds anything.
 ///
@@ -503,6 +502,7 @@ impl std::ops::Index<usize> for HaveBits {
     }
 }
 
+/// Rarest-first piece picker for download mode.
 pub struct PiecePicker {
     num_pieces: u32,
     have: HaveBits, // pieces we have

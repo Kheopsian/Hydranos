@@ -80,7 +80,7 @@ const THEIR_ID: [u8; 20] = *b"-qB5220-bbbbbbbbbbbb";
 #[test]
 fn an_idle_seeding_peer_costs() {
     let _one = exclusive();
-    let (per_peer, _) = idle_seeding_peer(300, 200, false);
+    let (per_peer, _) = idle_seeding_peer(300, 200);
     // Measured 7.5 KiB when this was written: two 1 KiB buffers, the
     // session's own state, and the client ends' read buffers. Before the
     // buffers started small it was 8 KiB more. Raise it on purpose.
@@ -92,13 +92,12 @@ fn an_idle_seeding_peer_costs() {
 }
 
 /// What the remote peer's bitfield adds to a connection, by piece count.
-/// `with_picker` is the state of a torrent that is still downloading.
 #[test]
 fn a_remote_bitfield_costs_a_connection_one_bit_per_piece() {
     let _one = exclusive();
-    let base = idle_seeding_peer(300, 100, false).0;
+    let base = idle_seeding_peer(300, 100).0;
     for pieces in [4_096u32, 30_000, 200_000] {
-        let (cost, _) = idle_seeding_peer(pieces, 100, false);
+        let (cost, _) = idle_seeding_peer(pieces, 100);
         println!(
             "{:>8} pieces: {:>8} B per peer ({:+} over 300 pieces; bitfield itself {} B)",
             pieces,
@@ -119,7 +118,7 @@ fn a_remote_bitfield_costs_a_connection_one_bit_per_piece() {
 
 /// Returns (bytes per peer, peers connected).
 #[allow(non_snake_case)]
-fn idle_seeding_peer(num_pieces: u32, n: usize, _with_picker: bool) -> (isize, usize) {
+fn idle_seeding_peer(num_pieces: u32, n: usize) -> (isize, usize) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
