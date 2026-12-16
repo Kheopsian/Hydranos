@@ -362,6 +362,11 @@ pub enum Block {
     Complete,
 }
 
+/// Addresses remembered as bans, and as strikes, at most.
+const MAX_BAN_ADDRS: usize = 4096;
+/// How long a ban, or a strike, is held against an address.
+const BAN_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 /// Rarest-first piece picker for download mode.
 pub struct PiecePicker {
     num_pieces: u32,
@@ -384,12 +389,13 @@ pub struct PiecePicker {
     /// The torrent's download order, when it is not the default. Boxed so the
     /// default costs one null pointer, and checked once per pick.
     order: Option<Box<PickOrder>>,
-    /// Addresses cut off for sending pieces that failed their hash, refused
-    /// until this torrent completes (see `set_have`).
-    banned: std::collections::HashSet<std::net::IpAddr>,
+    /// Addresses cut off for sending pieces that failed their hash, with when.
+    /// Kept after the torrent completes (a recheck can reopen the download),
+    /// bounded by `MAX_BAN_ADDRS` and forgotten after `BAN_TTL`.
+    banned: HashMap<std::net::IpAddr, std::time::Instant>,
     /// Pieces each address sent alone that failed their hash, across its
-    /// connections; ends with the download, like `banned`.
-    strikes: HashMap<std::net::IpAddr, u32>,
+    /// connections, with when it last did; bounded and expiring like `banned`.
+    strikes: HashMap<std::net::IpAddr, (u32, std::time::Instant)>,
     /// Pieces that failed their hash with several senders, so nobody could be
     /// charged. Each is on parole: no endgame sharing, one peer at a time, so
     /// the next failure has exactly one sender. Off it when the piece passes.
@@ -517,7 +523,7 @@ impl PiecePicker {
             reserved_bytes: 0,
             mem: None,
             order: None,
-            banned: std::collections::HashSet::new(),
+            banned: HashMap::new(),
             strikes: HashMap::new(),
             parole: std::collections::HashSet::new(),
             failed: HashMap::new(),
@@ -620,12 +626,6 @@ impl PiecePicker {
             }
             self.drop_pending(index);
             self.writing.remove(&index);
-            // Complete, nothing more is fetched: the bans that protected the
-            // download end with it. Checked only when there is one to end.
-            if (!self.banned.is_empty() || !self.strikes.is_empty()) && self.is_complete() {
-                self.banned.clear();
-                self.strikes.clear();
-            }
         }
     }
 
@@ -1247,7 +1247,7 @@ impl PiecePicker {
                 if let Some(ip) =
                     b.ip.or_else(|| self.sessions.get(&b.owner).copied().flatten())
                 {
-                    self.banned.insert(ip);
+                    self.ban(ip);
                 }
                 if self.sessions.contains_key(&b.owner) {
                     self.convicted.insert(b.owner);
@@ -1308,26 +1308,64 @@ impl PiecePicker {
         self.parole.remove(&piece);
     }
 
-    /// Refuse this address until the torrent completes.
+    /// Refuse this address for `BAN_TTL`. Bounded: past `MAX_BAN_ADDRS`, the
+    /// expired go first, then the oldest ban.
     pub fn ban(&mut self, ip: std::net::IpAddr) {
-        self.banned.insert(ip);
+        let now = std::time::Instant::now();
+        if self.banned.len() >= MAX_BAN_ADDRS && !self.banned.contains_key(&ip) {
+            self.banned
+                .retain(|_, at| now.duration_since(*at) < BAN_TTL);
+            if self.banned.len() >= MAX_BAN_ADDRS {
+                if let Some(oldest) = self
+                    .banned
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(k, _)| *k)
+                {
+                    self.banned.remove(&oldest);
+                }
+            }
+        }
+        self.banned.insert(ip, now);
     }
 
     /// One more piece this address sent alone that failed its hash. Answers
-    /// how many it has sent. Addresses counted are bounded: a new one past the
-    /// bound counts for 1, and is not remembered.
+    /// how many it has sent within `BAN_TTL`. Addresses counted are bounded:
+    /// expired counts go first, and a new address that still finds no room
+    /// counts for 1 and is not remembered.
     pub fn strike(&mut self, ip: std::net::IpAddr) -> u32 {
-        const MAX_STRIKE_ADDRS: usize = 4096;
-        if self.strikes.len() >= MAX_STRIKE_ADDRS && !self.strikes.contains_key(&ip) {
-            return 1;
+        let now = std::time::Instant::now();
+        if self.strikes.len() >= MAX_BAN_ADDRS && !self.strikes.contains_key(&ip) {
+            self.strikes
+                .retain(|_, (_, at)| now.duration_since(*at) < BAN_TTL);
+            if self.strikes.len() >= MAX_BAN_ADDRS {
+                return 1;
+            }
         }
-        let n = self.strikes.entry(ip).or_insert(0);
-        *n += 1;
-        *n
+        let e = self.strikes.entry(ip).or_insert((0, now));
+        if now.duration_since(e.1) >= BAN_TTL {
+            e.0 = 0;
+        }
+        e.0 += 1;
+        e.1 = now;
+        e.0
     }
 
     pub fn is_banned(&self, ip: std::net::IpAddr) -> bool {
-        self.banned.contains(&ip)
+        self.banned
+            .get(&ip)
+            .is_some_and(|at| at.elapsed() < BAN_TTL)
+    }
+
+    /// Test hook: make every ban and strike look `by` older.
+    #[cfg(test)]
+    pub(crate) fn age_bans(&mut self, by: std::time::Duration) {
+        for at in self.banned.values_mut() {
+            *at = at.checked_sub(by).unwrap();
+        }
+        for (_, at) in self.strikes.values_mut() {
+            *at = at.checked_sub(by).unwrap();
+        }
     }
 
     /// Should `owner` still ask for this block? Not when the piece left its
@@ -1417,7 +1455,7 @@ impl PiecePicker {
 
 #[cfg(test)]
 mod receive_block_tests {
-    use super::{Block, PieceMem, PiecePicker, PAROLE_IDLE};
+    use super::{Block, PieceMem, PiecePicker, BAN_TTL, MAX_BAN_ADDRS, PAROLE_IDLE};
     use std::sync::Arc;
 
     fn picker_with_one_pending(piece_size: u32, block_size: u32) -> PiecePicker {
@@ -1608,18 +1646,39 @@ mod receive_block_tests {
         assert!(!p.is_convicted(bad));
     }
 
-    /// A ban lasts while the torrent downloads: once complete it fetches
-    /// nothing, and the address (and everyone behind the same NAT) may
-    /// download from us like anyone else.
+    /// A ban outlives the torrent's completion (a recheck can reopen the
+    /// download), but not `BAN_TTL`.
     #[test]
-    fn a_ban_ends_when_the_torrent_completes() {
+    fn a_ban_survives_completion_and_expires() {
         let ip: std::net::IpAddr = "192.0.2.7".parse().unwrap();
         let mut p = PiecePicker::new(2);
         p.ban(ip);
+        assert_eq!(p.strike(ip), 1);
         p.set_have(0);
-        assert!(p.is_banned(ip), "still downloading");
         p.set_have(1);
-        assert!(!p.is_banned(ip), "complete, the ban is over");
+        assert!(p.is_complete());
+        assert!(p.is_banned(ip), "complete, the ban stays");
+        assert_eq!(p.strike(ip), 2, "and so does the count");
+        p.age_bans(BAN_TTL + std::time::Duration::from_secs(1));
+        assert!(!p.is_banned(ip), "a day later it is over");
+        assert_eq!(p.strike(ip), 1, "and the count starts again");
+    }
+
+    /// Bans and strikes are bounded; the newest ban is always kept.
+    #[test]
+    fn bans_and_strikes_are_bounded() {
+        let mut p = PiecePicker::new(1);
+        for i in 0..(MAX_BAN_ADDRS as u32 + 10) {
+            let ip = std::net::IpAddr::from(std::net::Ipv4Addr::from(0xC000_0200u32 + i));
+            p.ban(ip);
+            p.strike(ip);
+        }
+        assert_eq!(p.banned.len(), MAX_BAN_ADDRS);
+        assert!(p.strikes.len() <= MAX_BAN_ADDRS);
+        let last = std::net::IpAddr::from(std::net::Ipv4Addr::from(
+            0xC000_0200u32 + MAX_BAN_ADDRS as u32 + 9,
+        ));
+        assert!(p.is_banned(last));
     }
 
     /// A block whose bytes do not fit must not be counted: counting it used to
