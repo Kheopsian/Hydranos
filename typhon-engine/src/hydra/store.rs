@@ -1002,11 +1002,18 @@ impl StoreLock {
 
     #[track_caller]
     pub fn lock(&self) -> std::sync::LockResult<StoreGuard<'_>> {
-        Self::take(
+        // Always `Ok`: a panic while the lock was held (its SQLite
+        // transaction rolls back as the panic unwinds) must not turn every
+        // later caller's `lock().unwrap()` into a panic. `probe` still
+        // reports the poison.
+        match Self::take(
             &self.inner,
             &self.inner_hold,
             std::panic::Location::caller(),
-        )
+        ) {
+            Err(poisoned) => Ok(poisoned.into_inner()),
+            ok => ok,
+        }
     }
 
     /// One page of the link index's bookkeeping, after `after` in key order:
@@ -6261,6 +6268,39 @@ mod enrol_tests {
 
 #[cfg(test)]
 mod tests {
+
+    /// A thread that panics holding the store lock, inside a transaction,
+    /// leaves the store usable: `lock` still answers, and the half-done
+    /// transaction was rolled back by the unwind.
+    #[test]
+    fn the_store_lock_survives_a_panic_and_the_transaction_rolls_back() {
+        let lock = std::sync::Arc::new(StoreLock::new(Store::open_in_memory().unwrap()));
+        lock.lock()
+            .unwrap()
+            .conn
+            .execute_batch("CREATE TABLE poison_probe (n INTEGER)")
+            .unwrap();
+        let l = lock.clone();
+        let died = std::thread::spawn(move || {
+            let g = l.lock().unwrap();
+            let tx = g.conn.unchecked_transaction().unwrap();
+            tx.execute("INSERT INTO poison_probe VALUES (1)", [])
+                .unwrap();
+            panic!("a request died holding the store");
+        })
+        .join();
+        assert!(died.is_err());
+        assert!(lock.inner.is_poisoned());
+        let g = lock.lock().expect("lock still answers after a panic");
+        let n: i64 = g
+            .conn
+            .query_row("SELECT COUNT(*) FROM poison_probe", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "the unfinished transaction was not rolled back");
+        // The health probe still says the lock was poisoned.
+        drop(g);
+        assert!(matches!(lock.probe(), Probe::Error(_)));
+    }
     use super::*;
 
     /// The write mark is what the facts cache trusts to know it is stale.

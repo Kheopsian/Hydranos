@@ -398,7 +398,9 @@ impl DownloadState {
         self.pending_block_queue.retain(|r| !pieces.contains(&r.0));
         self.inflight.retain(|r| !pieces.contains(&r.0));
         if let Some(picker) = self.torrent.picker.get() {
-            let mut pk = picker.lock().unwrap();
+            // Reached from `Drop`: a poisoned picker must not panic again
+            // while the session task unwinds.
+            let mut pk = picker.lock().unwrap_or_else(|e| e.into_inner());
             for &p in pieces {
                 pk.release(p, self.owner);
             }
@@ -768,7 +770,7 @@ impl DownloadState {
         self.pending_block_queue.clear();
         self.inflight.clear();
         if let Some(picker) = self.torrent.picker.get() {
-            let mut p = picker.lock().unwrap();
+            let mut p = picker.lock().unwrap_or_else(|e| e.into_inner());
             // The session is over: its address and any verdict go with it.
             p.forget_owner(self.owner);
             if !self.peer_bitfield.is_empty() {
@@ -2371,6 +2373,26 @@ mod poison_tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    /// A task that panicked holding the picker poisons it. The destructor of
+    /// a session must still go through: a second panic while unwinding would
+    /// abort the process.
+    #[test]
+    fn dropping_a_peer_survives_a_poisoned_picker() {
+        let t = torrent(1);
+        let mut a = peer(&t);
+        assert_eq!(a.get_requests().len(), 2);
+        let t2 = t.clone();
+        let died = std::thread::spawn(move || {
+            let _held = t2.picker.get().unwrap().lock().unwrap();
+            panic!("a task died holding the picker");
+        })
+        .join();
+        assert!(died.is_err());
+        assert!(t.picker.get().unwrap().is_poisoned());
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(a)));
+        assert!(dropped.is_ok(), "dropping the peer panicked on the poison");
     }
 
     /// ⭐ A peer cannot fill a piece it was never asked for: its blocks are
