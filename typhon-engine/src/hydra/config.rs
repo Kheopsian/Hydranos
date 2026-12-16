@@ -979,6 +979,12 @@ pub struct Config {
     #[serde(default)]
     pub announce_cleartext_passkey: String,
 
+    /// `true`: no announce, scrape or magnet lookup goes to a tracker whose URL
+    /// writes a loopback, private or link-local address (or `localhost`). Off
+    /// by default: a tracker on the LAN is a normal setup.
+    #[serde(default)]
+    pub tracker_refuse_internal: bool,
+
     /// Which tracker tiers a hoard announces to: "auto" (default, every tier
     /// for a public torrent, the first that answers for a private one),
     /// "all" or "first". A race announces to every tracker regardless.

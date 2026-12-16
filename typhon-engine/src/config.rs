@@ -157,6 +157,10 @@ pub struct EngineConfig {
     /// daemon's `announce_cleartext_passkey`, passed on for the magnets.
     #[serde(default)]
     pub announce_cleartext_passkey: String,
+    /// `true`: a magnet's resolution does not contact a tracker whose URL writes
+    /// an internal address. The daemon's `tracker_refuse_internal`, passed on.
+    #[serde(default)]
+    pub tracker_refuse_internal: bool,
     /// Inbound handshakes naming an info_hash this engine does not have, per
     /// source IP per minute, before the source is ignored for ten minutes.
     /// 0 (default) = no limit. See `peer::UnknownHashLimiter`.

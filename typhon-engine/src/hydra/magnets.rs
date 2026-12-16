@@ -267,6 +267,11 @@ fn kick(state: &AppState, row: &crate::store::MagnetRow) -> Result<(), String> {
         .unwrap_or_else(|e| e.into_inner())
         .announce_cleartext_passkey
         .clone();
+    cfg.tracker_refuse_internal = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .tracker_refuse_internal;
     engine.manager.magnet().start(
         m.info_hash,
         m.trackers,

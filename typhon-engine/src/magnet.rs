@@ -209,6 +209,7 @@ impl MagnetJobs {
             .announce_cleartext_passkey
             .trim()
             .eq_ignore_ascii_case("refuse");
+        let refuse_internal = config.tracker_refuse_internal;
         let jobs = self.clone();
         let policy = self.policy.clone();
         let departure = Arc::new(Departure::new(
@@ -249,6 +250,7 @@ impl MagnetJobs {
                         &http_proxy,
                         ip_mode,
                         refuse_cleartext_key,
+                        refuse_internal,
                         &departure,
                     )
                     .await
@@ -362,6 +364,9 @@ async fn discover(
     // `announce_cleartext_passkey = "refuse"`: an http:// or udp:// tracker whose
     // URL carries a key is not contacted.
     refuse_cleartext_key: bool,
+    // `tracker_refuse_internal`: a tracker whose URL writes an internal address
+    // is not contacted.
+    refuse_internal: bool,
     // Which trackers this job already announced to, and what to tell them at
     // the end: a tracker already asked is not asked again.
     departure: &Departure,
@@ -375,6 +380,13 @@ async fn discover(
     }
 
     for url in trackers {
+        if refuse_internal && crate::tracker::names_internal_address(url) {
+            debug!(
+                "[magnet] tracker {} skipped: tracker_refuse_internal",
+                log_host(url)
+            );
+            continue;
+        }
         if refuse_cleartext_key && crate::tracker::carries_key_in_clear(url) {
             debug!(
                 "[magnet] tracker {} skipped: its URL carries a key unencrypted",

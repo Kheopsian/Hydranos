@@ -345,3 +345,27 @@ mod char_boundary {
         assert!(!is_udp("udp://"), "the bare scheme is no tracker");
     }
 }
+
+#[cfg(test)]
+mod internal_address_tests {
+    use super::super::names_internal_address;
+
+    #[test]
+    fn only_a_written_internal_host_counts() {
+        for u in [
+            "http://127.0.0.1:9/announce",
+            "udp://localhost:6969/announce",
+            "http://[::1]/announce",
+            "http://10.1.2.3/announce",
+        ] {
+            assert!(names_internal_address(u), "{u}");
+        }
+        for u in [
+            "http://198.51.100.7/announce",
+            "udp://tracker.example:6969/announce",
+            "not a url",
+        ] {
+            assert!(!names_internal_address(u), "{u}");
+        }
+    }
+}

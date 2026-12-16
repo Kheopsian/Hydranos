@@ -703,6 +703,15 @@ pub(super) async fn announce_one(
                 continue;
             }
             let host = override_host(tracker_url);
+            // A public torrent that names an internal address as its tracker
+            // is worth one line; a private one on a LAN tracker is the setup.
+            if !torrent.meta.private
+                && !policy.refuse_internal
+                && typhon_engine::tracker::names_internal_address(tracker_url)
+                && policy::first_internal_note(&job.info_hash)
+            {
+                tracing::warn!(tracker = %host, info_hash = %job.info_hash, "a public torrent announces to an internal address its metadata writes; set tracker_refuse_internal = true to refuse such trackers");
+            }
             let endpoint = super::breaker::endpoint(tracker_url);
             // At most two sends to one tracker in one pass, and the second
             // only ever an event: `completed` then `stopped`, for a download
@@ -784,8 +793,7 @@ pub(super) async fn announce_one(
                     numwant_this,
                     tracker_id.as_deref(),
                 ) else {
-                    if policy::refused_for_cleartext(policy, tracker_url) {
-                        let e = "refused: the announce URL carries a passkey unencrypted, over http:// or udp:// (announce_cleartext_passkey = \"refuse\")".to_string();
+                    if let Some(e) = policy::refusal(policy, tracker_url) {
                         let result: Result<typhon_engine::tracker::http::AnnounceResponse, String> =
                             Err(e.clone());
                         {

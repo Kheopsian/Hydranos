@@ -27,7 +27,7 @@ use typhon_engine::tracker::scrape::{self as tscrape, ScrapeEntry, BATCH};
 
 use super::breaker::Breaker;
 use super::cache::Cache;
-use super::policy::{keyed_url, refused_for_cleartext, Policy};
+use super::policy::{keyed_url, refusal, Policy};
 
 /// First pass after the engine starts, then between passes.
 const FIRST: Duration = Duration::from_secs(90);
@@ -64,7 +64,7 @@ impl Target {
 pub fn target_for(policy: &Policy, tracker_url: &str) -> Option<Target> {
     // `announce_cleartext_passkey = "refuse"`: the announce is not made, and
     // a scrape of the same tracker is not either, a udp:// one included.
-    if !policy.tracker_route_available() || refused_for_cleartext(policy, tracker_url) {
+    if !policy.tracker_route_available() || refusal(policy, tracker_url).is_some() {
         return None;
     }
     if typhon_engine::tracker::udp::is_udp(tracker_url) {

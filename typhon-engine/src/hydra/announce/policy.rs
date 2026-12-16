@@ -62,6 +62,9 @@ pub struct Policy {
     /// `Warn` by default: one log line per tracker host, the announce goes
     /// out unchanged.
     pub cleartext_passkey: CleartextPasskey,
+    /// `tracker_refuse_internal`: a tracker whose URL writes an internal address
+    /// is not announced to. Off by default.
+    pub refuse_internal: bool,
     /// How far down the tiers a hoard's periodic announce goes. `Auto` by
     /// default: every tier for a public torrent, the first that answers for
     /// a private one.
@@ -159,6 +162,38 @@ pub fn sends_passkey_in_clear(policy: &Policy, tracker_url: &str) -> bool {
 pub fn refused_for_cleartext(policy: &Policy, tracker_url: &str) -> bool {
     policy.cleartext_passkey == CleartextPasskey::Refuse
         && sends_passkey_in_clear(policy, tracker_url)
+}
+
+/// Why an announce to `tracker_url` is not made by policy, if it is not:
+/// `announce_cleartext_passkey = "refuse"` or `tracker_refuse_internal`.
+pub fn refusal(policy: &Policy, tracker_url: &str) -> Option<String> {
+    if refused_for_cleartext(policy, tracker_url) {
+        return Some("refused: the announce URL carries a passkey unencrypted, over http:// or udp:// (announce_cleartext_passkey = \"refuse\")".to_string());
+    }
+    if refused_internal(policy, tracker_url) {
+        return Some(
+            "refused: the announce URL writes an internal address (tracker_refuse_internal)"
+                .to_string(),
+        );
+    }
+    None
+}
+
+/// Whether `tracker_refuse_internal` is on and the URL writes an internal address.
+pub fn refused_internal(policy: &Policy, tracker_url: &str) -> bool {
+    policy.refuse_internal && typhon_engine::tracker::names_internal_address(tracker_url)
+}
+
+/// True the first time this torrent is seen, false after: the warning about an
+/// internal tracker address is once per torrent.
+pub(crate) fn first_internal_note(info_hash: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(info_hash.to_string())
 }
 
 /// True the first time this host is seen, false after: the warning is once
@@ -368,7 +403,7 @@ pub fn prepare(
     numwant_override: Option<u32>,
     tracker_id: Option<&str>,
 ) -> Option<Request> {
-    if !policy.tracker_route_available() || refused_for_cleartext(policy, tracker_url) {
+    if !policy.tracker_route_available() || refusal(policy, tracker_url).is_some() {
         return None;
     }
     if policy.cleartext_passkey == CleartextPasskey::Warn
@@ -1022,5 +1057,52 @@ mod tests {
         .expect("prepared");
         assert!(r.url.contains(&format!("passkey={K2}")), "{}", r.url);
         assert!(!r.url.contains(K1), "{}", r.url);
+    }
+
+    /// `tracker_refuse_internal`: off by default (every address announces as
+    /// before); on, a tracker URL that writes a loopback, LAN or `localhost`
+    /// address builds no request, announce or scrape, while public ones do.
+    #[test]
+    fn tracker_refuse_internal_refuses_only_written_internal_addresses() {
+        let internal = [
+            "http://127.0.0.1:9/announce",
+            "http://localhost:9/announce",
+            "http://[::1]:9/announce",
+            "http://192.168.1.5/announce",
+            "udp://10.0.0.7:6969/announce",
+        ];
+        let public = [
+            "http://198.51.100.7/announce",
+            "udp://tracker.example:6969/announce",
+            "https://tracker.example/announce",
+        ];
+        let off = policy();
+        assert!(!off.refuse_internal, "off by default");
+        let cfg: crate::config::Config =
+            toml::from_str("tracker_refuse_internal = true\n").unwrap();
+        let mut on = policy();
+        on.refuse_internal =
+            crate::announce::policy_from_config(&cfg, String::new(), String::new()).refuse_internal;
+        assert!(on.refuse_internal, "read from the config");
+        let sends = |p: &Policy, u: &str| prepare(p, u, IH40, 1, 0, 0, 0, "", None, None).is_some();
+        for u in internal {
+            assert!(sends(&off, u), "{u}: default announces");
+            assert!(!sends(&on, u), "{u}: refused");
+            assert!(
+                crate::announce::scrape::target_for(&on, u).is_none(),
+                "{u}: not scraped"
+            );
+            assert!(refusal(&on, u).unwrap().contains("tracker_refuse_internal"));
+        }
+        for u in public {
+            assert!(sends(&on, u), "{u}: still announces");
+        }
+    }
+
+    #[test]
+    fn the_internal_address_note_comes_once_per_torrent() {
+        assert!(first_internal_note("note-torrent-1"));
+        assert!(!first_internal_note("note-torrent-1"));
+        assert!(first_internal_note("note-torrent-2"));
     }
 }

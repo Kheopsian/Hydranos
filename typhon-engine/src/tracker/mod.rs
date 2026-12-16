@@ -26,6 +26,16 @@ pub fn carries_key_in_clear(tracker_url: &str) -> bool {
     }) && carries_key(tracker_url)
 }
 
+/// Whether the host a tracker URL WRITES is `localhost` or an internal address
+/// (loopback, private, link-local, CGNAT, unique-local). A name is not resolved:
+/// only what is written is judged.
+pub fn names_internal_address(tracker_url: &str) -> bool {
+    url::Url::parse(tracker_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(crate::webseed::is_internal_host))
+        .unwrap_or(false)
+}
+
 /// Whether a tracker URL, of any scheme, holds a key: a path segment that looks
 /// like one (anywhere in the path), or a query parameter whose value looks like
 /// one (the name does not matter).
