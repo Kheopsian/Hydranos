@@ -1464,3 +1464,88 @@ async fn a_cookie_write_from_another_scheme_is_refused_when_the_scheme_is_known(
     .await;
     assert_eq!(r.status(), StatusCode::OK, "host is not public_url's");
 }
+
+async fn host_status(s: &AppState, host: &str, path: &str) -> StatusCode {
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", host)
+        .header("x-api-key", KEY)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    call(s, "10.0.0.7", req).await.status()
+}
+
+/// `[daemon] allowed_hosts` is opt-in. Without it every Host is served. With
+/// it, a Host that is not listed, not an IP literal, not `localhost` and not
+/// the host of `public_url` is refused, on the open routes as well.
+#[tokio::test]
+async fn allowed_hosts_refuse_a_name_nobody_listed() {
+    let open = state_from("hosts-off", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    assert_eq!(
+        host_status(&open.state, "rebound.example:8199", "/health").await,
+        StatusCode::OK,
+        "no list, no change"
+    );
+
+    let s = state_from(
+        "hosts-on",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\nallowed_hosts = [\"Hydra.Lan\", \"seed.lan:9000\"]\npublic_url = \"https://hydra.example.net:9443/\"\n"
+        ),
+    );
+    for host in [
+        "hydra.lan",
+        "HYDRA.LAN:8199",
+        "hydra.lan.:8199",
+        "seed.lan:9000",
+        "localhost:8199",
+        "192.0.2.10:8199",
+        "[2001:db8::1]:8199",
+        "hydra.example.net:9443",
+    ] {
+        for path in ["/health", "/metrics", "/api/status"] {
+            assert_eq!(
+                host_status(&s.state, host, path).await,
+                StatusCode::OK,
+                "{host} {path}"
+            );
+        }
+    }
+    for host in [
+        "rebound.example",
+        "rebound.example:8199",
+        "seed.lan:1",
+        "hydra.lan.evil.example",
+    ] {
+        for path in ["/health", "/metrics", "/api/status", "/api/login"] {
+            assert_eq!(
+                host_status(&s.state, host, path).await,
+                StatusCode::FORBIDDEN,
+                "{host} {path}"
+            );
+        }
+    }
+}
+
+/// One warning at start when the API is on plain HTTP beyond this machine and
+/// leaves `/metrics` or the detail of `/health` public; none when it is
+/// loopback only, behind an https address, or both are behind the key.
+#[test]
+fn the_exposure_warning_names_what_is_public() {
+    let cfg = |toml: &str| toml::from_str::<Config>(toml).unwrap();
+    let w = exposure_warning(&cfg("")).expect("default: all interfaces, nothing gated");
+    assert!(w.contains("/metrics") && w.contains("/health"), "{w}");
+    let w = exposure_warning(&cfg("[daemon]\nmetrics_require_key = true\n")).unwrap();
+    assert!(!w.contains("/metrics and"), "{w}");
+    assert!(w.contains("/health"), "{w}");
+    assert!(exposure_warning(&cfg(
+        "[daemon]\nmetrics_require_key = true\nhealth_detail_requires_key = true\n"
+    ))
+    .is_none());
+    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"127.0.0.1\"\n")).is_none());
+    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"localhost\"\n")).is_none());
+    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"::1\"\n")).is_none());
+    assert!(exposure_warning(&cfg("[daemon]\npublic_url = \"https://h.example.net\"\n")).is_none());
+    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"192.0.2.10\"\n")).is_some());
+}

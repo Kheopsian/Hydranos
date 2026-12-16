@@ -89,6 +89,14 @@ pub struct Daemon {
     /// always accepted. Turn it on for a client that cannot set a header.
     #[serde(default)]
     pub api_key_in_query: bool,
+    /// Host names this daemon answers to. Absent or empty = any, as before.
+    /// With a list, a request whose `Host` is none of them, not an IP
+    /// literal, not `localhost` and not the host of `public_url` is refused
+    /// (403): a name an attacker controls that resolves to this machine is
+    /// then not served. An entry is a host (`hydra.lan`) or a host and port
+    /// (`hydra.lan:8199`); case and a trailing dot do not matter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
     /// The address this daemon is reached on, as a node being enrolled should
     /// use it (`https://hydra.example.net:9443`). Empty = the caller's `Host`
     /// header, as before.

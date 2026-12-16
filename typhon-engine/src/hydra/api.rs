@@ -19817,6 +19817,18 @@ async fn refuse_by_default(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    if !host_allowed(
+        req.headers(),
+        req.uri().authority(),
+        &state.cfg().daemon.allowed_hosts,
+        &state.cfg().daemon.public_url,
+    ) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "host not allowed"})),
+        )
+            .into_response();
+    }
     if !is_open_path(req.uri().path()) {
         let query = req.uri().query().unwrap_or_default();
         if !authorised(&state, req.headers(), query) {
@@ -19860,6 +19872,101 @@ async fn refuse_by_default(
             .into_response();
     }
     next.run(req).await
+}
+
+/// `host`, lower case, without a trailing dot, with its port when it has one.
+fn canon_host(authority: &str) -> String {
+    let a = authority.trim().to_ascii_lowercase();
+    match a.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => {
+            format!("{}:{port}", host.trim_end_matches('.'))
+        }
+        _ => a.trim_end_matches('.').to_string(),
+    }
+}
+
+/// `[daemon] allowed_hosts`: with no list every Host is served, as it always
+/// was. With one, the request must name a listed host, `localhost`, an IP
+/// literal (the address the daemon is reached on needs no name) or the host
+/// of `public_url`. A request that names no host at all is not a browser
+/// following a rebound name, and passes.
+fn host_allowed(
+    headers: &HeaderMap,
+    uri_authority: Option<&axum::http::uri::Authority>,
+    allowed: &[String],
+    public_url: &str,
+) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    let named = headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| uri_authority.map(|a| a.as_str().to_string()))
+        .filter(|h| !h.trim().is_empty());
+    let Some(named) = named else {
+        return true;
+    };
+    let with_port = canon_host(&named);
+    let (host, _) = match with_port.rsplit_once(':') {
+        Some((h, p)) if !p.contains(']') => (h.to_string(), Some(p.to_string())),
+        _ => (with_port.clone(), None),
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare == "localhost" || bare.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let public = public_url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .map(canon_host)
+        .filter(|p| !p.is_empty());
+    allowed
+        .iter()
+        .map(|a| canon_host(a))
+        .chain(public)
+        .any(|entry| entry == with_port || entry == host)
+}
+
+/// What to say once at start when the API listens beyond this machine over
+/// plain HTTP and leaves `/metrics` or the detail of `/health` public: both
+/// name the trackers and the store path, and every credential crosses the
+/// network in clear. `None` when the listener is loopback only, when
+/// `public_url` is an https address (a proxy ends TLS before it), or when
+/// both are behind the key.
+pub(crate) fn exposure_warning(cfg: &Config) -> Option<String> {
+    let host = cfg.daemon.api_host.trim();
+    let host = if host.is_empty() { "0.0.0.0" } else { host };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = bare.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if loopback
+        || cfg
+            .daemon
+            .public_url
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("https://")
+    {
+        return None;
+    }
+    let mut open = Vec::new();
+    if !cfg.daemon.metrics_require_key {
+        open.push("/metrics");
+    }
+    if !cfg.daemon.health_detail_requires_key {
+        open.push("the detail of /health");
+    }
+    if open.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the API listens on {host} over plain HTTP and {} answer without a key: they name the trackers and the store path, and the key and the password cross the network in clear. Put it behind HTTPS, bind it to 127.0.0.1, or set [daemon] metrics_require_key and health_detail_requires_key; [daemon] allowed_hosts restricts the names it answers to",
+        open.join(" and ")
+    ))
 }
 
 /// The two open paths that take a password. Each failure they count brings the

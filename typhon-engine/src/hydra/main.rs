@@ -732,6 +732,9 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         config.daemon.api_port
     };
     let addr = format!("{host}:{port}");
+    if let Some(why) = api::exposure_warning(&config) {
+        tracing::warn!("{why}");
+    }
 
     // The port opens NOW, before the catalogue loads, behind a gate that
     // serves the startup screen, /health and /api/startup until the real
