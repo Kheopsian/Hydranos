@@ -28,7 +28,18 @@ pub const DIAL_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// entry is under 100 bytes in each of the map and the queue.
 pub const DIAL_BACKOFF_CAP: usize = 32_768;
 
-/// Bounded, expiring set of recently failed dials.
+/// Why a peer is left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// Its dial failed.
+    Failed,
+    /// It is a seed, and the torrent had nothing to take from one. Holds only
+    /// while that is so: a torrent that may download wants its seeds at once.
+    NothingToTake,
+}
+
+/// Bounded, expiring set of recently failed dials, and of seeds a torrent that
+/// only serves has no use for.
 #[derive(Debug)]
 pub struct DialBackoff {
     ttl: Duration,
@@ -38,8 +49,8 @@ pub struct DialBackoff {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// When each key's backoff ends.
-    until: HashMap<DialKey, Instant>,
+    /// When each key's backoff ends, and why it is there.
+    until: HashMap<DialKey, (Instant, Pause)>,
     /// Every failure in the order it was recorded. A key failing again is
     /// pushed again; the older copy is recognised as stale when it reaches
     /// the front because its time no longer matches `until`.
@@ -59,18 +70,31 @@ impl DialBackoff {
 
     /// Remember that dialling `key` just failed.
     pub fn record_failure(&self, key: DialKey, now: Instant) {
+        self.record(key, Pause::Failed, now);
+    }
+
+    /// Leave `key` alone from now on, for `why`.
+    pub fn record(&self, key: DialKey, why: Pause, now: Instant) {
         let until = now + self.ttl;
         let mut inner = self.lock();
-        inner.until.insert(key, until);
+        inner.until.insert(key, (until, why));
         inner.order.push_back((key, until));
         inner.prune(now, self.cap);
     }
 
-    /// Whether `key` failed recently enough that it should not be dialled.
+    /// Whether `key` is being left alone, for any reason.
     pub fn is_backing_off(&self, key: &DialKey, now: Instant) -> bool {
+        self.pause_of(key, now).is_some()
+    }
+
+    /// Why `key` is being left alone; `None` when it may be dialled.
+    pub fn pause_of(&self, key: &DialKey, now: Instant) -> Option<Pause> {
         let mut inner = self.lock();
         inner.prune(now, self.cap);
-        inner.until.get(key).is_some_and(|until| *until > now)
+        inner
+            .until
+            .get(key)
+            .and_then(|&(until, why)| (until > now).then_some(why))
     }
 
     /// Failures currently remembered.
@@ -108,7 +132,11 @@ impl Inner {
             self.order.pop_front();
             // Only the latest copy owns the map entry: an older one leaving
             // must not end a backoff that a later failure extended.
-            if self.until.get(&key) == Some(&until) {
+            if self
+                .until
+                .get(&key)
+                .is_some_and(|&(latest, _)| latest == until)
+            {
                 self.until.remove(&key);
             }
         }
