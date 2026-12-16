@@ -286,14 +286,29 @@ impl Drop for EngineHost {
     }
 }
 
+/// One torrent to say `stopped` for: its state, the policy and port to say it
+/// with, and the breaker of its engine.
+type Departure = (
+    std::sync::Arc<typhon_engine::torrent::meta::TorrentState>,
+    std::sync::Arc<crate::announce::policy::Policy>,
+    u16,
+    std::sync::Arc<crate::announce::breaker::Breaker>,
+);
+
 /// How many `stopped` announces a removal may have in flight at once, all
-/// engines together. A bulk delete of started torrents used to send one per
-/// copy at the same instant.
+/// engines together (I2P, whose departures last minutes, has a pool of its
+/// own). A bulk delete of started torrents used to send one per copy at the
+/// same instant.
 const DEPARTURES_AT_ONCE: usize = 16;
 
-fn departure_permits() -> &'static tokio::sync::Semaphore {
-    static PERMITS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
-    PERMITS.get_or_init(|| tokio::sync::Semaphore::new(DEPARTURES_AT_ONCE))
+fn departure_permits(i2p: bool) -> &'static tokio::sync::Semaphore {
+    static PERMITS: std::sync::OnceLock<[tokio::sync::Semaphore; 2]> = std::sync::OnceLock::new();
+    &PERMITS.get_or_init(|| {
+        [
+            tokio::sync::Semaphore::new(DEPARTURES_AT_ONCE),
+            tokio::sync::Semaphore::new(DEPARTURES_AT_ONCE),
+        ]
+    })[usize::from(i2p)]
 }
 
 impl EngineHost {
@@ -862,11 +877,7 @@ impl EngineHost {
     /// not sent in time is left to the trackers' own timeouts, which is what
     /// libtorrent does with its 5-second `stop_tracker_timeout`.
     pub async fn depart_all(&self, budget: std::time::Duration) -> usize {
-        let mut work: Vec<(
-            std::sync::Arc<typhon_engine::torrent::meta::TorrentState>,
-            std::sync::Arc<crate::announce::policy::Policy>,
-            u16,
-        )> = Vec::new();
+        let mut work: Vec<Departure> = Vec::new();
         let mut engines: Vec<&Engine> = self.engines().iter().collect();
         engines.sort_by_key(|e| (e.swarm_network_i2p, e.role != "race"));
         for engine in engines {
@@ -886,6 +897,7 @@ impl EngineHost {
                         t,
                         policy.clone(),
                         engine.manager.announced_port(engine.session.listen_port),
+                        engine.announce_cache.breaker().clone(),
                     ));
                 }
             }
@@ -905,8 +917,10 @@ impl EngineHost {
             set.spawn(async move {
                 loop {
                     let next = queue.lock().unwrap_or_else(|p| p.into_inner()).next();
-                    let Some((t, policy, port)) = next else { break };
-                    crate::announce::runner::depart(t, policy, port).await;
+                    let Some((t, policy, port, breaker)) = next else {
+                        break;
+                    };
+                    crate::announce::runner::depart(t, policy, port, &breaker).await;
                     done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
@@ -933,6 +947,8 @@ impl EngineHost {
         };
         let policy = handle.read().unwrap_or_else(|p| p.into_inner()).clone();
         let port = engine.manager.announced_port(engine.session.listen_port);
+        let breaker = engine.announce_cache.breaker().clone();
+        let i2p = engine.swarm_network_i2p;
         let budget = if engine.swarm_network_i2p {
             // depart visits trackers sequentially; each SAM HTTP request can take 210 s.
             let trackers = t
@@ -952,10 +968,14 @@ impl EngineHost {
                 // a time, the rest wait here (a parked task costs next to
                 // nothing). The budget starts once the permit is held, so a
                 // queued departure is not cut short by the ones ahead of it.
-                let _permit = departure_permits().acquire().await;
-                let _ =
-                    tokio::time::timeout(budget, crate::announce::runner::depart(t, policy, port))
-                        .await;
+                // I2P departures last minutes: their own pool, so they never
+                // hold up the clearnet ones.
+                let _permit = departure_permits(i2p).acquire().await;
+                let _ = tokio::time::timeout(
+                    budget,
+                    crate::announce::runner::depart(t, policy, port, &breaker),
+                )
+                .await;
             });
         }
     }

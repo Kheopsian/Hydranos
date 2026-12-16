@@ -204,6 +204,9 @@ impl Window {
 #[derive(Default)]
 pub struct Cache {
     entries: RwLock<HashMap<InfoHash, Entry>>,
+    /// The engine's one tracker breaker, here so that the announcer and a
+    /// departure (`runner::depart`) read the same evidence.
+    breaker: Arc<super::breaker::Breaker>,
     /// Lifetime announce outcomes for this engine. Monotonic: the bench
     /// sampler turns them into a per-second rate by differencing two samples,
     /// and a counter that reset would draw a negative spike.
@@ -278,6 +281,11 @@ pub struct IntervalSeen {
 }
 
 impl Cache {
+    /// The engine's tracker breaker.
+    pub fn breaker(&self) -> &Arc<super::breaker::Breaker> {
+        &self.breaker
+    }
+
     pub fn count_ok(&self, host: &str) {
         self.announces_ok
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

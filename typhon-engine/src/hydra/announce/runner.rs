@@ -191,10 +191,18 @@ fn ratio_key(ratio: f64) -> u64 {
 /// announce -- passkey, IP family, interface, tracker id -- with the session's
 /// counters, once per tracker, never retried (as every client does). Returns
 /// how many trackers acknowledged it.
+///
+/// A tracker the engine's breaker has set aside, or that asked us to wait
+/// (`Retry-After`, `retry in`) and has not yet let that time pass, is not
+/// sent a `stopped`: it would time our entry out by itself, and a mass removal
+/// must not be a burst to a host that is down or asked for quiet. At most
+/// `DEPARTURES_PER_TRACKER` are in flight to one tracker at a time, and every
+/// wait here is inside the caller's budget, so a stop is never held up past it.
 pub async fn depart(
     torrent: Arc<typhon_engine::torrent::meta::TorrentState>,
     policy: Arc<Policy>,
     port: u16,
+    breaker: &Breaker,
 ) -> usize {
     let mut owed: Vec<(String, Option<String>)> = {
         let book = torrent
@@ -216,7 +224,19 @@ pub async fn depart(
     };
     // Trackers an edit of the list dropped while they held our session.
     owed.extend(torrent.take_leaving());
-    let acknowledged = send_stopped(&torrent, &policy, port, owed).await;
+    {
+        // Asked to wait: a floor nothing crosses, owed event or not.
+        let now = typhon_engine::torrent::meta::now_secs();
+        let book = torrent
+            .announce_book
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        owed.retain(|(url, _)| {
+            let key = typhon_engine::torrent::meta::tracker_key(url);
+            !book.iter().any(|s| s.key == key && now < s.hint_until)
+        });
+    }
+    let acknowledged = send_stopped(&torrent, &policy, port, breaker, owed).await;
     let mut book = torrent
         .announce_book
         .lock()
@@ -236,6 +256,7 @@ async fn send_stopped(
     torrent: &typhon_engine::torrent::meta::TorrentState,
     policy: &Policy,
     port: u16,
+    breaker: &Breaker,
     owed: Vec<(String, Option<String>)>,
 ) -> usize {
     let ih = typhon_engine::torrent::hex_encode(&torrent.info_hash);
@@ -261,6 +282,13 @@ async fn send_stopped(
         ) else {
             continue;
         };
+        let endpoint = super::breaker::endpoint(&url);
+        // Waits for its turn on this tracker, then looks at the breaker: what
+        // the departures ahead of this one learnt about the host counts.
+        let _turn = TrackerTurn::take(&endpoint).await;
+        if !breaker.allows(&endpoint, std::time::Instant::now()) {
+            continue;
+        }
         let result = match &req.udp {
             Some(u) => {
                 typhon_engine::tracker::udp::send_announce_on(
@@ -282,11 +310,79 @@ async fn send_stopped(
                 .await
             }
         };
-        if result.is_ok() {
-            acknowledged += 1;
+        match result {
+            Ok(_) => {
+                breaker.record(&endpoint, true, std::time::Instant::now());
+                acknowledged += 1;
+            }
+            Err(e) => {
+                let e = scrub_url_secrets(&e, &req.url);
+                let kind = classify(&redact(e.split(" | v6: ").next().unwrap_or(&e)));
+                breaker.record(
+                    &endpoint,
+                    proves_alive(kind) || book::is_refusal(&e),
+                    std::time::Instant::now(),
+                );
+            }
         }
     }
     acknowledged
+}
+
+/// How many `stopped` announces may be in flight to one tracker at once, all
+/// the torrents leaving together.
+const DEPARTURES_PER_TRACKER: usize = 8;
+
+type Gates = std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>;
+
+fn tracker_gates() -> &'static Gates {
+    static GATES: std::sync::OnceLock<Gates> = std::sync::OnceLock::new();
+    GATES.get_or_init(Default::default)
+}
+
+/// A place among the departures to one tracker, given back (and the gate
+/// forgotten once nobody uses it) on drop, a cancelled budget included.
+struct TrackerTurn {
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    gate: Option<(String, Arc<tokio::sync::Semaphore>)>,
+}
+
+impl TrackerTurn {
+    async fn take(endpoint: &str) -> Self {
+        // No host: nothing to count it under.
+        if endpoint.is_empty() {
+            return Self {
+                permit: None,
+                gate: None,
+            };
+        }
+        let gate = tracker_gates()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(endpoint.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(DEPARTURES_PER_TRACKER)))
+            .clone();
+        // Built before the wait, so a cancelled wait still cleans up.
+        let mut turn = Self {
+            permit: None,
+            gate: Some((endpoint.to_string(), gate.clone())),
+        };
+        turn.permit = gate.acquire_owned().await.ok();
+        turn
+    }
+}
+
+impl Drop for TrackerTurn {
+    fn drop(&mut self) {
+        self.permit = None;
+        if let Some((endpoint, gate)) = self.gate.take() {
+            let mut gates = tracker_gates().lock().unwrap_or_else(|e| e.into_inner());
+            // The map's own handle and ours: nobody else waits or sends.
+            if Arc::strong_count(&gate) == 2 {
+                gates.remove(&endpoint);
+            }
+        }
+    }
 }
 
 /// Start announcing this engine's torrents. Returns immediately; the scheduler
@@ -311,7 +407,8 @@ pub fn start(
     let hook_manager = manager.clone();
     // One breaker for the engine, not one per torrent: an outage belongs to the
     // host, and every torrent listing it has to learn from the same evidence.
-    let breaker = Arc::new(Breaker::default());
+    // The cache's own, so a departure reads the same evidence (`depart`).
+    let breaker = cache.breaker().clone();
     // Swarm counts for what has not been announced yet: same policy, same
     // breaker, never the announce cache (`scrape`).
     super::scrape::spawn(
@@ -508,7 +605,7 @@ pub(super) async fn announce_one(
     // lists below no longer name it, so it is told here, once.
     let leaving = torrent.take_leaving();
     if !leaving.is_empty() {
-        send_stopped(&torrent, policy, port, leaving).await;
+        send_stopped(&torrent, policy, port, breaker, leaving).await;
     }
 
     // The engine's raised events, filed onto the trackers they are owed to.
@@ -2608,11 +2705,140 @@ mod announce_one_tests {
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
 
         mgr.set_trackers(&ih, vec![vec![new.url.clone()]]).unwrap();
-        depart(st, Arc::new(policy), 6881).await;
+        depart(st, Arc::new(policy), 6881, &breaker).await;
         assert_eq!(param(&old.last(), "event").as_deref(), Some("stopped"));
         assert!(
             new.queries().is_empty(),
             "the new tracker never heard started, so it hears nothing"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `started` was heard by this tracker, as a pass would have left the book.
+    fn mark_started(st: &typhon_engine::torrent::meta::TorrentState, url: &str) {
+        let mut book = st.announce_book.lock().unwrap();
+        book::slot_mut(&mut book, url).started = true;
+    }
+
+    /// A tracker the breaker has set aside is not sent the burst of `stopped`
+    /// a mass removal makes: it would time the entries out by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_departure_skips_a_tracker_the_breaker_has_set_aside() {
+        let t = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("depart-breaker");
+        let hash = add(&mgr, "brk", &t.url);
+        let st = state(&mgr, &hash);
+        mark_started(&st, &t.url);
+        let breaker = Breaker::default();
+        let host = super::super::breaker::endpoint(&t.url);
+        for _ in 0..20 {
+            breaker.record(&host, false, std::time::Instant::now());
+        }
+        assert!(!breaker.allows(&host, std::time::Instant::now()));
+        let acked = depart(st.clone(), Arc::new(Policy::default()), 6881, &breaker).await;
+        assert_eq!(acked, 0);
+        assert!(t.queries().is_empty(), "got {:?}", t.queries());
+        assert!(
+            !st.announce_book.lock().unwrap().iter().any(|s| s.started),
+            "the session is closed on our side all the same"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A tracker that said to wait (`Retry-After`, `retry in`) is not sent a
+    /// `stopped` before that time; once it has passed, it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_departure_waits_out_a_retry_after() {
+        let t = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("depart-retry-after");
+        let hash = add(&mgr, "ra", &t.url);
+        let st = state(&mgr, &hash);
+        let now = typhon_engine::torrent::meta::now_secs();
+        {
+            let mut book = st.announce_book.lock().unwrap();
+            let slot = book::slot_mut(&mut book, &t.url);
+            slot.started = true;
+            slot.hint_until = now + 600;
+        }
+        let breaker = Breaker::default();
+        let acked = depart(st.clone(), Arc::new(Policy::default()), 6881, &breaker).await;
+        assert_eq!(acked, 0);
+        assert!(t.queries().is_empty(), "got {:?}", t.queries());
+
+        mark_started(&st, &t.url);
+        st.announce_book
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .for_each(|s| s.hint_until = now - 1);
+        let acked = depart(st, Arc::new(Policy::default()), 6881, &breaker).await;
+        assert_eq!(acked, 1);
+        assert_eq!(t.queries().len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Departures of many torrents to one tracker are not all in flight at
+    /// once: the limit per tracker holds, and every one is still sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn departures_to_one_tracker_are_limited_in_flight() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let now = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let total = Arc::new(AtomicUsize::new(0));
+        let (n2, p2, t2) = (now.clone(), peak.clone(), total.clone());
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let (n, p, t) = (n2.clone(), p2.clone(), t2.clone());
+                async move {
+                    let cur = n.fetch_add(1, SeqCst) + 1;
+                    p.fetch_max(cur, SeqCst);
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    n.fetch_sub(1, SeqCst);
+                    t.fetch_add(1, SeqCst);
+                    OPEN_BODY.to_vec()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/announce", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        const COUNT: usize = 24;
+        let (mgr, root) = manager("depart-limit");
+        let breaker = Arc::new(Breaker::default());
+        // All built first, then released together.
+        let states: Vec<_> = (0..COUNT)
+            .map(|i| {
+                let hash = add(&mgr, &format!("lim{i}"), &url);
+                let st = state(&mgr, &hash);
+                mark_started(&st, &url);
+                st
+            })
+            .collect();
+        let mut set = tokio::task::JoinSet::new();
+        for st in states {
+            let breaker = breaker.clone();
+            set.spawn(async move { depart(st, Arc::new(Policy::default()), 6881, &breaker).await });
+        }
+        let mut acked = 0;
+        while let Some(r) = set.join_next().await {
+            acked += r.unwrap();
+        }
+        assert_eq!(acked, COUNT, "every one is still sent");
+        assert_eq!(total.load(SeqCst), COUNT);
+        assert!(
+            peak.load(SeqCst) <= 8,
+            "{} in flight at once",
+            peak.load(SeqCst)
+        );
+        assert!(
+            !tracker_gates()
+                .lock()
+                .unwrap()
+                .contains_key(&super::super::breaker::endpoint(&url)),
+            "the gate is forgotten once nobody uses it"
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2632,7 +2858,7 @@ mod announce_one_tests {
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(param(&a.last(), "event").as_deref(), Some("started"));
 
-        let acked = depart(st.clone(), Arc::new(policy), 6881).await;
+        let acked = depart(st.clone(), Arc::new(policy), 6881, &breaker).await;
         assert_eq!(acked, 1);
         assert_eq!(param(&a.last(), "event").as_deref(), Some("stopped"));
         assert!(
