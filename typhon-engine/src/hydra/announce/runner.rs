@@ -196,11 +196,7 @@ pub async fn depart(
     policy: Arc<Policy>,
     port: u16,
 ) -> usize {
-    let ih = typhon_engine::torrent::hex_encode(&torrent.info_hash);
-    let uploaded = torrent.session_uploaded() as i64;
-    let downloaded = torrent.session_downloaded() as i64;
-    let left = torrent.bytes_left() as i64;
-    let owed: Vec<(String, Option<String>)> = {
+    let mut owed: Vec<(String, Option<String>)> = {
         let book = torrent
             .announce_book
             .lock()
@@ -218,13 +214,41 @@ pub async fn depart(
             })
             .collect()
     };
+    // Trackers an edit of the list dropped while they held our session.
+    owed.extend(torrent.take_leaving());
+    let acknowledged = send_stopped(&torrent, &policy, port, owed).await;
+    let mut book = torrent
+        .announce_book
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for slot in book.iter_mut() {
+        slot.started = false;
+        slot.stopped_owed = false;
+        slot.completed_owed = false;
+        slot.tracker_id = None;
+    }
+    acknowledged
+}
+
+/// One `stopped` to each of these trackers, once, with the session's counters.
+/// Returns how many answered.
+async fn send_stopped(
+    torrent: &typhon_engine::torrent::meta::TorrentState,
+    policy: &Policy,
+    port: u16,
+    owed: Vec<(String, Option<String>)>,
+) -> usize {
+    let ih = typhon_engine::torrent::hex_encode(&torrent.info_hash);
+    let uploaded = torrent.session_uploaded() as i64;
+    let downloaded = torrent.session_downloaded() as i64;
+    let left = torrent.bytes_left() as i64;
     let mut acknowledged = 0;
     for (url, tracker_id) in owed {
         if policy.skip_udp && typhon_engine::tracker::udp::is_udp(&url) {
             continue;
         }
         let Some(req) = policy::prepare(
-            &policy,
+            policy,
             &url,
             &ih,
             port,
@@ -261,16 +285,6 @@ pub async fn depart(
         if result.is_ok() {
             acknowledged += 1;
         }
-    }
-    let mut book = torrent
-        .announce_book
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    for slot in book.iter_mut() {
-        slot.started = false;
-        slot.stopped_owed = false;
-        slot.completed_owed = false;
-        slot.tracker_id = None;
     }
     acknowledged
 }
@@ -489,6 +503,13 @@ pub(super) async fn announce_one(
     // needed either; deriving left from the traffic counter announced such a
     // torrent as a 0 %-complete leecher.
     let left = torrent.bytes_left() as i64;
+
+    // A tracker an edit of the list dropped while it held our session: the
+    // lists below no longer name it, so it is told here, once.
+    let leaving = torrent.take_leaving();
+    if !leaving.is_empty() {
+        send_stopped(&torrent, policy, port, leaving).await;
+    }
 
     // The engine's raised events, filed onto the trackers they are owed to.
     // Taken in the same breath: from here on the book is the only record.
@@ -2502,6 +2523,62 @@ mod announce_one_tests {
             "with the bytes moved since the last announce: {q}"
         );
         assert_eq!(t.queries().len(), 2, "no second started, no stopped");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Editing the tracker list takes the dropped URL's session with it: the
+    /// next pass says `stopped` to the tracker that heard `started` at the
+    /// old address, once, and `started` to the new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tracker_dropped_by_an_edit_hears_stopped() {
+        let old = recording_tracker(OPEN_BODY).await;
+        let new = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("edit-departs");
+        let hash = add(&mgr, "edited", &old.url);
+        let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+        let (policy, breaker, cache) = parts();
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(param(&old.last(), "event").as_deref(), Some("started"));
+
+        mgr.set_trackers(&ih, vec![vec![new.url.clone()]])
+            .expect("the edit is kept");
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(param(&new.last(), "event").as_deref(), Some("started"));
+        let events: Vec<_> = old
+            .queries()
+            .iter()
+            .map(|q| param(q, "event").unwrap_or_default())
+            .collect();
+        assert_eq!(events, ["started", "stopped"], "the old URL is left");
+
+        // Once: the next pass does not say it again.
+        let mut again = job(&hash);
+        again.forced = true;
+        announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Hoard, again).await;
+        assert_eq!(old.queries().len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The same for a torrent that leaves before the next pass: its
+    /// departure reaches the URL the edit dropped as well as the live ones.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_departure_after_an_edit_reaches_the_dropped_tracker_too() {
+        let old = recording_tracker(OPEN_BODY).await;
+        let new = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("edit-then-depart");
+        let hash = add(&mgr, "editleave", &old.url);
+        let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+        let st = state(&mgr, &hash);
+        let (policy, breaker, cache) = parts();
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+
+        mgr.set_trackers(&ih, vec![vec![new.url.clone()]]).unwrap();
+        depart(st, Arc::new(policy), 6881).await;
+        assert_eq!(param(&old.last(), "event").as_deref(), Some("stopped"));
+        assert!(
+            new.queries().is_empty(),
+            "the new tracker never heard started, so it hears nothing"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

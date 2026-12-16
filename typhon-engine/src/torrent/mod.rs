@@ -3583,6 +3583,46 @@ impl TorrentManager {
             *t.live_trackers.write() = before;
             return Err(e);
         }
+        // A tracker the edit dropped still holds the session it heard
+        // `started` for, and the list the announcer walks no longer names it:
+        // it is owed `stopped` all the same. Handed to the announcer, which
+        // says it once, on its next pass for this torrent.
+        let kept: std::collections::HashSet<u64> = t
+            .live_trackers
+            .read()
+            .iter()
+            .flatten()
+            .map(|u| crate::torrent::meta::tracker_key(u))
+            .collect();
+        let mut leaving = Vec::new();
+        {
+            let mut book = t.announce_book.lock().unwrap_or_else(|e| e.into_inner());
+            for url in before.iter().flatten() {
+                let key = crate::torrent::meta::tracker_key(url);
+                if kept.contains(&key) {
+                    continue;
+                }
+                if let Some(slot) = book.iter_mut().find(|s| s.key == key) {
+                    if slot.started && !slot.disabled {
+                        let id = slot.tracker_id.as_deref().map(String::from);
+                        leaving.push((url.clone(), id));
+                    }
+                    // The session is no longer ours to keep: a URL put back
+                    // later opens a new one.
+                    *slot = crate::torrent::meta::TrackerSlot {
+                        key,
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+        let mut filed = false;
+        for (url, id) in leaving {
+            filed |= t.file_leaving(url, id);
+        }
+        if filed {
+            self.announce_soon(info_hash);
+        }
         Ok(())
     }
 

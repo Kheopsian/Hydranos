@@ -1234,6 +1234,10 @@ struct CheckSeen {
     bits: Box<[u64]>,
 }
 
+/// A tracker an edit dropped while it held our session: its URL and the
+/// `trackerid` it gave.
+pub type LeavingTracker = (String, Option<String>);
+
 /// What a torrent can tell the manager that holds it, without holding the
 /// manager: one `Arc` per engine, handed to each torrent when it is inserted.
 ///
@@ -1253,6 +1257,13 @@ pub struct ManagerLink {
     /// What this engine's DHT estimated of each swarm (BEP 33), for display.
     /// Empty on an engine without a DHT.
     pub dht_swarm: crate::dht::SwarmCache,
+    /// Trackers an edit of the list dropped while they held our `started`
+    /// session, per torrent: the URL and the `trackerid` it gave. The announcer
+    /// says `stopped` to each once (`TorrentState::take_leaving`). Empty
+    /// nearly always, hence the counter: a pass with nothing to say does not
+    /// take the lock.
+    leaving: parking_lot::Mutex<std::collections::HashMap<InfoHash, Vec<LeavingTracker>>>,
+    leaving_n: std::sync::atomic::AtomicUsize,
 }
 
 /// A torrent's tracker tiers, with a change signal.
@@ -1730,6 +1741,39 @@ impl TorrentState {
         let live = self.live_trackers.read();
         let listed: Vec<&str> = live.iter().flatten().map(String::as_str).collect();
         tracker_error_class(&listed, &book, self.added_time, now_secs())
+    }
+
+    /// A tracker an edit of the tier list dropped held our session: it is
+    /// owed `stopped`, which the list the announcer walks no longer reaches.
+    /// False for a torrent no manager holds.
+    pub fn file_leaving(&self, url: String, tracker_id: Option<String>) -> bool {
+        let Some(link) = self.live_trackers.link() else {
+            return false;
+        };
+        link.leaving
+            .lock()
+            .entry(self.info_hash)
+            .or_default()
+            .push((url, tracker_id));
+        link.leaving_n.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    /// The trackers owed `stopped` by an edit, handed over once.
+    pub fn take_leaving(&self) -> Vec<LeavingTracker> {
+        let Some(link) = self.live_trackers.link() else {
+            return Vec::new();
+        };
+        if link.leaving_n.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
+        let taken = link
+            .leaving
+            .lock()
+            .remove(&self.info_hash)
+            .unwrap_or_default();
+        link.leaving_n.fetch_sub(taken.len(), Ordering::AcqRel);
+        taken
     }
 
     /// Some tracker has heard `started` and not yet `stopped`: a session is
