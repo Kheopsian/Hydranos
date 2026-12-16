@@ -2464,6 +2464,47 @@ mod announce_one_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A pause undone before its `stopped` was taken is the same session: the
+    /// tracker never heard the departure, so a `completed` still owed and the
+    /// bytes moved since the last announce are reported on the next one, and
+    /// no second `started` is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resume_before_the_stop_went_out_keeps_the_session() {
+        use std::sync::atomic::Ordering;
+        let t = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("resume-before-stop");
+        let hash = add(&mgr, "quick", &t.url);
+        let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+        let st = state(&mgr, &hash);
+        let (policy, breaker, cache) = parts();
+
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(param(&t.last(), "event").as_deref(), Some("started"));
+
+        st.total_uploaded.fetch_add(5000, Ordering::Relaxed);
+        st.pending_announce_event.fetch_or(
+            typhon_engine::torrent::meta::ANNOUNCE_EVENT_COMPLETED,
+            Ordering::Relaxed,
+        );
+        mgr.stop_torrent(&ih).unwrap();
+        mgr.start_torrent(&ih).unwrap();
+
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        let q = t.last();
+        assert_eq!(
+            param(&q, "event").as_deref(),
+            Some("completed"),
+            "the owed completed is said, not dropped: {q}"
+        );
+        assert_eq!(
+            param(&q, "uploaded").as_deref(),
+            Some("5000"),
+            "with the bytes moved since the last announce: {q}"
+        );
+        assert_eq!(t.queries().len(), 2, "no second started, no stopped");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A departure says `stopped` to the tracker that heard `started`, and
     /// to no one else; the book forgets the session. Private, so the second
     /// tier is only a fail-over and never hears `started`.

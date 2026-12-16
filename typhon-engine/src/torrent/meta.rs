@@ -1732,6 +1732,15 @@ impl TorrentState {
         tracker_error_class(&listed, &book, self.added_time, now_secs())
     }
 
+    /// Some tracker has heard `started` and not yet `stopped`: a session is
+    /// open there, whatever this process is doing with the torrent.
+    pub fn has_announce_session(&self) -> bool {
+        self.announce_book
+            .lock()
+            .map(|book| book.iter().any(|s| s.started))
+            .unwrap_or(false)
+    }
+
     /// Open a new announce session: the counters reported to trackers start
     /// from zero again, and every tracker is owed a fresh `started`.
     ///

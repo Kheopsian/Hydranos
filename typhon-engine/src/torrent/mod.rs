@@ -1701,15 +1701,32 @@ impl TorrentManager {
         let was_paused = t.is_paused.swap(false, Ordering::Relaxed);
         if was_paused {
             // A resume opens a new announce session: the trackers dropped us
-            // at the stop (or are about to), so each one is owed `started`,
-            // with counters from zero. A departure not yet delivered is moot
-            // -- we are not leaving any more.
-            t.pending_announce_event.fetch_and(
+            // at the stop, so each one is owed `started`, with counters from
+            // zero. A departure not yet delivered is moot -- we are not
+            // leaving any more.
+            //
+            // Unless the announcer never took it: the trackers still hold the
+            // session this stop interrupted, which goes on. Starting a new one
+            // would drop the bytes moved since the last announce and a
+            // `completed` still owed, and say `started` to a tracker that has
+            // not heard `stopped`. The announcer takes the event with one
+            // swap, this clears the bit with one fetch_and: one of the two
+            // sees it, never both.
+            let withdrawn = t.pending_announce_event.fetch_and(
                 !crate::torrent::meta::ANNOUNCE_EVENT_STOPPED,
                 Ordering::Relaxed,
-            );
-            t.begin_announce_session();
-            self.announce_soon(info_hash);
+            ) & crate::torrent::meta::ANNOUNCE_EVENT_STOPPED
+                != 0;
+            if withdrawn && t.has_announce_session() {
+                // What is still owed (`completed`) stays raised for the
+                // announcer, and it only asks for a pass when something is.
+                if t.pending_announce_event.load(Ordering::Relaxed) != 0 {
+                    self.announce_soon(info_hash);
+                }
+            } else {
+                t.begin_announce_session();
+                self.announce_soon(info_hash);
+            }
         }
         // Opens the seeding interval if this start makes it a seed. Folding
         // before the status is read would close an interval that has not
@@ -5714,8 +5731,9 @@ mod lifecycle_tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// ⭐ A resume is a new session with every tracker: `started` again, the
-    /// counters from zero, and no departure left over from the stop.
+    /// ⭐ A resume after the departure went out is a new session with every
+    /// tracker: `started` again, the counters from zero, and no departure left
+    /// over from the stop.
     #[test]
     fn a_resume_opens_a_new_announce_session() {
         let (mgr, root) = manager("resume-new-session");
@@ -5732,6 +5750,8 @@ mod lifecycle_tests {
             });
 
         mgr.stop_torrent(&ih).expect("stopped");
+        // The announcer took the departure (and the trackers heard it).
+        t.pending_announce_event.swap(0, Ordering::Relaxed);
         mgr.start_torrent(&ih).expect("resumed");
 
         assert_eq!(
