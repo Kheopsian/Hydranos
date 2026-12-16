@@ -49,6 +49,9 @@ pub struct RemoveTimings {
     pub files: usize,
     /// Files left on disk because another torrent reads them.
     pub spared: usize,
+    /// Files left on disk because this torrent never verified a piece of them
+    /// (and they are not empty): it has no proof they are its own.
+    pub unverified: usize,
     pub evict_wait: std::time::Duration,
     pub evict_hold: std::time::Duration,
     pub dirs: std::time::Duration,
@@ -78,6 +81,7 @@ impl RemoveTimings {
         self.unlink += o.unlink;
         self.files += o.files;
         self.spared += o.spared;
+        self.unverified += o.unverified;
         self.evict_wait += o.evict_wait;
         self.evict_hold += o.evict_hold;
         self.dirs += o.dirs;
@@ -1609,6 +1613,7 @@ impl TorrentManager {
         // is about to be moved or handed to another engine, and a descriptor
         // kept on the old path pins the old inode once the move unlinks it.
         let mut kept: Vec<std::path::PathBuf> = Vec::new();
+        let mut unverified: Vec<std::path::PathBuf> = Vec::new();
         let to_delete: Option<(Vec<std::path::PathBuf>, LeftFolders)> = if let Some(t) = entry {
             t.is_removed.store(true, Ordering::Relaxed);
             // Its pieces in flight go now, not when the last session
@@ -1624,11 +1629,24 @@ impl TorrentManager {
                 kept = files;
                 None
             } else {
-                Some((files, LeftFolders::of(&t)))
+                // Only a file that carries a piece this torrent verified (or an
+                // empty one) is its own to delete: a name in the metainfo is
+                // not proof that the file was ever written by this torrent.
+                let verified = verified_files(&t);
+                let mut owned = Vec::with_capacity(files.len());
+                for (f, own) in files.into_iter().zip(verified) {
+                    if own {
+                        owned.push(f);
+                    } else {
+                        unverified.push(f);
+                    }
+                }
+                Some((owned, LeftFolders::of(&t)))
             }
         } else {
             None
         };
+        tm.unverified = unverified.len();
         tm.map_hold = got.elapsed();
         let stage = Instant::now();
         self.skey_index
@@ -1690,6 +1708,14 @@ impl TorrentManager {
                 let stage = Instant::now();
                 folders.remove_empty();
                 tm.dirs = stage.elapsed();
+            }
+            if !unverified.is_empty() {
+                info!(
+                    hash = %hex_encode(info_hash),
+                    kept = unverified.len(),
+                    "files kept: this torrent never verified a piece of them"
+                );
+                crate::disk::evict_fds(&unverified);
             }
             if !kept.is_empty() {
                 (tm.evict_wait, tm.evict_hold) = crate::disk::evict_fds_timed(&kept);
@@ -4132,6 +4158,37 @@ fn data_files(t: &TorrentState) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// For each file of the torrent, whether it is the torrent's own to delete:
+/// empty, or carrying at least one piece the torrent has verified. A torrent
+/// with no piece map is whole (added with skip_checking, or loaded complete),
+/// so every one of its files counts.
+fn verified_files(t: &TorrentState) -> Vec<bool> {
+    let plen = t.meta.piece_length as u64;
+    let n = t.meta.num_pieces();
+    let guard = t
+        .picker
+        .get()
+        .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()));
+    t.meta
+        .files
+        .iter()
+        .map(|f| {
+            if f.length == 0 {
+                return true;
+            }
+            let Some(p) = guard.as_ref() else {
+                return true;
+            };
+            if plen == 0 {
+                return false;
+            }
+            let first = (f.offset / plen) as u32;
+            let last = ((f.offset + f.length - 1) / plen).min(n.saturating_sub(1) as u64) as u32;
+            (first..=last).any(|i| p.has_piece(i))
+        })
+        .collect()
+}
+
 /// The folders a torrent removed with its data may leave empty.
 struct LeftFolders {
     save: std::path::PathBuf,
@@ -6319,6 +6376,45 @@ mod lifecycle_tests {
             .unwrap();
         f.seek(std::io::SeekFrom::Start(at)).unwrap();
         f.write_all(&vec![0xEE; len]).unwrap();
+    }
+
+    /// ⭐ A removal with its data deletes only the files that carry a piece
+    /// the torrent verified: the files a torrent merely names, with nothing
+    /// verified, stay on the disk.
+    #[tokio::test]
+    async fn n7_removal_keeps_files_with_no_verified_piece() {
+        let (mgr, root, ih, _t) = three_file_torrent_as("n7-unverified", false);
+        let dir = root.join("data").join("S");
+        mgr.remove_torrent(&ih, false).expect("removed");
+        for n in ["a", "b", "c"] {
+            assert!(dir.join(n).exists(), "{n} was never verified: it stays");
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Only the files under a verified piece go: piece 0 is `a` alone.
+    #[tokio::test]
+    async fn n7_removal_takes_the_files_under_a_verified_piece() {
+        let (mgr, root, ih, t) = three_file_torrent_as("n7-partial", false);
+        t.picker.get().unwrap().lock().unwrap().set_have(0);
+        let dir = root.join("data").join("S");
+        mgr.remove_torrent(&ih, false).expect("removed");
+        assert!(!dir.join("a").exists(), "a holds a verified piece");
+        assert!(dir.join("b").exists(), "b holds none");
+        assert!(dir.join("c").exists(), "c holds none");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A torrent added with skip_checking counts its pieces as verified.
+    #[tokio::test]
+    async fn n7_removal_takes_every_file_of_a_skip_checking_torrent() {
+        let (mgr, root, ih, _t) = three_file_torrent_as("n7-seedmode", true);
+        let dir = root.join("data").join("S");
+        mgr.remove_torrent(&ih, false).expect("removed");
+        for n in ["a", "b", "c"] {
+            assert!(!dir.join(n).exists(), "{n} is the seed's own");
+        }
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// ⭐ A check of one file reads its pieces and judges no other: a piece
@@ -9263,6 +9359,16 @@ mod manager_tests {
 
     /// A torrent of several files with no name that was held before such an
     /// add was refused, with its two files at `save`.
+    /// Every piece verified: what the files of these folder tests stand for.
+    fn hold_all_pieces(t: &TorrentState) {
+        if let Some(p) = t.picker.get() {
+            let mut p = p.lock().unwrap();
+            for i in 0..t.meta.num_pieces() {
+                p.set_have(i);
+            }
+        }
+    }
+
     fn hold_unnamed(mgr: &Arc<TorrentManager>, save: &std::path::Path) -> InfoHash {
         let save_str = save.to_string_lossy().into_owned();
         let named = torrent_bytes("alpha", &["https://tracker.example/announce"]);
@@ -9275,6 +9381,7 @@ mod manager_tests {
         let ih = metainfo::parse_torrent_bytes(&blob).unwrap().info_hash;
         record.info_hash = hex_encode(&ih);
         mgr.import_state_bytes(&record, &blob).unwrap();
+        hold_all_pieces(&mgr.get(&ih).unwrap());
         std::fs::create_dir_all(save.join("sub")).unwrap();
         std::fs::write(save.join("a.bin"), b"x").unwrap();
         std::fs::write(save.join("sub").join("b.bin"), b"x").unwrap();
@@ -9418,6 +9525,9 @@ mod manager_tests {
         assert_eq!(t.meta.folder_split(0), (Some(p("a/b")), p("z.bin")));
         assert_eq!(t.meta.content_name(), "a/b");
 
+        // The rename let go of the pieces under the file; the removal below is
+        // of a torrent whose data is whole.
+        hold_all_pieces(&t);
         // A neighbour's empty folder under `a` is not this torrent's to sweep.
         std::fs::create_dir_all(save.join("a/b/sub")).unwrap();
         std::fs::create_dir_all(save.join("a/other")).unwrap();

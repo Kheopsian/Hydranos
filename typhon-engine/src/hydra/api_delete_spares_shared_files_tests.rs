@@ -333,7 +333,21 @@ async fn deleting_with_files_takes_a_seed_mode_torrents_files_under_the_roots() 
     assert!(!file.exists(), "its files go with it");
 
     // Every copy at once (the handoff path) follows the same rule.
-    let (hash, file) = paused_over_existing(&s, &roots.join("again"));
+    let again = roots.join("again");
+    std::fs::create_dir_all(&again).unwrap();
+    let file = again.join("book.epub");
+    std::fs::write(&file, vec![7u8; 16384]).unwrap();
+    let (hash, _) = add_torrent_bytes(
+        &s.state,
+        &torrent_bytes(false),
+        "",
+        &again.to_string_lossy(),
+        "",
+        false,
+        true,
+        "hoard",
+    )
+    .expect("added");
     let _ = remove_torrent_everywhere(&s.state, &hash, true);
     assert!(!file.exists());
 }
