@@ -319,9 +319,15 @@ fn may_serve(
             .picker
             .get()
             .is_some_and(|pk| pk.lock().unwrap().has_piece(index));
+    // While the choker rations a seeding torrent's upload, a block goes only
+    // to a peer that said it is interested: slots are granted to interested
+    // peers, and a peer that skips the message is outside the ranking.
+    let rationed = torrent.status.load(Ordering::Relaxed) == TorrentStatus::Seeding as u8
+        && choking::limits(torrent.policy()).is_some();
     have_requested
         && length <= 16384
         && !stats.choked.load(Ordering::Relaxed)
+        && (!rationed || stats.interested.load(Ordering::Relaxed))
         && !torrent.serving_suspended.load(Ordering::Relaxed)
         // A paused torrent serves nothing either. Same gap as the request
         // side: the flag was set and never read here, so a paused seed kept
@@ -1682,6 +1688,35 @@ mod request_bounds_tests {
 
     fn ask(t: &TorrentState, s: &PeerStats, index: u32, begin: u32, length: u32) -> bool {
         may_serve(t, s, index, begin, length)
+    }
+
+    /// A seeding torrent whose engine runs the choker.
+    fn rationed() -> (Arc<TorrentState>, PeerStats) {
+        let (t, s) = seeding();
+        let policy = crate::peer::extension::PeerPolicy::default();
+        policy.set_choking(true);
+        policy.set_unchoke_slots(4);
+        assert!(t.policy.set(Arc::new(policy)).is_ok());
+        (t, s)
+    }
+
+    /// A peer that never said it is interested is not served while the choker
+    /// rations the upload, and is once it says so.
+    #[test]
+    fn a_peer_that_is_not_interested_is_not_served_under_the_choker() {
+        let (t, s) = rationed();
+        s.interested.store(false, Ordering::Relaxed);
+        assert!(!ask(&t, &s, 0, 0, PIECE), "unchoked but not interested");
+        s.interested.store(true, Ordering::Relaxed);
+        assert!(ask(&t, &s, 0, 0, PIECE), "interested and unchoked");
+    }
+
+    /// Without the choker nothing changes: the peer is served as before.
+    #[test]
+    fn without_the_choker_interest_is_not_asked_for() {
+        let (t, s) = seeding();
+        s.interested.store(false, Ordering::Relaxed);
+        assert!(ask(&t, &s, 0, 0, PIECE));
     }
 
     #[test]

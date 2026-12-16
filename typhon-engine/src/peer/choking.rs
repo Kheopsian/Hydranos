@@ -99,6 +99,22 @@ pub async fn choking_loop(torrent_mgr: Arc<TorrentManager>) {
     }
 }
 
+/// (slots per torrent, cap over all torrents) the choker works to under
+/// `policy`, `None` when it is off. Either limit alone is enough to run it;
+/// with neither it is off by another name. A cap with unlimited slots per
+/// torrent still ranks every torrent.
+pub(crate) fn limits(
+    policy: &crate::peer::extension::PeerPolicy,
+) -> Option<(usize, Option<usize>)> {
+    if !policy.choking() {
+        return None;
+    }
+    match (policy.unchoke_slots(), policy.max_uploads()) {
+        (None, None) => None,
+        (slots, cap) => Some((slots.unwrap_or(usize::MAX), cap)),
+    }
+}
+
 /// One tick of the choker under `policy`, as round `round`. `was_active` is
 /// whether the last tick ranked; answers whether this one did. The torrent
 /// list is asked for only when there is something to do, so an engine with
@@ -109,18 +125,7 @@ fn choke_pass(
     was_active: bool,
     round: u64,
 ) -> bool {
-    // (slots per torrent, cap over all torrents). Either alone is enough to
-    // run the choker; with neither it is off by another name. A cap with
-    // unlimited slots per torrent still ranks every torrent.
-    let limits = if policy.choking() {
-        match (policy.unchoke_slots(), policy.max_uploads()) {
-            (None, None) => None,
-            (slots, cap) => Some((slots.unwrap_or(usize::MAX), cap)),
-        }
-    } else {
-        None
-    };
-    match limits {
+    match limits(policy) {
         Some((max_unchoked, cap)) => {
             if !was_active {
                 let per_torrent = if max_unchoked == usize::MAX {
@@ -354,10 +359,13 @@ fn select(
     let mut eligible: Vec<Cand> = Vec::new();
     let mut refused: Vec<Cand> = Vec::new();
     let mut with_interested = 0usize;
+    let mut newly_choked_idle = 0usize;
     for (i, t) in torrents.iter().enumerate() {
         let Some(mut cands) = candidates(t, i, round) else {
             continue;
         };
+        let silenced = choke_uninterested(t);
+        newly_choked_idle += silenced;
         if cands.is_empty() {
             continue;
         }
@@ -411,7 +419,27 @@ fn select(
         };
         tally(apply_decision(c, grant, round));
     }
-    (newly_unchoked, newly_choked, with_interested)
+    (
+        newly_unchoked,
+        newly_choked + newly_choked_idle,
+        with_interested,
+    )
+}
+
+/// Choke the peers of a seeding torrent that are not interested in it. Every
+/// session unchokes its peer on connect, and only interested peers ever reach
+/// the ranking, so one that never says it is interested would stay unchoked
+/// for good, outside every slot. Answers how many it choked.
+fn choke_uninterested(t: &TorrentState) -> usize {
+    let mut n = 0;
+    t.peers.for_each(|s| {
+        if !s.interested.load(Ordering::Relaxed) && !s.choked.swap(true, Ordering::Relaxed) {
+            s.choking_gen.fetch_add(1, Ordering::Relaxed);
+            s.punch_wake.notify_one();
+            n += 1;
+        }
+    });
+    n
 }
 
 /// Who the peer says it is. The table lives in `peerclient`, which knows the
@@ -494,6 +522,25 @@ mod tests {
             .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
         peer(&t, 1, 0, true, 0);
         assert_eq!(tick_torrent(&t, 4, 1), (0, 0, false));
+    }
+
+    /// Every session unchokes its peer on connect, and only interested peers
+    /// are ranked: one that is not interested must be choked by the pass, not
+    /// left outside every slot.
+    #[test]
+    fn a_peer_that_is_not_interested_is_choked_by_the_pass() {
+        let t = seeding(100);
+        let idle = peer(&t, 1, 0, false, 0);
+        let keen = peer(&t, 2, 0, true, 0);
+        idle.choked.store(false, Ordering::Relaxed);
+        keen.choked.store(true, Ordering::Relaxed);
+        let (unchoked, choked, _) = tick_torrent(&t, 4, 1);
+        assert!(
+            idle.choked.load(Ordering::Relaxed),
+            "not interested: choked"
+        );
+        assert!(!keen.choked.load(Ordering::Relaxed), "interested: its slot");
+        assert_eq!((unchoked, choked), (1, 1));
     }
 
     #[test]
