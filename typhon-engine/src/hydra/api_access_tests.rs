@@ -105,6 +105,49 @@ fn a_login_name_with_a_line_break_is_one_log_line() {
     });
 }
 
+/// The session cookie carries `Secure` when the login came in over https, and
+/// only then: a plain-HTTP client on the LAN must keep getting a cookie it can
+/// send back.
+#[tokio::test]
+async fn the_session_cookie_is_secure_only_for_an_https_login() {
+    let login = |extra: &[(&str, &str)]| {
+        let mut b = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/v2/auth/login")
+            .header("content-type", "application/x-www-form-urlencoded");
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        b.body(axum::body::Body::from(format!("username=a&password={KEY}")))
+            .unwrap()
+    };
+    let cookie = |r: &Response| {
+        r.headers()
+            .get(axum::http::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let plain = state_from("cookie-plain", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let c = cookie(&call(&plain, "10.0.0.7", login(&[])).await);
+    assert!(!c.contains("Secure"), "plain HTTP stays as it was: {c}");
+    assert!(c.contains("Path=/; HttpOnly; SameSite=Lax"), "{c}");
+    let c = cookie(&call(&plain, "10.0.0.7", login(&[("x-forwarded-proto", "http")])).await);
+    assert!(!c.contains("Secure"), "{c}");
+    let c = cookie(&call(&plain, "10.0.0.7", login(&[("x-forwarded-proto", "https")])).await);
+    assert!(c.ends_with("; Secure"), "a proxy that says https: {c}");
+
+    let public = state_from(
+        "cookie-public",
+        &format!("[daemon]\napi_key = \"{KEY}\"\npublic_url = \"https://hydra.example.net/\"\n"),
+    );
+    let c = cookie(&call(&public, "10.0.0.7", login(&[("host", "hydra.example.net")])).await);
+    assert!(c.ends_with("; Secure"), "the public https address: {c}");
+    let c = cookie(&call(&public, "10.0.0.7", login(&[("host", "192.0.2.10:7700")])).await);
+    assert!(!c.contains("Secure"), "the LAN address stays plain: {c}");
+}
+
 /// What answers without a key or a session. This list is written out here, not
 /// read from the code, so that opening one more route is a change to a test
 /// somebody has to read.

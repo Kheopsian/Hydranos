@@ -33,6 +33,25 @@ use std::time::{Duration, Instant};
 /// is running, and a client that stops loses it.
 const TTL: Duration = Duration::from_secs(3600);
 
+/// How long a session lives at most, however often it is used. The idle
+/// [`TTL`] slides with every request, so on its own a captured id stays good
+/// for as long as someone keeps using it; this one is counted from the
+/// creation and does not move. A client that meets it simply logs in again.
+const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// When a session was minted and when it was last used.
+#[derive(Clone, Copy)]
+struct Entry {
+    created: Instant,
+    seen: Instant,
+}
+
+impl Entry {
+    fn live(&self, now: Instant) -> bool {
+        now.duration_since(self.seen) < TTL && now.duration_since(self.created) < MAX_AGE
+    }
+}
+
 /// Cap on live sessions.
 ///
 /// A client that logs in on every request instead of keeping its cookie would
@@ -45,7 +64,7 @@ pub const COOKIE_NAME: &str = "SID";
 
 #[derive(Clone, Default)]
 pub struct Sessions {
-    inner: Arc<Mutex<HashMap<String, Instant>>>,
+    inner: Arc<Mutex<HashMap<String, Entry>>>,
     /// Failed logins per caller, for both login routes. See [`Throttle`].
     pub throttle: Throttle,
 }
@@ -53,33 +72,45 @@ pub struct Sessions {
 impl Sessions {
     /// Mint a session and return its id.
     pub fn create(&self) -> String {
+        self.create_at(Instant::now())
+    }
+
+    fn create_at(&self, now: Instant) -> String {
         let sid = fresh_sid();
-        let now = Instant::now();
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, seen| now.duration_since(*seen) < TTL);
+        map.retain(|_, e| e.live(now));
         if map.len() >= MAX_SESSIONS {
             // Oldest first: the one that has gone longest without a request is
             // the one least likely to be a client still working.
             if let Some(oldest) = map
                 .iter()
-                .min_by_key(|(_, seen)| **seen)
+                .min_by_key(|(_, e)| e.seen)
                 .map(|(k, _)| k.clone())
             {
                 map.remove(&oldest);
             }
         }
-        map.insert(sid.clone(), now);
+        map.insert(
+            sid.clone(),
+            Entry {
+                created: now,
+                seen: now,
+            },
+        );
         sid
     }
 
     /// Is this session id live? Touches it, so an active client stays in.
     pub fn validate(&self, sid: &str) -> bool {
+        self.validate_at(sid, Instant::now())
+    }
+
+    fn validate_at(&self, sid: &str, now: Instant) -> bool {
         if sid.is_empty() {
             return false;
         }
-        let now = Instant::now();
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, seen| now.duration_since(*seen) < TTL);
+        map.retain(|_, e| e.live(now));
         // Constant time against every live id, so a caller cannot learn a
         // prefix from how long the answer took.
         let mut found: Option<String> = None;
@@ -90,7 +121,9 @@ impl Sessions {
         }
         match found {
             Some(key) => {
-                map.insert(key, now);
+                if let Some(e) = map.get_mut(&key) {
+                    e.seen = now;
+                }
                 true
             }
             None => false,
@@ -482,6 +515,37 @@ mod tests {
         assert!(s.validate(&sid));
         assert!(!s.validate("deadbeef"));
         assert!(!s.validate(""));
+    }
+
+    #[test]
+    fn a_session_dies_at_its_absolute_age_however_often_it_is_used() {
+        let s = Sessions::default();
+        let t0 = Instant::now();
+        let sid = s.create_at(t0);
+        // Used every half hour, so the idle clock never runs out.
+        let step = Duration::from_secs(1800);
+        let mut now = t0;
+        while now + step < t0 + MAX_AGE {
+            now += step;
+            assert!(s.validate_at(&sid, now), "alive at {:?}", now - t0);
+        }
+        assert!(
+            !s.validate_at(&sid, t0 + MAX_AGE),
+            "the absolute age ends it"
+        );
+        assert!(
+            !s.validate_at(&sid, t0 + MAX_AGE + step),
+            "and it stays gone"
+        );
+    }
+
+    #[test]
+    fn the_idle_ttl_still_ends_a_session_left_alone() {
+        let s = Sessions::default();
+        let t0 = Instant::now();
+        let sid = s.create_at(t0);
+        assert!(s.validate_at(&sid, t0 + TTL - Duration::from_secs(1)));
+        assert!(!s.validate_at(&sid, t0 + TTL * 3));
     }
 
     #[test]

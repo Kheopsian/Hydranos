@@ -746,6 +746,7 @@ pub(super) async fn qbit_stop(
 pub(super) async fn qbit_login(
     State(state): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
     let cfg = state.cfg();
@@ -781,13 +782,20 @@ pub(super) async fn qbit_login(
     let sid = state.sessions.create();
     tracing::info!(username = %crate::session::loggable(&username), "qBittorrent client logged in");
     // `HttpOnly` because no page of ours reads it, `SameSite=Lax` because no
-    // cross-site form should be able to drive the API with it. Deliberately no
-    // `Secure`: the *arr stack talks to this over plain HTTP on the LAN, and a
-    // cookie marked Secure would simply never come back.
+    // cross-site form should be able to drive the API with it. `Secure` only
+    // when the request itself came in over https: the *arr stack talks to this
+    // over plain HTTP on the LAN, and a cookie marked Secure would simply never
+    // come back there.
+    let secure = if session_cookie_secure(&headers, &cfg.daemon.public_url) {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{}={}; Path=/; HttpOnly; SameSite=Lax",
+        "{}={}; Path=/; HttpOnly; SameSite=Lax{}",
         crate::session::COOKIE_NAME,
-        sid
+        sid,
+        secure
     );
     (
         StatusCode::OK,
@@ -795,6 +803,43 @@ pub(super) async fn qbit_login(
         "Ok.",
     )
         .into_response()
+}
+
+/// Did this request arrive over https? A reverse proxy says so with
+/// `X-Forwarded-Proto: https`; a request that names the very host of an https
+/// `[daemon] public_url` (as `Host` or `X-Forwarded-Host`) is the same page.
+/// A plain-HTTP client on the LAN reaches the daemon under another name, so it
+/// is not made to carry a cookie it could never send back.
+fn session_cookie_secure(headers: &HeaderMap, public_url: &str) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok());
+    if header("x-forwarded-proto")
+        .and_then(|p| p.split(',').next())
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    let Some(rest) = public_url
+        .trim()
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("https://"))
+        .map(|_| &public_url.trim()[8..])
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let bare = |a: &str| -> String {
+        let a = a.trim().to_ascii_lowercase();
+        a.strip_suffix(":443").map(str::to_string).unwrap_or(a)
+    };
+    let public = bare(authority);
+    !public.is_empty()
+        && [
+            header("host"),
+            header("x-forwarded-host").and_then(|f| f.split(',').next()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|h| bare(h) == public)
 }
 
 /// 503 when the password cannot be checked now.

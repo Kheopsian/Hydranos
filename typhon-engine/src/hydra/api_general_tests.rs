@@ -353,6 +353,7 @@ async fn a_login_leaves_the_runtime_free_while_bcrypt_runs() {
     let r = qbit_login(
         State(st.clone()),
         peer,
+        HeaderMap::new(),
         "username=admin&password=wrong".into(),
     )
     .await;
