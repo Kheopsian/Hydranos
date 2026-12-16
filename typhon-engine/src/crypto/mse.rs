@@ -33,7 +33,6 @@ const P_HEX: &str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A6
 const G: u32 = 2;
 
 const VC: [u8; 8] = [0u8; 8];
-const CRYPTO_PLAIN: u32 = 0x01;
 const CRYPTO_RC4: u32 = 0x02;
 /// The longest PadC the spec allows.
 const MAX_PAD_C: usize = 512;
@@ -147,8 +146,9 @@ pub async fn handshake_outgoing(
     handshake_outgoing_with(stream, info_hash, peer_id, false).await
 }
 
-/// `handshake_outgoing`, optionally offering RC4 only (`rc4_only`): the peer
-/// cannot answer with the plaintext method, and a reply that does is an error.
+/// `handshake_outgoing` with the dial's encryption flag (`rc4_only`). Whatever
+/// its value, only RC4 is offered and a reply that selects another method is an
+/// error: the stream built from this handshake is always RC4.
 pub async fn handshake_outgoing_with(
     stream: &mut PeerTransport,
     info_hash: &[u8; 20],
@@ -182,7 +182,7 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
-    rc4_only: bool,
+    _rc4_only: bool,
     xa: BigUint,
     ya_bytes: Vec<u8>,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
@@ -242,13 +242,11 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     let bt_handshake = build_bt_handshake(info_hash, peer_id);
 
     let mut payload = Vec::new();
+    // RC4 only: the stream built from this handshake is always RC4, so the
+    // plaintext method is never offered (a peer that wants no encryption is
+    // dialled in the clear, without MSE).
     payload.extend_from_slice(&VC); // 8 bytes VC
-    let provide = if rc4_only {
-        CRYPTO_RC4
-    } else {
-        CRYPTO_RC4 | CRYPTO_PLAIN
-    };
-    payload.extend_from_slice(&provide.to_be_bytes()); // 4 bytes crypto_provide
+    payload.extend_from_slice(&CRYPTO_RC4.to_be_bytes()); // 4 bytes crypto_provide
     let pad_c = random_pad();
     payload.extend_from_slice(&(pad_c.len() as u16).to_be_bytes()); // 2 bytes len(padC)
     payload.extend_from_slice(&pad_c); // padC, 0-512 random bytes
@@ -318,8 +316,10 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| format!("step5 crypto_select: {}", e))?;
     dec.process(&mut cs_buf);
     let crypto_select = u32::from_be_bytes(cs_buf);
-    if rc4_only && crypto_select & CRYPTO_RC4 == 0 {
-        return Err("peer selected plaintext, encryption required".into());
+    if crypto_select != CRYPTO_RC4 {
+        return Err(format!(
+            "peer selected crypto method {crypto_select:#x}, only RC4 was offered"
+        ));
     }
 
     // Read len(padD) (2 bytes)
@@ -347,9 +347,7 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         .read_exact(&mut hs_buf)
         .await
         .map_err(|e| format!("step6 read BT handshake: {}", e))?;
-    if crypto_select & CRYPTO_RC4 != 0 {
-        dec.process(&mut hs_buf);
-    }
+    dec.process(&mut hs_buf);
 
     // Parse BT handshake
     if hs_buf[0] != 19 || &hs_buf[1..20] != b"BitTorrent protocol" {
@@ -367,13 +365,6 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     }
     if &remote_peer_id == peer_id {
         return Err("self-connection (own peer_id)".into());
-    }
-
-    // If plaintext selected, disable encryption
-    if crypto_select & CRYPTO_RC4 == 0 {
-        // Return dummy rc4 that does nothing? Or use Option.
-        // For simplicity, we still return the rc4 instances but they won't be used
-        // since we'll check is_encrypted
     }
 
     Ok((
@@ -408,8 +399,9 @@ pub async fn handshake_incoming(
     .await
 }
 
-/// `handshake_incoming`, optionally refusing a peer that does not offer RC4
-/// (`rc4_only`) instead of settling on the plaintext method.
+/// `handshake_incoming` with the listener's encryption flag (`rc4_only`). Either
+/// way a peer that does not offer RC4 is refused: the stream built from this
+/// handshake is always RC4.
 pub async fn handshake_incoming_with(
     stream: &mut PeerTransport,
     first_byte: u8,
@@ -443,7 +435,7 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     remaining_ya: &[u8],
     our_peer_id: &[u8; 20],
     info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
-    rc4_only: bool,
+    _rc4_only: bool,
     xb: BigUint,
     yb_bytes: Vec<u8>,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
@@ -595,15 +587,12 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         dec.process(&mut ia);
     }
 
-    if rc4_only && crypto_provide & CRYPTO_RC4 == 0 {
-        return Err("peer offers plaintext only, encryption required".into());
+    // The stream built from this handshake is always RC4: a peer that does
+    // not offer it is refused here, not answered with a method we then ignore.
+    if crypto_provide & CRYPTO_RC4 == 0 {
+        return Err("peer offers plaintext only, RC4 required".into());
     }
-    // Select crypto method (prefer RC4)
-    let crypto_select = if crypto_provide & CRYPTO_RC4 != 0 {
-        CRYPTO_RC4
-    } else {
-        CRYPTO_PLAIN
-    };
+    let crypto_select = CRYPTO_RC4;
 
     // Send our response: encrypted(VC + crypto_select + len(padD) + padD)
     let pad_d = random_pad();
@@ -621,16 +610,13 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     // Send our BT handshake (encrypted)
     let bt_hs = build_bt_handshake(&skey, our_peer_id);
     let mut bt_hs_enc = bt_hs.clone();
-    if crypto_select == CRYPTO_RC4 {
-        enc.process(&mut bt_hs_enc);
-    }
+    enc.process(&mut bt_hs_enc);
     stream
         .write_all(&bt_hs_enc)
         .await
         .map_err(|e| e.to_string())?;
 
-    let encrypted = (crypto_select == CRYPTO_RC4).then_some(&mut dec);
-    let theirs = their_handshake(stream, ia, encrypted, &skey).await?;
+    let theirs = their_handshake(stream, ia, Some(&mut dec), &skey).await?;
 
     Ok((enc, dec, theirs))
 }
@@ -1094,5 +1080,129 @@ mod initial_handshake_tests {
                 .await
                 .is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod crypto_method_tests {
+    use super::*;
+
+    const SKEY: [u8; 20] = [0x42; 20];
+
+    /// A peer that answers the initiator by selecting `select`, then sends its
+    /// BitTorrent handshake as the method it picked would: RC4 only for the RC4
+    /// bit. What it was offered is sent back through `offered`.
+    async fn answering_with(select: u32) -> Result<Vec<u32>, String> {
+        let (mut a, mut b) = tokio::io::duplex(8192);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let mut ya = [0u8; 96];
+            b.read_exact(&mut ya).await.unwrap();
+            let (xb, yb) = gen_keypair();
+            b.write_all(&yb).await.unwrap();
+            let s = compute_secret(&ya, &xb);
+            let req1 = sha1_combine(b"req1", &s);
+            let mut seen = Vec::new();
+            while !seen.ends_with(&req1) {
+                let mut byte = [0u8; 1];
+                b.read_exact(&mut byte).await.unwrap();
+                seen.push(byte[0]);
+            }
+            let mut skip = [0u8; 20];
+            b.read_exact(&mut skip).await.unwrap();
+            let mut dec = make_rc4_keys(b"keyA", &s, &SKEY);
+            let mut enc = make_rc4_keys(b"keyB", &s, &SKEY);
+            let mut head = [0u8; 14];
+            b.read_exact(&mut head).await.unwrap();
+            dec.process(&mut head);
+            let offered = u32::from_be_bytes(head[8..12].try_into().unwrap());
+            let _ = tx.send(offered);
+            let mut reply = VC.to_vec();
+            reply.extend_from_slice(&select.to_be_bytes());
+            reply.extend_from_slice(&0u16.to_be_bytes());
+            enc.process(&mut reply);
+            b.write_all(&reply).await.unwrap();
+            let mut hs = build_bt_handshake(&SKEY, &[9; 20]);
+            if select & CRYPTO_RC4 != 0 {
+                enc.process(&mut hs);
+            }
+            let _ = b.write_all(&hs).await;
+            b
+        });
+        let (xa, ya) = gen_keypair();
+        let out = handshake_outgoing_keyed(&mut a, &SKEY, &[7; 20], false, xa, ya).await;
+        let offered = rx.await.unwrap();
+        peer.abort();
+        out.map(|_| vec![offered])
+    }
+
+    /// The initiator offers RC4 alone, and a peer that answers with the
+    /// plaintext method, or with a bit that was never offered, is refused
+    /// with a clear error instead of a stream that is RC4-wrapped on one side.
+    #[tokio::test]
+    async fn the_initiator_refuses_a_method_it_did_not_offer() {
+        for select in [0x01, 0x04, 0x03, 0x00] {
+            let e = answering_with(select).await.expect_err("refused");
+            assert!(e.contains("only RC4 was offered"), "{select:#x}: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_initiator_offers_rc4_alone_and_takes_it() {
+        assert_eq!(answering_with(CRYPTO_RC4).await.unwrap(), vec![CRYPTO_RC4]);
+    }
+
+    /// An initiator that offers only the plaintext method.
+    async fn offering(provide: u32) -> Result<(), String> {
+        let (mut a, mut b) = tokio::io::duplex(8192);
+        let client = tokio::spawn(async move {
+            let (xa, ya) = gen_keypair();
+            a.write_all(&ya).await.unwrap();
+            let mut yb = [0u8; 96];
+            a.read_exact(&mut yb).await.unwrap();
+            let s = compute_secret(&yb, &xa);
+            a.write_all(&sha1_combine(b"req1", &s)).await.unwrap();
+            let (req2, req3) = (sha1_combine(b"req2", &SKEY), sha1_combine(b"req3", &s));
+            let x: Vec<u8> = req2.iter().zip(req3.iter()).map(|(p, q)| p ^ q).collect();
+            a.write_all(&x).await.unwrap();
+            let mut enc = make_rc4_keys(b"keyA", &s, &SKEY);
+            let ia = build_bt_handshake(&SKEY, &[5; 20]);
+            let mut p = VC.to_vec();
+            p.extend_from_slice(&provide.to_be_bytes());
+            p.extend_from_slice(&0u16.to_be_bytes());
+            p.extend_from_slice(&(ia.len() as u16).to_be_bytes());
+            p.extend_from_slice(&ia);
+            enc.process(&mut p);
+            a.write_all(&p).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let mut ya = [0u8; 96];
+        b.read_exact(&mut ya).await.unwrap();
+        let (xb, yb) = gen_keypair();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handshake_incoming_keyed(
+                &mut b,
+                ya[0],
+                &ya[1..],
+                &[7; 20],
+                |h| (*h == sha1_combine(b"req2", &SKEY)).then_some(SKEY),
+                false,
+                xb,
+                yb,
+            ),
+        )
+        .await
+        .expect("answered");
+        client.abort();
+        out.map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn the_receiver_refuses_an_offer_without_rc4() {
+        let e = offering(0x01).await.expect_err("refused");
+        assert!(e.contains("RC4 required"), "{e}");
+        offering(CRYPTO_RC4).await.expect("RC4 offered, taken");
+        offering(0x03).await.expect("RC4 among others, taken");
     }
 }
