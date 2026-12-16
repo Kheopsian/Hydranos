@@ -61,9 +61,10 @@ pub fn parse_default_gateway(proc_net_route: &str) -> Option<Ipv4Addr> {
         let raw = u32::from_str_radix(gateway, 16).ok()?;
         let [a, b, c, d] = raw.to_le_bytes();
         let ip = Ipv4Addr::new(a, b, c, d);
-        if !ip.is_unspecified() {
-            return Some(ip);
-        }
+        // The first default route decides, as in the kernel. One with no
+        // gateway (a tunnel's on-link route) means there is no router to ask:
+        // a later default route's gateway is the home router, not our way out.
+        return (!ip.is_unspecified()).then_some(ip);
     }
     None
 }
@@ -578,6 +579,19 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         let no_gw = "Iface\tDestination\tGateway\n\
                      eth0\t00000000\t00000000\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
         assert_eq!(parse_default_gateway(no_gw), None);
+    }
+
+    /// The first default route decides, as it does for the kernel and for
+    /// `parse_default_interface`: a tunnel's on-link default route has no
+    /// gateway, and the router behind a later, higher-metric default route
+    /// must not be asked in its place.
+    #[test]
+    fn a_tunnel_default_route_is_not_skipped_for_the_lan_gateway() {
+        let table = "Iface\tDestination\tGateway\tFlags\n\
+                     wg0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n\
+                     eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
+        assert_eq!(parse_default_gateway(table), None);
+        assert_eq!(parse_default_interface(table).as_deref(), Some("wg0"));
     }
 
     /// A NAT-PMP gateway granting `port` to every request; records the ops.

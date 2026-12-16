@@ -1,0 +1,1 @@
+- The port mapping asked the gateway of a later default route when the first one, a tunnel's, had none, so the request could go to the local network instead of through the tunnel. The first default route now decides, and without a gateway no mapping is attempted.
