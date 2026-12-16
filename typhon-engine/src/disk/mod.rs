@@ -658,6 +658,62 @@ fn reserve(_file: &File, _len: u64) -> std::io::Result<()> {
 /// no-op, and the Settings tab says so.
 pub const PREALLOCATE_SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
 
+/// Free bytes where `path` would land: the nearest folder above it that is
+/// there is asked, so a save path not made yet still gets an answer. None when
+/// the system cannot say (then nothing is refused on that account).
+#[cfg(unix)]
+fn free_bytes_near(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let near = path.ancestors().find(|a| a.exists())?;
+    let c = std::ffi::CString::new(near.as_os_str().as_bytes()).ok()?;
+    // SAFETY: zeroed plain integers, filled by the call below.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a buffer of the size announced.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn free_bytes_near(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let near = path.ancestors().find(|a| a.exists())?;
+    let mut wide: Vec<u16> = near.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a NUL-terminated wide path and three valid out pointers.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn free_bytes_near(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// What reserving `len` bytes of the file at `full` still takes from the
+/// volume: the declared size less what the file already holds (on Unix its
+/// allocated blocks, since `fallocate` fills a hole too; elsewhere its length).
+/// A file already as long as `len` takes nothing.
+fn still_to_reserve(full: &std::path::Path, len: u64) -> u64 {
+    let Ok(m) = std::fs::metadata(full) else {
+        return len;
+    };
+    if m.len() >= len {
+        return 0;
+    }
+    #[cfg(unix)]
+    let held = {
+        use std::os::unix::fs::MetadataExt;
+        m.len().min(m.blocks().saturating_mul(512))
+    };
+    #[cfg(not(unix))]
+    let held = m.len();
+    len.saturating_sub(held)
+}
+
 /// Reserve every file of `plan`. `skip` names the ones that must not be
 /// touched before they are compared (another torrent or hardlink names them).
 /// ENOSPC fails with a message that says so; a file system with no fallocate
@@ -667,10 +723,25 @@ fn preallocate(
     plan: &[(PathBuf, u64)],
     skip: impl Fn(&std::path::Path) -> bool,
 ) -> Result<(), String> {
-    for (rel, len) in plan {
-        if skip(rel) {
-            continue;
+    // What is left to reserve against what is free, BEFORE anything is
+    // reserved: a set that cannot fit gives the same "not enough space" error
+    // the first ENOSPC would, without pinning the files that would have fit.
+    // `skip` is asked once per file, here.
+    let todo: Vec<&(PathBuf, u64)> = plan.iter().filter(|(rel, _)| !skip(rel)).collect();
+    let needed = todo.iter().fold(0u64, |n, (rel, len)| {
+        n.saturating_add(still_to_reserve(&save_path.join(rel), *len))
+    });
+    if needed > 0 {
+        if let Some(free) = free_bytes_near(save_path) {
+            if needed > free {
+                return Err(format!(
+                    "not enough space to reserve {:?} ({} bytes): {} bytes free",
+                    save_path, needed, free
+                ));
+            }
         }
+    }
+    for (rel, len) in todo {
         let full = save_path.join(rel);
         create_parent(&full)?;
         let file = get_or_open_rw(&full).map_err(|e| format!("open write {:?}: {}", full, e))?;
@@ -2371,6 +2442,34 @@ mod disk_tests {
         // The piece itself is intact.
         let back = f.disk.read_block(&f.torrent, 0, 0, 4096).await.unwrap();
         assert_eq!(&back[..], &a[..4096]);
+    }
+
+    /// ⭐ A set that cannot fit in the free space fails with the "not enough
+    /// space" error BEFORE anything is reserved: the file that would have fit
+    /// is left alone, not pinned while the next one fails.
+    #[test]
+    fn n6_preallocate_refuses_before_reserving_when_it_cannot_fit() {
+        let root = std::env::temp_dir().join(format!("typhon-n6-nofit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // A first file that fits anywhere, then one no volume has room for.
+        let plan = vec![
+            (PathBuf::from("t/small.bin"), 1u64 << 20),
+            (PathBuf::from("t/huge.bin"), 1u64 << 50),
+        ];
+        let e = preallocate(&root, &plan, |_| false).expect_err("a petabyte cannot fit");
+        assert!(e.contains("not enough space"), "{e}");
+        let small = root.join("t/small.bin");
+        let reserved = std::fs::metadata(&small).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            reserved, 0,
+            "the small file was reserved before the refusal"
+        );
+        // What does fit is reserved as before.
+        let fits = vec![(PathBuf::from("t/small.bin"), 1u64 << 20)];
+        preallocate(&root, &fits, |_| false).unwrap();
+        assert_eq!(std::fs::metadata(&small).unwrap().len(), 1 << 20);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Off (the default): the file is as long as what was written.
