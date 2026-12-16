@@ -165,6 +165,11 @@ pub(crate) fn loggable(name: &str) -> String {
 
 /// Failed logins in a row, within [`FAIL_WINDOW`], before a caller is blocked.
 const MAX_FAILS: u32 = 5;
+/// The same count for every address of one IPv6 /48 together. A routed prefix
+/// gives an attacker a /64 of its own for each try, each with a fresh
+/// [`MAX_FAILS`]; this is the budget they all draw on. Higher than the /64's,
+/// so a household's own mistakes never reach it. IPv4 has no such tier.
+const MAX_FAILS_48: u32 = 20;
 const FAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// The first block; each one after it doubles, up to [`MAX_BLOCK`].
 const FIRST_BLOCK: Duration = Duration::from_secs(60);
@@ -191,6 +196,20 @@ impl Caller {
             v4 => Caller(v4),
         }
     }
+
+    /// The /48 an IPv6 caller belongs to, counted as a second tier; none for
+    /// IPv4.
+    fn wide(self) -> Option<Caller> {
+        match self.0 {
+            std::net::IpAddr::V6(a) => {
+                let s = a.segments();
+                Some(Caller(std::net::IpAddr::V6(std::net::Ipv6Addr::new(
+                    s[0], s[1], s[2], 0, 0, 0, 0, 0,
+                ))))
+            }
+            std::net::IpAddr::V4(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -211,6 +230,8 @@ struct Tally {
 #[derive(Clone, Default)]
 pub struct Throttle {
     inner: Arc<Mutex<HashMap<Caller, Tally>>>,
+    /// The same count per IPv6 /48, with the higher [`MAX_FAILS_48`].
+    wide: Arc<Mutex<HashMap<Caller, Tally>>>,
     /// The callers with a password check under way. See [`Throttle::turn`].
     turns: Arc<Mutex<HashMap<Caller, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -239,11 +260,16 @@ impl Throttle {
     }
 
     fn blocked_for_at(&self, who: Caller, now: Instant) -> Option<Duration> {
-        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&who)?
-            .blocked_until
-            .and_then(|until| until.checked_duration_since(now))
-            .filter(|left| !left.is_zero())
+        let left = |map: &Mutex<HashMap<Caller, Tally>>, key: Caller| {
+            let map = map.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&key)?
+                .blocked_until
+                .and_then(|until| until.checked_duration_since(now))
+                .filter(|left| !left.is_zero())
+        };
+        let narrow = left(&self.inner, who);
+        let wide = who.wide().and_then(|w| left(&self.wide, w));
+        narrow.max(wide)
     }
 
     pub fn failed(&self, who: Caller) {
@@ -251,7 +277,14 @@ impl Throttle {
     }
 
     fn failed_at(&self, who: Caller, now: Instant) {
-        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::count(&self.inner, who, now, MAX_FAILS);
+        if let Some(w) = who.wide() {
+            Self::count(&self.wide, w, now, MAX_FAILS_48);
+        }
+    }
+
+    fn count(map: &Mutex<HashMap<Caller, Tally>>, who: Caller, now: Instant, max_fails: u32) {
+        let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
         if !map.contains_key(&who) && map.len() >= MAX_TRACKED {
             // A caller still blocked goes last: otherwise enough fresh
             // addresses would flush a block before it ran out.
@@ -286,7 +319,7 @@ impl Throttle {
         }
         t.last_seen = now;
         t.fails += 1;
-        if t.fails >= MAX_FAILS {
+        if t.fails >= max_fails {
             let doubled = FIRST_BLOCK.saturating_mul(1u32 << t.blocks.min(16));
             t.blocked_until = Some(now + doubled.min(MAX_BLOCK));
             t.blocks += 1;
@@ -486,6 +519,43 @@ mod tests {
             t.failed_at(Caller::of(ip.into()), now);
         }
         assert!(t.blocked_for_at(caller("2001:db8:1:2::77"), now).is_some());
+    }
+
+    #[test]
+    fn many_64s_of_one_48_share_a_wider_budget_and_nothing_else_does() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        let ip = |p48: u16, p64: u16| {
+            Caller::of(std::net::Ipv6Addr::new(0x2001, 0xdb8, p48, p64, 0, 0, 0, 1).into())
+        };
+        // Four fails from each of five /64s: none is blocked by its own count.
+        for n in 0..5u16 {
+            for _ in 0..4 {
+                t.failed_at(ip(1, n), now);
+            }
+            if n < 4 {
+                assert_eq!(t.blocked_for_at(ip(1, n), now), None, "/64 {n} alone");
+            }
+        }
+        // Twenty fails across one /48: a /64 of it that never failed is blocked.
+        assert_eq!(
+            t.blocked_for_at(ip(1, 99), now),
+            Some(FIRST_BLOCK),
+            "the whole /48 is blocked"
+        );
+        assert_eq!(t.blocked_for_at(ip(2, 0), now), None, "another /48 is not");
+        // The block is lifted when it ends, and doubles like the narrow one.
+        let later = now + FIRST_BLOCK;
+        assert_eq!(t.blocked_for_at(ip(1, 99), later), None);
+        // IPv4 has no wider tier: twenty addresses failing four times each
+        // block none of them.
+        for i in 0..20u32 {
+            let c = Caller::of(std::net::Ipv4Addr::from(0xc000_0200 + i).into());
+            for _ in 0..4 {
+                t.failed_at(c, now);
+            }
+            assert_eq!(t.blocked_for_at(c, now), None);
+        }
     }
 
     #[test]
