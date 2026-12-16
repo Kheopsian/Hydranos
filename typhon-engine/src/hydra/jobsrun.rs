@@ -258,6 +258,12 @@ thread_local! {
     /// destination meanwhile leaves there.
     static PLANT_AFTER_LEAVING_SOURCE: std::cell::RefCell<Vec<(std::path::PathBuf, Vec<u8>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Files written on this thread right after the next `move_data` planned
+    /// and checked its destination: what another torrent adds there meanwhile.
+    static PLANT_AFTER_CHECK: std::cell::RefCell<Vec<(std::path::PathBuf, Vec<u8>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static PLANT_AFTER_PLAN: std::cell::RefCell<Vec<(std::path::PathBuf, Vec<u8>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Why a move of files waits: a proof is reading them where they are.
@@ -1189,7 +1195,11 @@ pub fn plan_move(
             let to = new_root.join(&rel);
             let meta = std::fs::metadata(&from).ok();
             let present = meta.is_some();
-            let rename = present && crate::jobs::same_filesystem(&from, &to);
+            #[cfg(test)]
+            let forced_copy = crate::jobs::FORCE_COPY.with(|c| c.get());
+            #[cfg(not(test))]
+            let forced_copy = false;
+            let rename = present && !forced_copy && crate::jobs::same_filesystem(&from, &to);
             let hardlinked = present && !rename && crate::jobs::link_count(&from) > 1;
             MoveFile {
                 size: meta.map(|m| m.len()).unwrap_or(f.length),
@@ -1227,6 +1237,56 @@ fn rename_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<
         return Ok(());
     }
     std::fs::rename(from, to)
+}
+
+/// Something that is not this torrent's own file is at `to`: a file, a
+/// directory or a dangling link (`symlink_metadata`, which does not follow it).
+/// Two names of one file are not "taken".
+fn destination_taken(from: &std::path::Path, to: &std::path::Path) -> bool {
+    from != to && std::fs::symlink_metadata(to).is_ok() && !same_file(from, to)
+}
+
+/// Is `to` a regular file that is the start of `from`: what an earlier run of
+/// this very copy leaves when it is killed. Anything else is another file.
+fn is_partial_copy_of(from: &std::path::Path, to: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(to).is_ok_and(|m| m.is_file()) && is_our_copy(from, to, false)
+}
+
+/// Move `from` to `to` without ever replacing something already at `to`:
+/// a hard link fails with `AlreadyExists` where `rename` would overwrite, then
+/// the source name goes. A filesystem that cannot link (FAT, some shares) falls
+/// back to a fresh look and a plain rename.
+fn move_without_replacing(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if from != to && same_file(from, to) {
+        return Ok(());
+    }
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            if let Err(e) = std::fs::remove_file(from) {
+                // Never two names left behind, and never the source lost.
+                let _ = std::fs::remove_file(to);
+                return Err(e);
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            if destination_taken(from, to) {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            std::fs::rename(from, to)
+        }
+    }
+}
+
+/// Files written on this thread after the last look at a destination and
+/// before the action on it: what another torrent adds in that gap.
+#[cfg(test)]
+fn plant_after_check() {
+    for (path, bytes) in PLANT_AFTER_CHECK.with(|c| c.take()) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
 }
 
 /// Two names of one file: renaming one onto the other loses nothing.
@@ -1462,15 +1522,48 @@ fn move_data(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
         crate::store::log_store("job_progress", store.job_progress(&job.id, done));
     };
 
+    #[cfg(test)]
+    for (path, bytes) in PLANT_AFTER_PLAN.with(|c| c.take()) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
     // 1. Copies, while it seeds.
     let mut copied: Vec<std::path::PathBuf> = Vec::new();
     let mut done: i64 = 0;
     for f in plan.files.iter().filter(|f| f.present && !f.rename) {
-        if let Err(e) = crate::jobs::copy_only(&f.from, &f.to) {
+        // The plan was checked before the long part: a file that appeared at
+        // the destination since is not ours to write over, or to remove. What
+        // an earlier run of this copy left, cut short, is ours: it goes.
+        if destination_taken(&f.from, &f.to) {
+            if is_partial_copy_of(&f.from, &f.to) {
+                if let Err(e) = std::fs::remove_file(&f.to) {
+                    for c in &copied {
+                        let _ = std::fs::remove_file(c);
+                    }
+                    return Err(format!(
+                        "{} holds a partial copy that cannot be removed: {e}; the copies were removed, nothing moved",
+                        f.to.display()
+                    ));
+                }
+            } else {
+                for c in &copied {
+                    let _ = std::fs::remove_file(c);
+                }
+                return Err(format!(
+                    "{} already holds another file; the copies were removed, nothing moved",
+                    f.to.display()
+                ));
+            }
+        }
+        #[cfg(test)]
+        plant_after_check();
+        // `copy_new` creates the file exclusively and removes only the partial
+        // file it created: nothing is removed here, whatever sits at `f.to`.
+        if let Err(e) = crate::jobs::copy_new(&f.from, &f.to) {
             for c in &copied {
                 let _ = std::fs::remove_file(c);
             }
-            let _ = std::fs::remove_file(&f.to);
             return Err(format!(
                 "copying {}: {e}; the copies were removed, nothing moved",
                 f.from.display()
@@ -1522,13 +1615,29 @@ fn move_data(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
 
     let mut renamed: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     for f in plan.files.iter().filter(|f| f.present && f.rename) {
+        // Look again right before; the move itself never replaces (hard link).
+        if destination_taken(&f.from, &f.to) {
+            let undo = roll_back(engine, &metainfo, &original, &renamed, &copied);
+            return Err(format!(
+                "{} already holds another file; {undo}",
+                f.to.display()
+            ));
+        }
+        #[cfg(test)]
+        plant_after_check();
         let r =
             f.to.parent()
                 .map(std::fs::create_dir_all)
                 .unwrap_or(Ok(()))
-                .and_then(|_| rename_file(&f.from, &f.to));
+                .and_then(|_| move_without_replacing(&f.from, &f.to));
         if let Err(e) = r {
             let undo = roll_back(engine, &metainfo, &original, &renamed, &copied);
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err(format!(
+                    "{} already holds another file; {undo}",
+                    f.to.display()
+                ));
+            }
             return Err(format!("renaming {}: {e}; {undo}", f.from.display()));
         }
         renamed.push((f.from.clone(), f.to.clone()));
@@ -1973,6 +2082,162 @@ mod graduate_tests {
         std::fs::remove_file(dst.join("grad")).unwrap();
         std::fs::hard_link(src.join("grad"), dst.join("grad")).unwrap();
         assert!(plan_move(&t, &dst).refusal().is_none());
+    }
+
+    /// A file that appears at the destination after the plan was checked is
+    /// neither written over nor removed by a move, copying or renaming: the
+    /// move is refused, the torrent stays where it was, both files are intact.
+    #[test]
+    fn h5_a_move_leaves_a_file_that_appears_at_the_destination_after_the_plan() {
+        for copying in [true, false] {
+            let s = state_from(&format!("h5-move-late-{copying}"), "");
+            let src = s.dir.join("race-data");
+            let dst = s.dir.join("elsewhere");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("grad"), vec![7u8; 16384]).unwrap();
+            let blob = torrent_bytes("grad");
+            let root = src.display().to_string();
+            let race = s.state.engines.get("race").unwrap();
+            let (ih, _) = race
+                .manager
+                .add_torrent_bytes(&blob, &root, true, false)
+                .expect("added");
+            let hash = typhon_engine::torrent::hex_encode(&ih);
+            s.state
+                .store
+                .lock()
+                .unwrap()
+                .insert_torrent(&hash, "race", &blob, &root, "", 0.0, true, "")
+                .unwrap();
+            let _full = FullDisk::copying();
+            crate::jobs::FORCE_COPY.with(|c| c.set(copying));
+            let theirs = b"another torrent's bytes, longer than nothing".to_vec();
+            PLANT_AFTER_PLAN.with(|c| c.borrow_mut().push((dst.join("grad"), theirs.clone())));
+            let mut j = job(&hash, &dst);
+            j.kind = "move_data".into();
+            j.params = serde_json::json!({
+                "engine": "race", "category": "", "save_path": dst.display().to_string(),
+            })
+            .to_string();
+            let err = move_data(&s.state, &j).expect_err("refused");
+            assert!(
+                err.contains("already holds another file"),
+                "{copying}: {err}"
+            );
+            assert_eq!(
+                std::fs::read(dst.join("grad")).unwrap(),
+                theirs,
+                "{copying}"
+            );
+            assert_eq!(std::fs::read(src.join("grad")).unwrap(), vec![7u8; 16384]);
+            let back = race.manager.get(&ih).expect("still in race");
+            assert_eq!(*back.save_path.read(), src);
+        }
+    }
+
+    /// A `move_data` job of a one-file torrent on `race`, data in `race-data`,
+    /// moving to `elsewhere`.
+    fn h5_move(
+        name: &str,
+    ) -> (
+        TestState,
+        crate::store::Job,
+        [u8; 20],
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        let s = state_from(name, "");
+        let src = s.dir.join("race-data");
+        let dst = s.dir.join("elsewhere");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("grad"), vec![7u8; 16384]).unwrap();
+        let blob = torrent_bytes("grad");
+        let root = src.display().to_string();
+        let race = s.state.engines.get("race").unwrap();
+        let (ih, _) = race
+            .manager
+            .add_torrent_bytes(&blob, &root, true, false)
+            .expect("added");
+        let hash = typhon_engine::torrent::hex_encode(&ih);
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .insert_torrent(&hash, "race", &blob, &root, "", 0.0, true, "")
+            .unwrap();
+        let mut j = job(&hash, &dst);
+        j.kind = "move_data".into();
+        j.params = serde_json::json!({
+            "engine": "race", "category": "", "save_path": dst.display().to_string(),
+        })
+        .to_string();
+        (s, j, ih, src, dst)
+    }
+
+    /// A copy of this very move cut short (a prefix of the source) found at the
+    /// destination after the plan is ours: it is replaced, not refused.
+    #[test]
+    fn h5_a_move_run_again_replaces_its_own_partial_copy() {
+        let (s, j, ih, src, dst) = h5_move("h5-move-partial");
+        let _copying = FullDisk::copying();
+        PLANT_AFTER_PLAN.with(|c| c.borrow_mut().push((dst.join("grad"), vec![7u8; 4096])));
+        move_data(&s.state, &j).expect("finished over its own partial copy");
+        assert_eq!(std::fs::read(dst.join("grad")).unwrap(), vec![7u8; 16384]);
+        assert!(!src.join("grad").exists());
+        let t = s
+            .state
+            .engines
+            .get("race")
+            .unwrap()
+            .manager
+            .get(&ih)
+            .unwrap();
+        assert_eq!(*t.save_path.read(), dst);
+    }
+
+    /// A short file that is NOT a prefix of the source is another file.
+    #[test]
+    fn h5_a_move_does_not_take_a_short_foreign_file_for_its_partial_copy() {
+        let (s, j, _ih, src, dst) = h5_move("h5-move-foreign-short");
+        let _copying = FullDisk::copying();
+        PLANT_AFTER_PLAN.with(|c| c.borrow_mut().push((dst.join("grad"), vec![9u8; 4096])));
+        let err = move_data(&s.state, &j).expect_err("refused");
+        assert!(err.contains("already holds another file"), "{err}");
+        assert_eq!(std::fs::read(dst.join("grad")).unwrap(), vec![9u8; 4096]);
+        assert_eq!(std::fs::read(src.join("grad")).unwrap(), vec![7u8; 16384]);
+    }
+
+    /// A file planted between the last look and the action is never replaced,
+    /// by a copy (exclusive create) or by a rename (hard link, not rename).
+    #[test]
+    fn h5_a_file_planted_between_the_check_and_the_action_is_kept() {
+        for copying in [true, false] {
+            let (s, j, ih, src, dst) = h5_move(&format!("h5-move-between-{copying}"));
+            let _full = FullDisk::copying();
+            crate::jobs::FORCE_COPY.with(|c| c.set(copying));
+            let theirs = b"planted after the last look".to_vec();
+            PLANT_AFTER_CHECK.with(|c| c.borrow_mut().push((dst.join("grad"), theirs.clone())));
+            let err = move_data(&s.state, &j).expect_err("refused");
+            assert!(
+                err.contains("already holds another file") || err.contains("File exists"),
+                "{copying}: {err}"
+            );
+            assert_eq!(
+                std::fs::read(dst.join("grad")).unwrap(),
+                theirs,
+                "{copying}"
+            );
+            assert_eq!(std::fs::read(src.join("grad")).unwrap(), vec![7u8; 16384]);
+            let t = s
+                .state
+                .engines
+                .get("race")
+                .unwrap()
+                .manager
+                .get(&ih)
+                .unwrap();
+            assert_eq!(*t.save_path.read(), src, "{copying}");
+        }
     }
 
     #[test]

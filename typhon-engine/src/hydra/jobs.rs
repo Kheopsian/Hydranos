@@ -130,11 +130,30 @@ pub fn free_space(path: &Path) -> Option<u64> {
 /// file: it would sit on the destination, fill the disk a little more, and
 /// make every retry meet "a file is already there".
 pub fn copy_only(source: &Path, target: &Path) -> std::io::Result<u64> {
+    copy_to(source, target, false)
+}
+
+/// `copy_only` onto a path that must not exist: the file is created
+/// exclusively, so a file that is already there (even one that appeared a
+/// moment ago) is never opened, truncated or removed. The partial file a
+/// failure leaves is removed only because this call created it.
+pub fn copy_new(source: &Path, target: &Path) -> std::io::Result<u64> {
+    copy_to(source, target, true)
+}
+
+fn copy_to(source: &Path, target: &Path, exclusive: bool) -> std::io::Result<u64> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut src = std::fs::File::open(source)?;
-    let mut dst = std::fs::File::create(target)?;
+    let mut dst = if exclusive {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?
+    } else {
+        std::fs::File::create(target)?
+    };
     match copy_loop(&mut src, &mut dst) {
         Ok(copied) => Ok(copied),
         Err(e) => {
