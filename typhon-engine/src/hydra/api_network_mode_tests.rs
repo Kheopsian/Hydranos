@@ -644,3 +644,34 @@ async fn the_gluetun_engine_is_read_back() {
     assert_eq!(page["fields"]["gluetun_port_engine"], "race");
     assert_eq!(page["fields"]["gluetun_port_forward"], true);
 }
+
+/// A reset on an install whose kill switch was armed (here by the mode, as a
+/// tunnel install has it) keeps it armed, and the answer says why. One that
+/// was in direct mode, unarmed, is written as before.
+#[tokio::test]
+async fn a_settings_reset_keeps_an_armed_kill_switch_armed() {
+    let s = state_from("reset-armed", SOCKS_FILE);
+    assert!(crate::killswitch::armed(&s.cfg()), "armed by the mode");
+    let r = post_settings_reset(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let answer = body_json(r).await;
+    let text = std::fs::read_to_string(&s.config_path).unwrap();
+    let written: Config = toml::from_str(&text).unwrap();
+    assert_eq!(written.daemon.kill_switch, Some(true), "{text}");
+    assert!(crate::killswitch::armed(&s.cfg()), "armed in memory too");
+    assert!(
+        answer["note"].as_str().unwrap_or("").contains("armed"),
+        "{answer}"
+    );
+
+    let s = state_from("reset-direct", DIRECT_FILE);
+    assert!(!crate::killswitch::armed(&s.cfg()));
+    let r = post_settings_reset(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let answer = body_json(r).await;
+    let text = std::fs::read_to_string(&s.config_path).unwrap();
+    let written: Config = toml::from_str(&text).unwrap();
+    assert_eq!(written.daemon.kill_switch, None, "{text}");
+    assert!(!crate::killswitch::armed(&s.cfg()));
+    assert!(answer.get("note").is_none(), "{answer}");
+}

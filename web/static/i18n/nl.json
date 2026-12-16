@@ -1120,7 +1120,7 @@
   "Port of the iperf3 server (5201 when not set).": "Poort van de iperf3-server (5201 als niet ingesteld).",
   "Run the speed test on its own every this many seconds. 0 = never (Run now only). A run saturates the link for its duration.": "De speedtest vanzelf elke zoveel seconden uitvoeren. 0 = nooit (alleen Nu uitvoeren). Een run belast de lijn volledig zolang hij duurt.",
   "How long one run measures, in seconds (10 when not set, 1 to 60).": "Hoe lang één run meet, in seconden (10 als niet ingesteld, 1 tot 60).",
-  "The network goes back to Direct and the kill switch is turned off: until you set them again, the engines connect from this machine's own address.": "Het netwerk gaat terug naar Direct en de kill switch wordt uitgeschakeld: tot je ze opnieuw instelt, verbinden de engines vanaf het eigen adres van deze machine.",
+  "The network goes back to Direct. An armed kill switch stays armed, so the engines stay off the network until you set it again; if it was not armed, they connect from this machine's own address.": "Het netwerk gaat terug naar Direct. Een ingeschakelde kill switch blijft ingeschakeld, dus de engines blijven van het netwerk tot je het opnieuw instelt; was hij niet ingeschakeld, dan verbinden ze vanaf het eigen adres van deze machine.",
   "Isolated from": "Geïsoleerd van",
   "Another torrent's files are there. Files this one is missing go in its Save Path.": "Daar staan de bestanden van een andere torrent. Bestanden die deze mist, gaan naar zijn opslagpad.",
   "{n} d": "{n} d",

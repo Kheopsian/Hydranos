@@ -10527,7 +10527,7 @@ async function resetSettings() {
         <h3>${t("Reset to defaults")}</h3>
         <p class="modal-desc">${esc(t("Every setting goes back to what a fresh install ships: ports, network mode, tracker passkeys, client spoofs, engine tuning."))}</p>
         <p class="modal-desc">${esc(t("Your login, your API key and your data directory are kept, so you do not lock yourself out. A copy of the current config is saved next to it first."))}</p>
-        <p class="modal-desc" style="color:var(--accent-red)">${esc(t("The network goes back to Direct and the kill switch is turned off: until you set them again, the engines connect from this machine's own address."))}</p>
+        <p class="modal-desc" style="color:var(--accent-red)">${esc(t("The network goes back to Direct. An armed kill switch stays armed, so the engines stay off the network until you set it again; if it was not armed, they connect from this machine's own address."))}</p>
         <div class="modal-actions">
             <button class="btn-small" id="reset-cancel">${t("Cancel")}</button>
             <button class="btn-small btn-danger" id="reset-go">${t("Reset and restart")}</button>
@@ -10542,7 +10542,7 @@ async function resetSettings() {
             _settingsOrig = {};
             _netOrig = null;
             _egressOrig = null;
-            _setRestartBanner(esc(t("Settings reset. Backup saved as {path}", { path: r.backup })));
+            _setRestartBanner(esc(t("Settings reset. Backup saved as {path}", { path: r.backup })) + (r.note ? " " + esc(r.note) : ""));
             await restartDaemon(true);
         } catch (e) {
             _setRestartBanner(esc(t("Error: {msg}", { msg: e.message })), "result-msg error");

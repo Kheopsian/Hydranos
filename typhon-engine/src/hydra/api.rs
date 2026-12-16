@@ -16621,6 +16621,25 @@ async fn post_settings_reset(
         }
     }
 
+    // An armed kill switch stays armed. The template is direct mode, where
+    // the switch is deduced off, so the reset would otherwise open the way out
+    // of the daemon's own requests the moment it is applied. Written
+    // explicitly, the arming no longer depends on the mode that is gone.
+    // A switch that was off, or never armed, changes nothing.
+    let was_armed = toml::from_str::<Config>(&current)
+        .map(|c| crate::killswitch::armed(&c))
+        .unwrap_or_else(|_| crate::killswitch::armed(&state.cfg()));
+    if was_armed {
+        if let Ok(next) = crate::tomledit::set_toml_table(
+            &doc,
+            "daemon",
+            &[("kill_switch".to_string(), "true".to_string())],
+        ) {
+            doc = next;
+            kept.push("daemon.kill_switch".to_string());
+        }
+    }
+
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -16645,7 +16664,13 @@ async fn post_settings_reset(
     }
     drop(writer);
 
-    Json(serde_json::json!({"backup": backup, "preserved": kept, "status": "ok"})).into_response()
+    let mut answer = serde_json::json!({"backup": backup, "preserved": kept, "status": "ok"});
+    if was_armed {
+        answer["note"] = serde_json::json!(
+            "The kill switch was armed and stays armed ([daemon] kill_switch = true): the engines and the daemon's own requests stay off the network until the network mode is set again."
+        );
+    }
+    Json(answer).into_response()
 }
 
 // Start a qBittorrent import.

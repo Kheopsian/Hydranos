@@ -1120,7 +1120,7 @@
   "Port of the iperf3 server (5201 when not set).": "Port des iperf3-Servers (5201, wenn nicht gesetzt).",
   "Run the speed test on its own every this many seconds. 0 = never (Run now only). A run saturates the link for its duration.": "Den Speedtest alle so viele Sekunden von selbst ausführen. 0 = nie (nur Jetzt ausführen). Ein Lauf lastet die Leitung für seine Dauer aus.",
   "How long one run measures, in seconds (10 when not set, 1 to 60).": "Wie lange ein Lauf misst, in Sekunden (10, wenn nicht gesetzt, 1 bis 60).",
-  "The network goes back to Direct and the kill switch is turned off: until you set them again, the engines connect from this machine's own address.": "Das Netzwerk kehrt zu Direkt zurück und der Kill-Switch wird ausgeschaltet: Bis du sie wieder einstellst, verbinden sich die Engines von der eigenen Adresse dieses Rechners aus.",
+  "The network goes back to Direct. An armed kill switch stays armed, so the engines stay off the network until you set it again; if it was not armed, they connect from this machine's own address.": "Das Netzwerk geht zurück auf Direkt. Ein aktiver Kill-Switch bleibt aktiv, die Engines bleiben also vom Netz getrennt, bis du es neu einstellst; war er nicht aktiv, verbinden sie sich über die eigene Adresse dieses Rechners.",
   "Isolated from": "Isoliert von",
   "Another torrent's files are there. Files this one is missing go in its Save Path.": "Dort liegen die Dateien eines anderen Torrents. Dateien, die diesem fehlen, kommen in seinen Speicherpfad.",
   "{n} d": "{n} T",
