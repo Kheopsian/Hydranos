@@ -160,18 +160,45 @@ impl PexDialBudget {
 }
 
 /// Which of the peers a PEX message named should be dialled: the ones we are
-/// not already connected to, while the sender's budget lasts.
+/// not already connected to, while the sender's budget lasts. An address on a
+/// private network is taken only from a sender on one too: a public peer
+/// cannot name a neighbour of ours, only point us at somewhere to knock, which
+/// is what `pex_swarm` already refuses to say to a public recipient.
 pub fn pex_dials(
     added: Vec<SocketAddr>,
+    sender: IpAddr,
     connected: impl Fn(&SocketAddr) -> bool,
     budget: &mut PexDialBudget,
     now: Instant,
 ) -> Vec<SocketAddr> {
+    let sender_is_local = crate::webseed::is_internal_ip(sender);
     added
         .into_iter()
+        .filter(|a| sender_is_local || !crate::webseed::is_internal_ip(a.ip()))
         .filter(|a| !connected(a))
         .take_while(|_| budget.take(now))
         .collect()
+}
+
+/// Queue the dials a PEX message from `sender` earns. They go through the
+/// torrent's swarm quota like DHT and LSD peers: the budget is per session, so
+/// many sessions together could otherwise fill the engine's dial queue.
+pub(crate) fn queue_pex_dials(
+    added: Vec<SocketAddr>,
+    sender: IpAddr,
+    torrent: &std::sync::Arc<crate::torrent::meta::TorrentState>,
+    budget: &mut PexDialBudget,
+    now: Instant,
+) {
+    for a in pex_dials(
+        added,
+        sender,
+        |a| torrent.peers.contains_key(a),
+        budget,
+        now,
+    ) {
+        crate::tracker::enqueue_swarm_dial(a, torrent.clone());
+    }
 }
 
 /// Build the BEP 10 extension handshake payload (without the leading extended_id=0 byte).
@@ -1306,6 +1333,30 @@ mod protocol_tests {
         assert_eq!(hs(70000), None);
     }
 
+    const PUBLIC: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 9));
+
+    /// A private-network address named by a public peer is not dialled; the
+    /// same address named by a peer on a private network is. Public addresses
+    /// pass from either.
+    #[test]
+    fn a_public_peer_cannot_have_us_dial_a_private_address() {
+        let lan = SocketAddr::from(([192, 168, 1, 20], 6881));
+        let public = SocketAddr::from(([93, 184, 216, 10], 6881));
+        let lan_sender: IpAddr = "10.0.0.5".parse().unwrap();
+        let named = || vec![lan, public];
+        let dial = |from| {
+            pex_dials(
+                named(),
+                from,
+                |_| false,
+                &mut PexDialBudget::default(),
+                Instant::now(),
+            )
+        };
+        assert_eq!(dial(PUBLIC), vec![public], "public sender: private refused");
+        assert_eq!(dial(lan_sender), vec![lan, public], "LAN sender: both");
+    }
+
     /// Received PEX peers are dialled, except the ones already connected,
     /// and one sender gets at most one message's worth a minute.
     #[test]
@@ -1314,18 +1365,18 @@ mod protocol_tests {
         let t0 = Instant::now();
         let connected = SocketAddr::from(([93, 184, 216, 0], 6881));
         let named: Vec<SocketAddr> = swarm(60).into_iter().collect();
-        let dials = pex_dials(named.clone(), |a| *a == connected, &mut budget, t0);
+        let dials = pex_dials(named.clone(), PUBLIC, |a| *a == connected, &mut budget, t0);
         assert_eq!(dials.len(), PEX_DIALS_PER_MINUTE as usize);
         assert!(
             !dials.contains(&connected),
             "dialled a peer already connected"
         );
         assert!(
-            pex_dials(named.clone(), |_| false, &mut budget, t0).is_empty(),
+            pex_dials(named.clone(), PUBLIC, |_| false, &mut budget, t0).is_empty(),
             "over budget inside the minute"
         );
         assert!(
-            !pex_dials(named, |_| false, &mut budget, t0 + PEX_INTERVAL).is_empty(),
+            !pex_dials(named, PUBLIC, |_| false, &mut budget, t0 + PEX_INTERVAL).is_empty(),
             "the budget comes back with the next minute"
         );
     }

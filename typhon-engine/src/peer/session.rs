@@ -1308,14 +1308,13 @@ pub async fn run_noting_seed(
                                         // a hole-punch connect: its pacer and
                                         // connection cap apply, and it skips a
                                         // peer a dial is already in flight to.
-                                        for a in extension::pex_dials(
+                                        extension::queue_pex_dials(
                                             new_peers,
-                                            |a| torrent.peers.contains_key(a),
+                                            addr.ip(),
+                                            &torrent,
                                             &mut pex_budget,
                                             std::time::Instant::now(),
-                                        ) {
-                                            crate::tracker::enqueue_dial(a, torrent.clone());
-                                        }
+                                        );
                                     }
                                 }
                             }
