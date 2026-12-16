@@ -1,0 +1,1 @@
+- On Windows, a data file the daemon creates without preallocation is now marked sparse, so a piece far into it leaves a hole instead of making NTFS write zeros over the whole gap first. A volume that refuses the mark is said once in the log and the file is written as before. With `preallocate` on nothing changes.

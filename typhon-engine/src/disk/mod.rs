@@ -255,7 +255,67 @@ fn open_vetted(path: &std::path::Path) -> std::io::Result<File> {
         }
         return Err(e);
     }
+    // A file made here without preallocation is sparse where the file system
+    // has that notion (NTFS): a piece far into it then leaves a hole instead
+    // of zero-filling the whole gap. With preallocation the file is grown to
+    // its size and its clusters are wanted, so it is left as it is.
+    if created && !PREALLOCATE.load(Ordering::Relaxed) {
+        mark_sparse(path, &f);
+    }
     Ok(f)
+}
+
+/// Mark a file just created as sparse (`FSCTL_SET_SPARSE`). A refusal (a
+/// file system without sparse files, a share) is only said, once: the file is
+/// written as before, with nothing lost. Nothing to do off Windows, where a
+/// write past the end already leaves a hole.
+#[cfg(windows)]
+fn mark_sparse(path: &std::path::Path, f: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let mut returned = 0u32;
+    // SAFETY: a valid open handle, no input or output buffer, a valid out
+    // pointer for the byte count, no overlapped I/O.
+    let ok = unsafe {
+        DeviceIoControl(
+            f.as_raw_handle() as _,
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 && !SPARSE_UNSUPPORTED_WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %std::io::Error::last_os_error(),
+            "this volume would not mark a new file sparse; files are written as they come"
+        );
+    }
+}
+
+#[cfg(windows)]
+static SPARSE_UNSUPPORTED_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(windows))]
+fn mark_sparse(path: &std::path::Path, _f: &File) {
+    #[cfg(test)]
+    sparse_marked_for_test().lock().push(path.to_path_buf());
+    #[cfg(not(test))]
+    let _ = path;
+}
+
+/// The files `mark_sparse` was asked about, for tests (Windows does the real
+/// call, which a Unix test cannot see).
+#[cfg(all(test, not(windows)))]
+fn sparse_marked_for_test() -> &'static Mutex<Vec<PathBuf>> {
+    static M: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// Remove `path` if it is, still, the empty regular file `f` that this
@@ -2469,6 +2529,37 @@ mod disk_tests {
         let fits = vec![(PathBuf::from("t/small.bin"), 1u64 << 20)];
         preallocate(&root, &fits, |_| false).unwrap();
         assert_eq!(std::fs::metadata(&small).unwrap().len(), 1 << 20);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ⭐ A data file made without preallocation is marked sparse (the call
+    /// itself is Windows-only; here the request for it is what is seen); one
+    /// that was already there is not touched, and with preallocation the file
+    /// is not made sparse.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn n6_a_new_file_is_marked_sparse_only_without_preallocate() {
+        let _l = prealloc_lock().await;
+        set_preallocate(false);
+        let root = std::env::temp_dir().join(format!("typhon-n6-sparse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let marked = |p: &PathBuf| sparse_marked_for_test().lock().contains(p);
+
+        let fresh = root.join("fresh.bin");
+        open_rw_fresh(&fresh).unwrap();
+        assert!(marked(&fresh), "a new file was not marked sparse");
+
+        // Opened again, it is not new: no second mark.
+        sparse_marked_for_test().lock().retain(|p| p != &fresh);
+        open_rw_fresh(&fresh).unwrap();
+        assert!(!marked(&fresh), "an existing file was marked again");
+
+        // Preallocation wants the clusters: not sparse.
+        let _on = PreallocOn::new();
+        let reserved = root.join("reserved.bin");
+        open_rw_fresh(&reserved).unwrap();
+        assert!(!marked(&reserved), "a preallocated file was marked sparse");
         let _ = std::fs::remove_dir_all(&root);
     }
 
