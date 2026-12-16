@@ -387,6 +387,9 @@ pub struct PiecePicker {
     /// Addresses cut off for sending pieces that failed their hash, refused
     /// until this torrent completes (see `set_have`).
     banned: std::collections::HashSet<std::net::IpAddr>,
+    /// Pieces each address sent alone that failed their hash, across its
+    /// connections; ends with the download, like `banned`.
+    strikes: HashMap<std::net::IpAddr, u32>,
     /// Pieces that failed their hash with several senders, so nobody could be
     /// charged. Each is on parole: no endgame sharing, one peer at a time, so
     /// the next failure has exactly one sender. Off it when the piece passes.
@@ -515,6 +518,7 @@ impl PiecePicker {
             mem: None,
             order: None,
             banned: std::collections::HashSet::new(),
+            strikes: HashMap::new(),
             parole: std::collections::HashSet::new(),
             failed: HashMap::new(),
             sessions: HashMap::new(),
@@ -618,8 +622,9 @@ impl PiecePicker {
             self.writing.remove(&index);
             // Complete, nothing more is fetched: the bans that protected the
             // download end with it. Checked only when there is one to end.
-            if !self.banned.is_empty() && self.is_complete() {
+            if (!self.banned.is_empty() || !self.strikes.is_empty()) && self.is_complete() {
                 self.banned.clear();
+                self.strikes.clear();
             }
         }
     }
@@ -1306,6 +1311,19 @@ impl PiecePicker {
     /// Refuse this address until the torrent completes.
     pub fn ban(&mut self, ip: std::net::IpAddr) {
         self.banned.insert(ip);
+    }
+
+    /// One more piece this address sent alone that failed its hash. Answers
+    /// how many it has sent. Addresses counted are bounded: a new one past the
+    /// bound counts for 1, and is not remembered.
+    pub fn strike(&mut self, ip: std::net::IpAddr) -> u32 {
+        const MAX_STRIKE_ADDRS: usize = 4096;
+        if self.strikes.len() >= MAX_STRIKE_ADDRS && !self.strikes.contains_key(&ip) {
+            return 1;
+        }
+        let n = self.strikes.entry(ip).or_insert(0);
+        *n += 1;
+        *n
     }
 
     pub fn is_banned(&self, ip: std::net::IpAddr) -> bool {

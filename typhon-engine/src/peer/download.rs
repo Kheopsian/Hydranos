@@ -724,14 +724,22 @@ impl DownloadState {
                 // Every block of it came from this peer: the bad bytes are its.
                 // The last block is ours, so a sole sender can only be us.
                 Commit::BadHash if senders == [self.owner] => {
-                    let on_parole = picker.lock().unwrap().is_on_parole(index);
+                    // The charge follows the address, not the connection: a
+                    // peer that reconnects after each bad piece is the same
+                    // peer, and its count carries over.
+                    let (on_parole, strikes) = {
+                        let mut p = picker.lock().unwrap();
+                        let parole = p.is_on_parole(index);
+                        (parole, self.addr.map(|ip| p.strike(ip)))
+                    };
                     let limit = if on_parole {
                         PAROLE_BAD_PIECES_BEFORE_CUT
                     } else {
                         BAD_PIECES_BEFORE_CUT
                     };
                     self.bad_pieces += 1;
-                    if self.bad_pieces >= limit {
+                    let charged = strikes.map_or(self.bad_pieces, |n| n.max(self.bad_pieces));
+                    if charged >= limit {
                         tracing::warn!(
                             "[download] {}: cutting off a peer after {} pieces that failed their hash",
                             &crate::torrent::hex_encode(&self.torrent.info_hash)[..8],
@@ -2409,6 +2417,32 @@ mod poison_tests {
             (0, 0),
             "what it held went back for others to fetch"
         );
+    }
+
+    /// ⭐ A peer that sends one bad piece, hangs up and comes back is the same
+    /// peer: its second bad piece, on the new connection, cuts it off and bans
+    /// its address.
+    #[test]
+    fn a_peer_that_reconnects_after_each_bad_piece_is_cut_off() {
+        let t = torrent(64);
+        let rt = rt();
+        let ip: std::net::IpAddr = "198.51.100.7".parse().unwrap();
+        for round in 0..2 {
+            let mut a = peer(&t);
+            a.set_addr(ip);
+            let ra = a.get_requests();
+            let bad: Vec<_> = ra.iter().filter(|r| r.0 == ra[0].0).copied().collect();
+            assert_eq!(bad.len(), 2, "one piece of two blocks");
+            for r in &bad {
+                rt.block_on(a.on_piece(r.0, r.1, &vec![0u8; r.2 as usize]));
+            }
+            if round == 0 {
+                assert!(!a.cut_off(), "one bad piece is not enough");
+                a.on_disconnect();
+            } else {
+                assert!(a.cut_off(), "the second, on a new connection, is");
+            }
+        }
     }
 
     /// An endgame piece filled by two peers that fails charges neither; it
