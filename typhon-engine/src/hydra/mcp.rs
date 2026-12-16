@@ -825,12 +825,16 @@ async fn torrent_detail(state: &AppState, args: &Value) -> Result<Value, String>
         return Err(format!("no torrent {hash} on this node"));
     };
     // Announce URLs of a private tracker carry the passkey: the model gets them
-    // masked, like a log line does.
+    // masked by the tracker mask: only `announce` and `scrape` survive of the path.
     let masked: Vec<Vec<String>> = torrent
         .live_trackers
         .read()
         .iter()
-        .map(|tier| tier.iter().map(|u| crate::rss::mask_url(u)).collect())
+        .map(|tier| {
+            tier.iter()
+                .map(|u| crate::rss::mask_tracker_url(u))
+                .collect()
+        })
         .collect();
     let trackers = serde_json::to_value(masked).unwrap_or(Value::Null);
     let page = api::fleet_page(state, &engine, &format!("search={hash}&limit=5")).await;
@@ -1775,6 +1779,42 @@ mod tests {
         assert!(
             text.contains("tracker.example"),
             "host stays readable: {text}"
+        );
+    }
+
+    /// The mask of a tracker URL does not rest on a key looking like one: a
+    /// short key, one of letters only, and one in a segment that is not
+    /// `announce` itself are all gone, the tracker's own words stay.
+    #[tokio::test]
+    async fn torrent_detail_masks_keys_that_do_not_look_like_keys() {
+        let s = st("mcp-detail-passkey-shapes");
+        let h = add(&s, "echo");
+        let (_, torrent) = api::find_torrent(&s.state, &h).expect("added torrent");
+        *torrent.live_trackers.write() = vec![
+            vec!["https://tracker.example/announce/abcdefghijklmn".to_string()],
+            vec!["https://tracker.example/a1b2c3d4/announce".to_string()],
+            vec!["https://tracker.example/announce.php/zzyyxxww".to_string()],
+            vec!["https://tracker.example/KEYVALUEQQ.php".to_string()],
+            vec!["https://user:pw-fake@tracker.example:8443/announce".to_string()],
+        ];
+        let out = ok_call(&s, "torrent_detail", json!({"info_hash": h})).await;
+        let text = out.to_string();
+        for key in [
+            "abcdefghijklmn",
+            "a1b2c3d4",
+            "zzyyxxww",
+            "KEYVALUEQQ",
+            "pw-fake",
+        ] {
+            assert!(
+                !text.contains(key),
+                "{key} leaked in torrent_detail: {text}"
+            );
+        }
+        assert!(
+            text.contains("https://tracker.example/announce")
+                && text.contains("tracker.example:8443/announce"),
+            "host and the tracker's own path stay readable: {text}"
         );
     }
 

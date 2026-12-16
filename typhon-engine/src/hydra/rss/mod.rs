@@ -172,6 +172,53 @@ pub fn mask_url(url: &str) -> String {
     )
 }
 
+/// A tracker's URL as the model or a log may read it: scheme, host and port,
+/// credentials, query and fragment dropped (`?***`), and from the path only
+/// the segments a tracker writes itself (`announce`, `scrape` and their
+/// `.php` forms); every other segment is a key or may hold one, whatever its
+/// length or characters, and becomes `***`. Unlike `mask_url`, which keeps
+/// readable paths for feeds, nothing here is judged by how much it looks
+/// like a key. A magnet keeps its info hash only. A host that carries the key
+/// (a subdomain) is not recognised.
+pub fn mask_tracker_url(url: &str) -> String {
+    let u = url.trim();
+    if u.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+    {
+        return mask_url(u);
+    }
+    let Some((scheme, rest)) = u.split_once("://") else {
+        return "<url>".into();
+    };
+    let (before, had_query) = match rest.find(['?', '#']) {
+        Some(i) => (&rest[..i], true),
+        None => (rest, false),
+    };
+    let (authority, path) = match before.find('/') {
+        Some(i) => (&before[..i], &before[i..]),
+        None => (before, ""),
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let path: Vec<&str> = path
+        .split('/')
+        .map(|seg| {
+            let keep = ["", "announce", "scrape", "announce.php", "scrape.php"]
+                .iter()
+                .any(|k| seg.eq_ignore_ascii_case(k));
+            if keep {
+                seg
+            } else {
+                "***"
+            }
+        })
+        .collect();
+    format!(
+        "{scheme}://{host}{}{}",
+        path.join("/"),
+        if had_query { "?***" } else { "" }
+    )
+}
+
 pub(crate) fn is_magnet(u: &str) -> bool {
     u.len() > 8
         && u.get(..8)
