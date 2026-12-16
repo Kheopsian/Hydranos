@@ -874,6 +874,16 @@ impl TorrentManager {
     fn try_persist_live(&self, ih: &InfoHash) -> Result<(), String> {
         const GONE: &str = "torrent is being removed";
         let t = self.get(ih).ok_or("torrent not found")?;
+        // The record is built from the live bitfield, which claims pieces
+        // whose bytes may still sit in the page cache. Their files reach the
+        // disk first, as in a sweep or a completion, and a file that will not
+        // sync stops vouching for its pieces before the record is built. Not
+        // under the database lock: an fsync can take a while. A torrent with
+        // nothing written since its last sync costs one map lookup.
+        if !t.is_removed.load(Ordering::Relaxed) {
+            let report = self.disk.sync_torrent(ih);
+            self.retract_unsynced(report);
+        }
         match &self.state_db {
             Some(db) => {
                 let mirror = self.mirror_json;

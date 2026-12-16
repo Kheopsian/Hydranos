@@ -2593,6 +2593,38 @@ mod disk_tests {
         assert_eq!(f.disk.sync_written().synced, 0, "the sweep synced it first");
     }
 
+    /// An immediate edit (rate cap, order, seed-only, trackers, save path)
+    /// writes the record from the live bitfield, so the bytes of the pieces
+    /// it claims reach the disk first, as in a sweep or a completion.
+    #[tokio::test]
+    async fn an_immediate_edit_syncs_the_written_pieces_before_it_saves_the_record() {
+        let content = vec![7u8; 4096];
+        let f = fixture("editsync", &content);
+        let ih = f.torrent.info_hash;
+        assert!(f
+            .disk
+            .write_piece(&f.torrent, 0, content.clone())
+            .await
+            .unwrap());
+        assert!(
+            f.disk.written_torrents().contains(&ih),
+            "the piece is written and not yet synced"
+        );
+
+        f._mgr.set_seed_only(&ih, true).expect("the edit is kept");
+        assert!(
+            !f.disk.written_torrents().contains(&ih),
+            "the record claiming the piece was saved before its bytes were synced"
+        );
+
+        f._mgr.set_seed_only(&ih, false).unwrap();
+        assert!(f.disk.write_piece(&f.torrent, 0, content).await.unwrap());
+        f._mgr
+            .set_torrent_rate_limits(&ih, Some(1 << 20), None)
+            .expect("the cap is kept");
+        assert!(!f.disk.written_torrents().contains(&ih));
+    }
+
     /// A completion syncs its own torrent's files, not every file every
     /// torrent wrote since the last sweep.
     #[tokio::test]
