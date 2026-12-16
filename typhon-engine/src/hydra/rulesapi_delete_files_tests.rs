@@ -120,3 +120,109 @@ fn deleting_with_files_in_a_workflow_says_why_a_file_was_kept() {
         log[0].detail
     );
 }
+
+// ------------------------------------------------- the last look before a delete
+
+fn match_of(hash: &str) -> rulesrun::Match {
+    rulesrun::Match {
+        info_hash: hash.to_string(),
+        name: "book.epub".into(),
+        engine: "hoard".into(),
+        total_size: 16384.0,
+        payload: None,
+        actions: vec![Action::Delete { with_files: true }],
+    }
+}
+
+fn run_pass(
+    s: &TestState,
+    w: &Workflow,
+    hash: &str,
+    timed: Option<&rulesrun::TimedPass>,
+) -> (rulesrun::PassReport, Vec<crate::store::ActivityEntry>) {
+    let mut report = rulesrun::PassReport::default();
+    apply_matches_inner(
+        &s.state,
+        w,
+        &[match_of(hash)],
+        &Default::default(),
+        &mut report,
+        &|_, _, _, _| Ok(()),
+        timed,
+    );
+    let log = s.state.store.lock().unwrap().workflow_activity(10).unwrap();
+    (report, log)
+}
+
+/// The torrent was chosen on facts that no longer hold: it is not deleted, and
+/// the report and the activity say so.
+#[test]
+fn d151_a_torrent_that_no_longer_matches_is_not_deleted() {
+    let mut s = st("d151-stale");
+    let roots = s.dir.join("downloads");
+    std::fs::create_dir_all(&roots).unwrap();
+    strict_roots(&mut s, vec![roots.clone()]);
+    let (hash, file) = seeded(&s, &roots);
+    // Decided when the torrent was incomplete; it is complete now.
+    let mut w = deleting();
+    w.when = Node::Cond(Cond {
+        field: "progress".into(),
+        op: Op::Lt,
+        value: "50".into(),
+        hold: None,
+        tag: None,
+    });
+    let (report, log) = run_pass(&s, &w, &hash, None);
+    assert_eq!(report.applied, 0);
+    assert_eq!(report.skipped, 1);
+    assert_eq!(report.stale, 1);
+    assert!(file.exists(), "its file is still there");
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].outcome, "skipped");
+    assert!(log[0].detail.contains("no longer matches"), "{log:?}");
+    // And the torrent is still held by its engine.
+    let (still, _) = run_pass(&s, &deleting(), &hash, None);
+    assert_eq!(still.applied, 1, "a torrent that still matches goes");
+    assert_eq!(still.stale, 0);
+}
+
+/// The look reads the pass's own record of `for` conditions: a torrent whose
+/// condition has not held long enough on that record is spared, one that has is
+/// deleted.
+#[test]
+fn d151_the_last_look_uses_the_same_timing() {
+    let mut s = st("d151-timing");
+    let roots = s.dir.join("downloads");
+    std::fs::create_dir_all(&roots).unwrap();
+    strict_roots(&mut s, vec![roots.clone()]);
+    let (hash, file) = seeded(&s, &roots);
+    let mut w = deleting();
+    w.when = Node::Cond(Cond {
+        field: "progress".into(),
+        op: Op::Ge,
+        value: "100".into(),
+        hold: Some("7d".into()),
+        tag: None,
+    });
+    let now = crate::store::now_secs();
+    let timed_with = |since: i64| {
+        let timed = rules::timed_conditions(&w.when).unwrap();
+        let mut rows = rules::SinceRows::new();
+        rows.entry(timed[0].key.clone())
+            .or_default()
+            .insert(hash.clone(), since);
+        rulesrun::TimedPass {
+            timed,
+            timing: std::sync::Arc::new(rules::Timing::new(now, rows)),
+            written: 0,
+        }
+    };
+    let young = timed_with(now - 3600);
+    let (report, _) = run_pass(&s, &w, &hash, Some(&young));
+    assert_eq!((report.applied, report.stale), (0, 1));
+    assert!(file.exists());
+    let old = timed_with(now - 8 * 86400);
+    let (report, _) = run_pass(&s, &w, &hash, Some(&old));
+    assert_eq!((report.applied, report.stale), (1, 0));
+    assert!(!file.exists());
+}

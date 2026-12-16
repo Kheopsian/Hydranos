@@ -51,6 +51,9 @@ pub struct PassReport {
     /// The pass would have deleted more than half of a catalogue, which no
     /// rule means to do: it was stopped and nothing is applied.
     pub breaker: bool,
+    /// Deletes dropped at the last look: the torrent no longer matched on
+    /// facts read just before the action (also counted in `skipped`).
+    pub stale: usize,
 }
 
 /// Build the fact table for one engine.

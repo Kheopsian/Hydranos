@@ -1,0 +1,1 @@
+- Workflows: just before a `delete` action, the torrent's facts are read again and the rule is judged again on them (with the same record of `for` conditions as the pass). A torrent that no longer matches is skipped and the pass report says so (`stale_skipped`, and a "skipped" line in the workflow activity).

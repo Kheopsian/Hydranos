@@ -917,7 +917,7 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
         return out;
     }
 
-    apply_matches(state, w, &matches, &links, &mut report);
+    apply_matches(state, w, &matches, &links, &mut report, timed.as_ref());
 
     {
         let store = state.store.lock().unwrap();
@@ -933,6 +933,9 @@ pub fn run_one(state: &AppState, w: &Workflow, dry: bool) -> serde_json::Value {
         "rechecked": rechecked,
         "no_longer_true": no_longer,
     });
+    if report.stale > 0 {
+        out["stale_skipped"] = report.stale.into();
+    }
     if let Some(tp) = &timed {
         out["since_rows_written"] = tp.written.into();
     }
@@ -949,8 +952,9 @@ fn apply_matches(
     matches: &[rulesrun::Match],
     links: &std::collections::HashMap<String, crate::linkindex::LinkFacts>,
     report: &mut rulesrun::PassReport,
+    timed: Option<&rulesrun::TimedPass>,
 ) {
-    apply_matches_with(
+    apply_matches_inner(
         state,
         w,
         matches,
@@ -959,7 +963,48 @@ fn apply_matches(
         &|engine: &str, hash: &str, category: &str, allow: bool| {
             crate::api::queue_category_graduation(state, engine, hash, category, allow)
         },
+        timed,
     );
+}
+
+/// Is this torrent still one the rule deletes, judged on its facts as they are
+/// NOW and on the pass's own record of its `for` conditions? The decision may
+/// be minutes old when the action comes; a torrent that no longer matches is
+/// left alone. `None` when its facts cannot be read (it is gone from its
+/// engine): the action goes the way it always did.
+fn still_deletes(
+    state: &AppState,
+    w: &Workflow,
+    m: &rulesrun::Match,
+    timed: Option<&rulesrun::TimedPass>,
+) -> Option<bool> {
+    let mut f = {
+        let store = state.store.read().ok()?;
+        let mut f = rulesrun::gather_one_with(
+            &state.engines,
+            &store,
+            &m.engine,
+            &m.info_hash,
+            rulesrun::Want::of(w),
+        )?;
+        if rules::needs_link_scan(&w.when) {
+            rulesrun::link_facts_one(&state.engines, &store, &m.engine, &mut f);
+        }
+        f
+    };
+    rulesrun::fill_tag_ages(
+        &state.store,
+        &w.when,
+        std::slice::from_mut(&mut f),
+        crate::store::now_secs(),
+    )
+    .ok()?;
+    let (again, _) = rulesrun::evaluate_with(w, &[f], timed).ok()?;
+    Some(
+        again
+            .iter()
+            .any(|a| a.info_hash == m.info_hash && a.actions.iter().any(rules::Action::is_delete)),
+    )
 }
 
 /// How a graduation is queued (engine, hash, category, allow breaking
@@ -973,6 +1018,7 @@ type QueueGraduation<'a> = dyn Fn(&str, &str, &str, bool) -> Result<(), String> 
 /// at most `MAX_GRADUATION_ATTEMPTS_PER_PASS` tried. A refusal is not a place
 /// taken. When either limit is reached the rest of the matches wait for the
 /// next pass and the report says `capped`.
+#[cfg(test)]
 fn apply_matches_with(
     state: &AppState,
     w: &Workflow,
@@ -980,6 +1026,20 @@ fn apply_matches_with(
     links: &std::collections::HashMap<String, crate::linkindex::LinkFacts>,
     report: &mut rulesrun::PassReport,
     queue_graduation: &QueueGraduation<'_>,
+) {
+    apply_matches_inner(state, w, matches, links, report, queue_graduation, None);
+}
+
+/// `apply_matches_with`, and the pass's record of its `for` conditions, which
+/// the last look before a delete judges on.
+fn apply_matches_inner(
+    state: &AppState,
+    w: &Workflow,
+    matches: &[rulesrun::Match],
+    links: &std::collections::HashMap<String, crate::linkindex::LinkFacts>,
+    report: &mut rulesrun::PassReport,
+    queue_graduation: &QueueGraduation<'_>,
+    timed: Option<&rulesrun::TimedPass>,
 ) {
     let budget = rulesrun::GraduationBudget::default();
     let graduates = w.then.iter().any(rules::Action::is_graduate);
@@ -1045,6 +1105,25 @@ fn apply_matches_with(
             })
             .collect::<Vec<_>>()
             .join("+");
+
+        // The last look: a delete is acted on only if the torrent still
+        // matches on facts read now, not on those of the scan.
+        if m.actions.iter().any(rules::Action::is_delete)
+            && still_deletes(state, w, m, timed) == Some(false)
+        {
+            report.skipped += 1;
+            report.stale += 1;
+            let store = state.store.lock().unwrap();
+            rulesrun::log(
+                &store,
+                w,
+                m,
+                &action_name,
+                "skipped",
+                "no longer matches the rule: its facts changed since the decision",
+            );
+            continue;
+        }
 
         match rulesrun::apply(
             &state.engines,
@@ -1374,7 +1453,7 @@ fn run_events_at(state: &AppState, now: i64) -> usize {
             for w in listening {
                 match rulesrun::evaluate(w, std::slice::from_ref(&f)) {
                     Ok((matches, mut report)) => {
-                        apply_matches(state, w, &matches, &Default::default(), &mut report)
+                        apply_matches(state, w, &matches, &Default::default(), &mut report, None)
                     }
                     Err(e) => {
                         tracing::warn!(workflow = %w.name, error = %e, "event workflow will not compile, skipped")
