@@ -178,23 +178,32 @@ async fn a_node_that_does_not_answer_is_not_stored() {
     );
 }
 
-/// Probing a declared node that answers: the route reaches it over real
-/// HTTP and reports it online.
+/// The probe route refuses a loopback address as `post_node` does: it is not
+/// a way to read the host's own services. (A node that answers is covered by
+/// `nodes::relay_tests`, which probes real servers.)
 #[tokio::test]
-async fn testing_a_node_that_answers_reports_it_online() {
-    let s = st("node-test-ok");
+async fn testing_a_node_on_loopback_is_refused_and_nothing_is_probed() {
+    let s = st("node-test-loopback");
     let node = fake_node().await;
-    let resp = super::post_node_test(
-        State(s.state.clone()),
-        RawQuery(None),
-        keyed(KEY),
-        serde_json::json!({"url": node.url, "api_key": "k"}).to_string(),
-    )
-    .await;
-    assert!(resp.status().is_success(), "got {:?}", resp.status());
-    let body = body_json(resp).await;
-    assert_eq!(body["online"], serde_json::json!(true), "got {body}");
-    assert_eq!(body["version"], serde_json::json!("4.27.0"));
+    for url in [
+        node.url.clone(),
+        "http://localhost:8499".to_string(),
+        "http://[::1]:8499".to_string(),
+    ] {
+        let resp = super::post_node_test(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"url": url, "api_key": "k"}).to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{url}");
+        let body = body_json(resp).await;
+        assert!(
+            body["error"].as_str().unwrap_or("").contains("loopback"),
+            "{body}"
+        );
+    }
 }
 
 /// ⭐ A node that is down must render as down rather than take the page

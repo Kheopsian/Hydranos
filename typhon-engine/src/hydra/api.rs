@@ -659,6 +659,21 @@ async fn post_node_test(
         .get("api_key")
         .and_then(|x| x.as_str())
         .unwrap_or_default();
+    // The same refusal as `post_node`: a probe that cannot be saved is not
+    // worth sending, and a loopback address would make this route a window on
+    // the host's own services.
+    let host = url_host(url);
+    if is_loopback_host(&host) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!(
+                    "{host} is this machine's own loopback: use the address other machines use."
+                )
+            })),
+        )
+            .into_response();
+    }
     Json(crate::nodes::probe(url, key).await).into_response()
 }
 

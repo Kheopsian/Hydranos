@@ -40,8 +40,42 @@ pub struct Health {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn client() -> reqwest::Client {
+    client_with(PROBE_TIMEOUT)
+}
+
+/// The most redirects a node answer may chain, same host throughout.
+const MAX_NODE_REDIRECTS: usize = 10;
+
+/// Redirect policy of every call to a node: follow a redirect only when it
+/// stays on the same host (a node moving to HTTPS, or to another path, is
+/// still that node) and never when it would leave TLS for cleartext. Anything
+/// else stops, and the 3xx comes back as the answer: the node's key travels
+/// in a header that reqwest does not strip across hosts, so a redirect to
+/// another host would hand it over.
+fn node_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_NODE_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let same_host = attempt.previous().last().is_some_and(|from| {
+            let to = attempt.url();
+            from.host_str() == to.host_str()
+                && matches!(to.scheme(), "http" | "https")
+                && !(from.scheme() == "https" && to.scheme() == "http")
+        });
+        if same_host {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// A client for the node routes, with `timeout` and the node redirect policy.
+fn client_with(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
+        .timeout(timeout)
+        .redirect(node_redirects())
         .build()
         .unwrap_or_default()
 }
@@ -471,10 +505,7 @@ pub async fn add_torrent(
     if opts.seed_only {
         form = form.text("seed_only", "true");
     }
-    let client = reqwest::Client::builder()
-        .timeout(ADD_TIMEOUT)
-        .build()
-        .unwrap_or_default();
+    let client = client_with(ADD_TIMEOUT);
     let res = match client
         .post(format!("{base}/api/torrents/upload"))
         .header("X-API-Key", api_key)
@@ -707,10 +738,7 @@ pub async fn prove_pieces(
     nonce: &[u8],
 ) -> Result<std::collections::HashMap<u32, ProofPiece>, String> {
     let base = url.trim_end_matches('/');
-    let client = reqwest::Client::builder()
-        .timeout(PROOF_TIMEOUT)
-        .build()
-        .unwrap_or_default();
+    let client = client_with(PROOF_TIMEOUT);
     let body = serde_json::json!({
         "nonce": proof_hex(nonce),
         "pieces": pieces,
@@ -1204,6 +1232,67 @@ mod relay_tests {
         let h = probe(&node.url, "key").await;
         assert!(!h.online);
         assert_eq!(h.error, "reponse non-Hydra");
+    }
+
+    /// A node that redirects to ANOTHER host is not followed: the key sits in
+    /// a header the HTTP client would otherwise carry across, and the other
+    /// host never sees it.
+    #[tokio::test]
+    async fn a_redirect_to_another_host_is_not_followed_and_the_key_stays_home() {
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let seen_b = seen.clone();
+        let other = fake_node(
+            Router::new().fallback(move |headers: axum::http::HeaderMap| {
+                let seen = seen_b.clone();
+                async move {
+                    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+                        seen.lock().unwrap().push(k.to_string());
+                    }
+                    axum::Json(
+                        serde_json::json!({"version": "9.9.9", "hoard": {"total_torrents": 1}}),
+                    )
+                }
+            }),
+        )
+        .await;
+        // Same machine, spelled differently: another host as far as a
+        // redirect is concerned.
+        let target = other.url.replace("127.0.0.1", "localhost");
+        let app = Router::new().fallback(move || {
+            let target = target.clone();
+            async move { axum::response::Redirect::temporary(&format!("{target}/api/status")) }
+        });
+        let node = fake_node(app).await;
+        let h = probe(&node.url, "secret-node-key").await;
+        assert!(!h.online, "a cross-host redirect is not an answer: {h:?}");
+        assert_eq!(h.error, "HTTP 307");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the key reached the other host: {:?}",
+            seen.lock().unwrap()
+        );
+    }
+
+    /// A redirect that stays on the node (another path) is still followed.
+    #[tokio::test]
+    async fn a_redirect_on_the_same_host_is_followed() {
+        let app = Router::new()
+            .route(
+                "/api/status",
+                get(|| async { axum::response::Redirect::temporary("/moved/status") }),
+            )
+            .route(
+                "/moved/status",
+                get(|| async {
+                    axum::Json(
+                        serde_json::json!({"version": "4.30.0", "hoard": {"total_torrents": 3}}),
+                    )
+                }),
+            );
+        let node = fake_node(app).await;
+        let h = probe(&node.url, "key").await;
+        assert!(h.online, "{h:?}");
+        assert_eq!(h.version, "4.30.0");
     }
 
     /// The node's own engine list wins over the shape of /api/status, and it
