@@ -1103,8 +1103,8 @@ impl UnknownSkeyLog {
 const UNKNOWN_HASH_WINDOW: Duration = Duration::from_secs(60);
 /// How long a source over the limit is ignored.
 const UNKNOWN_HASH_IGNORE: Duration = Duration::from_secs(600);
-/// Sources tracked at once. Full of live entries, a new source is simply not
-/// tracked: the table never grows past this, whatever the senders do.
+/// Sources tracked at once. Full of live entries, the oldest makes room for a
+/// new source: the table never grows past this, whatever the senders do.
 const UNKNOWN_HASH_MAX_TRACKED: usize = 4096;
 
 struct UnknownHashEntry {
@@ -1126,7 +1126,7 @@ impl UnknownHashEntry {
 /// Per-source count of inbound handshakes that named an info_hash we do not
 /// have (`max_unknown_infohash_per_ip`). Over the limit within a window, the
 /// source is ignored for a while. Bounded: at most `UNKNOWN_HASH_MAX_TRACKED`
-/// entries, expired ones swept when it fills.
+/// entries; when it fills, expired ones are swept, then the oldest evicted.
 #[derive(Default)]
 pub struct UnknownHashLimiter {
     sources: dashmap::DashMap<std::net::IpAddr, UnknownHashEntry>,
@@ -1152,7 +1152,16 @@ impl UnknownHashLimiter {
         if !self.sources.contains_key(&key) && self.sources.len() >= UNKNOWN_HASH_MAX_TRACKED {
             self.sources.retain(|_, e| !e.expired(now));
             if self.sources.len() >= UNKNOWN_HASH_MAX_TRACKED {
-                return false;
+                // Still full of live entries: make room for the newcomer by
+                // dropping the oldest one, a source under a ban last.
+                let oldest = self
+                    .sources
+                    .iter()
+                    .min_by_key(|e| (e.value().ignored_until.is_some(), e.value().window_start))
+                    .map(|e| *e.key());
+                if let Some(k) = oldest {
+                    self.sources.remove(&k);
+                }
             }
         }
         let mut e = self.sources.entry(key).or_insert(UnknownHashEntry {
@@ -1905,6 +1914,28 @@ mod unknown_hash_limiter_tests {
         // A window later every entry is stale: a newcomer sweeps them out.
         l.note_unknown(ip("203.0.113.9"), t0 + UNKNOWN_HASH_WINDOW, 5);
         assert_eq!(l.tracked(), 1);
+    }
+
+    /// A table full of live entries keeps following new sources: the oldest
+    /// one makes room, the table stays at its cap, the newcomer is counted.
+    #[test]
+    fn n4_a_full_table_still_tracks_a_new_source() {
+        let l = UnknownHashLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..UNKNOWN_HASH_MAX_TRACKED as u32 {
+            let o = i.to_be_bytes();
+            let t = t0 + Duration::from_millis(u64::from(i));
+            l.note_unknown(ip(&format!("10.{}.{}.{}", o[1], o[2], o[3])), t, 5);
+        }
+        assert_eq!(l.tracked(), UNKNOWN_HASH_MAX_TRACKED);
+        let now = t0 + Duration::from_secs(1);
+        let newcomer = ip("203.0.113.9");
+        assert!(!l.note_unknown(newcomer, now, 1));
+        assert!(l.note_unknown(newcomer, now, 1), "the newcomer is counted");
+        assert!(l.is_ignored(newcomer, now));
+        assert_eq!(l.tracked(), UNKNOWN_HASH_MAX_TRACKED, "still bounded");
+        // The oldest was the one dropped: it starts again from zero.
+        assert!(!l.is_ignored(ip("10.0.0.0"), now));
     }
 
     /// One IPv6 host spreading over its /64 is one source.
