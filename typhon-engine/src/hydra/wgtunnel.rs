@@ -1131,6 +1131,7 @@ pub fn reconcile(runner: &mut dyn Runner, dir: &Path, wants: &[Want], registry: 
             )
             .map(|o| foreign_addresses(&o))
             .unwrap_or_default();
+        let mut clash_note = String::new();
         let result = conf
             .and_then(|conf| {
                 let mut plan = up_plan(w, &conf)?;
@@ -1142,6 +1143,12 @@ pub fn reconcile(runner: &mut dyn Runner, dir: &Path, wants: &[Want], registry: 
                 if clash.is_empty() {
                     plan.extend(source_steps(w, &conf));
                 } else {
+                    clash_note = format!(
+                        "another interface already holds this tunnel's address ({}), so the kernel's own \
+                         replies (TCP resets, ICMP) on it may leave by the default route; run Hydranos in \
+                         its own network namespace (not --network host) to close this",
+                        clash.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
+                    );
                     tracing::warn!(
                         engine = %w.engine, device = %w.device, addresses = ?clash,
                         "wireguard: another interface already holds this tunnel's address, so the kernel's own \
@@ -1173,9 +1180,14 @@ pub fn reconcile(runner: &mut dyn Runner, dir: &Path, wants: &[Want], registry: 
                          host's resolver (a name leak; addresses stay in the tunnel)"
                     );
                 }
-                if let Some(d) = outcome.degraded {
-                    tracing::warn!(engine = %w.engine, device = %w.device, "wireguard: {d}");
-                    t.degraded = d;
+                let degraded = [Some(clash_note).filter(|n| !n.is_empty()), outcome.degraded]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                if !degraded.is_empty() {
+                    tracing::warn!(engine = %w.engine, device = %w.device, "wireguard: {degraded}");
+                    t.degraded = degraded;
                 }
                 tracing::info!(
                     engine = %w.engine, device = %w.device, table = w.table,
@@ -1354,6 +1366,40 @@ Endpoint = 192.0.2.10:51820
                 None => Ok(String::new()),
             }
         }
+    }
+
+    /// A runner whose `ip addr show` reports the tunnel's address as held by
+    /// another interface; everything else succeeds.
+    struct Clash;
+    impl Runner for Clash {
+        fn run(&mut self, argv: &[String], _stdin: Option<&str>) -> Result<String, String> {
+            if argv.join(" ") == "ip -o addr show" {
+                return Ok(
+                    "3: wg0    inet 10.2.0.2/32 scope global wg0\\       valid_lft forever\n"
+                        .into(),
+                );
+            }
+            Ok(String::new())
+        }
+    }
+
+    /// An address another interface already holds leaves the kernel's own
+    /// replies unrouted through the tunnel: the engine must not be reported
+    /// as covered, the API shows `degraded`.
+    #[test]
+    fn an_address_clash_is_reported_as_degraded() {
+        force_support(Some(Ok(())));
+        let dir = std::env::temp_dir().join(format!("wgtunnel-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let reg = Registry::default();
+        let w = want("clashtest");
+        store_conf(&dir, "p.conf", CONF.as_bytes()).expect("stored");
+        reconcile(&mut Clash, &dir, std::slice::from_ref(&w), &reg);
+        let t = reg.get("clashtest").unwrap();
+        assert!(t.created, "{t:?}");
+        assert!(t.degraded.contains("10.2.0.2"), "{t:?}");
+        force_support(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A tunnel that comes up hands its file's DNS servers to the resolver

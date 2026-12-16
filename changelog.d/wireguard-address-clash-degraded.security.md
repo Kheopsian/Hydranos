@@ -1,0 +1,1 @@
+- A WireGuard tunnel whose address another interface already holds is now reported as degraded, with the reason, on the network page and in the API, instead of covered.
