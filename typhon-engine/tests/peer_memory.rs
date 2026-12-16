@@ -210,6 +210,112 @@ fn idle_seeding_peer(num_pieces: u32, n: usize, _with_picker: bool) -> (isize, u
     })
 }
 
+/// Sending a block leaves nothing behind. An encrypted block goes through two
+/// buffers, the framing's and the cipher's queue, each grown to the block's 16
+/// KiB; a connection that then idles must hold neither. Driven through a real
+/// session, so it is `serve_block` itself that is measured.
+#[test]
+fn a_connection_that_served_a_block_holds_no_more_than_before() {
+    use typhon_engine::crypto::rc4::Rc4;
+    use typhon_engine::torrent::meta::FileEntry;
+    let _one = exclusive();
+    let dir = std::env::temp_dir().join(format!("peer-memory-served-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("payload.bin"), vec![0x5Au8; 4 * 16384]).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let grew = rt.block_on(async {
+        const N: usize = 50;
+        let mut m = TorrentMeta::default();
+        m.info_hash = [0x5B; 20];
+        m.name = "payload.bin".into();
+        m.num_pieces = 4;
+        m.piece_length = 16384;
+        m.total_size = 4 * 16384;
+        m.files = vec![FileEntry {
+            path: PathBuf::from("payload.bin"),
+            offset: 0,
+            length: 4 * 16384,
+        }];
+        let t = Arc::new(TorrentState::new(m, dir.clone(), true));
+        t.status
+            .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
+        let disk = Arc::new(DiskManager::new(16));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let mut peers = Vec::new();
+        for i in 0..N {
+            let c = TcpStream::connect(at).await.unwrap();
+            let (s, _) = listener.accept().await.unwrap();
+            let (down, up) = (|| Rc4::new(b"seed to peer"), || Rc4::new(b"peer to seed"));
+            let ours = CryptoStream::new(PeerTransport::Tcp(s), Some(down()), Some(up()));
+            let theirs = CryptoStream::new(PeerTransport::Tcp(c), Some(up()), Some(down()));
+            let addr: SocketAddr = format!("10.2.0.{}:6881", i + 1).parse().unwrap();
+            tokio::spawn(session::run(
+                peer_framed(ours),
+                addr,
+                t.clone(),
+                disk.clone(),
+                OUR_ID,
+                THEIR_ID,
+                true,
+                true,
+                false,
+                None,
+                0,
+                false,
+            ));
+            peers.push(peer_framed(theirs));
+        }
+        /// Read until `want`, then let go of this end's own read buffer, which
+        /// is the test's and not the connection's under measure.
+        async fn until(p: &mut Framed<CryptoStream, BtCodec>, want: impl Fn(&Message) -> bool) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !want(&p.next().await.expect("still open").expect("readable")) {}
+            })
+            .await
+            .expect("the message came");
+            assert!(p.read_buffer().is_empty(), "nothing was left unread");
+            *p.read_buffer_mut() = bytes::BytesMut::new();
+        }
+        for p in peers.iter_mut() {
+            p.send(Message::Interested).await.unwrap();
+            until(p, |m| matches!(m, Message::Unchoke)).await;
+        }
+        // One block first: what serving builds once for everybody (the open
+        // file, the cached piece) is not a connection's.
+        let ask = async |peers: &mut [Framed<CryptoStream, BtCodec>]| {
+            for p in peers.iter_mut() {
+                p.send(Message::Request {
+                    index: 0,
+                    begin: 0,
+                    length: 16384,
+                })
+                .await
+                .unwrap();
+                until(p, |m| matches!(m, Message::Piece { .. })).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let (first, rest) = peers.split_at_mut(1);
+        ask(first).await;
+        let (b0, _) = snapshot();
+        ask(rest).await;
+        let (b1, _) = snapshot();
+        (0..40).map(|c| b1[c] - b0[c]).sum::<isize>() / (N as isize - 1)
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("a served block leaves {grew} B on its connection");
+    assert!(
+        grew <= 4_096,
+        "a connection kept {grew} bytes after sending one block"
+    );
+}
+
 /// The size of the futures a connection's task holds for its whole life: a
 /// spawned future is allocated whole, at its largest state.
 #[test]

@@ -506,8 +506,10 @@ async fn serve_block(
             // The block is out and the buffer is empty: let go of the 16 KiB
             // it grew to. Kept, it stayed at that size for as long as the
             // connection idled, and most of a seedbox's connections idle.
+            // `capacity()` cannot say whether it grew: `BytesMut` counts it
+            // from the bytes already sent, so it reads about 0 here.
             let wb = framed.write_buffer_mut();
-            if wb.is_empty() && wb.capacity() > 4096 {
+            if wb.is_empty() {
                 *wb = bytes::BytesMut::new();
             }
             torrent.total_uploaded.fetch_add(len, Ordering::Relaxed);
