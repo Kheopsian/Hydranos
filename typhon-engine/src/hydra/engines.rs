@@ -585,6 +585,13 @@ impl EngineHost {
     /// flag -- it is a different call.
     pub async fn start(config: &Config, config_dir: &std::path::Path) -> Self {
         let host = Self::offline(config, config_dir);
+        // No piece is written until `pathclaim::install_claim_probe` has run
+        // (after the store opens): before it, an existing file named by
+        // another torrent cannot be told from the torrent's own. Only the
+        // daemon waits; `offline` builds (tests) install no probe.
+        for e in host.engines() {
+            e.disk.hold_writes_until_probe();
+        }
         crate::startup::set_phase(crate::startup::Phase::Connecting);
         host.connect(config, config_dir).await;
         host

@@ -814,9 +814,28 @@ pub struct DiskManager {
     /// below its save path). Set by the host that knows the other torrents;
     /// without it only a hardlink protects a file.
     claim_probe: OnceLock<ClaimProbe>,
+    /// `false` while writes wait for the claim probe (`hold_writes_until_probe`);
+    /// open (`true`) by default, so a manager nobody holds never waits.
+    probe_gate: tokio::sync::watch::Sender<bool>,
+    /// When (unix seconds) a held write last said so: one line per
+    /// `PROBE_WAIT_LOG` for the whole manager, however many writes wait.
+    probe_wait_said: AtomicU64,
     /// Read-aheads under way for this engine (`prefetch_next`), at most
     /// `readcache::PREFETCH_MAX`.
     prefetches: Arc<AtomicUsize>,
+}
+
+/// How often a held write says it is still waiting for the claim probe.
+const PROBE_WAIT_LOG: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether a line last written at `last` (unix seconds) may be written again
+/// at `now`: once per `every`, and only by one of the callers racing for it.
+fn once_per(last: &AtomicU64, now: u64, every: u64) -> bool {
+    let prev = last.load(Ordering::Relaxed);
+    now >= prev.saturating_add(every)
+        && last
+            .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
 }
 
 /// The files other torrents name, for the torrent with this info hash.
@@ -863,6 +882,8 @@ impl DiskManager {
             cache,
             written: Arc::new(Mutex::new(HashMap::new())),
             claim_probe: OnceLock::new(),
+            probe_gate: tokio::sync::watch::channel(true).0,
+            probe_wait_said: AtomicU64::new(0),
             prefetches: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -876,6 +897,42 @@ impl DiskManager {
     /// ignored.
     pub fn set_claim_probe(&self, probe: ClaimProbe) {
         let _ = self.claim_probe.set(probe);
+        self.probe_gate.send_replace(true);
+    }
+
+    /// From now on a piece is not written (nor refused: `write_piece` waits)
+    /// until `set_claim_probe` has been called. The host that will install a
+    /// probe calls this when it builds the engine, so no piece lands in an
+    /// existing file in the window before the probe can say who else names it.
+    pub fn hold_writes_until_probe(&self) {
+        if self.claim_probe.get().is_none() {
+            self.probe_gate.send_replace(false);
+        }
+    }
+
+    /// Returns once writes are allowed. Says so, every `PROBE_WAIT_LOG`, if
+    /// the probe is slow to come: a daemon that never installs it is waiting
+    /// on purpose, not hung.
+    async fn writes_allowed(&self) {
+        let mut gate = self.probe_gate.subscribe();
+        let mut waited = std::time::Duration::ZERO;
+        while !*gate.borrow_and_update() {
+            match tokio::time::timeout(PROBE_WAIT_LOG, gate.changed()).await {
+                Ok(_) => {}
+                Err(_) => {
+                    waited += PROBE_WAIT_LOG;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    if once_per(&self.probe_wait_said, now, PROBE_WAIT_LOG.as_secs()) {
+                        tracing::warn!(
+                            "[disk] still holding writes ({}s): the claim probe is not installed yet",
+                            waited.as_secs()
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Make every file written since the last sync durable, and say how many
@@ -1092,6 +1149,10 @@ impl DiskManager {
         piece: u32,
         data: Vec<u8>,
     ) -> Result<bool, String> {
+        // Before anything below can touch the disk: while the host has not said
+        // how to find the files other torrents name, an existing file cannot
+        // be told from the torrent's own.
+        self.writes_allowed().await;
         // A seed-only torrent never writes its data: no file, no directory, no
         // preallocation, before anything below can touch the disk.
         if torrent.is_seed_only() {
@@ -4239,6 +4300,73 @@ garbage
 #[cfg(test)]
 mod claim_probe_tests {
     use super::*;
+
+    /// However many writes wait, the manager says so once per period.
+    #[test]
+    fn h8_the_wait_is_said_once_per_period_for_all_writes() {
+        let said = AtomicU64::new(0);
+        let at_once: usize = (0..200).filter(|_| once_per(&said, 1_000, 30)).count();
+        assert_eq!(at_once, 1, "{at_once} lines for one period");
+        assert!(!once_per(&said, 1_029, 30));
+        assert!(once_per(&said, 1_030, 30));
+    }
+
+    /// A write asked for before the probe is installed waits: an existing file
+    /// with one link and other bytes is left alone meanwhile, and once the
+    /// probe is installed it is the probe that judges the piece.
+    #[tokio::test]
+    async fn h8_a_write_waits_for_the_claim_probe() {
+        use crate::torrent::TorrentManager;
+        let content: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        let root = std::env::temp_dir().join(format!("typhon-probe-gate-{}", std::process::id()));
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(root.join("resume")).unwrap();
+        let disk = Arc::new(DiskManager::new(16));
+        disk.hold_writes_until_probe();
+        let mgr = Arc::new(TorrentManager::new(
+            data.to_string_lossy().into_owned(),
+            root.join("resume").to_string_lossy().into_owned(),
+            disk.clone(),
+        ));
+        let mut info =
+            b"d6:lengthi4096e4:name11:payload.bin12:piece lengthi4096e6:pieces20:".to_vec();
+        info.extend_from_slice(&sha1_of(&content));
+        info.push(b'e');
+        let mut bytes = b"d4:info".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+        let blob = bytes.clone();
+        mgr.set_blob_source(Arc::new(move |_: &str| Some(blob.clone())));
+        let save = data.to_string_lossy().into_owned();
+        let (ih, _) = mgr.add_torrent_bytes(&bytes, &save, true, false).unwrap();
+        let t = mgr.get(&ih).unwrap();
+        let mut other = content.clone();
+        other[10] ^= 1;
+        std::fs::write(data.join("payload.bin"), &other).unwrap();
+
+        let (d, t2, c) = (disk.clone(), t.clone(), content.clone());
+        let write = tokio::spawn(async move { d.write_piece(&t2, 0, c).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            std::fs::read(data.join("payload.bin")).unwrap(),
+            other,
+            "the file was written before the probe was installed"
+        );
+        assert!(!write.is_finished(), "the write returned before the probe");
+
+        disk.set_claim_probe(Arc::new(|_| {
+            [PathBuf::from("payload.bin")].into_iter().collect()
+        }));
+        let why = tokio::time::timeout(std::time::Duration::from_secs(10), write)
+            .await
+            .expect("the write did not resume")
+            .unwrap()
+            .unwrap_err();
+        assert!(why.starts_with("refused to overwrite"), "{why}");
+        assert_eq!(std::fs::read(data.join("payload.bin")).unwrap(), other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn sha1_of(data: &[u8]) -> [u8; 20] {
         use sha1::{Digest, Sha1};
