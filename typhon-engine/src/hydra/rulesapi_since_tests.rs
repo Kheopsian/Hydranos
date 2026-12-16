@@ -275,20 +275,28 @@ fn a_workflow_without_for_leaves_the_table_alone() {
 fn the_record_survives_a_restart() {
     let s = st("since-persist");
     let path = s.dir.join("since.db");
-    let w = workflow("w", paused_for(Some("7d")), tag("x"));
+    let mut w = workflow("w", paused_for(Some("7d")), tag("x"));
+    w.interval_secs = DAY;
     let facts = vec![fact("a", "stopped")];
-    {
+    let open = || {
         let store = crate::store::Store::open(&path, false).unwrap();
         store.ensure_schema().unwrap();
-        let lock = Arc::new(crate::store::StoreLock::new(store));
-        rulesrun::track_since(&lock, &w, &facts, 5_000, true).unwrap();
+        Arc::new(crate::store::StoreLock::new(store))
+    };
+    // A pass a day, the daemon restarted halfway: the days before the restart
+    // still count.
+    {
+        let lock = open();
+        for k in 0..4 {
+            rulesrun::track_since(&lock, &w, &facts, 5_000 + k * DAY, true).unwrap();
+        }
     }
-    let store = crate::store::Store::open(&path, false).unwrap();
-    store.ensure_schema().unwrap();
-    let lock = Arc::new(crate::store::StoreLock::new(store));
-    let tp = rulesrun::track_since(&lock, &w, &facts, 5_000 + 8 * DAY, true)
-        .unwrap()
-        .unwrap();
+    let lock = open();
+    let mut last = None;
+    for k in 4..=7 {
+        last = rulesrun::track_since(&lock, &w, &facts, 5_000 + k * DAY, true).unwrap();
+    }
+    let tp = last.unwrap();
     assert_eq!(tp.written, 0, "the row was there, nothing to add");
     let (matches, _) = rulesrun::evaluate_with(&w, &[fact("a", "stopped")], Some(&tp)).unwrap();
     assert_eq!(matches.len(), 1, "held since before the restart");
@@ -686,4 +694,91 @@ fn since_at_a_million_torrents() {
         t.elapsed()
     );
     let _ = std::fs::remove_file(&path);
+}
+
+// ------------------------------------------------------------------ downtime
+
+/// Did the torrent "a" count as held for 7 days at the pass `at`?
+fn held_at(store: &Arc<crate::store::StoreLock>, w: &Workflow, at: i64, persist: bool) -> bool {
+    let facts = vec![fact("a", "stopped")];
+    let tp = rulesrun::track_since(store, w, &facts, at, persist)
+        .unwrap()
+        .unwrap();
+    rulesrun::evaluate_with(w, &facts, Some(&tp))
+        .unwrap()
+        .0
+        .len()
+        == 1
+}
+
+/// The days the daemon was stopped are not days the condition was seen true.
+#[test]
+fn d147_downtime_is_not_credited_as_held_time() {
+    let store = store_lock();
+    let mut w = workflow("w", paused_for(Some("7d")), tag("x"));
+    w.interval_secs = DAY;
+    assert!(!held_at(&store, &w, 10_000, true));
+    assert!(!held_at(&store, &w, 10_000 + DAY, true));
+    // Stopped for 9 days, then back: 2 days known (1 observed + 1 interval).
+    let back = 10_000 + 10 * DAY;
+    assert!(!held_at(&store, &w, back, true), "downtime credited");
+    for k in 1..5 {
+        assert!(!held_at(&store, &w, back + k * DAY, true), "day {k}");
+    }
+    assert!(held_at(&store, &w, back + 5 * DAY, true), "7 days at last");
+}
+
+/// What was observed before the stop is kept: 3 days before, the stop, then
+/// the 4 days that complete the 7.
+#[test]
+fn d147_the_time_already_earned_is_kept() {
+    let store = store_lock();
+    let mut w = workflow("w", paused_for(Some("7d")), tag("x"));
+    w.interval_secs = DAY;
+    let t0 = 10_000;
+    for k in 0..=3 {
+        assert!(!held_at(&store, &w, t0 + k * DAY, true));
+    }
+    // Stopped for 10 days. 3 days observed + 1 interval = 4 days known at the
+    // first pass back.
+    let back = t0 + 13 * DAY;
+    for k in 0..3 {
+        assert!(!held_at(&store, &w, back + k * DAY, true), "day {k}");
+    }
+    assert!(held_at(&store, &w, back + 3 * DAY, true), "4 + 3 days");
+}
+
+/// A normal cadence, and a gap under the threshold, shift nothing; neither
+/// does a first pass.
+#[test]
+fn d147_a_normal_cadence_shifts_nothing() {
+    assert_eq!(rulesrun::downtime_shift(0, 1_000_000, 900), 0, "first pass");
+    assert_eq!(rulesrun::downtime_shift(1000, 1900, 900), 0);
+    assert_eq!(rulesrun::downtime_shift(1000, 1000 + 1800, 900), 0, "2 x");
+    assert_eq!(rulesrun::downtime_shift(1000, 500, 900), 0, "clock back");
+    assert_eq!(rulesrun::downtime_shift(1000, 1000 + 1801, 900), 1801 - 900);
+    // A long interval: the floor is 10 minutes, the threshold 2 x interval.
+    assert_eq!(rulesrun::downtime_shift(1, 1 + 2 * DAY, DAY), 0);
+    let store = store_lock();
+    let mut w = workflow("w", paused_for(Some("7d")), tag("x"));
+    w.interval_secs = DAY;
+    for k in 0..=7 {
+        let held = held_at(&store, &w, 10_000 + k * DAY, true);
+        assert_eq!(held, k == 7, "day {k}");
+    }
+}
+
+/// A preview shifts what it reads, like the pass will, and writes nothing:
+/// neither the dates nor the time of the last pass.
+#[test]
+fn d147_a_preview_sees_the_shift_and_writes_nothing() {
+    let store = store_lock();
+    let mut w = workflow("w", paused_for(Some("7d")), tag("x"));
+    w.interval_secs = DAY;
+    held_at(&store, &w, 10_000, true);
+    let back = 10_000 + 9 * DAY;
+    assert!(!held_at(&store, &w, back, false), "the preview is shifted");
+    assert!(!held_at(&store, &w, back, false), "and stays so");
+    // Still the real one that records the gap, and gets the same answer.
+    assert!(!held_at(&store, &w, back + DAY, true));
 }

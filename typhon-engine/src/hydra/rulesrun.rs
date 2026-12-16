@@ -1005,9 +1005,41 @@ pub fn track_since(
     if timed.is_empty() && rows.is_empty() && !ages {
         return Ok(None);
     }
+    // Time nobody watched is not credited: a pass that comes long after the
+    // previous one (the daemon was stopped) moves every date forward by the
+    // gap, so what was already earned is kept and the downtime is not added.
+    let mut rows = rows;
+    let shift = {
+        let last = last_pass(store, &w.id);
+        downtime_shift(last, now, w.interval_secs.max(rules::MIN_INTERVAL_SECS))
+    };
+    if shift > 0 {
+        for hashes in rows.values_mut() {
+            for since in hashes.values_mut() {
+                *since += shift;
+            }
+        }
+    }
     let delta = rules::since_delta(&timed, facts, &rows).map_err(|e| e.to_string())?;
     let mut written = 0;
     if persist {
+        if shift > 0 {
+            let all: Vec<(&str, &str, i64)> = rows
+                .iter()
+                .flat_map(|(k, hs)| hs.iter().map(move |(h, &s)| (k.as_str(), h.as_str(), s)))
+                .collect();
+            for chunk in all.chunks(SINCE_BATCH) {
+                let s = store.lock().map_err(|_| "store lock")?;
+                s.rule_since_redate(&w.id, chunk)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        // After the dates: a pass cut short in between shifts them again at
+        // the next one (time under-credited, never over-credited).
+        let s = store.lock().map_err(|_| "store lock")?;
+        s.put_setting(&last_pass_key(&w.id), &now.to_string())
+            .map_err(|e| e.to_string())?;
+        drop(s);
         for chunk in delta.put.chunks(SINCE_BATCH) {
             let put: Vec<(&str, &str)> = chunk
                 .iter()
@@ -1032,6 +1064,40 @@ pub fn track_since(
         timing: Arc::new(rules::Timing::new(now, rows)),
         written,
     }))
+}
+
+/// Below this many seconds, a gap between two passes is never downtime.
+pub const DOWNTIME_FLOOR_SECS: i64 = 600;
+
+fn last_pass_key(workflow_id: &str) -> String {
+    format!("rules_last_pass:{workflow_id}")
+}
+
+/// When this workflow last ran a real pass over its `for` conditions; 0 when
+/// it never did (or before this was recorded).
+fn last_pass(store: &Arc<crate::store::StoreLock>, workflow_id: &str) -> i64 {
+    let Ok(s) = store.read() else { return 0 };
+    s.setting(&last_pass_key(workflow_id))
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Seconds to move every date of a workflow's record forward, given when the
+/// previous pass ran. A gap beyond max(2 x interval, 10 min) means the daemon
+/// was not watching: the gap minus one interval is not credited. Nothing for a
+/// first pass, a gap in the normal range, or a clock that went back.
+pub fn downtime_shift(last: i64, now: i64, interval: i64) -> i64 {
+    if last <= 0 {
+        return 0;
+    }
+    let gap = now - last;
+    if gap > (2 * interval).max(DOWNTIME_FLOOR_SECS) {
+        gap - interval
+    } else {
+        0
+    }
 }
 
 /// Rows of the record read under one hold of the reader.

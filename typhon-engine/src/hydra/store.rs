@@ -2753,6 +2753,28 @@ impl Store {
         Ok(n)
     }
 
+    /// Move the date of existing rows (workflow id, condition key, info hash,
+    /// new since), in one transaction. A row that is gone stays gone.
+    pub fn rule_since_redate(
+        &self,
+        workflow_id: &str,
+        rows: &[(&str, &str, i64)],
+    ) -> anyhow::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        {
+            let mut up = tx.prepare_cached(
+                "UPDATE rule_since SET since = ?4
+                 WHERE workflow_id = ?1 AND condition_key = ?2 AND info_hash = ?3",
+            )?;
+            for (key, hash, since) in rows {
+                n += up.execute(rusqlite::params![workflow_id, key, hash, since])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// Drop up to `limit` rows of rule_since whose workflow no longer exists;
     /// returns how many went. A caller loops until 0, one short hold of the
     /// writer per call: deleting a workflow that had a million rows must not
