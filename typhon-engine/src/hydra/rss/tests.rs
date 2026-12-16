@@ -1570,3 +1570,62 @@ async fn the_preview_marks_a_match_whose_size_is_unknown() {
         .collect();
     assert_eq!(unknown, ["Unknown"]);
 }
+
+/// A state whose root `announce_cleartext_passkey` is `mode`.
+fn st_cleartext(tag: &str, mode: &str) -> TestState {
+    let s = state_from(
+        tag,
+        &format!("announce_cleartext_passkey = \"{mode}\"\n[daemon]\napi_key = \"{KEY}\"\n"),
+    );
+    let lib = s.dir.join("lib").display().to_string();
+    put_category(&s.state, "books", "hoard", &lib);
+    s
+}
+
+/// `announce_cleartext_passkey = "refuse"` covers an `http://` article link or
+/// feed URL that carries a key: nothing is sent, the error is shown masked.
+/// `warn` (the default) and `allow` fetch as before.
+#[tokio::test]
+async fn refuse_skips_an_http_link_that_carries_a_key() {
+    let keyed = |fake: &Fake, p: &str| fake.url(&format!("{p}?apikey={KEY}"));
+    let s = st_cleartext("rss-clear-refuse", "refuse");
+    let dir = s.dir.join("fast").display().to_string();
+    let fake = Fake::start().await;
+    fake.serve("/a.torrent", 200, torrent_bytes("clear-one"));
+    fake.serve("/feed", 200, feed_xml(&[]));
+    let article = crate::store::RssArticleRow {
+        guid: "g".into(),
+        title: "t".into(),
+        torrent_url: keyed(&fake, "/a.torrent"),
+        feed_id: feed_row(&s, &fake.url("/feed")),
+        ..Default::default()
+    };
+    let res = add_article(&s, &Exits::new(&s), &article, "", &dir, "", true, None).await;
+    let e = res.expect_err("refused").message().to_string();
+    assert!(e.contains("refused") && !e.contains(KEY), "{e}");
+    assert_eq!(fake.hits("/a.torrent"), 0, "the link was fetched");
+
+    let f = add_feed(&s, &keyed(&fake, "/feed"), "Keyed", None).unwrap();
+    let row = refresh_feed(&s, f.id).await.unwrap();
+    assert!(
+        row.last_error.contains("refused") && !row.last_error.contains(KEY),
+        "{}",
+        row.last_error
+    );
+    assert_eq!(fake.hits("/feed"), 0, "the feed was fetched");
+
+    for mode in ["warn", "allow"] {
+        let s = st_cleartext(&format!("rss-clear-{mode}"), mode);
+        let article = crate::store::RssArticleRow {
+            feed_id: feed_row(&s, &fake.url("/feed")),
+            ..article.clone()
+        };
+        let res = add_article(&s, &Exits::new(&s), &article, "", &dir, "", true, None).await;
+        assert!(
+            res.is_ok(),
+            "{mode}: {:?}",
+            res.err().map(|e| e.message().to_string())
+        );
+    }
+    assert_eq!(fake.hits("/a.torrent"), 2, "warn and allow fetch");
+}

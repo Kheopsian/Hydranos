@@ -329,6 +329,34 @@ pub fn feed_engine(state: &AppState, feed_url: &str, rules: &[Rule]) -> String {
     crate::api::placement(state, rule.map(|r| r.category.as_str()).unwrap_or(""), "").0
 }
 
+/// `announce_cleartext_passkey` for a feed's URL or an article's link: an
+/// `http://` URL that carries a key (`carries_key`) travels it unencrypted,
+/// like a tracker's announce URL. `refuse` is an error (the fetch is not
+/// made), `warn` (the default) one log line per host and the fetch goes on
+/// unchanged, `allow` nothing.
+pub(crate) fn cleartext_key_gate(state: &AppState, url: &str) -> Result<(), String> {
+    use crate::announce::policy::{first_cleartext_note, CleartextPasskey};
+    let mode = CleartextPasskey::parse(&state.cfg().announce_cleartext_passkey);
+    if mode == CleartextPasskey::Allow || !typhon_engine::tracker::carries_key_in_clear(url) {
+        return Ok(());
+    }
+    if mode == CleartextPasskey::Refuse {
+        return Err(format!(
+            "{}: refused, the URL carries a key unencrypted over http:// (announce_cleartext_passkey = \"refuse\")",
+            mask_url(url)
+        ));
+    }
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    if first_cleartext_note(&host) {
+        // The host only: the URL carries the key.
+        tracing::warn!(host = %host, "rss: a feed or article URL carries a key unencrypted over http://; set announce_cleartext_passkey to \"refuse\" to skip it");
+    }
+    Ok(())
+}
+
 /// GET `url` by `route`, at most `max` bytes, with the client's User-Agent.
 /// Errors name the URL masked, never whole.
 pub async fn fetch(route: &Route, url: &str, max: usize) -> Result<Vec<u8>, String> {
@@ -884,9 +912,14 @@ async fn fetch_feed(state: &AppState, id: i64) -> Result<Option<Loading>, Refusa
         Err(why) => Err(format!(
             "not fetched: the way out of engine {engine} is closed ({why})"
         )),
-        Ok((route, _)) => match fetch(&route, &feed.url, MAX_FEED_BYTES).await {
-            Ok(bytes) => parse::parse(&bytes).map_err(|e| format!("{}: {e}", mask_url(&feed.url))),
+        Ok((route, _)) => match cleartext_key_gate(state, &feed.url) {
             Err(e) => Err(e),
+            Ok(()) => match fetch(&route, &feed.url, MAX_FEED_BYTES).await {
+                Ok(bytes) => {
+                    parse::parse(&bytes).map_err(|e| format!("{}: {e}", mask_url(&feed.url)))
+                }
+                Err(e) => Err(e),
+            },
         },
     };
     let mut fresh = 0;
@@ -1247,6 +1280,7 @@ pub async fn add_article(
             format!("not a link this client can add: {}", mask_url(&url))
         }));
     }
+    cleartext_key_gate(state, &url).map_err(AddError::Refused)?;
     // The engine that will add it is chosen BEFORE the download, and the file
     // leaves by that engine's way out: a passkey tied to an IP must not be
     // fetched by one engine and announced by another. The size of the new

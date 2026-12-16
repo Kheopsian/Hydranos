@@ -163,7 +163,7 @@ pub fn refused_for_cleartext(policy: &Policy, tracker_url: &str) -> bool {
 
 /// True the first time this host is seen, false after: the warning is once
 /// per tracker host, not once per announce.
-fn first_cleartext_note(host: &str) -> bool {
+pub(crate) fn first_cleartext_note(host: &str) -> bool {
     use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
