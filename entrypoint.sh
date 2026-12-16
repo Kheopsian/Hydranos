@@ -30,6 +30,8 @@ fi
 if [ ! -f "$CFG_DIR/default.toml" ]; then
     mkdir -p "$CFG_DIR"
     cp /app/configs/default.toml "$CFG_DIR/default.toml"
+    # It holds the API key and the password hash: owner only.
+    chmod 600 "$CFG_DIR/default.toml"
     # Keep data_dir consistent with the chosen config directory.
     sed -i "s#^data_dir = .*#data_dir = \"$CFG_DIR\"#" "$CFG_DIR/default.toml"
     # The same mark the daemon puts in a config it writes itself: torrents

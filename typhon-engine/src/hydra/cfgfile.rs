@@ -23,7 +23,8 @@ pub fn lock() -> MutexGuard<'static, ()> {
 /// Replace the file at `path` with `contents`, all or nothing.
 ///
 /// The file keeps the mode it has (an operator's 0600 stays 0600); a file that
-/// does not exist yet is created 0600 when `private_files` is on. A symlink is
+/// does not exist yet is created 0600, whatever `private_files` says (it holds
+/// the API key and the password hash). A symlink is
 /// followed, so the link stays a link.
 ///
 /// The text is written in place, as before, in only two cases: the temporary
@@ -41,6 +42,8 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
         Err(Failed::Fatal(e)) => Err(e),
         Err(Failed::NoAtomic(e)) => {
             tracing::debug!(path = %target.display(), error = %e, "atomic config write unavailable; writing in place");
+            // A file that is not there yet is made 0600 first, as above.
+            crate::privfiles::precreate(&target);
             std::fs::write(&target, contents)
         }
     }
@@ -123,14 +126,9 @@ fn replace(target: &Path, contents: &str) -> Result<(), Failed> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
         let old = std::fs::metadata(target).ok();
         let existing = old.as_ref().map(|m| m.permissions().mode() & 0o7777);
-        // Born private when the old file was or will be, so there is no
-        // moment at a wider mode; a new file otherwise gets what
-        // `fs::write` would give it (0666 under the umask).
-        opts.mode(if existing.is_some() || crate::privfiles::enabled() {
-            0o600
-        } else {
-            0o666
-        });
+        // Born private, so there is no moment at a wider mode; an existing
+        // file's own mode is put back below.
+        opts.mode(0o600);
         let file = opts.open(&tmp).map_err(Failed::NoAtomic)?;
         // The file keeps its owner, as an in-place write kept it: a rewrite by
         // root of the user's file must not leave it root's, unreadable to the
@@ -213,6 +211,22 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The config holds the API key and the password hash: a file written
+    /// where none was is 0600, not the umask's mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_config_is_created_0600_whatever_private_files_says() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("new0600");
+        let p = d.join("default.toml");
+        write_atomic(&p, "new").unwrap();
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

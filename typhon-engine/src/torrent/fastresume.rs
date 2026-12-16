@@ -132,7 +132,16 @@ pub fn try_save(resume_dir: &str, info_hash: &InfoHash, data: &ResumeData) -> Re
         SEQ.fetch_add(1, Ordering::Relaxed)
     );
     let json = serde_json::to_string(data).map_err(|e| format!("failed to serialize: {}", e))?;
-    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+    // The record holds the announce URLs, passkey included: 0600 from the
+    // first byte, and the rename carries the mode to the final name.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let written = opts.open(&tmp).and_then(|mut f| {
         f.write_all(json.as_bytes())?;
         f.sync_all()
     });
@@ -188,6 +197,16 @@ pub fn load_all_reporting(resume_dir: &str) -> (Vec<ResumeData>, Vec<String>) {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_lowercase();
+        // A record an earlier version wrote at the umask's mode.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(m) = std::fs::metadata(&path) {
+                if m.is_file() && m.permissions().mode() & 0o077 != 0 {
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
         match std::fs::read_to_string(&path) {
             Ok(json) => match serde_json::from_str::<ResumeData>(&json) {
                 Ok(data) => results.push(data),
@@ -237,6 +256,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.to_string_lossy().into_owned()
+    }
+
+    /// A record holds the announce URLs, passkey included: it is written
+    /// 0600, and one an earlier version left wider is tightened at load.
+    #[cfg(unix)]
+    #[test]
+    fn resume_records_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &str| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = dir("private");
+        let ih = [9u8; 20];
+        try_save(&d, &ih, &rec(&ih, 1)).unwrap();
+        let path = format!("{}/{}.json", d, super::super::hex_encode(&ih));
+        assert_eq!(mode(&path), 0o600, "a new record");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        try_save(&d, &ih, &rec(&ih, 2)).unwrap();
+        assert_eq!(mode(&path), 0o600, "a record replaced");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (records, bad) = load_all_reporting(&d);
+        assert!(bad.is_empty() && records.len() == 1);
+        assert_eq!(mode(&path), 0o600, "a record left wide, after the load");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

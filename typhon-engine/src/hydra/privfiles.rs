@@ -7,14 +7,19 @@
 //! process umask: downloaded files keep the mode their writer gave them. Off
 //! by default; without effect off Unix.
 //!
-//! `bench.db` is 0600 with the option off too (`BenchDb::open`).
+//! The files that carry secrets are 0600 with the option off too: the config
+//! (API key, password hash), the store `hydra.db` (announce URLs with their
+//! passkey), `bench.db` (`BenchDb::open`), the per-engine state database and
+//! its resume records. The option still decides the rest (the log's rotated
+//! copies).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// Whether files the daemon creates from now on are created 0600.
+/// Whether the option is on (what the tests flip and read back).
+#[cfg(test)]
 pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
@@ -142,15 +147,16 @@ pub fn apply(on: bool, config: &Path, log: &Path, db: &Path, bench: &Path) {
     for p in reset_backups(config) {
         tighten(&p);
     }
+    // The config and the store hold the API key, the password hash and the
+    // announce URLs: owner-only whatever the option says.
+    tighten(config);
+    for p in store_files(db) {
+        tighten(&p);
+    }
     if !on {
         return;
     }
-    tighten(config);
-    for p in log_files(log)
-        .iter()
-        .chain(store_files(db).iter())
-        .chain(store_files(bench).iter())
-    {
+    for p in log_files(log).iter().chain(store_files(bench).iter()) {
         tighten(p);
     }
 }
@@ -253,7 +259,11 @@ mod tests {
             put(p);
         }
         apply(false, &cfg, &log, &db, &bench);
-        for p in [&cfg, &log, &db, &bench] {
+        // What carries secrets is tightened anyway; the rest is left alone.
+        for p in [&cfg, &db] {
+            assert_eq!(mode(p), 0o600, "{}", p.display());
+        }
+        for p in [&log, &bench] {
             assert_eq!(mode(p), 0o644, "{}", p.display());
         }
         assert!(!enabled());
@@ -280,18 +290,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// What the option changes: with it off, a new store takes the mode its
-    /// creator's umask gives it, like any file written beside it.
+    /// The store holds announce URLs with their passkey: with the option off
+    /// a new one is still 0600 with its `-wal`/`-shm`, and one left wider is
+    /// tightened at open.
     #[test]
-    fn a_new_store_takes_the_umask_mode_when_the_option_is_off() {
+    fn a_new_store_is_0600_when_the_option_is_off() {
         let _g = flag_lock();
         let d = dir("umask");
-        let reference = d.join("reference");
-        std::fs::write(&reference, b"x").unwrap();
         let db = d.join("hydra.db");
+        assert!(!enabled());
         let store = crate::store::Store::open(&db, false).unwrap();
-        assert_eq!(mode(&db), mode(&reference));
-        drop(store);
+        for p in store_files(&db) {
+            if p.exists() {
+                assert_eq!(mode(&p), 0o600, "{}", p.display());
+            }
+        }
+        for p in store_files(&db) {
+            if p.exists() {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        let again = crate::store::Store::open(&db, false).unwrap();
+        for p in store_files(&db) {
+            if p.exists() {
+                assert_eq!(mode(&p), 0o600, "{} re-tightened", p.display());
+            }
+        }
+        drop((store, again));
         let _ = std::fs::remove_dir_all(&d);
     }
 
