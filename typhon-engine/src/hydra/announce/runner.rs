@@ -668,6 +668,20 @@ pub(super) async fn announce_one(
     // torrent by default). Owed events still reach every tracker they are
     // owed to.
     let every_tier = policy.tiers.every_tier(torrent.meta.private);
+    // A new port goes to every tracker at once, as before each kept its own
+    // pace: only the pace is lifted, `min interval` and `retry in` still hold.
+    {
+        let told = torrent.announced_port.load(Ordering::Relaxed);
+        if told != 0 && told != port {
+            let mut book = torrent
+                .announce_book
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for slot in book.iter_mut() {
+                slot.pace = 0;
+            }
+        }
+    }
     let mut tier_done = false;
     // A starved seed asked one tracker for peers this pass (`seedreach`).
     let mut reached_out = false;
@@ -712,6 +726,14 @@ pub(super) async fn announce_one(
                     if let book::Step::Skip(why) = st {
                         if mode == Mode::Hoard && book::holds_us(slot, why) {
                             tier_done = true;
+                        }
+                        // A tracker left alone for its own pace is due again
+                        // at its own time: the next pass comes back then, not
+                        // one interval of another tracker later.
+                        if pass == 0 && why == book::Why::Floor {
+                            if let Some(due) = book::due_in(slot, now) {
+                                interval = Some(interval.map_or(due, |i| i.min(due)));
+                            }
                         }
                     }
                     (st, slot.tracker_id.as_deref().map(String::from))
@@ -1052,6 +1074,7 @@ pub(super) async fn announce_one(
     }
 
     if announced_at_all {
+        torrent.announced_port.store(port, Ordering::Relaxed);
         // What a tracker was actually told, recorded only now that one has
         // answered. Derived from the intention instead, every torrent would
         // look compliant the instant a setting was saved -- which is the
@@ -2355,6 +2378,7 @@ mod announce_one_tests {
         state(&mgr, &hash)
             .total_uploaded
             .fetch_add(5000, Ordering::Relaxed);
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         let q = t.last();
         assert_eq!(
@@ -2366,6 +2390,7 @@ mod announce_one_tests {
 
         mgr.stop_torrent(&typhon_engine::torrent::hex_decode(&hash).unwrap())
             .unwrap();
+        age_book(&mgr, &hash, 3600);
         let out = run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         let q = t.last();
         assert_eq!(param(&q, "event").as_deref(), Some("stopped"), "{q}");
@@ -2379,11 +2404,13 @@ mod announce_one_tests {
             "a stopped torrent leaves the schedule once it said so"
         );
 
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(t.queries().len(), 3, "silence while paused");
 
         mgr.start_torrent(&typhon_engine::torrent::hex_decode(&hash).unwrap())
             .unwrap();
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         let q = t.last();
         assert_eq!(
@@ -2567,12 +2594,14 @@ mod announce_one_tests {
             .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
         st.pending_announce_event
             .fetch_or(ANNOUNCE_EVENT_COMPLETED, Ordering::Relaxed);
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Race, &hash).await;
         for t in [&a, &b] {
             let q = t.last();
             assert_eq!(param(&q, "event").as_deref(), Some("completed"), "{q}");
             assert_eq!(param(&q, "left").as_deref(), Some("0"));
         }
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Race, &hash).await;
         assert_eq!(param(&a.last(), "event"), None, "completed is said once");
         let _ = std::fs::remove_dir_all(root);
@@ -2881,6 +2910,7 @@ mod announce_one_tests {
         *state(&mgr, &hash).live_trackers.write() = vec![vec![a.url.clone()], vec![b.url.clone()]];
         let (policy, breaker, cache) = parts();
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(a.queries().len(), 2);
         assert!(
@@ -2902,6 +2932,7 @@ mod announce_one_tests {
         *state(&mgr, &hash).live_trackers.write() = vec![vec![a.url.clone()], vec![b.url.clone()]];
         let (policy, breaker, cache) = parts();
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(a.queries().len(), 2);
         assert_eq!(b.queries().len(), 2, "every tier hears every announce");
@@ -2945,9 +2976,105 @@ mod announce_one_tests {
             Duration::from_secs(1800),
             "600 s raised to its 2400 s floor, so the 1800 s tier is the shortest"
         );
+        age_book(&mgr, &hash, 1800);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(a.queries().len(), 1, "inside its min interval: not asked");
         assert_eq!(b.queries().len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Time passing for the trackers' own paces: every floor and answer moves
+    /// `secs` into the past, as if the last pass had been that long ago.
+    fn age_book(mgr: &Arc<TorrentManager>, hash: &str, secs: i64) {
+        for slot in state(mgr, hash).announce_book.lock().unwrap().iter_mut() {
+            slot.last_ok -= secs;
+            slot.not_before -= secs;
+        }
+    }
+
+    /// ⭐ Each tracker keeps its own interval. A answers 60 s, B 1800 s: the
+    /// pass A brings back a minute on asks A alone, and B waits its half hour.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_short_interval_does_not_re_announce_the_other_trackers() {
+        const SHORT: &[u8] = b"d8:intervali60e5:peers0:e";
+        const LONG: &[u8] = b"d8:intervali1800e5:peers0:e";
+        let a = recording_tracker(SHORT).await;
+        let b = recording_tracker(LONG).await;
+        let (mgr, root) = manager("own-interval");
+        let hash = add(&mgr, "ownint", &a.url);
+        *state(&mgr, &hash).live_trackers.write() = vec![vec![a.url.clone()], vec![b.url.clone()]];
+        let (policy, breaker, cache) = parts();
+        let first = run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(first.next_in, Duration::from_secs(60), "A drives the pass");
+        assert_eq!((a.queries().len(), b.queries().len()), (1, 1));
+        age_book(&mgr, &hash, 60);
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(a.queries().len(), 2, "A is due again");
+        assert_eq!(b.queries().len(), 1, "B is not: it asked for half an hour");
+        age_book(&mgr, &hash, 1740);
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(b.queries().len(), 2, "B is due at its own interval");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A tracker left alone for its pace is asked at its own time. A answers
+    /// 1700 s, B 1800 s: the pass A brings back at 1700 s comes back again for
+    /// B at 1800 s, not at A's next one (3400 s, past what a tracker that
+    /// forgets a peer after 45 min would keep).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tracker_skipped_for_its_pace_brings_the_next_pass_back_when_due() {
+        const A: &[u8] = b"d8:intervali1700e5:peers0:e";
+        const B: &[u8] = b"d8:intervali1800e5:peers0:e";
+        let a = recording_tracker(A).await;
+        let b = recording_tracker(B).await;
+        let (mgr, root) = manager("pace-due");
+        let hash = add(&mgr, "pacedue", &a.url);
+        *state(&mgr, &hash).live_trackers.write() = vec![vec![a.url.clone()], vec![b.url.clone()]];
+        let (policy, breaker, cache) = parts();
+        let first = run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(first.next_in, Duration::from_secs(1700));
+        age_book(&mgr, &hash, 1700);
+        let second = run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!((a.queries().len(), b.queries().len()), (2, 1));
+        let back = second.next_in.as_secs();
+        assert!(
+            (99..=101).contains(&back),
+            "the next pass is B's turn, 100 s on, not A's 1700: {back} s"
+        );
+        age_book(&mgr, &hash, back as i64);
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(b.queries().len(), 2, "B is asked at 1800 s");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A new forwarded port reaches every tracker at once, whatever its
+    /// pace: the tracker would hand out the old one until its interval ended.
+    /// Its `min interval` still holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_port_change_re_announces_to_every_tracker() {
+        const SHORT: &[u8] = b"d8:intervali60e5:peers0:e";
+        const LONG: &[u8] = b"d8:intervali1800e5:peers0:e";
+        const FLOORED: &[u8] = b"d8:intervali1800e12:min intervali900e5:peers0:e";
+        let a = recording_tracker(SHORT).await;
+        let b = recording_tracker(LONG).await;
+        let c = recording_tracker(FLOORED).await;
+        let (mgr, root) = manager("port-moves");
+        let hash = add(&mgr, "portmoves", &a.url);
+        *state(&mgr, &hash).live_trackers.write() = vec![
+            vec![a.url.clone()],
+            vec![b.url.clone()],
+            vec![c.url.clone()],
+        ];
+        let (policy, breaker, cache) = parts();
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        age_book(&mgr, &hash, 60);
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!((a.queries().len(), b.queries().len()), (2, 1), "same port");
+        mgr.set_live_port(40123);
+        age_book(&mgr, &hash, 60);
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(b.queries().len(), 2, "the new port goes to B at once");
+        assert_eq!(c.queries().len(), 1, "but not across C's min interval");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3008,6 +3135,7 @@ mod announce_one_tests {
         let (policy, breaker, cache) = parts();
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(param(&b.last(), "event").as_deref(), Some("started"));
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(param(&b.last(), "event"), None);
         let _ = std::fs::remove_dir_all(root);
@@ -3027,6 +3155,7 @@ mod announce_one_tests {
             None,
             "nothing to echo on the first one"
         );
+        age_book(&mgr, &hash, 3600);
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         assert_eq!(param(&t.last(), "trackerid").as_deref(), Some("T-123"));
         let _ = std::fs::remove_dir_all(root);

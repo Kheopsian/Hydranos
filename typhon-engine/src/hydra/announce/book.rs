@@ -18,6 +18,9 @@ use typhon_engine::torrent::meta::{
 };
 use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, RetryHint};
 
+/// The interval of a tracker that states none: the runner's default wait.
+const DEFAULT_PACE: u32 = 30 * 60;
+
 /// What to do with one tracker on this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -77,6 +80,9 @@ pub fn file_owed(book: &mut [TrackerSlot], owed: u8, paused: bool) {
 /// - a paused torrent says nothing else;
 /// - in hoard mode, a tracker behind one that already has us is left alone;
 /// - BEP 31 `retry in` and `Retry-After` are a floor nothing crosses;
+/// - a tracker is not asked again inside its own `interval` (`pace`) unless a
+///   person forced it: a pass brought back early by another tracker's shorter
+///   interval leaves it alone;
 /// - `min interval` is one that only a re-announce a person forced crosses,
 ///   as qBittorrent's "Force reannounce" does (`ignore_min_interval`);
 /// - the first announce of a session is `started`, every later one carries
@@ -97,7 +103,9 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
     if tier_done {
         return Step::Skip(Why::TierDone);
     }
-    if now < slot.hint_until || (!forced && now < slot.not_before) {
+    if now < slot.hint_until
+        || (!forced && (now < slot.not_before || now < slot.last_ok + i64::from(slot.pace)))
+    {
         return Step::Skip(Why::Floor);
     }
     if !slot.started {
@@ -119,6 +127,15 @@ pub fn record(
             slot.last_class = 0;
             slot.refusals = 0;
             slot.not_before = now + resp.min_interval as i64;
+            // Its own interval is its own pace: another tracker's shorter one
+            // brings the pass back sooner, not this tracker with it. Same rule
+            // as the runner's `tracker_wait`.
+            let stated = if resp.interval == 0 {
+                DEFAULT_PACE
+            } else {
+                resp.interval
+            };
+            slot.pace = stated.max(resp.min_interval).min(u32::from(u16::MAX)) as u16;
             if let Some(id) = &resp.tracker_id {
                 slot.tracker_id = Some(id.as_str().into());
             }
@@ -135,6 +152,7 @@ pub fn record(
                     // resume opens a new session at once, as libtorrent does.
                     slot.tracker_id = None;
                     slot.not_before = 0;
+                    slot.pace = 0;
                 }
                 _ => {}
             }
@@ -309,6 +327,16 @@ pub fn holds_us(slot: &TrackerSlot, why: Why) -> bool {
     why == Why::Floor && slot.started
 }
 
+/// How long before a tracker held back by a floor (`min interval`, `retry
+/// in`, its own `pace`) accepts a periodic announce again; `None` when nothing
+/// holds it.
+pub fn due_in(slot: &TrackerSlot, now: i64) -> Option<Duration> {
+    let until = (slot.last_ok + i64::from(slot.pace))
+        .max(slot.not_before)
+        .max(slot.hint_until);
+    (until > now).then(|| Duration::from_secs((until - now) as u64))
+}
+
 /// The earliest moment any live tracker of this torrent will accept an
 /// announce, as a delay from `now`. Zero when one already does.
 pub fn earliest_open(book: &[TrackerSlot], now: i64) -> Duration {
@@ -371,7 +399,8 @@ mod tests {
         let mut s = TrackerSlot::default();
         assert_eq!(step(&s, 100, false, false, false), Step::Send("started"));
         record(&mut s, "started", &ok(0, None), 100);
-        assert_eq!(step(&s, 200, false, false, false), Step::Send(""));
+        // One answered interval (1800 s) later: a tracker keeps its own pace.
+        assert_eq!(step(&s, 1900, false, false, false), Step::Send(""));
     }
 
     /// A `started` the tracker never acknowledged is sent again, not assumed.
@@ -439,7 +468,8 @@ mod tests {
         );
         assert_eq!(step(&s, 20, false, false, false), Step::Send("completed"));
         record(&mut s, "completed", &ok(0, None), 20);
-        assert_eq!(step(&s, 30, false, false, false), Step::Send(""));
+        // The tracker answered 1800 s: the periodic announce is due then.
+        assert_eq!(step(&s, 1820, false, false, false), Step::Send(""));
     }
 
     /// A stop is owed to every tracker that heard `started`, and only to them.
@@ -517,9 +547,50 @@ mod tests {
     #[test]
     fn min_interval_is_a_hard_floor() {
         let mut s = TrackerSlot::default();
-        record(&mut s, "started", &ok(300, None), 1000);
+        // An interval shorter than the floor, so that the floor is what holds.
+        let mut r = ok(300, None).unwrap();
+        r.interval = 60;
+        record(&mut s, "started", &Ok(r), 1000);
         assert_eq!(step(&s, 1299, false, false, false), Step::Skip(Why::Floor));
         assert_eq!(step(&s, 1300, false, false, false), Step::Send(""));
+    }
+
+    /// ⭐ Each tracker keeps its own interval: A answers 60 s, B 1800 s with no
+    /// `min interval`. The pass A brings back at +60 s does not ask B again,
+    /// and nothing that is owed or forced is held back.
+    #[test]
+    fn a_tracker_is_not_asked_again_inside_its_own_interval() {
+        fn answer(interval: u32) -> Result<AnnounceResponse, String> {
+            let mut r = ok(0, None).unwrap();
+            r.interval = interval;
+            Ok(r)
+        }
+        let (mut a, mut b) = (TrackerSlot::default(), TrackerSlot::default());
+        record(&mut a, "started", &answer(60), 1000);
+        record(&mut b, "started", &answer(1800), 1000);
+        assert_eq!(step(&a, 1060, false, false, false), Step::Send(""));
+        assert_eq!(step(&b, 1060, false, false, false), Step::Skip(Why::Floor));
+        assert_eq!(step(&b, 2799, false, false, false), Step::Skip(Why::Floor));
+        assert_eq!(step(&b, 2800, false, false, false), Step::Send(""));
+        // A person's re-announce and the events owed cross it.
+        assert_eq!(step(&b, 1060, false, false, true), Step::Send(""));
+        b.completed_owed = true;
+        assert_eq!(step(&b, 1060, false, false, false), Step::Send("completed"));
+        // Hoard: a tracker that holds us on its pace still ends the tier.
+        assert!(holds_us(&started(), Why::Floor));
+        // No interval stated: the default, and a `min interval` above it wins.
+        let mut c = TrackerSlot::default();
+        record(&mut c, "started", &answer(0), 1000);
+        assert_eq!(step(&c, 2799, false, false, false), Step::Skip(Why::Floor));
+        assert_eq!(step(&c, 2800, false, false, false), Step::Send(""));
+        let mut d = TrackerSlot::default();
+        let mut r = ok(3600, None).unwrap();
+        r.interval = 60;
+        record(&mut d, "started", &Ok(r), 1000);
+        assert_eq!(step(&d, 4599, false, false, false), Step::Skip(Why::Floor));
+        // A departure ends the session and the pace with it.
+        record(&mut b, "stopped", &answer(1800), 1100);
+        assert_eq!(step(&b, 1101, false, false, false), Step::Send("started"));
     }
 
     /// ⭐ A re-announce a person forces crosses `min interval`, as qBittorrent's

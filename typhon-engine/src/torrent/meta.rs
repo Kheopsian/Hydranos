@@ -1060,6 +1060,12 @@ pub struct TrackerSlot {
     /// said so itself, with BEP 31 `retry in` or an HTTP `Retry-After`.
     /// Nothing crosses it, forced or not.
     pub hint_until: i64,
+    /// Seconds this tracker asked to be left alone after its last answer: its
+    /// own `interval` (the default when it states none), raised to its `min
+    /// interval`, saturated at `u16::MAX`. A periodic announce waits it out,
+    /// so one tracker's short interval does not re-announce the others of the
+    /// torrent. 0 = none. Two bytes of the padding: the slot does not grow.
+    pub pace: u16,
     /// Refusals in a row from a tracker that has not registered this torrent
     /// yet -- the count a race's registration retries are bounded by.
     pub refusals: u8,
@@ -1597,6 +1603,9 @@ pub struct TorrentState {
     /// strings instead of each holding its own.
     pub current_tracker: Mutex<Option<Arc<str>>>,
     pub last_announce_ok: AtomicBool,
+    /// The port the last answered announce told its trackers, 0 = none yet. A
+    /// different one lifts every tracker's `pace` (not its `min interval`).
+    pub announced_port: std::sync::atomic::AtomicU16,
     pub last_announce_error: Mutex<String>,
     /// Unix seconds of the last SUCCESSFUL announce, 0 = never. Failures
     /// deliberately do not move it: "last announce 3h ago" next to an error
@@ -1807,6 +1816,7 @@ impl TorrentState {
                 slot.stopped_owed = false;
                 // The floor paced the session that ended.
                 slot.not_before = 0;
+                slot.pace = 0;
                 slot.tracker_id = None;
             }
         }
@@ -2380,6 +2390,7 @@ impl TorrentState {
             scrape_known: AtomicBool::new(false),
             current_tracker: Mutex::new(None),
             last_announce_ok: AtomicBool::new(false),
+            announced_port: std::sync::atomic::AtomicU16::new(0),
             last_announce_error: Mutex::new(String::new()),
             disk_write_failures: AtomicU32::new(0),
             last_announce_at: AtomicI64::new(0),
