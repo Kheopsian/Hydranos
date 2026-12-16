@@ -1061,25 +1061,36 @@ fn redact(message: &str) -> String {
     out
 }
 
-/// A message with every long path segment or query value of `url` masked.
+/// A message with every secret piece of `url` masked, wherever it is quoted.
 ///
 /// `redact` only finds a URL that starts with `http`. A passkey quoted alone
 /// -- in a tracker's failure reason, or in a relative path an error page
-/// shows -- slips past it. Short pieces (`announce`, `1`) are left: they are
-/// not credentials, and masking them would mangle the message.
+/// shows -- slips past it. The pieces are the ones `mask_tracker_url` hides
+/// (every path segment but `announce`/`scrape` and their `.php` forms, judged
+/// by its rule and not by how much a segment looks like a key) and the query
+/// values. Pieces under `MIN` characters are left (`1`, `ab`): replacing them
+/// everywhere would mangle the message.
 fn scrub_url_secrets(message: &str, url: &str) -> String {
-    const MIN: usize = 12;
+    const MIN: usize = 4;
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let path = path.split_once('/').map_or("", |(_, p)| p);
-    let pieces = path.split('/').chain(
-        query
-            .split('&')
-            .filter_map(|kv| kv.split_once('=').map(|(_, v)| v)),
-    );
+    let masked = crate::rss::mask_tracker_url(url);
+    let masked_path = masked
+        .split_once("://")
+        .and_then(|(_, r)| r.split_once('/'))
+        .map_or("", |(_, p)| p.split_once('?').map_or(p, |(p, _)| p));
+    let hidden = path
+        .split('/')
+        .zip(masked_path.split('/'))
+        .filter(|(_, m)| *m == "***")
+        .map(|(seg, _)| seg);
+    let values = query
+        .split('&')
+        .filter_map(|kv| kv.split_once('=').map(|(_, v)| v));
     let mut out = message.to_string();
-    for piece in pieces {
-        if piece.len() >= MIN && !piece.starts_with("announce") {
+    for piece in hidden.chain(values) {
+        if piece.len() >= MIN {
             out = out.replace(piece, "<redacted>");
         }
     }
@@ -1367,6 +1378,30 @@ mod classify_tests {
             scrub_url_secrets("unregistered torrent", url),
             "unregistered torrent"
         );
+    }
+
+    /// A short or letters-only key, in the path or the query, quoted back by
+    /// a tracker is masked in the failure message that reaches the journal and
+    /// the API, and in a tracker's logged warning.
+    #[test]
+    fn a_short_tracker_key_quoted_back_is_scrubbed() {
+        for url in [
+            "https://t.example/kqwzmbtv/announce",
+            "https://t.example/announce/kqwzmbtv",
+            "https://t.example/announce.php?passkey=kqwzmbtv&compact=1",
+        ] {
+            let out = scrub_url_secrets("invalid passkey kqwzmbtv (code 7)", url);
+            assert!(!out.contains("kqwzmbtv"), "{url}: the key survived: {out}");
+            assert!(
+                out.contains("invalid passkey") && out.contains("code 7"),
+                "{out}"
+            );
+            let warn = loggable_warning("key kqwzmbtv expires soon", url);
+            assert!(
+                !warn.contains("kqwzmbtv"),
+                "{url}: warning kept the key: {warn}"
+            );
+        }
     }
 
     #[test]
