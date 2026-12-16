@@ -22,6 +22,7 @@ below; anything a diff shows beyond this list is not ours.
 - `src/dht.rs`: a query to a node found by a lookup is sent once (it was sent twice, the first answer unused).
 - `src/peer_store.rs`: announced peers expire after 30 minutes (`garbage_collect_peers` is implemented, it was `todo!()`), one info-hash keeps at most 100 (the oldest makes room), and a `get_peers` reply carries at most the 50 most recent.
 - `src/scrape.rs` (new), `src/bprotocol.rs`, `src/dht.rs`, `src/lib.rs`: BEP 33 scrape. `get_peers` carries an optional `scrape`, a response the optional `BFsd` / `BFpe` filters; `DhtState::get_peers_scrape` runs the usual search and, apart from it, asks the eight closest answering nodes for filters (at most every 10 minutes per search, 60 a minute per node, only when the caller says the swarm needs it) and reports the estimate to a callback. The search's own requests never carry `scrape`; an incoming `scrape` that is not an integer 0-255 reads as absent.
+- `src/dht.rs`: the queries we are sent are answered at most 30 in a burst then 10 a second per source IP (a token bucket, at most 4096 sources kept, the idlest dropped first); beyond that the query gets no reply. Our own requests are not limited.
 
 ## librqbit-dualstack-sockets 0.7.0
 

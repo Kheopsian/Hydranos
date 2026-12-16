@@ -53,6 +53,45 @@ pub struct DhtStats {
     pub routing_table_size: usize,
 }
 
+/// Incoming queries one source IP may make: a burst, then a steady rate. The
+/// replies are the node's own outgoing traffic, so a source that asks faster
+/// is answered with nothing.
+const QUERY_BURST: f64 = 30.0;
+const QUERY_PER_SECOND: f64 = 10.0;
+/// Sources remembered at once. A bucket idle long enough to be full again is
+/// the same as no bucket, so those are dropped first; past that, the source
+/// seen least recently makes room.
+const QUERY_SOURCES_MAX: usize = 4096;
+
+#[derive(Default)]
+struct QueryLimiter {
+    sources: std::collections::HashMap<std::net::IpAddr, (f64, Instant)>,
+}
+
+impl QueryLimiter {
+    fn allow(&mut self, ip: std::net::IpAddr, now: Instant) -> bool {
+        if !self.sources.contains_key(&ip) && self.sources.len() >= QUERY_SOURCES_MAX {
+            let idle = Duration::from_secs_f64(QUERY_BURST / QUERY_PER_SECOND);
+            self.sources.retain(|_, (_, at)| now.duration_since(*at) < idle);
+            if self.sources.len() >= QUERY_SOURCES_MAX {
+                if let Some(oldest) = self.sources.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| *k) {
+                    self.sources.remove(&oldest);
+                }
+            }
+        }
+        let (tokens, at) = self.sources.entry(ip).or_insert((QUERY_BURST, now));
+        let elapsed = now.saturating_duration_since(*at).as_secs_f64();
+        *tokens = (*tokens + elapsed * QUERY_PER_SECOND).min(QUERY_BURST);
+        *at = now;
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct OutstandingRequest {
     done: tokio::sync::oneshot::Sender<anyhow::Result<ResponseOrError>>,
 }
@@ -678,6 +717,9 @@ pub struct DhtState {
 
     /// Scrapes started in the current minute, for the whole node.
     scrape_budget: parking_lot::Mutex<ScrapeBudget>,
+
+    /// Per source IP, for the queries we are sent.
+    query_limiter: parking_lot::Mutex<QueryLimiter>,
 }
 
 impl DhtState {
@@ -703,6 +745,7 @@ impl DhtState {
             peer_store,
             cancellation_token,
             scrape_budget: Default::default(),
+            query_limiter: Default::default(),
         }
     }
 
@@ -862,6 +905,10 @@ impl DhtState {
             _ => {}
         };
 
+        if !self.query_limiter.lock().allow(addr.ip(), Instant::now()) {
+            trace!("query from {addr} over the per-source limit, not answered");
+            return Ok(());
+        }
         trace!("received query from {addr}: {msg:?}");
 
         match &msg.kind {
@@ -1798,6 +1845,65 @@ mod tests {
         let _ = req.request_one(None, listed, 0).await;
         assert_eq!(hits.load(Ordering::Relaxed), 1, "the node was asked more than once");
         node.cancellation_token().cancel();
+    }
+
+    fn get_peers_from(tid: u8) -> Message<ByteBufOwned> {
+        Message {
+            transaction_id: ByteBufOwned::from(&[0u8, tid][..]),
+            version: None,
+            ip: None,
+            kind: MessageKind::GetPeersRequest(GetPeersRequest {
+                id: Id20::new([3u8; 20]),
+                info_hash: Id20::new([4u8; 20]),
+                scrape: None,
+            }),
+        }
+    }
+
+    // One source asking in a flood is answered up to its burst, and a second
+    // source is not affected by it.
+    #[tokio::test]
+    async fn a_source_that_floods_queries_is_answered_up_to_its_burst() {
+        let (tx, mut rx) = unbounded_channel();
+        let id = Id20::new([1u8; 20]);
+        let node = Arc::new(DhtState::new_internal(
+            id,
+            tx,
+            None,
+            "127.0.0.1:0".parse().unwrap(),
+            PeerStore::new(id),
+            CancellationToken::new(),
+        ));
+        let flood: SocketAddr = "198.51.100.1:6881".parse().unwrap();
+        for i in 0..200u8 {
+            node.on_received_message(get_peers_from(i), flood).unwrap();
+        }
+        let mut answered = 0;
+        while rx.try_recv().is_ok() {
+            answered += 1;
+        }
+        assert!(answered > 0 && answered <= 40, "answered {answered} of 200");
+
+        let other: SocketAddr = "198.51.100.2:6881".parse().unwrap();
+        node.on_received_message(get_peers_from(1), other).unwrap();
+        assert!(rx.try_recv().is_ok(), "another source was refused");
+    }
+
+    // The limiter forgets sources: it never holds more than its bound, and a
+    // source idle long enough has its full burst again.
+    #[test]
+    fn the_query_limiter_is_bounded_and_refills() {
+        let mut l = QueryLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..(QUERY_SOURCES_MAX as u32 * 2) {
+            assert!(l.allow(std::net::IpAddr::from(i.to_be_bytes()), t0));
+        }
+        assert!(l.sources.len() <= QUERY_SOURCES_MAX, "{} sources", l.sources.len());
+        let ip: std::net::IpAddr = [198, 51, 100, 1].into();
+        let spent = (0..100).filter(|_| l.allow(ip, t0)).count();
+        assert_eq!(spent as f64, QUERY_BURST);
+        assert!(!l.allow(ip, t0));
+        assert!(l.allow(ip, t0 + Duration::from_secs(1)));
     }
 
     async fn settle() {

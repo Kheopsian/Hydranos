@@ -1,0 +1,1 @@
+- The DHT now answers each source address at most 30 queries in a burst, then 10 a second; the excess gets no reply. The table of sources is bounded in memory. Our own lookups are not limited.
