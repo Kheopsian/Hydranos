@@ -120,6 +120,51 @@ async fn json_of(res: reqwest::Response) -> Result<serde_json::Value, NodeBodyEr
     serde_json::from_slice(&body).map_err(|_| NodeBodyError::Unreadable)
 }
 
+/// Nodes declared over cleartext `http://` toward a host that is neither
+/// loopback nor inside one of the `managed` WireGuard networks, as
+/// `(name, host)`. The control plane carries the node's API key, so on a path
+/// nobody encrypts it is readable by whoever sits on it. Only a report: a LAN
+/// node over plain HTTP stays a valid setup.
+pub fn cleartext_nodes(
+    nodes: &[(String, String)],
+    managed: &[typhon_engine::peer::proxy_protocol::Cidr],
+) -> Vec<(String, String)> {
+    nodes
+        .iter()
+        .filter_map(|(name, url)| {
+            let u = reqwest::Url::parse(url).ok()?;
+            if u.scheme() != "http" {
+                return None;
+            }
+            let host = u.host_str()?.trim_matches(|c| c == '[' || c == ']');
+            if host.eq_ignore_ascii_case("localhost") {
+                return None;
+            }
+            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                if ip.is_loopback() || managed.iter().any(|n| n.contains(ip)) {
+                    return None;
+                }
+            }
+            Some((name.clone(), host.to_string()))
+        })
+        .collect()
+}
+
+/// Log a warning for each node `cleartext_nodes` finds. Nothing is refused.
+pub fn warn_cleartext(
+    nodes: &[(String, String)],
+    managed: &[typhon_engine::peer::proxy_protocol::Cidr],
+) {
+    for (name, host) in cleartext_nodes(nodes, managed) {
+        tracing::warn!(
+            node = %name,
+            host = %host,
+            "fleet node is declared over cleartext http://: its API key and the torrents sent to it \
+             cross the network readable. Use https:// or reach it through a WireGuard network"
+        );
+    }
+}
+
 /// Ask a node what it is. Never fails: an error IS the answer.
 pub async fn probe(url: &str, api_key: &str) -> Health {
     let target = format!("{}/api/status", url.trim_end_matches('/'));
@@ -1412,6 +1457,37 @@ mod relay_tests {
         .await
         .expect_err("past the cap");
         assert!(err.contains("larger than"), "{err}");
+    }
+
+    /// A node over cleartext http:// to a host outside loopback and the
+    /// managed WireGuard networks is reported; https, loopback and a managed
+    /// network are not.
+    #[test]
+    fn cleartext_nodes_are_reported_unless_loopback_https_or_in_a_managed_network() {
+        use typhon_engine::peer::proxy_protocol::Cidr;
+        let n = |name: &str, url: &str| (name.to_string(), url.to_string());
+        let nodes = vec![
+            n("lan", "http://192.0.2.10:8199"),
+            n("named", "http://box.example:8199"),
+            n("tls", "https://192.0.2.11:8199"),
+            n("local", "http://127.0.0.1:8199"),
+            n("local6", "http://[::1]:8199"),
+            n("localname", "http://localhost:8199"),
+            n("wg", "http://198.51.100.7:8199"),
+            n("wg6", "http://[2001:db8::7]:8199"),
+            n("junk", "not a url"),
+        ];
+        let managed = vec![
+            Cidr::parse("198.51.100.2/24").unwrap(),
+            Cidr::parse("2001:db8::2/64").unwrap(),
+        ];
+        let names: Vec<String> = cleartext_nodes(&nodes, &managed)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec!["lan", "named"]);
+        // With no managed network, the WireGuard-side ones are reported too.
+        assert_eq!(cleartext_nodes(&nodes, &[]).len(), 4);
     }
 
     /// The node's own engine list wins over the shape of /api/status, and it

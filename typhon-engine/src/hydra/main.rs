@@ -840,6 +840,15 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
             .await
         }
     };
+    // Fleet nodes declared over cleartext http:// outside loopback and the
+    // managed WireGuard networks: said once at start, never refused.
+    if let Ok(list) = store.nodes() {
+        let declared: Vec<(String, String)> = list.into_iter().map(|n| (n.name, n.url)).collect();
+        nodes::warn_cleartext(
+            &declared,
+            &wgtunnel::managed_networks(&wgtunnel::conf_dir(&cfg_data_dir)),
+        );
+    }
     startup::set_phase(startup::Phase::StartingWorkers);
     tracing::info!(torrents = engine_host.total_torrents(), "engines up");
     // What the kill switch covers and what it does not, once the tunnels are

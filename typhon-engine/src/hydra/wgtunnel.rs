@@ -867,6 +867,27 @@ pub fn list_confs(dir: &Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The networks the stored WireGuard configs put this host on: every
+/// `Address` of every `.conf` in `dir` that reads. A config that does not
+/// parse is skipped here (the listing reports it).
+pub fn managed_networks(dir: &Path) -> Vec<typhon_engine::peer::proxy_protocol::Cidr> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_conf_name(n).is_ok())
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|n| load_conf(dir, n).ok())
+        .flat_map(|c| c.addresses)
+        .filter_map(|a| typhon_engine::peer::proxy_protocol::Cidr::parse(&a).ok())
+        .collect()
+}
+
 /// The NAT-PMP gateway for a tunnel: Proton's fixed one, or for another
 /// NAT-PMP provider the first IPv4 DNS server of its file -- on these
 /// gateways the resolver and the mapper are the same box.
@@ -1300,6 +1321,28 @@ Endpoint = 192.0.2.10:51820
             )),
             "{lines:#?}"
         );
+    }
+
+    /// The managed networks are the `Address` lines of the stored configs.
+    #[test]
+    fn the_managed_networks_are_the_addresses_of_the_stored_configs() {
+        let dir = std::env::temp_dir().join(format!("wgtunnel-nets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            managed_networks(&dir).is_empty(),
+            "no directory, no network"
+        );
+        store_conf(&dir, "a.conf", CONF.as_bytes()).unwrap();
+        let nets = managed_networks(&dir);
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(nets.len(), 2, "one v4 and one v6 address");
+        assert!(nets.iter().any(|n| n.contains(ip("10.2.0.2"))));
+        assert!(nets.iter().any(|n| n.contains(ip("fd00::2"))));
+        assert!(
+            !nets.iter().any(|n| n.contains(ip("10.2.0.3"))),
+            "a /32 is one address"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only interfaces this module did not create count as a clash.
