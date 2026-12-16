@@ -169,6 +169,20 @@ pub fn engine_verdict(
     tunnel_dns_leak: Option<bool>,
     default_iface: Option<&str>,
 ) -> Verdict {
+    engine_verdict_with(mode, armed, e, tunnel_dns_leak, default_iface, false)
+}
+
+/// `engine_verdict`, told whether nothing measures that gluetun's network is
+/// the engine's (`gluetun_verify = off`): the verdict stays covered, and says
+/// the claim is not verified.
+pub fn engine_verdict_with(
+    mode: &str,
+    armed: bool,
+    e: &LocalEngine,
+    tunnel_dns_leak: Option<bool>,
+    default_iface: Option<&str>,
+    unverified: bool,
+) -> Verdict {
     let s = &e.session;
     let iface = s.bind_interface.trim();
     let proxied = !s.socks5_outbound_host.trim().is_empty();
@@ -252,7 +266,14 @@ pub fn engine_verdict(
     } else if mode == "gluetun" {
         (
             Coverage::Covered,
-            "inside gluetun's network: gluetun's firewall is the kill switch".to_string(),
+            format!(
+                "inside gluetun's network: gluetun's firewall is the kill switch{}",
+                if unverified {
+                    " (not verified: gluetun_verify = off)"
+                } else {
+                    ""
+                }
+            ),
         )
     } else if marked_direct(mode, s) {
         (
@@ -340,10 +361,21 @@ pub fn plan_with(
 ) -> Plan {
     let mode = crate::netmode::current(cfg).to_string();
     let armed = armed(cfg);
+    let unverified = crate::gluetun::Verify::parse(&cfg.daemon.gluetun_verify)
+        == Some(crate::gluetun::Verify::Off);
     let engines: Vec<Verdict> = cfg
         .local_engines()
         .iter()
-        .map(|e| engine_verdict(&mode, armed, e, tunnel_dns_leak(&e.id), default_iface))
+        .map(|e| {
+            engine_verdict_with(
+                &mode,
+                armed,
+                e,
+                tunnel_dns_leak(&e.id),
+                default_iface,
+                unverified,
+            )
+        })
         .collect();
     let exits: Vec<EngineExit> = engines.iter().map(|v| v.exit.clone()).collect();
     let daemon =
@@ -1074,6 +1106,32 @@ mod tests {
             p.daemon.route.preflight().is_ok(),
             "direct inside the netns is not a leak"
         );
+    }
+
+    /// Inside gluetun with nothing measuring the exit, "covered" says so.
+    #[test]
+    fn gluetun_covered_says_when_the_exit_is_not_verified() {
+        let off = plan_with(
+            &cfg("[network]\nmode = \"gluetun\"\n[race]\nbind_interface = \"\"\n"),
+            &|_| None,
+            Some("tun0"),
+        );
+        let line = off.verdict("race").unwrap().line();
+        assert_eq!(state(&off, "race"), Coverage::Covered);
+        assert!(
+            line.contains("covered") && line.contains("not verified: gluetun_verify = off"),
+            "{line}"
+        );
+        let warn = plan_with(
+            &cfg("[network]\nmode = \"gluetun\"\n[daemon]\ngluetun_verify = \"warn\"\n"),
+            &|_| None,
+            Some("tun0"),
+        );
+        assert!(!warn
+            .verdict("race")
+            .unwrap()
+            .line()
+            .contains("not verified"));
     }
 
     /// `kill_switch = true` in direct mode arms it: nothing without a way out
