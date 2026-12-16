@@ -253,6 +253,11 @@ thread_local! {
     /// Makes the target refuse the next adoption on this thread, after the
     /// files were copied: the rollback a refusal at that point has to do.
     static REFUSE_ADOPTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Files written on this thread right after the next graduation took the
+    /// torrent out of its engine: what another torrent added at the
+    /// destination meanwhile leaves there.
+    static PLANT_AFTER_LEAVING_SOURCE: std::cell::RefCell<Vec<(std::path::PathBuf, Vec<u8>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Why a move of files waits: a proof is reading them where they are.
@@ -459,6 +464,11 @@ fn graduate(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
     if STOP_AFTER_LEAVING_SOURCE.with(|c| c.replace(false)) {
         return Err("stopped where a crash would".into());
     }
+    #[cfg(test)]
+    for (path, bytes) in PLANT_AFTER_LEAVING_SOURCE.with(|c| c.take()) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
 
     // From here, any failure puts the files back and the torrent back in its
     // source engine, as it was. 4.3 had no way back: an error after the
@@ -496,11 +506,22 @@ fn graduate(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
             }
             continue;
         }
-        // A destination that appeared while the job was stopped is not ours
-        // to overwrite: give the move up and put everything back.
+        // A destination that appeared is not ours to overwrite: give the move
+        // up and put everything back. It can appear while the job was stopped
+        // (`resumed`), and while this very run copies: the plan was checked
+        // before the torrent left its engine, and the torrent in transit is in
+        // no engine for the claim check of an add at the same place. A file
+        // that is the other name of this one is nobody else's.
         // A graduation copies in place after the torrent left its engine,
         // so a copy of ours can be cut short: a prefix of the original.
-        if resumed && to_path.exists() && !is_our_copy(from_path, to_path, false) {
+        let taken = to_path.exists()
+            && from_path != to_path
+            && if resumed {
+                !is_our_copy(from_path, to_path, false)
+            } else {
+                !same_file(from_path, to_path)
+            };
+        if taken {
             return Err(put_back(
                 &moved,
                 format!("{} already holds another file", to_path.display()),
@@ -2769,6 +2790,33 @@ mod graduate_tests {
         graduate(&s.state, &again).expect("finished");
         graduated_to_hoard(&s, &hash, &dst);
         assert_eq!(std::fs::read(dst.join("grad")).unwrap(), vec![7u8; 16384]);
+    }
+
+    /// A file that appears at the destination after the plan was checked --
+    /// another torrent added there while this one is in neither engine -- is
+    /// not overwritten by the move: the graduation is refused, the torrent goes
+    /// back to its source, and both files are as they were.
+    #[test]
+    fn g6_a_file_that_appears_at_the_destination_after_the_plan_is_not_overwritten() {
+        let (s, hash, src, dst) = setup("g6-grad-late-claim");
+        let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+        let theirs = b"another torrent's bytes".to_vec();
+        PLANT_AFTER_LEAVING_SOURCE
+            .with(|c| c.borrow_mut().push((dst.join("grad"), theirs.clone())));
+        let err = graduate(&s.state, &job(&hash, &dst)).expect_err("refused");
+        assert!(err.contains("already holds another file"), "{err}");
+        assert!(err.contains("rolled back"), "{err}");
+        assert_eq!(std::fs::read(dst.join("grad")).unwrap(), theirs);
+        assert_eq!(std::fs::read(src.join("grad")).unwrap(), vec![7u8; 16384]);
+        let back = s
+            .state
+            .engines
+            .get("race")
+            .unwrap()
+            .manager
+            .get(&ih)
+            .expect("back in race");
+        assert_eq!(*back.save_path.read(), src);
     }
 
     /// ⭐ A target that refuses after the copy puts everything back: the files
