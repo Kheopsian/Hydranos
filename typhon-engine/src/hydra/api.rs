@@ -15577,6 +15577,16 @@ fn remove_one_inner(
         // on 2026-10-06.
         //
         // And only files under the download roots go at all.
+        //
+        // The folder is held from the moment the files to spare are worked
+        // out until the engine has let go: an add of a cross-seed holds it
+        // too, so it is either registered before this looks (and its files
+        // are spared) or waits until the files are gone and finds them gone.
+        let held = if keep {
+            None
+        } else {
+            Some(crate::pathclaim::reserve_for_delete(&torrent))
+        };
         let spare = if keep {
             Default::default()
         } else {
@@ -15597,6 +15607,7 @@ fn remove_one_inner(
             engine
                 .manager
                 .remove_torrent_sparing(&torrent.info_hash, keep, &spare);
+        drop(held);
         if engine_tm.spared > 0 {
             tracing::info!(hash = %hash, session, spared = engine_tm.spared, "files kept: another torrent reads them");
         }
@@ -16226,6 +16237,11 @@ fn remove_torrent_everywhere(
                 // torrent of another hash reads: copies need not share a path
                 // (see `remove_one_inner`), so "the last copy deletes" left
                 // the others' payloads behind.
+                let held = if keep_data {
+                    None
+                } else {
+                    Some(crate::pathclaim::reserve_for_delete(&copy))
+                };
                 let spare = if keep_data {
                     Default::default()
                 } else {
@@ -16238,11 +16254,12 @@ fn remove_torrent_everywhere(
                     spare
                 };
                 state.engines.spawn_departure(&engine.id, copy.clone());
-                if let Err(e) = engine
+                let removed = engine
                     .manager
                     .remove_torrent_sparing(&ih, keep_data, &spare)
-                    .0
-                {
+                    .0;
+                drop(held);
+                if let Err(e) = removed {
                     tracing::warn!(hash = %hash, "engine refused removal: {e}");
                     return Err(e.to_string());
                 }

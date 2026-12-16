@@ -394,6 +394,30 @@ pub fn reserve(root: &Path) -> Reservation {
     }
 }
 
+/// Hold the folder of `t` for a delete that takes its files: the same hold an
+/// add takes, so the two never overlap. The delete decides which files to
+/// spare from what the engines and the store hold, and an add of a torrent
+/// that reads the same files registers it only after its own check: without
+/// the hold, an add landing between the two left the delete sparing nothing
+/// for a torrent it never saw. Waits at most `RESERVE_PATIENCE`, like an add.
+pub fn reserve_for_delete(t: &TorrentState) -> Reservation {
+    let root = t.save_path.read().clone();
+    reserve_off_runtime(&root.join(t.meta.common_root().unwrap_or_default()))
+}
+
+/// `reserve`, whose wait sleeps the thread, without taking a worker of the
+/// runtime with it: the API's delete handlers call this from async code, and a
+/// batch of deletes waiting on an add would otherwise hold every worker and
+/// stop the whole API for up to `RESERVE_PATIENCE`.
+fn reserve_off_runtime(root: &Path) -> Reservation {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| reserve(root))
+        }
+        _ => reserve(root),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Finding the claimants
 // ---------------------------------------------------------------------------
@@ -2457,6 +2481,110 @@ mod tests {
             isolated_save_path("/data/movies", "Film.mkv", "9f8e7d6c5b"),
             PathBuf::from("/data/movies/Film.mkv [9f8e7d6c]")
         );
+    }
+
+    /// A delete waiting on an add's hold does not take a worker of the runtime
+    /// with it: with a single worker, another task still runs while the hold
+    /// is kept. No duration decides it: the other task's signal must come
+    /// before the hold is released.
+    #[test]
+    fn a_delete_waiting_on_a_hold_leaves_the_runtime_free() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("pathclaim-offrt-{}", std::process::id()));
+        let held = reserve(&dir);
+        let (tx, rx) = std::sync::mpsc::channel::<&str>();
+        let waiting = {
+            let (dir, tx) = (dir.clone(), tx.clone());
+            rt.spawn(async move {
+                tx.send("waiting").unwrap();
+                drop(reserve_off_runtime(&dir));
+            })
+        };
+        assert_eq!(rx.recv().unwrap(), "waiting");
+        // The only worker is inside the delete's wait: this task runs only if
+        // the wait gave the worker up.
+        let _other = rt.spawn(async move {
+            let _ = tx.send("other ran");
+        });
+        // Bounds a failure only; success does not wait on it.
+        let seen = rx.recv_timeout(Duration::from_secs(10));
+        drop(held);
+        rt.block_on(waiting).unwrap();
+        assert_eq!(
+            seen.ok(),
+            Some("other ran"),
+            "another task could not run while the delete waited on the hold"
+        );
+    }
+
+    /// A delete with files and the add of its cross-seed meet: the add holds
+    /// the folder while it checks and registers the torrent, and the delete
+    /// computes the files to spare only once the add is done -- so it sees the
+    /// cross-seed and keeps the file it reads. Computed before, it spared
+    /// nothing and the file went from under the new torrent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn g6_a_delete_waits_for_an_add_on_its_folder_and_spares_what_it_reads() {
+        let s = verify_cfg("g6-delete-vs-add");
+        let dir = s.dir.join("d");
+        std::fs::create_dir_all(dir.join("P")).unwrap();
+        let book = dir.join("P").join("x.nfo");
+        std::fs::write(&book, b"the first notes!").unwrap();
+        let a = add(
+            &s,
+            &torrent_over("P", &[("x.nfo", b"the first notes!")], 16384),
+            &dir,
+            true,
+            true,
+        )
+        .unwrap();
+        let mut twin = torrent_over("P", &[("x.nfo", b"the first notes!")], 16384);
+        let end = twin.len() - 2;
+        twin.splice(end..end, b"7:privatei1e".iter().copied());
+        wire_one(&s, &twin);
+
+        // The add of the twin is in its window: it holds the folder.
+        let in_its_window = reserve(&dir.join("P"));
+        let deleted = std::thread::scope(|scope| {
+            let delete = scope.spawn(|| {
+                crate::api::remove_one_torrent(&s.state, &a, &["hoard".to_string()], "", true)
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            // ... and finishes: the row and the engine hold the twin, then the
+            // folder is let go.
+            let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&twin).unwrap();
+            let b = typhon_engine::torrent::hex_encode(&meta.info_hash);
+            s.state
+                .store
+                .lock()
+                .unwrap()
+                .insert_torrent(
+                    &b,
+                    "hoard",
+                    &twin,
+                    &dir.to_string_lossy(),
+                    "",
+                    0.0,
+                    true,
+                    "",
+                )
+                .unwrap();
+            s.state
+                .engines
+                .get("hoard")
+                .unwrap()
+                .manager
+                .add_torrent_bytes(&twin, &dir.to_string_lossy(), true, true)
+                .unwrap();
+            drop(in_its_window);
+            delete.join().unwrap()
+        });
+        assert_eq!(deleted, Ok(1));
+        assert!(book.exists(), "the file the cross-seed reads was deleted");
+        assert_eq!(std::fs::read(&book).unwrap(), b"the first notes!");
     }
 
     #[test]
