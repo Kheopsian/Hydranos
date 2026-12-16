@@ -1100,6 +1100,20 @@ fn build_client(cfg: &EngineConfig) -> Result<reqwest::Client, String> {
     build_client_hosts(cfg, &[])
 }
 
+/// What the internal-address guard cannot see behind a proxy: the proxy
+/// resolves the mirror's name, so only an address written in the `url-list`
+/// or in a redirect is judged. Nothing to say when internal mirrors are allowed.
+fn proxied_names_note(allow_internal: bool) -> Option<String> {
+    if allow_internal {
+        return None;
+    }
+    Some(
+        "behind a proxy, mirrors and redirects are checked as written: a name that \
+         the proxy resolves to an internal address is not refused"
+            .into(),
+    )
+}
+
 /// `build_client` with `hosts` names resolved to fixed addresses instead of by
 /// DNS (the seam a test uses to give a name a local address).
 fn build_client_hosts(
@@ -1142,6 +1156,9 @@ fn build_client_hosts(
         let p = reqwest::Proxy::all(&url).map_err(|e| format!("proxy {}: {}", shown, e))?;
         b = b.proxy(p);
         info!("[webseed] fetches proxied via {}", shown);
+        if let Some(note) = proxied_names_note(cfg.webseed_allow_internal) {
+            info!("[webseed] {}", note);
+        }
     }
     // Pinned like the announces: the connection (to the mirror, or to the
     // proxy) is bound to the engine's device, and in a managed tunnel the
@@ -1281,6 +1298,23 @@ mod tests {
         let out = fetch_range(&client, &format!("{outer}/r"), 0, 3, 4).await;
         assert_eq!(out.expect("followed"), b"abcd".to_vec());
         assert_eq!(hits.load(Ordering::Relaxed), 1);
+    }
+
+    /// Behind a proxy the guard judges addresses as written, and the operator
+    /// is told so once, only when the guard is on.
+    #[test]
+    fn the_proxied_client_says_names_are_not_judged() {
+        let note = proxied_names_note(false).expect("a note when the guard is on");
+        assert!(note.contains("name") && note.contains("proxy"), "{note}");
+        assert!(proxied_names_note(true).is_none());
+    }
+
+    /// The setting's doc no longer promises names are caught behind a proxy.
+    #[test]
+    fn the_allow_internal_doc_names_the_proxy_exception() {
+        let doc = include_str!("config.rs");
+        assert!(doc.contains("the proxy resolves the names"));
+        assert!(doc.contains("is not caught"));
     }
 
     fn cfg_internal(allow: bool) -> EngineConfig {

@@ -250,7 +250,10 @@ pub struct EngineConfig {
     /// name that resolves to one. Off by default: the `url-list` comes from
     /// the .torrent, not from the operator, so a torrent cannot point this
     /// engine's requests at the machine itself or its network. Turn it on for
-    /// a mirror you run on your own network.
+    /// a mirror you run on your own network. Behind a proxy (configured, from
+    /// the environment, or the SOCKS5 one) the proxy resolves the names, so
+    /// only mirrors and redirects written as an address are judged; a name
+    /// that resolves to an internal address on the proxy's side is not caught.
     #[serde(default)]
     pub webseed_allow_internal: bool,
     /// Open the peer listening port (TCP, uTP and the PROXY v2 relay) while
