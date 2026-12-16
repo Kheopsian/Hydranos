@@ -92,6 +92,39 @@ impl QueryLimiter {
     }
 }
 
+/// Whether an address another node lists (in `nodes` or `values`) may be
+/// queried or kept. Never: port 0, multicast, broadcast, "this network",
+/// the reserved 240/4. An address of the local machine or a private network
+/// only from a node that is on one itself (as the PEX filter does): a public
+/// node cannot name our neighbours, only point us at somewhere to knock.
+/// The BEP 42 tie between a node id and its IP is NOT required: too many
+/// working nodes do not follow it.
+fn listed_addr_is_usable(sender: std::net::IpAddr, listed: &std::net::SocketAddrV4) -> bool {
+    let ip = *listed.ip();
+    let o = ip.octets();
+    if listed.port() == 0
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || o[0] == 0
+        || o[0] >= 240
+    {
+        return false;
+    }
+    let internal = |ip: std::net::Ipv4Addr| {
+        let o = ip.octets();
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || (o[0] == 100 && (o[1] & 0xc0) == 64)
+    };
+    let sender_internal = match sender.to_canonical() {
+        std::net::IpAddr::V4(v4) => internal(v4),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    sender_internal || !internal(ip)
+}
+
 struct OutstandingRequest {
     done: tokio::sync::oneshot::Sender<anyhow::Result<ResponseOrError>>,
 }
@@ -588,12 +621,18 @@ impl<C: RecursiveRequestCallbacks> RecursiveRequest<C> {
 
         if let Some(peers) = response.values {
             for peer in peers {
+                if !listed_addr_is_usable(addr.ip(), &peer.addr) {
+                    continue;
+                }
                 self.peer_tx.send(SocketAddr::V4(peer.addr))?;
             }
         }
 
         if let Some(nodes) = response.nodes {
             for node in nodes.nodes {
+                if !listed_addr_is_usable(addr.ip(), &node.addr) {
+                    continue;
+                }
                 let addr = SocketAddr::V4(node.addr);
                 let should_request = self.should_request_node(node.id, addr, depth);
                 trace!(
@@ -1845,6 +1884,128 @@ mod tests {
         let _ = req.request_one(None, listed, 0).await;
         assert_eq!(hits.load(Ordering::Relaxed), 1, "the node was asked more than once");
         node.cancellation_token().cancel();
+    }
+
+    /// A UDP node that answers every query with the given `nodes` and `values`.
+    async fn fake_lister(
+        nodes: Vec<(Id20, std::net::SocketAddrV4)>,
+        values: Vec<std::net::SocketAddrV4>,
+    ) -> SocketAddr {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let me = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf).await else { return };
+                let Ok(msg) = bprotocol::deserialize_message::<ByteBufOwned>(&buf[..n]) else {
+                    continue;
+                };
+                let resp = bprotocol::Response::<ByteBufOwned> {
+                    id: Id20::new([0xee; 20]),
+                    nodes: Some(bprotocol::CompactNodeInfo {
+                        nodes: nodes.iter().map(|(id, addr)| bprotocol::Node { id: *id, addr: *addr }).collect(),
+                    }),
+                    values: Some(values.iter().map(|addr| bprotocol::CompactPeerInfo { addr: *addr }).collect()),
+                    ..Default::default()
+                };
+                let mut out = Vec::new();
+                bprotocol::serialize_message(
+                    &mut out,
+                    msg.transaction_id,
+                    None,
+                    None,
+                    MessageKind::Response(resp),
+                )
+                .unwrap();
+                let _ = sock.send_to(&out, from).await;
+            }
+        });
+        me
+    }
+
+    fn v4(a: [u8; 4], port: u16) -> std::net::SocketAddrV4 {
+        std::net::SocketAddrV4::new(a.into(), port)
+    }
+
+    // Addresses a node lists that are never a node or a peer: port 0,
+    // multicast, broadcast. They are neither queried nor reported; a usable
+    // one beside them is.
+    #[tokio::test]
+    async fn unusable_listed_addresses_are_neither_queried_nor_reported() {
+        let bad = [
+            v4([198, 51, 100, 1], 0),
+            v4([224, 0, 0, 1], 6881),
+            v4([255, 255, 255, 255], 6881),
+            v4([0, 0, 0, 0], 6881),
+        ];
+        let good = v4([198, 51, 100, 7], 6881);
+        let nodes = bad
+            .iter()
+            .chain([&good])
+            .enumerate()
+            .map(|(i, a)| (Id20::new([i as u8 + 1; 20]), *a))
+            .collect();
+        let values = bad.iter().chain([&good]).copied().collect();
+        let fake = fake_lister(nodes, values).await;
+        // Bootstrapped through the fake: a node with no answering bootstrap
+        // stops its worker at once.
+        let node = DhtState::with_config(DhtConfig {
+            listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+            bootstrap_addrs: Some(vec![fake.to_string()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (peer_tx, mut peer_rx) = unbounded_channel();
+        let (node_tx, mut node_rx) = channel(16);
+        let req = RecursiveRequest {
+            max_depth: 4,
+            info_hash: Id20::new([5u8; 20]),
+            useful_nodes_limit: 16,
+            request: Request::GetPeers(Id20::new([5u8; 20])),
+            dht: node.clone(),
+            useful_nodes: RwLock::new(vec![]),
+            peer_tx,
+            node_tx,
+            callbacks: RecursiveRequestCallbacksFindNodes {},
+        };
+        let _ = req.request_one(None, fake, 0).await;
+        let mut queued = vec![];
+        while let Ok((_, a, _)) = node_rx.try_recv() {
+            queued.push(a);
+        }
+        let mut peers = vec![];
+        while let Ok(a) = peer_rx.try_recv() {
+            peers.push(a);
+        }
+        assert_eq!(queued, vec![SocketAddr::V4(good)], "nodes queued");
+        assert_eq!(peers, vec![SocketAddr::V4(good)], "peers reported");
+        node.cancellation_token().cancel();
+    }
+
+    // The local machine and private networks are listed to us only by a node
+    // that is on one too.
+    #[test]
+    fn local_and_private_addresses_come_only_from_a_private_sender() {
+        let public: std::net::IpAddr = [198, 51, 100, 9].into();
+        let lan: std::net::IpAddr = [192, 168, 1, 20].into();
+        for a in [
+            [127, 0, 0, 1],
+            [10, 1, 2, 3],
+            [172, 16, 0, 1],
+            [192, 168, 1, 5],
+            [169, 254, 1, 1],
+            [100, 64, 0, 1],
+        ] {
+            assert!(!listed_addr_is_usable(public, &v4(a, 6881)), "{a:?} from a public node");
+            assert!(listed_addr_is_usable(lan, &v4(a, 6881)), "{a:?} from a private node");
+        }
+        assert!(listed_addr_is_usable(public, &v4([198, 51, 100, 7], 6881)));
+        // Whoever sends, these are refused.
+        for a in [[224, 0, 0, 5], [255, 255, 255, 255], [0, 0, 0, 0], [240, 0, 0, 1]] {
+            assert!(!listed_addr_is_usable(lan, &v4(a, 6881)), "{a:?}");
+        }
+        assert!(!listed_addr_is_usable(lan, &v4([198, 51, 100, 7], 0)));
     }
 
     fn get_peers_from(tid: u8) -> Message<ByteBufOwned> {
