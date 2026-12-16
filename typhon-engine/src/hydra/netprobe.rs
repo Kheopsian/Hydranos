@@ -319,7 +319,17 @@ const MAX_ECHO_BODY: usize = 256;
 /// The address an echo service answered. Its reply is read no further than an
 /// address could need; anything else is a captive portal or an error page, and
 /// the error quotes how it starts.
-pub(crate) async fn echo_address(mut resp: reqwest::Response) -> Result<String, String> {
+pub(crate) async fn echo_address(resp: reqwest::Response) -> Result<String, String> {
+    echo_address_quoting(resp, true).await
+}
+
+/// `echo_address`; with `quote` false a reply that is no address is not
+/// quoted, for an echo service somebody else named: whatever it answers is
+/// not given back to them.
+pub(crate) async fn echo_address_quoting(
+    mut resp: reqwest::Response,
+    quote: bool,
+) -> Result<String, String> {
     let mut body = Vec::new();
     while body.len() <= MAX_ECHO_BODY {
         let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? else {
@@ -332,6 +342,9 @@ pub(crate) async fn echo_address(mut resp: reqwest::Response) -> Result<String, 
     let text = text.trim();
     if body.len() <= MAX_ECHO_BODY && text.parse::<std::net::IpAddr>().is_ok() {
         return Ok(text.to_string());
+    }
+    if !quote {
+        return Err("the echo service did not answer an address".to_string());
     }
     Err(format!(
         "the echo service did not answer an address: {text:.60}"

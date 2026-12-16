@@ -509,19 +509,85 @@ fn row<'a>(rows: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
 }
 
 /// An echo that answers a whole web page is not read through, and the check
-/// still says what it got, in one line.
+/// still says what it got, in one line. Only the service the config names is
+/// quoted: an address the caller names is not (below).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_network_check_quotes_only_the_start_of_a_web_page() {
-    let s = st("netcheck-page");
     let page: &'static str =
         format!("<html><title>Sign in</title>{}</html>", "x".repeat(100_000)).leak();
-    let rows = check(&s, &echo_server(page, page).await).await;
+    let url = echo_server(page, page).await;
+    let s = state_from(
+        "netcheck-page",
+        &format!("[daemon]\napi_key = \"{KEY}\"\nexit_probe_url = \"{url}\"\n"),
+    );
+    let resp = super::post_network_check(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        "{}".to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let rows = body_json(resp).await["results"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let detail = row(&rows, "default_route")["detail"].as_str().unwrap();
     assert!(
         detail.contains("did not answer an address: <html><title>Sign in"),
         "{detail}"
     );
     assert!(detail.len() < 200, "{detail}");
+}
+
+/// An address the caller names is asked once: no redirect is followed to
+/// another, and nothing of what it answered is given back. (The configured
+/// service keeps both: the test above.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_network_check_address_from_the_caller_is_not_followed_or_quoted() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (target, target_hits) = counting_echo("198.51.100.77").await;
+    // A server that redirects to `target`.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let to = target.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = l.accept().await {
+            let to = to.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = "INTERNAL-SECRET-BODY";
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let s = st("netcheck-caller-url");
+    let rows = check(&s, &format!("http://127.0.0.1:{port}/")).await;
+    assert_eq!(
+        target_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a redirect was followed"
+    );
+    for r in &rows {
+        let text = r.to_string();
+        assert!(!text.contains("INTERNAL-SECRET-BODY"), "{text}");
+        assert!(!text.contains("198.51.100.77"), "{text}");
+    }
+
+    // A reply that is no address, from a plain server: not quoted either.
+    let page = echo_server("PRIVATE-PAGE-TEXT", "PRIVATE-PAGE-TEXT").await;
+    let rows = check(&s, &page).await;
+    let detail = row(&rows, "default_route")["detail"].as_str().unwrap();
+    assert!(detail.contains("did not answer an address"), "{detail}");
+    assert!(!detail.contains("PRIVATE-PAGE-TEXT"), "{detail}");
+    for r in &rows {
+        assert!(!r.to_string().contains("PRIVATE-PAGE-TEXT"), "{r}");
+    }
 }
 
 /// ⭐⭐ #53. An engine set to leave by an interface that shows the

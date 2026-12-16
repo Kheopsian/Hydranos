@@ -925,6 +925,21 @@ pub fn blocking_client_for(route: &Route) -> Result<reqwest::blocking::Client, S
     b.build().map_err(|e| format!("http client: {e}"))
 }
 
+/// The daemon's async client on the route in force, following no redirect:
+/// for an address somebody else named, which must not lead it further.
+pub fn client_without_redirects() -> Result<reqwest::Client, String> {
+    let route = current()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .1
+        .clone();
+    route.preflight()?;
+    let b = apply_route!(reqwest::Client::builder(), &route);
+    b.redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
 /// The daemon's async client, on the route in force.
 pub fn client() -> Result<reqwest::Client, String> {
     static CACHE: Mutex<Option<(u64, reqwest::Client)>> = Mutex::new(None);

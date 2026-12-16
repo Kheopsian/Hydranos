@@ -17456,6 +17456,10 @@ async fn post_network_check(
                 .map(str::to_string)
         })
         .filter(|u| !u.trim().is_empty());
+    // An address the caller named is theirs to ask for, not ours to follow
+    // further or to quote back: no redirect is followed and none of the reply
+    // is repeated. The configured service keeps both.
+    let from_caller = asked.is_some();
     let mode = crate::netmode::current(&cfg);
     // `[daemon] exit_probe = false`: no echo service is asked unless the
     // request names one itself. Every comparison here needs an address, so
@@ -17476,6 +17480,9 @@ async fn post_network_check(
         let mut b = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(8))
             .no_proxy();
+        if from_caller {
+            b = b.redirect(reqwest::redirect::Policy::none());
+        }
         if let Some(url) = proxy {
             b = b.proxy(reqwest::Proxy::all(&url).map_err(|e| e.to_string())?);
         }
@@ -17498,7 +17505,7 @@ async fn post_network_check(
             let r = c.get(&echo).send().await.map_err(|e| e.to_string())?;
             // An echo answers a bare address; anything else would prove
             // nothing by being compared.
-            crate::netprobe::echo_address(r).await
+            crate::netprobe::echo_address_quoting(r, !from_caller).await
         }
     };
 
@@ -17573,7 +17580,11 @@ async fn post_network_check(
 
     // 3. The daemon's own requests, compared the same way.
     let route = typhon_engine::egress::route();
-    let own = match typhon_engine::egress::client() {
+    let own = match if from_caller {
+        typhon_engine::egress::client_without_redirects()
+    } else {
+        typhon_engine::egress::client()
+    } {
         Ok(c) => ask(Ok(c)).await,
         Err(e) => Err(e),
     };
