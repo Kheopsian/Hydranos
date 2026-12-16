@@ -1406,8 +1406,10 @@ impl DiskManager {
 
 /// Whether a piece written into `rel` must be compared with the disk, found out
 /// once per file and kept in `verdicts`. A file that is not there is the
-/// torrent's own to create: no. One that is there is protected when another
-/// name points at it (a link count above one) or another torrent names it.
+/// torrent's own to create: no. A stat that fails for a reason other than
+/// "nothing there" says nothing of the kind: compare, and keep no verdict. One
+/// that is there is protected when another name points at it (a link count
+/// above one) or another torrent names it.
 /// A normal download costs one `stat` per file, the first time it is written.
 ///
 /// A link that appears WHILE the torrent downloads (an import hardlinking the
@@ -1432,7 +1434,22 @@ fn must_compare(
     // (verdict, whether it may be kept). Nothing here holds the lock: the probe
     // can take a while and every other piece of the torrent asks the same cache.
     let (verdict, keep) = match std::fs::metadata(save_path.join(rel)) {
-        Err(_) => (false, true),
+        // Nothing can be there: the file does not exist, or a folder on its
+        // way is a file (the create-folder step says so, with the right words).
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            (false, true)
+        }
+        // Any other answer (no right to look, a link loop, a failing disk)
+        // does not say the file is not there. Compare, as for a file that is:
+        // `holds_bytes` reads it, or says it cannot, and the piece is then
+        // refused. And keep nothing, so the next piece asks again once the
+        // error is gone.
+        Err(_) => (true, false),
         Ok(m) if linked_elsewhere(&m) => (true, true),
         Ok(_) => match probe {
             // No way to ask yet (the host installs it after the engines
@@ -4252,6 +4269,34 @@ mod claim_probe_tests {
             old,
             "written although identical"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stat that fails for any reason but "not there" says nothing about the
+    /// file: the answer is to compare, and it is not kept as a verdict that
+    /// the file is the torrent's own to write.
+    #[cfg(unix)]
+    #[test]
+    fn g6_a_stat_error_is_neither_safe_to_write_nor_remembered() {
+        let root = std::env::temp_dir().join(format!("typhon-stat-error-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // A link that leads to itself: stat answers ELOOP, not ENOENT.
+        std::os::unix::fs::symlink(root.join("loop"), root.join("loop")).unwrap();
+        let verdicts = parking_lot::Mutex::new(crate::torrent::meta::WriteVerdicts::default());
+        let looped = std::path::Path::new("loop");
+        assert!(
+            must_compare(&verdicts, &None, &[0u8; 20], &root, looped),
+            "an unreadable path is compared, not written unguarded"
+        );
+        assert!(
+            verdicts.lock().files.is_empty(),
+            "an error was kept as a verdict"
+        );
+        // A file that is simply not there stays the torrent's own to create,
+        // and that verdict is kept as before.
+        let absent = std::path::Path::new("new.bin");
+        assert!(!must_compare(&verdicts, &None, &[0u8; 20], &root, absent));
+        assert_eq!(verdicts.lock().files.get(absent), Some(&false));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
