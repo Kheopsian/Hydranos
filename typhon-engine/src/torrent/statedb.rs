@@ -119,6 +119,48 @@ CREATE TABLE IF NOT EXISTS torrent_state (
 /// Rows per commit in `put_batch`.
 const PUT_BATCH_SLICE: usize = 2000;
 
+/// The database file and what SQLite keeps beside it.
+fn private_files_of(db: &Path) -> Vec<std::path::PathBuf> {
+    ["", "-wal", "-shm"]
+        .iter()
+        .map(|suffix| {
+            let mut p = db.as_os_str().to_owned();
+            p.push(suffix);
+            std::path::PathBuf::from(p)
+        })
+        .collect()
+}
+
+/// Create `path` empty at 0600 if absent (Unix; no effect elsewhere).
+fn private_create(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path);
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Bring an existing file to 0600 (Unix; a missing file is not an error).
+fn private_tighten(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(path) {
+            if m.is_file() && m.permissions().mode() & 0o777 != 0o600 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 impl StateDb {
     /// Open (creating if absent) the state database at `path`.
     ///
@@ -132,6 +174,10 @@ impl StateDb {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
+        // The rows hold announce URLs, passkey included: the file is made
+        // 0600, never at the umask's mode, and one an earlier run left wider
+        // is brought back.
+        private_create(path);
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -214,6 +260,10 @@ impl StateDb {
                  UPDATE torrent_state SET bitfield_sum = '' WHERE info_hash = NEW.info_hash;
              END;",
         );
+        // SQLite made the `-wal`/`-shm` just now (or an older run left them).
+        for f in private_files_of(path) {
+            private_tighten(&f);
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -670,6 +720,51 @@ mod tests {
         ));
         std::fs::remove_file(&p).ok();
         p
+    }
+
+    /// The state database holds announce URLs with their passkey: its files
+    /// are 0600 when created, and ones left wider are tightened at open.
+    #[cfg(unix)]
+    #[test]
+    fn state_db_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let side = |p: &std::path::Path, s: &str| {
+            let mut o = p.as_os_str().to_owned();
+            o.push(s);
+            std::path::PathBuf::from(o)
+        };
+        let path = tmpdb("private");
+        for s in ["-wal", "-shm"] {
+            std::fs::remove_file(side(&path, s)).ok();
+        }
+        // A file made before: SQLite is handed a 0644 database.
+        std::fs::File::create(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let db = StateDb::open(&path).unwrap();
+        db.put(&rec("aa", 1)).unwrap();
+        for s in ["", "-wal", "-shm"] {
+            assert_eq!(mode(&side(&path, s)), 0o600, "state.db{s} after open");
+        }
+        // Left wide by an earlier run while the log is live: a second open fixes it.
+        for s in ["", "-wal", "-shm"] {
+            std::fs::set_permissions(side(&path, s), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        let db2 = StateDb::open(&path).unwrap();
+        for s in ["", "-wal", "-shm"] {
+            assert_eq!(mode(&side(&path, s)), 0o600, "state.db{s} re-tightened");
+        }
+        drop((db, db2));
+        // A new one is never made wider than 0600.
+        let fresh = tmpdb("private-fresh");
+        let _db = StateDb::open(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o600, "created private");
+        for p in [&path, &fresh] {
+            for s in ["", "-wal", "-shm"] {
+                std::fs::remove_file(side(p, s)).ok();
+            }
+        }
     }
 
     /// ⭐ The seed-only flag is stored, read back, and can be cleared; a
