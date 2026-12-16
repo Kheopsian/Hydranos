@@ -5342,6 +5342,9 @@ async fn list_rows_of(state: &AppState, ids: &[String], query: &str) -> Vec<serd
     rows
 }
 
+/// How many list requests without a `limit` build their whole list at once.
+static UNPAGED_LISTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// A list route's rows: the page filters applied when the query has any.
 /// 4.3 ignored every filter on these routes and returned the whole engine.
 ///
@@ -5354,6 +5357,10 @@ async fn list_rows(state: &AppState, engine_id: &str, query: &str) -> Vec<serde_
         let v = engine_page_value(state, engine_id, query).await;
         return v["rows"].as_array().cloned().unwrap_or_default();
     }
+    // The whole list is built in memory below, and each request builds its
+    // own: at a large library that is hundreds of megabytes a request. Two at
+    // a time; the others wait their turn and are all answered.
+    let _slot = UNPAGED_LISTS.acquire().await.ok();
     let filtered = crate::selection::FILTER_KEYS
         .iter()
         .any(|k| query_param(query, k).is_some_and(|v| !v.is_empty()));

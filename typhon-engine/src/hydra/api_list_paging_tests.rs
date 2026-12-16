@@ -152,3 +152,32 @@ async fn limit_applies_to_the_filtered_list() {
     let all = get(&s, "/api/hoard/torrents?search=t12").await;
     assert!(all.as_array().unwrap().len() > 4);
 }
+
+/// At most two lists without a `limit` are built at once: a third waits for a
+/// place and is answered when one is free, never refused.
+#[tokio::test]
+async fn unpaged_lists_wait_for_one_of_two_places() {
+    let s = filled("unpaged-slots", "hoard");
+    let held = (
+        UNPAGED_LISTS.acquire().await.unwrap(),
+        UNPAGED_LISTS.acquire().await.unwrap(),
+    );
+    let state = s.state.clone();
+    let mut third = tokio::spawn(async move { list_rows(&state, "hoard", "").await });
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut third).await;
+    assert!(
+        early.is_err(),
+        "the third list was built with both places taken"
+    );
+
+    // A page with a limit needs no place.
+    let page = list_rows(&s.state, "hoard", "limit=10").await;
+    assert_eq!(page.len(), 10);
+
+    drop(held);
+    let rows = tokio::time::timeout(std::time::Duration::from_secs(60), third)
+        .await
+        .expect("answered once a place is free")
+        .unwrap();
+    assert_eq!(rows.len(), N);
+}
