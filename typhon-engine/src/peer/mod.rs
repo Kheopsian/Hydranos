@@ -1014,9 +1014,20 @@ const MAX_HANDSHAKING: usize = 4096;
 /// The same, per source: an IPv4 address, or an IPv6 /64 (one host's usual
 /// allocation, which it can spread connections over freely).
 const MAX_HANDSHAKING_PER_SOURCE: u32 = 32;
-static HANDSHAKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static HANDSHAKING_BY_SOURCE: std::sync::OnceLock<dashmap::DashMap<std::net::IpAddr, u32>> =
-    std::sync::OnceLock::new();
+/// Past three quarters of the global budget, a source may hold only this many:
+/// what is left goes to many sources rather than to the few that fill it.
+const MAX_HANDSHAKING_PER_SOURCE_BUSY: u32 = 4;
+/// One deadline for the whole inbound handshake, however many steps it has.
+const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Handshake slots: a global count and a count per source.
+struct HandshakeBudget {
+    max: usize,
+    total: std::sync::atomic::AtomicUsize,
+    by_source: std::sync::OnceLock<dashmap::DashMap<std::net::IpAddr, u32>>,
+}
+
+static HANDSHAKE_BUDGET: HandshakeBudget = HandshakeBudget::new(MAX_HANDSHAKING);
 
 /// Inbound connections closed unread because too many were already in their
 /// handshake, from that source or overall.
@@ -1208,38 +1219,65 @@ fn handshake_source(ip: std::net::IpAddr) -> std::net::IpAddr {
 
 /// One inbound connection's place among those in their handshake, given back
 /// when dropped.
-struct HandshakeSlot(std::net::IpAddr);
+struct HandshakeSlot {
+    budget: &'static HandshakeBudget,
+    key: std::net::IpAddr,
+}
 
-impl HandshakeSlot {
-    fn take(ip: std::net::IpAddr) -> Option<HandshakeSlot> {
+impl HandshakeBudget {
+    const fn new(max: usize) -> Self {
+        Self {
+            max,
+            total: std::sync::atomic::AtomicUsize::new(0),
+            by_source: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn take(&'static self, ip: std::net::IpAddr) -> Option<HandshakeSlot> {
         use std::sync::atomic::Ordering;
-        if HANDSHAKING.fetch_add(1, Ordering::Relaxed) >= MAX_HANDSHAKING {
-            HANDSHAKING.fetch_sub(1, Ordering::Relaxed);
+        let before = self.total.fetch_add(1, Ordering::Relaxed);
+        if before >= self.max {
+            self.total.fetch_sub(1, Ordering::Relaxed);
             return None;
         }
+        // More than three quarters of the budget in use: the per-source
+        // allowance shrinks.
+        let cap = if (before + 1) * 4 > self.max * 3 {
+            MAX_HANDSHAKING_PER_SOURCE_BUSY
+        } else {
+            MAX_HANDSHAKING_PER_SOURCE
+        };
         let key = handshake_source(ip);
-        let mut n = HANDSHAKING_BY_SOURCE
+        let mut n = self
+            .by_source
             .get_or_init(Default::default)
             .entry(key)
             .or_insert(0);
-        if *n >= MAX_HANDSHAKING_PER_SOURCE {
+        if *n >= cap {
             drop(n);
-            HANDSHAKING.fetch_sub(1, Ordering::Relaxed);
+            self.total.fetch_sub(1, Ordering::Relaxed);
             return None;
         }
         *n += 1;
-        Some(HandshakeSlot(key))
+        Some(HandshakeSlot { budget: self, key })
+    }
+}
+
+impl HandshakeSlot {
+    fn take(ip: std::net::IpAddr) -> Option<HandshakeSlot> {
+        HANDSHAKE_BUDGET.take(ip)
     }
 }
 
 impl Drop for HandshakeSlot {
     fn drop(&mut self) {
-        HANDSHAKING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        let map = HANDSHAKING_BY_SOURCE.get_or_init(Default::default);
-        if let Some(mut n) = map.get_mut(&self.0) {
+        let b = self.budget;
+        b.total.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        let map = b.by_source.get_or_init(Default::default);
+        if let Some(mut n) = map.get_mut(&self.key) {
             *n = n.saturating_sub(1);
         }
-        map.remove_if(&self.0, |_, n| *n == 0);
+        map.remove_if(&self.key, |_, n| *n == 0);
     }
 }
 
@@ -1358,14 +1396,15 @@ pub(crate) async fn handle_incoming(
     // built, so `active_peers` never counted it and nothing ever reaped it.
     // Measured on prod: 20758 established sockets for 10874 peers.
     // Every read and write of the handshake is bounded from here on.
-    const HS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    const HS_TIMEOUT: std::time::Duration = HANDSHAKE_DEADLINE;
+    let deadline = tokio::time::Instant::now() + HS_TIMEOUT;
 
     // Tell MSE from plaintext on the 20 bytes a plaintext handshake opens with
     // (length byte and protocol string), not on the first byte alone: the first
     // byte of an MSE public key is 19 one time in 256. An MSE initiator sends at
     // least 96 bytes, so reading 20 never waits for more than it will get.
     let mut head = [0u8; 20];
-    match tokio::time::timeout(HS_TIMEOUT, stream.read_exact(&mut head)).await {
+    match tokio::time::timeout_at(deadline, stream.read_exact(&mut head)).await {
         Ok(Ok(_)) => {}
         Ok(Err(_)) => return,
         Err(_) => {
@@ -1386,7 +1425,7 @@ pub(crate) async fn handle_incoming(
         // follows the length byte, as before.
         let mut rest = [0u8; 67];
         rest[..19].copy_from_slice(&head[1..]);
-        match tokio::time::timeout(HS_TIMEOUT, stream.read_exact(&mut rest[19..])).await {
+        match tokio::time::timeout_at(deadline, stream.read_exact(&mut rest[19..])).await {
             Ok(Ok(_)) => {}
             Ok(Err(_)) => return,
             Err(_) => {
@@ -1441,7 +1480,7 @@ pub(crate) async fn handle_incoming(
         // The torrent's identity, not the binding's: on a private tracker the
         // announce may have been spoofed, and this is what its peers compare.
         reply.extend_from_slice(&peer_id);
-        match tokio::time::timeout(HS_TIMEOUT, stream.write_all(&reply)).await {
+        match tokio::time::timeout_at(deadline, stream.write_all(&reply)).await {
             Ok(Ok(_)) => {}
             Ok(Err(_)) => return,
             Err(_) => {
@@ -1467,7 +1506,7 @@ pub(crate) async fn handle_incoming(
         }
         let mut ya_rest = [0u8; 95];
         ya_rest[..19].copy_from_slice(&head[1..]);
-        match tokio::time::timeout(HS_TIMEOUT, stream.read_exact(&mut ya_rest[19..])).await {
+        match tokio::time::timeout_at(deadline, stream.read_exact(&mut ya_rest[19..])).await {
             Ok(Ok(_)) => {}
             Ok(Err(_)) => {
                 note_inbound_failure(&addr, &"MSE: failed to read Ya");
@@ -1483,8 +1522,8 @@ pub(crate) async fn handle_incoming(
         let unknown_skey = std::sync::atomic::AtomicBool::new(false);
         // A torrent we hold but will not take this peer on.
         let turned_away = std::sync::atomic::AtomicBool::new(false);
-        let mse_res = tokio::time::timeout(
-            HS_TIMEOUT,
+        let mse_res = tokio::time::timeout_at(
+            deadline,
             crate::crypto::mse::handshake_incoming_with(
                 &mut stream,
                 head[0],
@@ -1946,6 +1985,65 @@ mod unknown_hash_limiter_tests {
         assert!(!l.note_unknown(ip("2001:db8::1"), t0, 1));
         assert!(l.note_unknown(ip("2001:db8::2"), t0, 1));
         assert!(l.is_ignored(ip("2001:db8::3"), t0));
+    }
+}
+
+#[cfg(test)]
+mod n4_handshake_budget_tests {
+    use super::*;
+
+    fn ip(s: &str) -> std::net::IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn budget(max: usize) -> &'static HandshakeBudget {
+        Box::leak(Box::new(HandshakeBudget::new(max)))
+    }
+
+    /// Up to three quarters of the budget a source may hold its usual 32;
+    /// past that, 4: the rest of the budget stays open to other sources.
+    #[test]
+    fn n4_past_three_quarters_a_source_is_held_to_four() {
+        let b = budget(100);
+        let mut held = Vec::new();
+        for _ in 0..32 {
+            held.push(b.take(ip("192.0.2.1")).expect("32 are allowed while quiet"));
+        }
+        assert!(b.take(ip("192.0.2.1")).is_none(), "33rd of one source");
+        for i in 0..44u32 {
+            held.push(b.take(ip(&format!("198.51.100.{}", i + 1))).unwrap());
+        }
+        assert_eq!(held.len(), 76, "more than 75 of 100 in use");
+        let mut z = Vec::new();
+        for _ in 0..4 {
+            z.push(b.take(ip("192.0.2.200")).expect("four are still allowed"));
+        }
+        assert!(
+            b.take(ip("192.0.2.200")).is_none(),
+            "a fifth from one source, with the budget this full"
+        );
+        assert!(
+            b.take(ip("192.0.2.201")).is_some(),
+            "another source still gets in"
+        );
+        // Released, the usual allowance returns.
+        drop(held);
+        drop(z);
+        let mut again = Vec::new();
+        for _ in 0..32 {
+            again.push(b.take(ip("192.0.2.200")).expect("quiet again"));
+        }
+    }
+
+    /// The global cap itself is unchanged.
+    #[test]
+    fn n4_the_global_cap_still_refuses() {
+        let b = budget(8);
+        let mut held = Vec::new();
+        for i in 0..8u32 {
+            held.push(b.take(ip(&format!("198.51.100.{}", i + 1))).unwrap());
+        }
+        assert!(b.take(ip("192.0.2.9")).is_none());
     }
 }
 
@@ -2826,6 +2924,48 @@ mod paused_inbound_tests {
         assert!(!held.closing.load(std::sync::atomic::Ordering::Relaxed));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The handshake has one deadline for all its steps: a peer that gives the
+    /// head in time and the rest in time, each step within 30 s but the two
+    /// together past 30 s, is cut at 30 s, not let run to the sum.
+    #[tokio::test(start_paused = true)]
+    async fn n4_the_whole_inbound_handshake_has_one_deadline() {
+        let (mgr, disk, root) = manager("n4-deadline");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let start = tokio::time::Instant::now();
+        let server = tokio::spawn(async move {
+            let (s, addr) = listener.accept().await.unwrap();
+            handle_incoming(
+                super::PeerTransport::Tcp(s),
+                addr,
+                mgr,
+                disk,
+                [7u8; 20],
+                None,
+                at.port(),
+            )
+            .await;
+            tokio::time::Instant::now()
+        });
+        let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
+        let mut hs = vec![19u8];
+        hs.extend_from_slice(b"BitTorrent protocol");
+        hs.extend_from_slice(&[0u8; 8]);
+        hs.extend_from_slice(&[0xC3u8; 20]);
+        hs.extend_from_slice(&[9u8; 20]);
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        let _ = c.write_all(&hs[..20]).await;
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        let _ = c.write_all(&hs[20..]).await;
+        let end = server.await.unwrap();
+        let took = end - start;
+        std::fs::remove_dir_all(root).ok();
+        assert!(
+            took <= std::time::Duration::from_secs(31),
+            "the handshake ran {took:?}, past its 30 s deadline"
+        );
     }
 }
 
