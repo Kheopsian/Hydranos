@@ -42,7 +42,7 @@ pub type Socks5Config = (String, u16, Option<(String, String)>);
 use librqbit_utp::UtpSocketUdp;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::disk::DiskManager;
 use crate::peer::transport::PeerTransport;
@@ -779,7 +779,7 @@ pub async fn listen_proxy_v2(
                     )
                     .await;
                 }
-                Err(e) => warn!("[peer] proxy-v2 {}", e),
+                Err(e) => note_inbound_failure(&wire_addr, &format_args!("proxy-v2 {e}")),
             }
         });
     }
@@ -1035,7 +1035,32 @@ pub struct UnknownSkeyLog {
     window: std::sync::Mutex<Option<(std::time::Instant, u64)>>,
 }
 
+/// Inbound connections that failed before a session: an encrypted handshake
+/// that did not complete, or a PROXY v2 header that was refused. Anyone who
+/// can reach the port can make these at will, so they are counted and summed
+/// up once a window, with the detail of each at debug level only.
+pub static INBOUND_HANDSHAKE_FAILURES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+static INBOUND_FAILURE_LOG: UnknownSkeyLog = UnknownSkeyLog::new();
+
+/// One failed inbound handshake: the detail at debug level, the count, and
+/// the window's summary line when a window closes.
+fn note_inbound_failure(addr: &dyn std::fmt::Display, what: &dyn std::fmt::Display) {
+    debug!("[peer] {addr} {what}");
+    INBOUND_HANDSHAKE_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some((n, secs)) = INBOUND_FAILURE_LOG.note(std::time::Instant::now()) {
+        warn!("[peer] {n} incoming connections failed their handshake in the last {secs} s");
+    }
+}
+
 impl UnknownSkeyLog {
+    pub const fn new() -> Self {
+        Self {
+            window: std::sync::Mutex::new(None),
+        }
+    }
+
     /// Record one handshake. Returns `(count, seconds)` for the window that
     /// just closed when it is time to write its line, else `None`.
     pub fn note(&self, now: std::time::Instant) -> Option<(u64, u64)> {
@@ -1419,7 +1444,7 @@ pub(crate) async fn handle_incoming(
         match tokio::time::timeout(HS_TIMEOUT, stream.read_exact(&mut ya_rest[19..])).await {
             Ok(Ok(_)) => {}
             Ok(Err(_)) => {
-                warn!("[peer] {} MSE: failed to read Ya", addr);
+                note_inbound_failure(&addr, &"MSE: failed to read Ya");
                 return;
             }
             Err(_) => {
@@ -1521,7 +1546,7 @@ pub(crate) async fn handle_incoming(
                         );
                     }
                 } else {
-                    warn!("[peer] {} MSE handshake failed: {}", addr, e);
+                    note_inbound_failure(&addr, &format_args!("MSE handshake failed: {e}"));
                 }
                 return;
             }
@@ -3073,31 +3098,37 @@ mod unknown_skey_log_tests {
         );
     }
 
-    /// Any other way an encrypted handshake fails still has its warning, with
-    /// the peer's address, and is not counted as an unknown torrent.
+    /// Any other way an encrypted handshake fails is counted, not logged one
+    /// by one, and is not counted as an unknown torrent.
     #[test]
-    fn another_handshake_failure_still_writes_its_own_line() {
-        if !is_child("another_handshake_failure_still_writes_its_own_line") {
+    fn failed_handshakes_are_counted_not_logged_each() {
+        if !is_child("failed_handshakes_are_counted_not_logged_each") {
             return;
         }
         let out = Captured::default();
         let (rt, _g) = captured_runtime(&out);
         rt.block_on(async {
             let (mgr, disk) = manager("other");
-            for _ in 0..3 {
-                // A public key's worth of bytes, then the peer hangs up.
+            for _ in 0..200 {
+                // Twenty bytes that are no BitTorrent handshake, then the
+                // peer hangs up.
                 serve_one(&mgr, &disk, |mut c| async move {
-                    c.write_all(&[1u8; 96]).await.unwrap();
+                    c.write_all(&[1u8; 20]).await.unwrap();
                     c.shutdown().await.unwrap();
                 })
                 .await;
             }
         });
         let text = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
+        let lines = text.lines().filter(|l| l.contains("[peer]")).count();
+        assert!(
+            lines <= 1,
+            "{lines} log lines for 200 failed handshakes in one window: {text}"
+        );
         assert_eq!(
-            text.matches("MSE handshake failed").count(),
-            3,
-            "one warning per failure: {text}"
+            super::INBOUND_HANDSHAKE_FAILURES.load(Ordering::Relaxed),
+            200,
+            "{text}"
         );
         assert_eq!(
             super::UNKNOWN_SKEY_HANDSHAKES.load(Ordering::Relaxed),
