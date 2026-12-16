@@ -156,30 +156,27 @@ pub fn retry_hint(err: &str) -> Option<RetryHint> {
 /// `key` lets a tracker recognise a peer whose address changed, which only
 /// works if nobody else can produce it. Hashing the peer id alone would make
 /// it public: every peer we connect to reads our peer id in the handshake. So
-/// the hash is salted with a secret drawn once per process -- stable for the
-/// whole session, unguessable from anything we put on the wire.
+/// the hash is salted with a 128-bit secret drawn once per process -- stable
+/// for the whole session, and, being a SHA-1 cut to 32 bits, it gives no way
+/// back to the salt, nor to the key of another torrent, from the keys a
+/// tracker has seen.
 ///
 /// The info hash is part of the input: a tracker only compares keys within a
 /// torrent, so one key per torrent loses nothing, and the same value does not
 /// tie every torrent we announce together.
 pub fn announce_key(peer_id: &[u8], info_hash: &[u8; 20]) -> String {
-    static SALT: OnceLock<u64> = OnceLock::new();
-    key_with_salt(*SALT.get_or_init(rand::random::<u64>), peer_id, info_hash)
+    static SALT: OnceLock<u128> = OnceLock::new();
+    key_with_salt(*SALT.get_or_init(rand::random::<u128>), peer_id, info_hash)
 }
 
-fn key_with_salt(salt: u64, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
-    // FNV-1a, 32 bits. Opaque, stable, and cheap; secrecy comes from the salt.
-    let mut h: u32 = 0x811c_9dc5;
-    for b in salt
-        .to_le_bytes()
-        .iter()
-        .chain(peer_id.iter())
-        .chain(info_hash.iter())
-    {
-        h ^= *b as u32;
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    format!("{h:08x}")
+fn key_with_salt(salt: u128, peer_id: &[u8], info_hash: &[u8; 20]) -> String {
+    use sha1::{Digest, Sha1};
+    let digest = Sha1::new()
+        .chain_update(salt.to_le_bytes())
+        .chain_update(peer_id)
+        .chain_update(info_hash)
+        .finalize();
+    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Perform an HTTP tracker announce.
@@ -1539,6 +1536,30 @@ mod announce_wire_tests {
         let k = announce_key(pid, &ih);
         assert_eq!(k.len(), 8);
         assert!(k.chars().all(|c| c.is_ascii_hexdigit()), "{k}");
+    }
+
+    /// What an observer who knows the peer id and one key can do: undo the
+    /// 32-bit FNV-1a over the info hash and the peer id, then feed another
+    /// torrent's bytes through the state left by the secret. A key that is not
+    /// a plain FNV of the secret prefix defeats it.
+    #[test]
+    fn one_key_does_not_give_the_key_of_another_torrent() {
+        const P: u32 = 0x0100_0193;
+        let inv = (0..5).fold(1u32, |x, _| {
+            x.wrapping_mul(2u32.wrapping_sub(P.wrapping_mul(x)))
+        });
+        assert_eq!(inv.wrapping_mul(P), 1);
+        let pid = b"-HY4240-abcdefghijkl";
+        let (ih1, ih2) = ([1u8; 20], [2u8; 20]);
+        let mut h = u32::from_str_radix(&announce_key(pid, &ih1), 16).unwrap();
+        for b in ih1.iter().rev().chain(pid.iter().rev()) {
+            h = h.wrapping_mul(inv) ^ *b as u32;
+        }
+        for b in pid.iter().chain(ih2.iter()) {
+            h ^= *b as u32;
+            h = h.wrapping_mul(P);
+        }
+        assert_ne!(format!("{h:08x}"), announce_key(pid, &ih2));
     }
 
     /// Both family answers speak for one tracker: the stricter floor and the
