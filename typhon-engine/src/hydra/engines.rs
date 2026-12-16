@@ -286,6 +286,16 @@ impl Drop for EngineHost {
     }
 }
 
+/// How many `stopped` announces a removal may have in flight at once, all
+/// engines together. A bulk delete of started torrents used to send one per
+/// copy at the same instant.
+const DEPARTURES_AT_ONCE: usize = 16;
+
+fn departure_permits() -> &'static tokio::sync::Semaphore {
+    static PERMITS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| tokio::sync::Semaphore::new(DEPARTURES_AT_ONCE))
+}
+
 impl EngineHost {
     /// Build the engines described by the config and load their durable state.
     ///
@@ -938,6 +948,11 @@ impl EngineHost {
         };
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
+                // A bulk removal queues one task per copy: only a few send at
+                // a time, the rest wait here (a parked task costs next to
+                // nothing). The budget starts once the permit is held, so a
+                // queued departure is not cut short by the ones ahead of it.
+                let _permit = departure_permits().acquire().await;
                 let _ =
                     tokio::time::timeout(budget, crate::announce::runner::depart(t, policy, port))
                         .await;

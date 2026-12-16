@@ -2282,3 +2282,83 @@ async fn slow_i2p_departures_cannot_take_all_workers_before_standard_engines() {
     replied.await.unwrap();
     stuck.abort();
 }
+
+/// A bulk removal of started torrents sends their `stopped` announces a few at
+/// a time, not all at once: the tracker sees a bounded number of connections
+/// and still hears every departure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn g6_a_bulk_departure_is_bounded_and_complete() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use typhon_engine::torrent::meta::{tracker_key, TrackerSlot};
+    const TORRENTS: usize = 48;
+    let s = st("g6-bulk-departure");
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let stopped = Arc::new(AtomicUsize::new(0));
+    let (l, p, n) = (live.clone(), peak.clone(), stopped.clone());
+    let app = axum::Router::new().route(
+        "/announce",
+        axum::routing::get(move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+            let (l, p, n) = (l.clone(), p.clone(), n.clone());
+            async move {
+                let now = l.fetch_add(1, Ordering::SeqCst) + 1;
+                p.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                l.fetch_sub(1, Ordering::SeqCst);
+                if q.unwrap_or_default().contains("event=stopped") {
+                    n.fetch_add(1, Ordering::SeqCst);
+                }
+                b"d8:intervali1800e5:peers0:e".to_vec()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let engine = s.engines.get("race").unwrap();
+    let policy = crate::announce::policy::Policy {
+        peer_id: "-HY0001-abcdefghijkl".into(),
+        no_ipv6: true,
+        ..Default::default()
+    };
+    assert!(engine
+        .announce_policy
+        .set(Arc::new(std::sync::RwLock::new(Arc::new(policy))))
+        .is_ok());
+    let path = s.dir.join("downloads").display().to_string();
+    let mut torrents = Vec::new();
+    for i in 0..TORRENTS {
+        let bytes = torrent_bytes(&format!("departing-{i:03}"));
+        let (hash, _) = add_torrent_bytes(&s, &bytes, "", &path, "", true, false, "race").unwrap();
+        let t = engine
+            .manager
+            .get(&crate::store::hex20(&hash).unwrap())
+            .unwrap();
+        *t.live_trackers.write() = vec![vec![url.clone()]];
+        t.announce_book.lock().unwrap().push(TrackerSlot {
+            key: tracker_key(&url),
+            started: true,
+            stopped_owed: true,
+            ..Default::default()
+        });
+        torrents.push(t);
+    }
+    for t in &torrents {
+        s.engines.spawn_departure("race", t.clone());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while stopped.load(Ordering::SeqCst) < TORRENTS {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("every departure reaches the tracker");
+    assert_eq!(stopped.load(Ordering::SeqCst), TORRENTS);
+    let peak = peak.load(Ordering::SeqCst);
+    assert!(
+        peak <= 16,
+        "{peak} stopped announces were in flight at once"
+    );
+}
