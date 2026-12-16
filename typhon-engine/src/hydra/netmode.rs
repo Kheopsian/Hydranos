@@ -24,10 +24,11 @@ pub const SOCKS5_KEYS: [&str; 6] = [
     "announce_proxy",
     "announce_ip",
 ];
-pub const PROXY_V2_KEYS: [&str; 3] = [
+pub const PROXY_V2_KEYS: [&str; 4] = [
     "listen_port_proxy_v2",
     "listen_addr_proxy_v2",
     "proxy_v2_trusted_sources",
+    "trusted_proxies",
 ];
 pub const GLUETUN_KEYS: [&str; 3] = ["gluetun_port_forward", "gluetun_url", "gluetun_api_key"];
 /// The tunnel assignments. Cleared by any other mode: a tunnel left enabled
@@ -96,7 +97,7 @@ pub fn cleared_keys(mode: &str) -> Vec<&'static str> {
 /// tunnel are all set up in `engines::connect`.
 fn fingerprint(s: &Session) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
         s.listen_port,
         s.bind_interface.trim(),
         s.enable_ipv6,
@@ -109,6 +110,7 @@ fn fingerprint(s: &Session) -> String {
         s.listen_port_proxy_v2,
         s.listen_addr_proxy_v2.trim(),
         s.proxy_v2_trusted_sources,
+        s.trusted_proxies,
         s.gluetun_port_forward,
         s.gluetun_url.trim(),
         s.gluetun_api_key,

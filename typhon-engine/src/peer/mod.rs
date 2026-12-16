@@ -762,7 +762,8 @@ pub async fn listen_proxy_v2(
         let u = utp_socket.clone();
         tokio::spawn(async move {
             let extras = tm.trusted_proxy_sources().to_vec();
-            match accept_proxied(stream, wire_addr, &extras).await {
+            let only = tm.trusted_proxies().map(|l| l.to_vec());
+            match accept_proxied(stream, wire_addr, &extras, only.as_deref()).await {
                 Ok((stream, real_addr)) => {
                     // Same rationale as the plain TCP listener: BT handshake
                     // catches real self-loops via peer_id, and the IP filter
@@ -797,8 +798,9 @@ async fn accept_proxied(
     mut stream: tokio::net::TcpStream,
     wire_addr: SocketAddr,
     trusted: &[std::net::IpAddr],
+    only: Option<&[proxy_protocol::Cidr]>,
 ) -> Result<(tokio::net::TcpStream, SocketAddr), String> {
-    if !is_trusted_proxy_source(&wire_addr, trusted) {
+    if !proxy_source_allowed(&wire_addr, trusted, only) {
         return Err(format!("reject untrusted src {}", wire_addr));
     }
     match tokio::time::timeout(
@@ -810,6 +812,21 @@ async fn accept_proxied(
         Ok(Ok(real_addr)) => Ok((stream, real_addr)),
         Ok(Err(e)) => Err(format!("parse err from {}: {}", wire_addr, e)),
         Err(_) => Err(format!("read timeout from {}", wire_addr)),
+    }
+}
+
+/// Whether `addr` may send a PROXY v2 header. With `trusted_proxies` set
+/// (`only`), exactly the addresses it lists, an empty list meaning nobody:
+/// neither the private ranges nor `proxy_v2_trusted_sources` add to it. Without
+/// it, the built-in rule of `is_trusted_proxy_source`.
+fn proxy_source_allowed(
+    addr: &SocketAddr,
+    extras: &[std::net::IpAddr],
+    only: Option<&[proxy_protocol::Cidr]>,
+) -> bool {
+    match only {
+        Some(list) => list.iter().any(|c| c.contains(addr.ip())),
+        None => is_trusted_proxy_source(addr, extras),
     }
 }
 
@@ -1709,6 +1726,7 @@ mod proxy_v2_accept_tests {
     async fn accept_as(
         wire: &str,
         trusted: &[std::net::IpAddr],
+        only: Option<&[super::proxy_protocol::Cidr]>,
         bytes: Vec<u8>,
     ) -> Result<std::net::SocketAddr, String> {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1719,7 +1737,7 @@ mod proxy_v2_accept_tests {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         });
         let (s, _) = l.accept().await.unwrap();
-        let out = accept_proxied(s, wire.parse().unwrap(), trusted)
+        let out = accept_proxied(s, wire.parse().unwrap(), trusted, only)
             .await
             .map(|(_, real)| real);
         client.abort();
@@ -1731,13 +1749,13 @@ mod proxy_v2_accept_tests {
     #[tokio::test]
     async fn a_trusted_relay_hands_over_the_real_peer_address() {
         let real = "198.51.100.7:51413".parse().unwrap();
-        let got = accept_as("127.0.0.1:40000", &[], header(real))
+        let got = accept_as("127.0.0.1:40000", &[], None, header(real))
             .await
             .unwrap();
         assert_eq!(got, std::net::SocketAddr::V4(real));
         // A public relay is trusted only once listed.
         let relay: std::net::IpAddr = "203.0.113.20".parse().unwrap();
-        let got = accept_as("203.0.113.20:40000", &[relay], header(real))
+        let got = accept_as("203.0.113.20:40000", &[relay], None, header(real))
             .await
             .unwrap();
         assert_eq!(got, std::net::SocketAddr::V4(real));
@@ -1748,17 +1766,84 @@ mod proxy_v2_accept_tests {
     #[tokio::test]
     async fn an_untrusted_source_is_refused() {
         let real = "198.51.100.7:51413".parse().unwrap();
-        let err = accept_as("203.0.113.66:40000", &[], header(real))
+        let err = accept_as("203.0.113.66:40000", &[], None, header(real))
             .await
             .unwrap_err();
         assert!(err.contains("untrusted"), "{err}");
         let listed: std::net::IpAddr = "203.0.113.20".parse().unwrap();
         assert!(
-            accept_as("203.0.113.66:40000", &[listed], header(real))
+            accept_as("203.0.113.66:40000", &[listed], None, header(real))
                 .await
                 .is_err(),
             "another listed IP is not this one"
         );
+    }
+
+    fn cidrs(list: &[&str]) -> Vec<super::proxy_protocol::Cidr> {
+        super::proxy_protocol::parse_trusted_proxies(list).unwrap()
+    }
+
+    /// ⭐ With `trusted_proxies` set, a private neighbour that is not listed is
+    /// no longer believed; the listed range and address are.
+    #[tokio::test]
+    async fn trusted_proxies_replaces_the_private_ranges() {
+        let real = "198.51.100.7:51413".parse().unwrap();
+        let only = cidrs(&["192.0.2.0/24", "2001:db8::1"]);
+        for wire in ["10.1.2.3:40000", "192.168.1.5:40000", "172.17.0.2:40000"] {
+            let err = accept_as(wire, &[], Some(&only), header(real))
+                .await
+                .unwrap_err();
+            assert!(err.contains("untrusted"), "{wire}: {err}");
+        }
+        let got = accept_as("192.0.2.9:40000", &[], Some(&only), header(real))
+            .await
+            .unwrap();
+        assert_eq!(got, std::net::SocketAddr::V4(real));
+    }
+
+    /// With the option present, the older extra list adds nothing, and an
+    /// empty list trusts no source at all, loopback included.
+    #[tokio::test]
+    async fn trusted_proxies_is_exclusive_and_empty_means_none() {
+        let real = "198.51.100.7:51413".parse().unwrap();
+        let extra: std::net::IpAddr = "203.0.113.20".parse().unwrap();
+        let only = cidrs(&["192.0.2.0/24"]);
+        assert!(
+            accept_as("203.0.113.20:40000", &[extra], Some(&only), header(real))
+                .await
+                .is_err()
+        );
+        let none = cidrs(&[]);
+        assert!(accept_as("127.0.0.1:40000", &[], Some(&none), header(real))
+            .await
+            .is_err());
+    }
+
+    /// Without the option nothing changes: the private neighbours are believed
+    /// as before.
+    #[tokio::test]
+    async fn without_trusted_proxies_the_private_ranges_are_still_believed() {
+        let real = "198.51.100.7:51413".parse().unwrap();
+        for wire in ["10.1.2.3:40000", "192.168.1.5:40000", "172.17.0.2:40000"] {
+            let got = accept_as(wire, &[], None, header(real)).await.unwrap();
+            assert_eq!(got, std::net::SocketAddr::V4(real), "{wire}");
+        }
+    }
+
+    /// ⭐ An address no peer can have is refused even from a trusted relay.
+    #[tokio::test]
+    async fn an_incoherent_declared_address_is_refused() {
+        for bad in [
+            "198.51.100.7:0",
+            "0.0.0.0:51413",
+            "224.0.0.1:51413",
+            "255.255.255.255:51413",
+        ] {
+            let err = accept_as("127.0.0.1:40000", &[], None, header(bad.parse().unwrap()))
+                .await
+                .unwrap_err();
+            assert!(err.contains("not a peer"), "{bad}: {err}");
+        }
     }
 }
 

@@ -1708,6 +1708,11 @@ fn engine_config(
         "proxy_v2_trusted_sources": session.proxy_v2_trusted_sources,
         "listen_when_proxied": session.listen_when_proxied.unwrap_or(true),
     });
+    // Absent stays absent: it is the engine's built-in rule, and `[]` is a
+    // different answer (no source trusted).
+    if let Some(list) = &session.trusted_proxies {
+        v["trusted_proxies"] = serde_json::json!(list);
+    }
     // An unwritten port keeps the engine's own default (1080) rather than 0,
     // which no SOCKS5 server listens on.
     if session.socks5_outbound_port != 0 {
@@ -1774,6 +1779,21 @@ mod network_wiring_tests {
 "
             ))
             .webseed_allow_internal
+        );
+    }
+
+    /// `trusted_proxies` reaches the engine as written: absent stays absent
+    /// (the built-in rule), `[]` stays empty (no source trusted).
+    #[test]
+    fn trusted_proxies_reaches_the_engine_and_absent_stays_absent() {
+        assert_eq!(cfg_of(&session("")).trusted_proxies, None);
+        assert_eq!(
+            cfg_of(&session("trusted_proxies = []\n")).trusted_proxies,
+            Some(vec![])
+        );
+        assert_eq!(
+            cfg_of(&session("trusted_proxies = [\"192.0.2.0/24\"]\n")).trusted_proxies,
+            Some(vec!["192.0.2.0/24".to_string()])
         );
     }
 

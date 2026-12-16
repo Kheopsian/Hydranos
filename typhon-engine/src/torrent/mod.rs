@@ -320,6 +320,9 @@ pub struct TorrentManager {
     /// guarantee only these can reach the PROXY v2 port; the header carries an
     /// attacker-chosen peer IP otherwise.
     trusted_proxy_sources: std::sync::OnceLock<Vec<std::net::IpAddr>>,
+    /// `trusted_proxies`: when set, the only sources whose PROXY v2 headers
+    /// are believed (an empty list: none). Unset keeps the built-in rule.
+    trusted_proxies: std::sync::OnceLock<Vec<crate::peer::proxy_protocol::Cidr>>,
     /// Runtime listen-port rebind requests for this engine's listeners (TCP
     /// and uTP). The supervisor in `peer::listen` binds the new port first and
     /// only then lets go of the old one, so a refused port leaves the engine
@@ -502,6 +505,15 @@ impl TorrentManager {
 
     pub fn set_trusted_proxy_sources(&self, ips: Vec<std::net::IpAddr>) {
         let _ = self.trusted_proxy_sources.set(ips);
+    }
+
+    /// The `trusted_proxies` allowlist, or None when the option is absent.
+    pub fn trusted_proxies(&self) -> Option<&[crate::peer::proxy_protocol::Cidr]> {
+        self.trusted_proxies.get().map(|v| v.as_slice())
+    }
+
+    pub fn set_trusted_proxies(&self, list: Vec<crate::peer::proxy_protocol::Cidr>) {
+        let _ = self.trusted_proxies.set(list);
     }
 
     /// Register this engine's listener rebind channel. Called once, by
@@ -798,6 +810,7 @@ impl TorrentManager {
             unknown_hashes: Default::default(),
             unknown_skeys: Default::default(),
             trusted_proxy_sources: std::sync::OnceLock::new(),
+            trusted_proxies: std::sync::OnceLock::new(),
             rebind_tx: std::sync::OnceLock::new(),
             live_port: std::sync::atomic::AtomicU16::new(0),
             external_port: std::sync::atomic::AtomicU16::new(0),

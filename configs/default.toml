@@ -323,9 +323,14 @@ share_limit_action = "stop"
 # Incoming peers forwarded by a relay (haproxy...) with a PROXY-v2 header that
 # carries their real address. 0 = no such listener. Loopback and private ranges
 # are always trusted as the relay; list a public relay explicitly.
+# trusted_proxies narrows that: addresses or CIDR ranges, IPv4 and IPv6, and
+# then ONLY these sources are believed (the private ranges and
+# proxy_v2_trusted_sources no longer count). Absent = the behaviour above;
+# [] = no source. A bad entry stops the start.
 # listen_port_proxy_v2 = 0
 # listen_addr_proxy_v2 = ""
 # proxy_v2_trusted_sources = []
+# trusted_proxies = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
 
 # ─────────────────────────────────────────────
 # HOARD SESSION - upload-optimized (long-term seeding)
@@ -416,9 +421,14 @@ share_limit_action = "stop"
 # Incoming peers forwarded by a relay (haproxy...) with a PROXY-v2 header that
 # carries their real address. 0 = no such listener. Loopback and private ranges
 # are always trusted as the relay; list a public relay explicitly.
+# trusted_proxies narrows that: addresses or CIDR ranges, IPv4 and IPv6, and
+# then ONLY these sources are believed (the private ranges and
+# proxy_v2_trusted_sources no longer count). Absent = the behaviour above;
+# [] = no source. A bad entry stops the start.
 # listen_port_proxy_v2 = 0
 # listen_addr_proxy_v2 = ""
 # proxy_v2_trusted_sources = []
+# trusted_proxies = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
 
 # ─────────────────────────────────────────────
 # VPN SPEEDTEST

@@ -199,6 +199,24 @@ pub async fn start(
         );
         mgr.set_trusted_proxy_sources(trusted);
     }
+    // `trusted_proxies`, when present, replaces the built-in rule. The Hydra
+    // config refuses a bad entry at load; the standalone engine is told here,
+    // and then trusts no one rather than the private ranges.
+    if let Some(list) = &config.trusted_proxies {
+        match crate::peer::proxy_protocol::parse_trusted_proxies(list) {
+            Ok(cidrs) => {
+                info!(
+                    "[engine] PROXY v2 headers are believed from {} listed source(s) only",
+                    cidrs.len()
+                );
+                mgr.set_trusted_proxies(cidrs);
+            }
+            Err(e) => {
+                warn!("[engine] {e}: no PROXY v2 source is trusted");
+                mgr.set_trusted_proxies(Vec::new());
+            }
+        }
+    }
     // TYPHON_DISABLE_UTP=1 skips uTP entirely, incoming included. An engine
     // with a SOCKS5 proxy no longer needs it to stay hidden: its OUTBOUND uTP
     // is refused in `tracker::open_peer` whatever this says. What is left is

@@ -84,6 +84,14 @@ pub struct EngineConfig {
     /// FW must restrict inbound 16271/16272 to these sources only.
     #[serde(default)]
     pub proxy_v2_trusted_sources: Vec<String>,
+    /// The only sources whose PROXY v2 headers are believed: addresses or CIDR
+    /// ranges, IPv4 and IPv6 (`["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]`).
+    /// Absent (the default): loopback, RFC 1918 and ULA sources plus
+    /// `proxy_v2_trusted_sources`. Present: exactly this list, and the other
+    /// two no longer count; an empty list trusts no source. An entry that is
+    /// not an address or a range is refused when the config is loaded.
+    #[serde(default)]
+    pub trusted_proxies: Option<Vec<String>>,
     /// SOCKS5 proxy EVERY outbound peer connection of this engine goes
     /// through, v4 and v6 alike. Empty = disabled, peers are dialled directly.
     ///

@@ -510,6 +510,11 @@ pub struct Session {
     pub listen_addr_proxy_v2: String,
     #[serde(default)]
     pub proxy_v2_trusted_sources: Vec<String>,
+    /// The only sources whose PROXY v2 headers are believed (addresses or CIDR
+    /// ranges). Absent: the private ranges plus `proxy_v2_trusted_sources`;
+    /// `[]`: none. See `typhon_engine::config::EngineConfig::trusted_proxies`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_proxies: Option<Vec<String>>,
     #[serde(default)]
     pub socks5_outbound_host: String,
     #[serde(default)]
@@ -1020,6 +1025,13 @@ impl Config {
         if let Some(e) = cfg.daemon.read_cache_error() {
             anyhow::bail!("{}: {e}", path.display());
         }
+        for engine in cfg.local_engines_as_written() {
+            if let Some(list) = &engine.session.trusted_proxies {
+                typhon_engine::peer::proxy_protocol::parse_trusted_proxies(list).map_err(|e| {
+                    anyhow::anyhow!("{}: engine {:?}: {e}", path.display(), engine.id)
+                })?;
+            }
+        }
         for (name, s) in [("race", &cfg.race), ("hoard", &cfg.hoard)] {
             if s.max_uploads >= 0 && !s.choking {
                 tracing::warn!(
@@ -1201,6 +1213,32 @@ mod tests {
             cfg.hoard.max_dials_per_sec, 50.0,
             "absent [hoard] must bound to 50"
         );
+    }
+
+    /// `trusted_proxies`: addresses and ranges load; one that is neither stops
+    /// the load and is named, in a role section and in an extra engine alike.
+    #[test]
+    fn trusted_proxies_is_checked_when_the_config_loads() {
+        let ok = Config::load(&write_tmp(
+            "tp-ok",
+            "[race]\ntrusted_proxies = [\"192.0.2.1\", \"198.51.100.0/24\", \"2001:db8::/32\"]\n\
+             [hoard]\ntrusted_proxies = []\n",
+        ))
+        .unwrap();
+        assert_eq!(ok.race.trusted_proxies.as_ref().unwrap().len(), 3);
+        assert_eq!(ok.hoard.trusted_proxies, Some(vec![]));
+        let absent = Config::load(&write_tmp("tp-absent", "[race]\nlisten_port = 1\n")).unwrap();
+        assert_eq!(absent.race.trusted_proxies, None);
+        for bad in [
+            "[race]\ntrusted_proxies = [\"not-an-ip\"]\n",
+            "[hoard]\ntrusted_proxies = [\"192.0.2.0/33\"]\n",
+            "[[engine]]\nname = \"vpn7\"\nrole = \"race\"\n[engine.session]\ntrusted_proxies = [\"192.0.2.0/x\"]\n",
+        ] {
+            let err = Config::load(&write_tmp("tp-bad", bad))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("trusted_proxies"), "{bad}: {err}");
+        }
     }
 
     /// `read_cache_mb`: absent is 256 MiB, 0 is no cache, anything out of
