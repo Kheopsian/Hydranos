@@ -1426,15 +1426,21 @@ impl DhtState {
         info_hash: Id20,
         addrs: &[SocketAddr],
     ) -> Option<SwarmEstimate> {
-        let answers = futures::future::join_all(
-            addrs
-                .iter()
-                .take(SCRAPE_NODES)
-                .map(|addr| self.request(Request::Scrape(info_hash), *addr)),
-        )
-        .await;
+        let requests = addrs
+            .iter()
+            .take(SCRAPE_NODES)
+            .map(|addr| self.request(Request::Scrape(info_hash), *addr));
+        Self::collect_scrapes(requests).await
+    }
+
+    async fn collect_scrapes(
+        requests: impl Iterator<Item = impl std::future::Future<Output = anyhow::Result<ResponseOrError>>>,
+    ) -> Option<SwarmEstimate> {
+        // Each request waits for the same rate limiter. Only poll the requests
+        // that woke up. The union of the filters is independent of arrival order.
+        let mut answers = requests.collect::<FuturesUnordered<_>>();
         let mut union = ScrapeUnion::default();
-        for answer in answers {
+        while let Some(answer) = answers.next().await {
             if let Ok(ResponseOrError::Response(r)) = answer {
                 union.add(
                     r.bf_sd.as_ref().map(|b| b.as_ref()),
@@ -1465,6 +1471,32 @@ impl DhtState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_scrape_reply_does_not_repoll_a_sleeping_sibling() {
+        let polls = std::cell::Cell::new(0);
+        let (first, rx1) = tokio::sync::oneshot::channel::<()>();
+        let (second, rx2) = tokio::sync::oneshot::channel::<()>();
+        let requests = [rx1, rx2].into_iter().enumerate().map(|(i, mut rx)| {
+            let polls = &polls;
+            futures::future::poll_fn(move |cx| {
+                if i == 0 {
+                    polls.set(polls.get() + 1);
+                }
+                rx.poll_unpin(cx).map(|_| Err(anyhow::anyhow!("no filters")))
+            })
+        });
+        let result = DhtState::collect_scrapes(requests);
+        tokio::pin!(result);
+        assert!(futures::poll!(&mut result).is_pending());
+        assert_eq!(polls.get(), 1);
+        second.send(()).unwrap();
+        assert!(futures::poll!(&mut result).is_pending());
+        assert_eq!(polls.get(), 1);
+        first.send(()).unwrap();
+        assert!(result.await.is_none());
+        assert_eq!(polls.get(), 2);
+    }
 
     async fn local_node() -> Arc<DhtState> {
         DhtState::with_config(DhtConfig {
