@@ -335,7 +335,8 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast
 
       # The tests that only mean something on NTFS: a data file made without
-      # preallocation really is sparse. The run above
+      # preallocation really is sparse, and a junction or a link in a data
+      # path does not lead out of the download roots. The run above
       # already contains them; this step names them, and fails when the filters
       # select fewer than there are -- a renamed test must not turn this green
       # by running nothing.
@@ -345,8 +346,10 @@ jobs:
         env:
           RUSTFLAGS: "--cfg tokio_unstable"
         run: |
-          $expected = 1
-          $out = cargo test --locked --lib disk::disk_tests::win_ -- --test-threads=1 2>&1 | Out-String
+          # cargo takes one test filter; several go to the test harness,
+          # after the --.
+          $expected = 6
+          $out = cargo test --locked --lib -- --test-threads=1 disk::win_names_tests disk::win_link_tests disk::disk_tests::win_ 2>&1 | Out-String
           Write-Output $out
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ($out -notmatch "test result: ok\. (\d+) passed") { Write-Output "::error::no test result"; exit 1 }

@@ -74,12 +74,59 @@ fn check_open_identity(
     Ok(())
 }
 
+/// Whether `real`, the canonical form of `path`, names another place: the path
+/// goes through a link. On Windows the canonical form is the verbatim one
+/// (`\\?\C:\...`, `\\?\UNC\...`) and its case is the disk's, so both are
+/// compared without the prefix, without case and with one separator.
+#[cfg(any(windows, test))]
+fn windows_names_differ(path: &str, real: &str) -> bool {
+    fn plain(s: &str) -> String {
+        let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s.to_string()
+        };
+        s.replace('/', r"\").trim_end_matches('\\').to_lowercase()
+    }
+    plain(path) != plain(real)
+}
+
+fn goes_through_link(path: &std::path::Path, real: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    return windows_names_differ(&path.to_string_lossy(), &real.to_string_lossy());
+    #[cfg(not(windows))]
+    return real != path;
+}
+
+/// (volume serial, file index) of an open file: what tells two handles on the
+/// same file from two files.
+#[cfg(windows)]
+fn windows_file_id(f: &File) -> std::io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    // SAFETY: a zeroed plain-data struct, a valid open handle, and a valid out
+    // pointer to that struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
 /// After a data file is opened, ALWAYS, as its descriptor enters the cache
-/// (never per block): resolve the path; if it goes through a link, the target
-/// has to pass the installed policy; and in every case the descriptor has to
-/// be the file the path (or its target) names now, which closes a link put
-/// there between any earlier look and the open. Unix only: Windows opens
-/// follow links as before and no reparse point is looked at.
+/// (never per block): resolve the path; if it goes through a link (a symbolic
+/// link, or on Windows a junction too), the target has to pass the installed
+/// policy; and in every case the descriptor has to be the file the path (or
+/// its target) names now, which closes a link put there between any earlier
+/// look and the open.
 #[cfg(unix)]
 fn vet_opened(path: &std::path::Path, f: &File) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -89,7 +136,7 @@ fn vet_opened(path: &std::path::Path, f: &File) -> std::io::Result<()> {
             "{path:?} cannot be resolved after it was opened ({e}), refused"
         ))
     })?;
-    let named = if canon != path {
+    let named = if goes_through_link(path, &canon) {
         judge_target(path, &canon)?;
         std::fs::metadata(&canon)?
     } else {
@@ -103,7 +150,32 @@ fn vet_opened(path: &std::path::Path, f: &File) -> std::io::Result<()> {
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn vet_opened(path: &std::path::Path, f: &File) -> std::io::Result<()> {
+    let canon = std::fs::canonicalize(path).map_err(|e| {
+        std::io::Error::other(format!(
+            "{path:?} cannot be resolved after it was opened ({e}), refused"
+        ))
+    })?;
+    if goes_through_link(path, &canon) {
+        judge_target(path, &canon)?;
+    }
+    // What the path names now, opened by its resolved name (a folder, or a
+    // name that no longer opens, is refused).
+    let named = File::open(&canon).map_err(|e| {
+        std::io::Error::other(format!(
+            "{path:?} names something that does not open as a file ({e}), refused"
+        ))
+    })?;
+    check_open_identity(
+        path,
+        windows_file_id(f)?,
+        windows_file_id(&named)?,
+        std::fs::metadata(&canon)?.is_file(),
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
 fn vet_opened(_path: &std::path::Path, _f: &File) -> std::io::Result<()> {
     Ok(())
 }
@@ -112,20 +184,20 @@ fn vet_opened(_path: &std::path::Path, _f: &File) -> std::io::Result<()> {
 /// there, if it is reached through a link, has to pass the policy, so nothing is
 /// made (even briefly) where the policy forbids it.
 fn vet_creation(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     for above in path.ancestors().skip(1) {
         // Not there yet (or a link to nothing, which no creation goes
         // through): what is above it decides.
         let Ok(real) = std::fs::canonicalize(above) else {
             continue;
         };
-        if real != above {
+        if goes_through_link(above, &real) {
             let rest = path.strip_prefix(above).unwrap_or(path);
             judge_target(path, &real.join(rest))?;
         }
         break;
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let _ = path;
     Ok(())
 }
@@ -4982,6 +5054,143 @@ mod link_tests {
         // Deleted since: meant to go, nothing to say.
         let gone = sync("none");
         assert_eq!((gone.synced, gone.failed.len()), (0, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Whether a path goes through a link, compared by name where Windows writes
+/// its canonical form with a prefix and the disk's case. Pure: it runs
+/// everywhere, and the Windows CI selects it with the other `win_` tests.
+#[cfg(test)]
+mod win_names_tests {
+    use super::windows_names_differ as differ;
+
+    #[test]
+    fn win_the_verbatim_form_of_the_same_place_is_not_a_link() {
+        assert!(!differ(r"C:\dl\a.bin", r"\\?\C:\dl\a.bin"));
+        assert!(!differ(r"C:/dl/a.bin", r"\\?\c:\DL\a.bin"));
+        assert!(!differ(r"C:\dl\", r"\\?\C:\dl"));
+        assert!(!differ(r"\\host\share\a.bin", r"\\?\UNC\host\share\a.bin"));
+    }
+
+    #[test]
+    fn win_another_place_is_a_link() {
+        assert!(differ(r"C:\dl\dir\a.bin", r"\\?\C:\daemon_own\a.bin"));
+        assert!(differ(r"C:\dl\a.bin", r"\\?\D:\dl\a.bin"));
+        assert!(differ(r"\\host\share\a.bin", r"\\?\C:\a.bin"));
+    }
+}
+
+/// Windows: a junction or a link in a data path is judged as a symbolic link is
+/// on Unix (`link_tests`). They run only on the Windows CI job.
+#[cfg(all(test, windows))]
+mod win_link_tests {
+    use super::*;
+    use std::os::windows::fs::FileExt;
+
+    fn install_policy() {
+        set_link_policy(Some(Arc::new(|target: &std::path::Path| {
+            if target.components().any(|c| c.as_os_str() == "daemon_own") {
+                Err("it is in a folder of the daemon".to_string())
+            } else {
+                Ok(())
+            }
+        })));
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("typhon_winlink_{}_{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::canonicalize(&d).unwrap()
+    }
+
+    /// A directory junction `link` to `target` (no privilege needed).
+    fn junction(link: &std::path::Path, target: &std::path::Path) {
+        let plain =
+            |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", &plain(link), &plain(target)])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J: {out:?}");
+    }
+
+    #[test]
+    fn win_a_junction_to_a_file_of_the_daemon_is_refused() {
+        install_policy();
+        let root = scratch("daemon");
+        let (daemon, dl) = (root.join("daemon_own"), root.join("downloads"));
+        std::fs::create_dir_all(&daemon).unwrap();
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(daemon.join("config.toml"), b"secret").unwrap();
+        junction(&dl.join("dir"), &daemon);
+
+        let w = get_or_open_rw(&dl.join("dir").join("config.toml"))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(w.to_string().contains("refused"), "{w}");
+        let r = get_or_open(&dl.join("dir").join("config.toml"))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(r.to_string().contains("refused"), "{r}");
+        open_rw_fresh(&dl.join("dir").join("config.toml"))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read(daemon.join("config.toml")).unwrap(),
+            b"secret"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cross-seeding through a junction to an allowed place still works, and a
+    /// plain file is not taken for a link.
+    #[test]
+    fn win_a_junction_to_an_allowed_place_and_a_plain_file_still_open() {
+        install_policy();
+        let root = scratch("seed");
+        let (dl, lib) = (root.join("downloads"), root.join("library"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("e1.mkv"), b"abcdefghij").unwrap();
+        junction(&dl.join("show"), &lib);
+
+        let w = get_or_open_rw(&dl.join("show").join("e1.mkv")).unwrap();
+        w.seek_write(b"XY", 1).unwrap();
+        assert_eq!(std::fs::read(lib.join("e1.mkv")).unwrap(), b"aXYdefghij");
+        let p = get_or_open_rw(&dl.join("plain.dat")).unwrap();
+        p.seek_write(b"ok", 0).unwrap();
+        assert_eq!(std::fs::read(dl.join("plain.dat")).unwrap(), b"ok");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Nothing is created behind a junction or a file link the policy forbids.
+    #[test]
+    fn win_nothing_is_created_through_a_link_to_the_daemon() {
+        install_policy();
+        let root = scratch("create");
+        let (daemon, dl) = (root.join("daemon_own"), root.join("downloads"));
+        std::fs::create_dir_all(&daemon).unwrap();
+        std::fs::create_dir_all(&dl).unwrap();
+        junction(&dl.join("dir"), &daemon);
+        get_or_open_rw(&dl.join("dir").join("made.dat"))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            !daemon.join("made.dat").exists(),
+            "created through the junction"
+        );
+
+        // A file link needs a privilege some accounts lack: judged when it can
+        // be made.
+        if std::os::windows::fs::symlink_file(daemon.join("later.dat"), dl.join("s.dat")).is_ok() {
+            get_or_open_rw(&dl.join("s.dat")).map(|_| ()).unwrap_err();
+            assert!(
+                !daemon.join("later.dat").exists(),
+                "created through the link"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
