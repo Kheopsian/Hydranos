@@ -80,6 +80,10 @@ url = "2"
 # Named so the qBittorrent importer can tell a refused certificate apart from
 # a host that does not answer: reqwest only says "error sending request".
 rustls = { version = "0.23", default-features = false }
+# The API over https when `[daemon] tls_cert` and `tls_key` are set
+# (hydra/httpserve.rs). Already in the tree (it served the test stand-in for a
+# qBittorrent WebUI as a dev-dependency), same crypto as reqwest (ring).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 num-bigint = "0.4"
 num-traits = "0.2"
 librqbit-utp = "0.7"
@@ -160,9 +164,6 @@ criterion = { version = "0.5", features = ["html_reports"] }
 # A paused clock (`start_paused`, `advance`) lets a test cross a 30 s or a 24 h
 # timer without waiting for it. Test builds only; adds no crate.
 tokio = { version = "1", features = ["test-util"] }
-# A stand-in qBittorrent behind a self-signed certificate. Already in the tree
-# through reqwest, with the same crypto (ring); adds no crate.
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 # A self-signed certificate made at test time, so no key sits in the source.
 # Pinned; ring only (already in the tree), no pem, no aws-lc-rs.
 rcgen = { version = "=0.13.2", default-features = false, features = ["ring"] }

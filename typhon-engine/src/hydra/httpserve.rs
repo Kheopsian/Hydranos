@@ -93,10 +93,66 @@ fn timed_body(
 /// keep-alive connection included), and past `max_connections` the next
 /// connection waits in the kernel's backlog until one closes. HTTP/1 only, as
 /// axum::serve was built here.
+#[cfg(test)]
 pub async fn serve(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     limits: Limits,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    serve_tls(listener, app, limits, None, shutdown).await
+}
+
+/// The certificate and key `[daemon] tls_cert` and `tls_key` name, ready to
+/// serve with; `None` when neither is set (plain http, as always). One set
+/// without the other, an unreadable or empty file, a key that does not match
+/// the certificate: an error that says which, so the daemon refuses to start
+/// rather than serve http where https was asked for.
+pub fn load_tls(cert: &str, key: &str) -> Result<Option<tokio_rustls::TlsAcceptor>, String> {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    use tokio_rustls::rustls::{self, crypto::ring};
+    let (cert, key) = (cert.trim(), key.trim());
+    match (cert.is_empty(), key.is_empty()) {
+        (true, true) => return Ok(None),
+        (false, true) => return Err("[daemon] tls_cert is set but tls_key is not".into()),
+        (true, false) => return Err("[daemon] tls_key is set but tls_cert is not".into()),
+        (false, false) => {}
+    }
+    let cert_pem = std::fs::read(cert)
+        .map_err(|e| format!("[daemon] tls_cert {cert}: cannot read the file: {e}"))?;
+    let key_pem = std::fs::read(key)
+        .map_err(|e| format!("[daemon] tls_key {key}: cannot read the file: {e}"))?;
+    let chain = CertificateDer::pem_slice_iter(&cert_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("[daemon] tls_cert {cert}: not a PEM certificate: {e}"))?;
+    if chain.is_empty() {
+        return Err(format!(
+            "[daemon] tls_cert {cert}: no certificate in the file"
+        ));
+    }
+    let key = PrivateKeyDer::from_pem_slice(&key_pem)
+        .map_err(|e| format!("[daemon] tls_key {key}: not a PEM private key: {e}"))?;
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("tls: {e}"))?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .map_err(|e| format!("[daemon] tls_cert / tls_key: {e}"))?;
+    // The server speaks HTTP/1 only.
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Some(tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(
+        config,
+    ))))
+}
+
+/// `serve`, over TLS when `tls` is given: the handshake has `header_timeout`
+/// like a request's headers, and a client that fails it is dropped.
+pub async fn serve_tls(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    limits: Limits,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     use hyper_util::rt::{TokioIo, TokioTimer};
@@ -151,11 +207,29 @@ pub async fn serve(
         });
         // The headers and the request body are timed; the response is not: the
         // event stream and the log tail run for as long as a tab is open.
-        let conn = graceful.watch(builder.serve_connection(TokioIo::new(stream), svc));
-        tokio::spawn(async move {
-            let _ = conn.await;
-            drop(permit);
-        });
+        match tls.clone() {
+            None => {
+                let conn = graceful.watch(builder.serve_connection(TokioIo::new(stream), svc));
+                tokio::spawn(async move {
+                    let _ = conn.await;
+                    drop(permit);
+                });
+            }
+            Some(acceptor) => {
+                let watcher = graceful.watcher();
+                let builder = builder.clone();
+                tokio::spawn(async move {
+                    let handshake =
+                        tokio::time::timeout(limits.header_timeout, acceptor.accept(stream)).await;
+                    if let Ok(Ok(stream)) = handshake {
+                        let conn =
+                            watcher.watch(builder.serve_connection(TokioIo::new(stream), svc));
+                        let _ = conn.await;
+                    }
+                    drop(permit);
+                });
+            }
+        }
     }
     drop(listener);
     graceful.shutdown().await;
@@ -471,5 +545,147 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 200"));
+    }
+
+    fn b64(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    out.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    fn pem(label: &str, der: &[u8]) -> String {
+        let body = b64(der)
+            .as_bytes()
+            .chunks(64)
+            .map(|l| std::str::from_utf8(l).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+    }
+
+    /// A self-signed certificate for `localhost` made for this run, written as
+    /// PEM files under a directory of its own: (dir, cert path, key path, DER).
+    fn pem_files(tag: &str) -> (std::path::PathBuf, String, String, Vec<u8>) {
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("hydra-tls-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (c, k) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&c, pem("CERTIFICATE", made.cert.der())).unwrap();
+        std::fs::write(&k, pem("PRIVATE KEY", &made.key_pair.serialize_der())).unwrap();
+        (
+            dir,
+            c.display().to_string(),
+            k.display().to_string(),
+            made.cert.der().to_vec(),
+        )
+    }
+
+    /// `tls_cert` and `tls_key` absent: no acceptor, http as always. Present
+    /// and usable: an acceptor. One without the other, a missing file, a file
+    /// that holds no certificate or no key, a key that is not the
+    /// certificate's: a refusal that names the setting.
+    #[test]
+    fn tls_files_are_loaded_or_refused_with_a_reason() {
+        assert!(load_tls("", "").unwrap().is_none());
+        assert!(load_tls("  ", "").unwrap().is_none());
+        let (dir, cert, key, _) = pem_files("load");
+        assert!(load_tls(&cert, &key).unwrap().is_some());
+        let e = load_tls(&cert, "").err().unwrap();
+        assert!(e.contains("tls_key"), "{e}");
+        let e = load_tls("", &key).err().unwrap();
+        assert!(e.contains("tls_cert"), "{e}");
+        let e = load_tls(&format!("{cert}.absent"), &key).err().unwrap();
+        assert!(e.contains("tls_cert") && e.contains("cannot read"), "{e}");
+        let e = load_tls(&cert, &format!("{key}.absent")).err().unwrap();
+        assert!(e.contains("tls_key") && e.contains("cannot read"), "{e}");
+        // A key where the certificate should be, and the reverse.
+        assert!(load_tls(&key, &key).err().unwrap().contains("tls_cert"));
+        assert!(load_tls(&cert, &cert).err().unwrap().contains("tls_key"));
+        // Another certificate's key.
+        let (dir2, _, other_key, _) = pem_files("other");
+        let e = load_tls(&cert, &other_key).err().unwrap();
+        assert!(e.contains("tls_cert / tls_key"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    /// With a certificate the port speaks https: a client that trusts it is
+    /// served, and a plain-text request gets no HTTP answer.
+    #[tokio::test]
+    async fn the_api_answers_https_when_a_certificate_is_given() {
+        use tokio_rustls::rustls;
+        let (dir, cert, key, der) = pem_files("serve");
+        let acceptor = load_tls(&cert, &key).unwrap().unwrap();
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "secure" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let limits = Limits {
+            header_timeout: Duration::from_secs(2),
+            ..Limits::default()
+        };
+        tokio::spawn(serve_tls(
+            listener,
+            app,
+            limits,
+            Some(acceptor),
+            async move {
+                let _ = rx.await;
+            },
+        ));
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(der))
+            .unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client));
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut tls = connector.connect(name, tcp).await.expect("the handshake");
+        tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = tls.read_to_end(&mut got).await;
+        let got = String::from_utf8_lossy(&got).into_owned();
+        assert!(
+            got.starts_with("HTTP/1.1 200") && got.ends_with("secure"),
+            "{got}"
+        );
+
+        // Plain http on the same port is not answered.
+        let mut plain = TcpStream::connect(addr).await.unwrap();
+        plain
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), plain.read_to_end(&mut got)).await;
+        assert!(
+            !String::from_utf8_lossy(&got).contains("HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&got)
+        );
+        let _ = tx.send(());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

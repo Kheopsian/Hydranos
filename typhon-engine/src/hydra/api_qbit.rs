@@ -786,11 +786,12 @@ pub(super) async fn qbit_login(
     // when the request itself came in over https: the *arr stack talks to this
     // over plain HTTP on the LAN, and a cookie marked Secure would simply never
     // come back there.
-    let secure = if session_cookie_secure(&headers, &cfg.daemon.public_url) {
-        "; Secure"
-    } else {
-        ""
-    };
+    let secure =
+        if cfg.daemon.tls_enabled() || session_cookie_secure(&headers, &cfg.daemon.public_url) {
+            "; Secure"
+        } else {
+            ""
+        };
     let cookie = format!(
         "{}={}; Path=/; HttpOnly; SameSite=Lax{}",
         crate::session::COOKIE_NAME,

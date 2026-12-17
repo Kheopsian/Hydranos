@@ -130,6 +130,13 @@ create_torrent_folder = false
 # set a header, with api_key_in_query below): give Prometheus one. false makes
 # it public again.
 # metrics_require_key = true
+# Serve the API over https: paths of a PEM certificate chain and a PEM private
+# key, both readable. The API then answers https on its port (and no longer
+# http: a client, a *arr or a Docker probe must use https://). Empty (the
+# default) = plain http. A set path that cannot be read, or a cert without its
+# key, stops the daemon at start with the reason; it never falls back to http.
+# tls_cert = "/config/tls/cert.pem"
+# tls_key = "/config/tls/key.pem"
 # Host names the API answers to. A request whose Host is none of these gets a
 # 403 that names the host to add: an IP address, localhost, a name without a dot
 # (a container name such as hydra-go), a name ending in .local, .lan,

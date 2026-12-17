@@ -750,8 +750,12 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     // could never be seen. A port already taken also fails here, in the
     // first second, instead of after the whole load.
     startup::started_at();
+    // Before the port opens: a certificate that cannot be used is a refusal to
+    // start, not a daemon that quietly serves http.
+    let tls = httpserve::load_tls(&config.daemon.tls_cert, &config.daemon.tls_key)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!(%addr, "hydra API listening (starting)");
+    tracing::info!(%addr, https = tls.is_some(), "hydra API listening (starting)");
     let router_slot: Arc<std::sync::OnceLock<axum::Router>> = Arc::new(std::sync::OnceLock::new());
     let gate = startup::gate(
         router_slot.clone(),
@@ -791,10 +795,11 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     // the sender cannot know which of ITS addresses the receiver can reach --
     // tunnels, NAT, several interfaces. The receiver can: it is the address the
     // request arrived from.
-    let mut serve = tokio::spawn(httpserve::serve(
+    let mut serve = tokio::spawn(httpserve::serve_tls(
         listener,
         gate,
         httpserve::Limits::default(),
+        tls,
         async move {
             shutdown_signal().await;
             shutdown::begin_stop();

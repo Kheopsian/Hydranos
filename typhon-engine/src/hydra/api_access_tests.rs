@@ -1594,7 +1594,11 @@ async fn a_host_nobody_listed_is_refused_by_default() {
     // No list at all: the same rule, which is the default.
     let d = state_from("hosts-nolist", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
     for host in ["hydra-go:8199", "192.0.2.10:8199", "box.lan", "localhost"] {
-        assert_eq!(host_status(&d.state, host, "/health").await, StatusCode::OK, "{host}");
+        assert_eq!(
+            host_status(&d.state, host, "/health").await,
+            StatusCode::OK,
+            "{host}"
+        );
     }
     for host in ["rebind.example.com", "evil.com.", "rebind.example.com:8199"] {
         for path in ["/health", "/metrics", "/api/login", "/api/v2/auth/login"] {
@@ -1623,13 +1627,17 @@ async fn a_host_nobody_listed_is_refused_by_default() {
         .uri("/health")
         .body(axum::body::Body::empty())
         .unwrap();
-    assert_eq!(call(&s.state, "10.0.0.7", req).await.status(), StatusCode::OK);
+    assert_eq!(
+        call(&s.state, "10.0.0.7", req).await.status(),
+        StatusCode::OK
+    );
 }
 
 /// The startup screen and the rescue screen answer under the same rule.
 #[tokio::test]
 async fn the_startup_and_rescue_surfaces_judge_the_host_too() {
-    let cfg: Config = toml::from_str("[daemon]\nallowed_hosts = [\"hydra.example.net\"]\n").unwrap();
+    let cfg: Config =
+        toml::from_str("[daemon]\nallowed_hosts = [\"hydra.example.net\"]\n").unwrap();
     let policy = HostPolicy::of(&cfg);
     let app = with_host_policy(
         Router::new().route("/health", get(|| async { "ok" })),
@@ -1646,7 +1654,11 @@ async fn the_startup_and_rescue_surfaces_judge_the_host_too() {
             .header("host", host)
             .body(axum::body::Body::empty())
             .unwrap();
-        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), want, "{host}");
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            want,
+            "{host}"
+        );
     }
 }
 
@@ -1667,13 +1679,26 @@ fn the_exposure_warning_names_what_is_public() {
     assert!(w.contains("/metrics") && w.contains("/health"), "{w}");
     let w = exposure_warning(&cfg("[daemon]\nmetrics_require_key = false\n")).unwrap();
     assert!(w.contains("/metrics") && !w.contains("/health"), "{w}");
-    assert!(exposure_warning(&cfg("[daemon]\nmetrics_require_key = true\nhealth_detail_requires_key = true\n")).is_none());
+    assert!(exposure_warning(&cfg(
+        "[daemon]\nmetrics_require_key = true\nhealth_detail_requires_key = true\n"
+    ))
+    .is_none());
     let open = "metrics_require_key = false\nhealth_detail_requires_key = false\n";
-    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"127.0.0.1\"\n{open}"))).is_none());
-    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"localhost\"\n{open}"))).is_none());
+    assert!(
+        exposure_warning(&cfg(&format!("[daemon]\napi_host = \"127.0.0.1\"\n{open}"))).is_none()
+    );
+    assert!(
+        exposure_warning(&cfg(&format!("[daemon]\napi_host = \"localhost\"\n{open}"))).is_none()
+    );
     assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"::1\"\n{open}"))).is_none());
-    assert!(exposure_warning(&cfg(&format!("[daemon]\npublic_url = \"https://h.example.net\"\n{open}"))).is_none());
-    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"192.0.2.10\"\n{open}"))).is_some());
+    assert!(exposure_warning(&cfg(&format!(
+        "[daemon]\npublic_url = \"https://h.example.net\"\n{open}"
+    )))
+    .is_none());
+    assert!(exposure_warning(&cfg(&format!(
+        "[daemon]\napi_host = \"192.0.2.10\"\n{open}"
+    )))
+    .is_some());
 }
 
 /// By default `/health` without the key is the status word and the version
@@ -1686,9 +1711,10 @@ async fn health_detail_and_metrics_want_the_key_by_default() {
     assert!(Config::default().daemon.health_detail_needs_key());
     let empty: Config = toml::from_str("").unwrap();
     assert!(empty.daemon.metrics_needs_key() && empty.daemon.health_detail_needs_key());
-    let open: Config =
-        toml::from_str("[daemon]\nmetrics_require_key = false\nhealth_detail_requires_key = false\n")
-            .unwrap();
+    let open: Config = toml::from_str(
+        "[daemon]\nmetrics_require_key = false\nhealth_detail_requires_key = false\n",
+    )
+    .unwrap();
     assert!(!open.daemon.metrics_needs_key() && !open.daemon.health_detail_needs_key());
 
     let s = state_from("d69-default", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
@@ -1718,4 +1744,26 @@ async fn health_detail_and_metrics_want_the_key_by_default() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     let r = call(&s.state, "10.0.0.7", get("/metrics", true)).await;
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// `tls_cert` and `tls_key` are read from `[daemon]`; with both set the API
+/// is https (no plain-HTTP warning, a Secure session cookie), and with neither
+/// it is http as before.
+#[test]
+fn the_tls_settings_are_read_from_the_daemon_section() {
+    let none: Config = toml::from_str("").unwrap();
+    assert!(!none.daemon.tls_enabled());
+    let one: Config = toml::from_str("[daemon]\ntls_cert = \"/c/cert.pem\"\n").unwrap();
+    assert!(!one.daemon.tls_enabled());
+    let both: Config =
+        toml::from_str("[daemon]\ntls_cert = \"/c/cert.pem\"\ntls_key = \"/c/key.pem\"\n").unwrap();
+    assert!(both.daemon.tls_enabled());
+    let open = "metrics_require_key = false\nhealth_detail_requires_key = false\n";
+    let plain: Config = toml::from_str(&format!("[daemon]\n{open}")).unwrap();
+    assert!(exposure_warning(&plain).is_some());
+    let tls: Config = toml::from_str(&format!(
+        "[daemon]\n{open}tls_cert = \"/c/cert.pem\"\ntls_key = \"/c/key.pem\"\n"
+    ))
+    .unwrap();
+    assert!(exposure_warning(&tls).is_none());
 }

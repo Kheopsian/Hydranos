@@ -20073,6 +20073,10 @@ pub(crate) fn exposure_warning(cfg: &Config) -> Option<String> {
     let host = cfg.daemon.api_host.trim();
     let host = if host.is_empty() { "0.0.0.0" } else { host };
     let bare = host.trim_start_matches('[').trim_end_matches(']');
+    // The API itself speaks https: nothing crosses the network in clear.
+    if cfg.daemon.tls_enabled() {
+        return None;
+    }
     let loopback = bare.eq_ignore_ascii_case("localhost")
         || bare
             .parse::<std::net::IpAddr>()

@@ -1119,10 +1119,7 @@ mod tests {
             StatusCode::UNAUTHORIZED,
             "the key in the address is refused by default"
         );
-        let q = with_daemon_options(
-            "obs-metrics-query",
-            "api_key_in_query = true",
-        );
+        let q = with_daemon_options("obs-metrics-query", "api_key_in_query = true");
         let (st, body) = get_with(&q, &format!("/metrics?apikey={KEY}"), None).await;
         assert_eq!(st, StatusCode::OK, "{body}");
         let (st, body) = get_with(&s, "/metrics", Some(KEY)).await;

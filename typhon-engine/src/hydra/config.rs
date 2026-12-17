@@ -98,6 +98,15 @@ pub struct Daemon {
     /// (`hydra.lan:8199`); case and a trailing dot do not matter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_hosts: Vec<String>,
+    /// Serve the API over https: paths of a PEM certificate chain and a PEM
+    /// private key. Both set and readable: the API answers https on its port.
+    /// Both empty (the default): http, as always. One without the other, or a
+    /// file that cannot be read or does not match: the daemon refuses to
+    /// start, never falls back to http.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tls_cert: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tls_key: String,
     /// The address this daemon is reached on, as a node being enrolled should
     /// use it (`https://hydra.example.net:9443`). Empty = the caller's `Host`
     /// header, as before.
@@ -239,6 +248,11 @@ impl Daemon {
     /// Put the read cache budget in force, now.
     pub fn apply_read_cache(&self) {
         typhon_engine::disk::ReadCache::process().set_budget(self.read_cache_bytes());
+    }
+
+    /// The API is served over https (`tls_cert` and `tls_key`).
+    pub fn tls_enabled(&self) -> bool {
+        !self.tls_cert.trim().is_empty() && !self.tls_key.trim().is_empty()
     }
 
     /// `/metrics` wants the key unless the file says `false`.
