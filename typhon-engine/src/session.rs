@@ -264,7 +264,9 @@ pub async fn start(
     let utp_socket = utp.get();
 
     // Start TCP listener for incoming peers (+ uTP accept loop if socket bound)
-    // Multi-binding: each binding has its own peer_id and (addr, port). Empty
+    // Multi-binding: each binding has its own peer_id and (addr, port); for a
+    // torrent only its fingerprint is used, the tail being the torrent's
+    // (`TorrentState::peer_id_or`), so a torrent is one peer on all. Empty
     // `bindings` in config falls back to legacy single-binding from
     // listen_interfaces / listen_port / peer_fingerprint.
     let resolved_bindings = config.resolved_bindings();

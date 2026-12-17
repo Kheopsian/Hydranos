@@ -363,6 +363,7 @@ async fn session_config_clone_keeps_the_listener_and_announce_peer_id_identical(
     let (ih, _) = manager
         .add_torrent_bytes(bytes, root.to_str().unwrap(), false, true)
         .unwrap();
+    let torrent = manager.get(&ih).unwrap();
     let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = held.local_addr().unwrap().port();
     drop(held);
@@ -382,9 +383,11 @@ async fn session_config_clone_keeps_the_listener_and_announce_peer_id_identical(
     let response = crate::peer::handshake::outgoing(&mut peer, &ih, b"-HY0001-abcdefghijkl")
         .await
         .unwrap();
+    // The torrent's own id under the engine's: what its trackers are told
+    // (`TorrentState::peer_id_or`, the announce runner's `torrent_peer_id`).
     assert_eq!(
         response.peer_id,
-        cfg.peer_id(),
+        torrent.peer_id_or(cfg.peer_id()),
         "the tracker must announce the ID returned by the listener"
     );
     let _ = std::fs::remove_dir_all(root);

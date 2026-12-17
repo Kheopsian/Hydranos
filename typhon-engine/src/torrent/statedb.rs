@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS torrent_state (
     data_lost        TEXT NOT NULL DEFAULT '',
     seed_only        INTEGER NOT NULL DEFAULT 0,
     data_vol         INTEGER NOT NULL DEFAULT 0,
-    recheck_pending  INTEGER NOT NULL DEFAULT 0
+    recheck_pending  INTEGER NOT NULL DEFAULT 0,
+    peer_id_tail     TEXT NOT NULL DEFAULT ''
 );
 ";
 
@@ -282,6 +283,13 @@ impl StateDb {
         // restart would have run.
         let _ = conn.execute(
             "ALTER TABLE torrent_state ADD COLUMN recheck_pending INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        // The torrent's own peer id tail, '' until it has one. Same
+        // migration; an older build ignores it, and the torrent then presents
+        // the engine's id again.
+        let _ = conn.execute(
+            "ALTER TABLE torrent_state ADD COLUMN peer_id_tail TEXT NOT NULL DEFAULT ''",
             [],
         );
         let _ = conn.execute_batch(
@@ -540,7 +548,7 @@ impl StateDb {
                     total_uploaded, total_downloaded, added_time, completed_time,
                     bitfield, trackers, seed_secs, up_limit, down_limit, download_order,
                     bitfield_sum, file_renames, data_lost, seed_only, data_vol,
-                    recheck_pending
+                    recheck_pending, peer_id_tail
              FROM torrent_state",
         ) {
             Ok(s) => s,
@@ -589,6 +597,7 @@ impl StateDb {
                 // Stored as the i64 of the same bits: SQLite has no u64.
                 data_vol: row.get::<_, i64>(18).unwrap_or(0) as u64,
                 recheck_pending: row.get::<_, i64>(19).unwrap_or(0) != 0,
+                peer_id_tail: row.get(20).unwrap_or_default(),
             })
         }
         let rows = match rows {
@@ -669,8 +678,8 @@ fn put_in(conn: &Connection, rd: &ResumeData) -> Result<(), rusqlite::Error> {
              total_uploaded, total_downloaded, added_time, completed_time,
              bitfield, trackers, seed_secs, up_limit, down_limit, download_order,
              bitfield_sum, file_renames, data_lost, seed_only, data_vol,
-             recheck_pending)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             recheck_pending, peer_id_tail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT(info_hash) DO UPDATE SET
             save_path=excluded.save_path,
             seed_mode=excluded.seed_mode,
@@ -690,7 +699,8 @@ fn put_in(conn: &Connection, rd: &ResumeData) -> Result<(), rusqlite::Error> {
             data_lost=excluded.data_lost,
             seed_only=excluded.seed_only,
             data_vol=excluded.data_vol,
-            recheck_pending=excluded.recheck_pending",
+            recheck_pending=excluded.recheck_pending,
+            peer_id_tail=excluded.peer_id_tail",
         params![
             rd.info_hash,
             rd.save_path,
@@ -712,6 +722,7 @@ fn put_in(conn: &Connection, rd: &ResumeData) -> Result<(), rusqlite::Error> {
             rd.seed_only as i64,
             rd.data_vol as i64,
             rd.recheck_pending as i64,
+            rd.peer_id_tail,
         ],
     )?;
     Ok(())
@@ -799,6 +810,7 @@ mod tests {
             seed_only: false,
             data_vol: 0,
             recheck_pending: false,
+            peer_id_tail: String::new(),
         }
     }
 

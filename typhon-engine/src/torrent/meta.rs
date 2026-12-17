@@ -1383,6 +1383,22 @@ impl Drop for TrackerTiersWrite<'_> {
     }
 }
 
+/// Bytes of a peer id after the client's eight-byte fingerprint.
+pub const PEER_ID_TAIL: usize = 12;
+
+/// Twelve random ASCII alphanumerics, the part of a peer id that is not the
+/// client's fingerprint (same alphabet as the engine's own id).
+pub fn draw_peer_id_tail() -> [u8; PEER_ID_TAIL] {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    let mut t = [0u8; PEER_ID_TAIL];
+    for b in &mut t {
+        *b =
+            b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[rng.gen_range(0..62)];
+    }
+    t
+}
+
 // A one-off shape; naming it would add an alias that nothing else uses.
 #[allow(clippy::type_complexity)]
 pub struct TorrentState {
@@ -1408,6 +1424,12 @@ pub struct TorrentState {
     ///
     /// None until this torrent has announced at least once since startup.
     pub announced_peer_id: RwLock<Option<([u8; 20], u64)>>,
+    /// The random tail of this torrent's own peer id, drawn once and kept in
+    /// its record (`peer_id_tail`), so a tracker and the swarm see the same id
+    /// for this torrent across restarts and a different one for every other
+    /// torrent (`peer_id_or`). Unset only until first asked, for a torrent
+    /// whose record predates per-torrent ids.
+    own_peer_tail: OnceLock<[u8; PEER_ID_TAIL]>,
     pub save_path: RwLock<PathBuf>,
     pub info_hash: InfoHash,
     pub added_time: i64,
@@ -1783,6 +1805,70 @@ impl TorrentState {
             .unwrap_or_default();
         link.leaving_n.fetch_sub(taken.len(), Ordering::AcqRel);
         taken
+    }
+
+    /// The peer id this torrent presents to its trackers and its peers.
+    ///
+    /// `engine_id` is the id the engine would present: its first eight bytes
+    /// (the client's fingerprint) are kept, so the id still names this client
+    /// and this version; the twelve after them are the torrent's own.
+    ///
+    /// With several bindings, each listener and dial passes its binding's id
+    /// here, and the announce passes the first binding's. The torrent's tail
+    /// wins over every binding's: a tail configured on a binding is never
+    /// presented for a torrent (it is left to what has no torrent yet, a
+    /// magnet's metadata fetch). Every binding's id starts with the client's
+    /// fingerprint (`EngineConfig::resolved_bindings` gives one naming another
+    /// client the engine's id), so a torrent is the same peer on every binding
+    /// and to every tracker.
+    ///
+    /// A torrent whose record predates per-torrent ids draws its tail here,
+    /// the first time it is asked: at its first announce after the restart
+    /// (the `started` every restart sends anyway) or its first handshake,
+    /// whichever comes first. Nothing extra is announced, and the rows reach
+    /// the store at the pace the scheduler admits torrents, through the
+    /// ordinary sweep (`edits_hash`), not all at once at startup.
+    pub fn peer_id_or(&self, engine_id: [u8; 20]) -> [u8; 20] {
+        let tail = self.own_peer_tail.get_or_init(draw_peer_id_tail);
+        let mut id = engine_id;
+        id[20 - PEER_ID_TAIL..].copy_from_slice(tail);
+        id
+    }
+
+    /// This torrent has its own peer id (drawn here or read from its record).
+    pub fn has_own_peer_id(&self) -> bool {
+        self.own_peer_tail.get().is_some()
+    }
+
+    /// Draw this torrent's own peer id tail if it has none. Returns true when
+    /// this call drew it. Never replaces one already set.
+    pub fn draw_own_peer_id(&self) -> bool {
+        let mut drew = false;
+        self.own_peer_tail.get_or_init(|| {
+            drew = true;
+            draw_peer_id_tail()
+        });
+        drew
+    }
+
+    /// Restore the tail read from the record. Anything but twelve ASCII
+    /// alphanumerics is ignored: the torrent then draws a new one at its
+    /// first use, as one that never had any.
+    pub fn restore_own_peer_id(&self, tail: &str) {
+        let b = tail.as_bytes();
+        if b.len() == PEER_ID_TAIL && b.iter().all(u8::is_ascii_alphanumeric) {
+            let mut t = [0u8; PEER_ID_TAIL];
+            t.copy_from_slice(b);
+            let _ = self.own_peer_tail.set(t);
+        }
+    }
+
+    /// The tail as the record keeps it, '' for none.
+    pub fn own_peer_id_tail(&self) -> String {
+        self.own_peer_tail
+            .get()
+            .map(|t| String::from_utf8_lossy(t).into_owned())
+            .unwrap_or_default()
     }
 
     /// Some tracker has heard `started` and not yet `stopped`: a session is
@@ -2335,6 +2421,7 @@ impl TorrentState {
         Self {
             live_trackers: TrackerTiers::new(std::mem::take(&mut meta.trackers)),
             announced_peer_id: RwLock::new(None),
+            own_peer_tail: OnceLock::new(),
             in_hot: AtomicBool::new(false),
             meta,
             save_path: RwLock::new(save_path),
@@ -3362,7 +3449,11 @@ mod tests {
         // tracker generation), so that a peer registering or a tracker list
         // written can say so without a handle on the manager. One pointer,
         // not an `OnceLock<Arc<_>>` (16): 8 MB at a million torrents.
-        let bound = if cfg!(windows) { 984 } else { 976 };
+        //
+        // Raised by 16: the torrent's own peer id tail (`own_peer_tail`, 12
+        // bytes and its `Once`), so each torrent presents its own id. The
+        // eight bytes of fingerprint are the engine's, not stored again.
+        let bound = if cfg!(windows) { 1000 } else { 992 };
         assert!(state <= bound, "TorrentState grew to {state} bytes");
         let meta = size_of::<TorrentMeta>();
         assert!(meta <= 160, "TorrentMeta grew to {meta} bytes");

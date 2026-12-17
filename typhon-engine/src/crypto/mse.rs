@@ -400,11 +400,12 @@ pub async fn handshake_incoming(
     our_peer_id: &[u8; 20],
     info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
+    let ours = *our_peer_id;
     handshake_incoming_with(
         stream,
         first_byte,
         remaining_ya,
-        our_peer_id,
+        &move |_: &[u8; 20]| ours,
         info_hash_lookup,
         false,
     )
@@ -418,7 +419,7 @@ pub async fn handshake_incoming_with(
     stream: &mut PeerTransport,
     first_byte: u8,
     remaining_ya: &[u8],
-    our_peer_id: &[u8; 20],
+    our_peer_id: &(dyn Fn(&[u8; 20]) -> [u8; 20] + Sync),
     info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
     rc4_only: bool,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
@@ -440,7 +441,7 @@ async fn handshake_incoming_gated(
     stream: &mut PeerTransport,
     first_byte: u8,
     remaining_ya: &[u8],
-    our_peer_id: &[u8; 20],
+    our_peer_id: &(dyn Fn(&[u8; 20]) -> [u8; 20] + Sync),
     info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
     rc4_only: bool,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
@@ -481,12 +482,13 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     xb: BigUint,
     yb_bytes: Vec<u8>,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
+    let ours = *our_peer_id;
     handshake_incoming_keyed_gated(
         dh_gate(),
         stream,
         first_byte,
         remaining_ya,
-        our_peer_id,
+        &move |_: &[u8; 20]| ours,
         info_hash_lookup,
         rc4_only,
         xb,
@@ -501,7 +503,7 @@ async fn handshake_incoming_keyed_gated<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     first_byte: u8,
     remaining_ya: &[u8],
-    our_peer_id: &[u8; 20],
+    our_peer_id: &(dyn Fn(&[u8; 20]) -> [u8; 20] + Sync),
     info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
     _rc4_only: bool,
     xb: BigUint,
@@ -680,7 +682,8 @@ async fn handshake_incoming_keyed_gated<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| e.to_string())?;
 
     // Send our BT handshake (encrypted)
-    let bt_hs = build_bt_handshake(&skey, our_peer_id);
+    // Our id for the torrent the exchange named: each torrent has its own.
+    let bt_hs = build_bt_handshake(&skey, &our_peer_id(&skey));
     let mut bt_hs_enc = bt_hs.clone();
     enc.process(&mut bt_hs_enc);
     stream
@@ -1303,14 +1306,30 @@ mod n4_dh_gate_tests {
         let gate = tokio::sync::Semaphore::new(0);
         let waiting = tokio::time::timeout(
             Duration::from_millis(300),
-            handshake_incoming_gated(&gate, &mut t, ya[0], &ya[1..], &[2u8; 20], |_| None, false),
+            handshake_incoming_gated(
+                &gate,
+                &mut t,
+                ya[0],
+                &ya[1..],
+                &|_: &[u8; 20]| [2u8; 20],
+                |_| None,
+                false,
+            ),
         )
         .await;
         assert!(waiting.is_err(), "no permit free: the handshake must wait");
         gate.add_permits(1);
         let done = tokio::time::timeout(
             Duration::from_secs(20),
-            handshake_incoming_gated(&gate, &mut t, ya[0], &ya[1..], &[2u8; 20], |_| None, false),
+            handshake_incoming_gated(
+                &gate,
+                &mut t,
+                ya[0],
+                &ya[1..],
+                &|_: &[u8; 20]| [2u8; 20],
+                |_| None,
+                false,
+            ),
         )
         .await
         .expect("a permit is free: the handshake proceeds");

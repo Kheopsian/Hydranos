@@ -236,7 +236,8 @@ pub async fn depart(
             !book.iter().any(|s| s.key == key && now < s.hint_until)
         });
     }
-    let acknowledged = send_stopped(&torrent, &policy, port, breaker, owed).await;
+    let pid = torrent_peer_id(&torrent, &policy);
+    let acknowledged = send_stopped(&torrent, &policy, &pid, port, breaker, owed).await;
     let mut book = torrent
         .announce_book
         .lock()
@@ -250,11 +251,23 @@ pub async fn depart(
     acknowledged
 }
 
-/// One `stopped` to each of these trackers, once, with the session's counters.
-/// Returns how many answered.
+/// The peer id this torrent announces as: its own (`peer_id_or`) under the
+/// engine's fingerprint.
+pub(crate) fn torrent_peer_id(
+    torrent: &typhon_engine::torrent::meta::TorrentState,
+    policy: &Policy,
+) -> String {
+    let engine = policy::announced_peer_id(policy, &[]);
+    String::from_utf8_lossy(&torrent.peer_id_or(engine)).into_owned()
+}
+
+/// One `stopped` to each of these trackers, once, with the session's counters,
+/// as `peer_id`: the id these sessions were opened with. Returns how many
+/// answered.
 async fn send_stopped(
     torrent: &typhon_engine::torrent::meta::TorrentState,
     policy: &Policy,
+    peer_id: &str,
     port: u16,
     breaker: &Breaker,
     owed: Vec<(String, Option<String>)>,
@@ -268,8 +281,9 @@ async fn send_stopped(
         if policy.skip_udp && typhon_engine::tracker::udp::is_udp(&url) {
             continue;
         }
-        let Some(req) = policy::prepare(
+        let Some(req) = policy::prepare_as(
             policy,
+            peer_id,
             &url,
             &ih,
             port,
@@ -601,11 +615,14 @@ pub(super) async fn announce_one(
     // torrent as a 0 %-complete leecher.
     let left = torrent.bytes_left() as i64;
 
+    // The torrent's own id (drawn here at its first announce if its record
+    // had none: the `started` of the session this restart opens).
+    let pid = torrent_peer_id(&torrent, policy);
     // A tracker an edit of the list dropped while it held our session: the
     // lists below no longer name it, so it is told here, once.
     let leaving = torrent.take_leaving();
     if !leaving.is_empty() {
-        send_stopped(&torrent, policy, port, breaker, leaving).await;
+        send_stopped(&torrent, policy, &pid, port, breaker, leaving).await;
     }
 
     // The engine's raised events, filed onto the trackers they are owed to.
@@ -781,8 +798,9 @@ pub(super) async fn announce_one(
                 } else {
                     None
                 };
-                let Some(req) = policy::prepare(
+                let Some(req) = policy::prepare_as(
                     policy,
+                    &pid,
                     tracker_url,
                     &job.info_hash,
                     port,
@@ -1087,7 +1105,9 @@ pub(super) async fn announce_one(
         // answered. Derived from the intention instead, every torrent would
         // look compliant the instant a setting was saved -- which is the
         // failure mode where nothing contradicts itself.
-        let sent = policy::announced_peer_id(policy, &tiers);
+        let mut sent = [0u8; 20];
+        let n = pid.len().min(20);
+        sent[..n].copy_from_slice(&pid.as_bytes()[..n]);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -3504,6 +3524,102 @@ mod announce_one_tests {
         run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(seen.lock().unwrap().is_empty(), "not a single packet");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// What one tracker heard, as (event, peer_id), in order.
+    fn heard(t: &Recording) -> Vec<(Option<String>, String)> {
+        t.queries()
+            .iter()
+            .map(|q| (param(q, "event"), param(q, "peer_id").unwrap_or_default()))
+            .collect()
+    }
+
+    /// ⭐ A torrent from before per-torrent peer ids presents its own id from
+    /// the `started` its restart sends anyway: one announce, no `stopped` as
+    /// the engine's id, no extra `started`. Its record then carries the id,
+    /// and after a second restart it is the same peer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_torrent_presents_its_own_id_from_the_startup_started() {
+        const ENGINE: &str = "-HY4P00-engine000001";
+        let a = recording_tracker(OPEN_BODY).await;
+        let b = recording_tracker(OPEN_BODY).await;
+        let (src, root) = manager("pid-old-src");
+        let hash = add(&src, "pidold", &a.url);
+        *state(&src, &hash).live_trackers.write() = vec![vec![a.url.clone()], vec![b.url.clone()]];
+        let ih = typhon_engine::torrent::hex_decode(&hash).unwrap();
+        let mut rd = src.export_state(&ih).expect("exported");
+        // A record written before per-torrent peer ids.
+        rd.peer_id_tail.clear();
+        let (mgr, root2) = manager("pid-old");
+        mgr.import_state_bytes(&rd, &torrent_bytes("pidold", &a.url))
+            .expect("adopted");
+        assert!(
+            !state(&mgr, &hash).has_own_peer_id(),
+            "the old record has no id of its own"
+        );
+        let (mut policy, breaker, cache) = parts();
+        policy.peer_id = ENGINE.into();
+
+        // The session the restart opens: one `started`, as the torrent's own id.
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        let first = heard(&a);
+        assert_eq!(first.len(), 1, "one announce, as any restart: {first:?}");
+        let own = first[0].1.clone();
+        assert_eq!(first[0].0.as_deref(), Some("started"));
+        assert_ne!(own, ENGINE, "not the engine's id");
+        assert_eq!(own.len(), 20, "{own}");
+        assert_eq!(&own[..8], &ENGINE[..8], "under the client's fingerprint");
+        assert_eq!(heard(&b), vec![(Some("started".into()), own.clone())]);
+
+        // Not due yet: nothing more is announced.
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(a.queries().len(), 1, "no extra announce");
+        assert_eq!(b.queries().len(), 1, "no extra announce");
+
+        // The record carries the id; a second restart presents the same one.
+        let saved = mgr.export_state(&ih).expect("exported");
+        assert_eq!(saved.peer_id_tail, own[8..], "the id is in the record");
+        let (again, root3) = manager("pid-old-again");
+        again
+            .import_state_bytes(&saved, &torrent_bytes("pidold", &a.url))
+            .expect("adopted");
+        run(&again, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        for t in [&a, &b] {
+            assert_eq!(
+                heard(t),
+                vec![
+                    (Some("started".into()), own.clone()),
+                    (Some("started".into()), own.clone()),
+                ],
+                "the same peer after the second restart"
+            );
+        }
+        for r in [root, root2, root3] {
+            let _ = std::fs::remove_dir_all(r);
+        }
+    }
+
+    /// Two torrents, two peer ids, both under the engine's fingerprint, and
+    /// each tracker is told the id of the torrent it is announced for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_torrents_announce_two_peer_ids() {
+        let t = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("pid-two");
+        let one = add(&mgr, "pidone", &t.url);
+        let two = add(&mgr, "pidtwo", &t.url);
+        let (mut policy, breaker, cache) = parts();
+        policy.peer_id = "-HY4P00-engine000002".into();
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &one).await;
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &two).await;
+        let ids: Vec<String> = heard(&t).into_iter().map(|(_, id)| id).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1], "one id per torrent");
+        for id in &ids {
+            assert_eq!(id.len(), 20, "{id}");
+            assert!(id.starts_with("-HY4P00-"), "{id}");
+            assert_ne!(id, "-HY4P00-engine000002", "not the engine's id");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

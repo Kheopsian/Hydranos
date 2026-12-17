@@ -87,6 +87,13 @@ pub struct ResumeData {
     /// per start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recheck_pending: bool,
+    /// The twelve characters of this torrent's own peer id that follow the
+    /// client's fingerprint (`TorrentState::peer_id_or`). '' = none yet (a
+    /// record from before per-torrent ids): drawn at the torrent's first
+    /// announce or handshake, then saved by the ordinary sweep.
+    /// Kept so the id survives a restart and an engine move.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub peer_id_tail: String,
 }
 
 fn is_zero(v: &u64) -> bool {

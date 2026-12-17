@@ -390,9 +390,43 @@ pub fn announced_peer_id(policy: &Policy, _trackers: &[Vec<String>]) -> [u8; 20]
 }
 
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
+// The runner announces as each torrent's own id (`prepare_as`); this form,
+// as the policy's id, is what the tests of the URL and its transports use.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
     policy: &Policy,
+    tracker_url: &str,
+    info_hash: &str,
+    port: u16,
+    uploaded: i64,
+    downloaded: i64,
+    left: i64,
+    event: &str,
+    numwant_override: Option<u32>,
+    tracker_id: Option<&str>,
+) -> Option<Request> {
+    prepare_as(
+        policy,
+        &policy.peer_id,
+        tracker_url,
+        info_hash,
+        port,
+        uploaded,
+        downloaded,
+        left,
+        event,
+        numwant_override,
+        tracker_id,
+    )
+}
+
+/// `prepare`, announcing as `peer_id`: a torrent's own id
+/// (`TorrentState::peer_id_or`).
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_as(
+    policy: &Policy,
+    peer_id: &str,
     tracker_url: &str,
     info_hash: &str,
     port: u16,
@@ -417,7 +451,7 @@ pub fn prepare(
     }
     let url_with_key = keyed_url(policy, tracker_url);
 
-    let peer_id = policy.peer_id.clone();
+    let peer_id = peer_id.to_string();
     let user_agent = policy.user_agent.clone();
 
     let a = Announce {

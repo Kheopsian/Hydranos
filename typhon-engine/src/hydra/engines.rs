@@ -1981,6 +1981,61 @@ mod network_wiring_tests {
         (port, seen)
     }
 
+    /// ⭐ An engine with two bindings, each with its own configured id: a
+    /// torrent announces as `peer_id_or` of the first binding's id, and that
+    /// is the id it presents on either binding (the listeners and dials hand
+    /// their binding's id to `peer_id_or`, which keeps only its fingerprint).
+    /// A binding naming another client is given the engine's id instead, so
+    /// the fingerprint is the client's on every binding.
+    #[test]
+    fn a_torrent_announces_the_id_it_presents_on_every_binding() {
+        let s = session("");
+        let mut cfg = cfg_of(&s);
+        let fp = cfg.peer_fingerprint.clone();
+        let with: typhon_engine::config::EngineConfig = toml::from_str(&format!(
+            "[[bindings]]\nlisten_addr = \"127.0.0.1\"\nlisten_port = 6881\n\
+             peer_id = \"{fp}bindingAAAAA\"\n\
+             [[bindings]]\nlisten_addr = \"127.0.0.1\"\nlisten_port = 6882\n\
+             peer_id = \"-qB5220-abcdefghijkl\"\n"
+        ))
+        .expect("bindings");
+        cfg.bindings = with.bindings;
+        let bindings = cfg.resolved_bindings();
+        assert_eq!(bindings.len(), 2);
+        assert_ne!(bindings[0].peer_id, bindings[1].peer_id, "the fixture");
+        let policy = announce_policy(&Config::default(), &s, &cfg);
+
+        let dir = std::env::temp_dir().join(format!("hydra-pid-bind-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("resume"));
+        let mgr = Arc::new(TorrentManager::new(
+            dir.to_string_lossy().into_owned(),
+            dir.join("resume").to_string_lossy().into_owned(),
+            Arc::new(DiskManager::new(16)),
+        ));
+        let mut info = b"d6:lengthi16384e4:name3:pid12:piece lengthi16384e6:pieces20:".to_vec();
+        info.extend_from_slice(&[0x5Au8; 20]);
+        info.push(b'e');
+        let mut blob = b"d4:info".to_vec();
+        blob.extend_from_slice(&info);
+        blob.push(b'e');
+        let (ih, _) = mgr
+            .add_torrent_bytes(&blob, dir.to_str().unwrap(), true, true)
+            .unwrap();
+        let torrent = mgr.get(&ih).unwrap();
+
+        let announced = crate::announce::runner::torrent_peer_id(&torrent, &policy);
+        assert_eq!(&announced.as_bytes()[..8], fp.as_bytes());
+        for b in &bindings {
+            assert_eq!(
+                announced.as_bytes(),
+                &torrent.peer_id_or(b.peer_id),
+                "binding {} presents another id than the one announced",
+                b.id
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     const IH: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]

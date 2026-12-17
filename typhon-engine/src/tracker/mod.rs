@@ -1261,6 +1261,9 @@ pub async fn dial_peer(
     use crate::wire::codec::BtCodec;
     use tokio_util::codec::Framed;
 
+    // The torrent's own id under the binding's fingerprint: the one its
+    // trackers were told (`TorrentState::peer_id_or`).
+    let peer_id = torrent.peer_id_or(peer_id);
     let traced = is_traced(&torrent.info_hash);
     if traced {
         info!("[dialtrace] {} dial_peer entered", addr);

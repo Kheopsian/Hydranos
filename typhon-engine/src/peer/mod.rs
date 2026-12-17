@@ -1477,9 +1477,9 @@ pub(crate) async fn handle_incoming(
         res[5] |= 0x10; // BEP 10
         reply.extend_from_slice(&res);
         reply.extend_from_slice(&info_hash);
-        // The torrent's identity, not the binding's: on a private tracker the
-        // announce may have been spoofed, and this is what its peers compare.
-        reply.extend_from_slice(&peer_id);
+        // The torrent's identity, not the binding's: the id its trackers were
+        // told, which is what its peers compare (`peer_id_or`).
+        reply.extend_from_slice(&torrent.peer_id_or(peer_id));
         match tokio::time::timeout_at(deadline, stream.write_all(&reply)).await {
             Ok(Ok(_)) => {}
             Ok(Err(_)) => return,
@@ -1528,7 +1528,12 @@ pub(crate) async fn handle_incoming(
                 &mut stream,
                 head[0],
                 &ya_rest,
-                &peer_id,
+                // The torrent's own id, once the exchange has named it.
+                &|info_hash: &[u8; 20]| {
+                    tm_clone
+                        .get(info_hash)
+                        .map_or(peer_id, |t| t.peer_id_or(peer_id))
+                },
                 // resolved per torrent below, same rule as the plaintext path
                 |req2_hash| {
                     let Some(info_hash) = tm_clone.lookup_skey(req2_hash) else {
@@ -1624,6 +1629,7 @@ pub(crate) async fn handle_incoming(
     // What the peer is told to call back on (BEP 10 `p`): read now, so it is
     // the public port behind a translating NAT and the new one after a rebind.
     let advertised = torrent_mgr.announced_port(listen_port);
+    let peer_id = torrent.peer_id_or(peer_id);
     session::run(
         framed,
         addr,
@@ -2145,6 +2151,187 @@ mod paused_inbound_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// ⭐ An inbound handshake is answered with the torrent's own peer id
+    /// (the one its trackers are told), under the listener's fingerprint --
+    /// not the listener's id, which would link every torrent to one peer.
+    #[tokio::test]
+    async fn the_handshake_answers_with_the_torrents_own_peer_id() {
+        let (mgr, disk, root) = manager("own-pid");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        let own = mgr.get(&ih).unwrap().peer_id_or([7u8; 20]);
+        let reply = knock(mgr, disk, ih).await;
+        assert_eq!(reply.len(), 68);
+        assert_eq!(&reply[48..68], &own, "the torrent's id");
+        assert_ne!(&reply[48..68], &[7u8; 20], "not the listener's");
+        assert_eq!(
+            &reply[48..56],
+            &[7u8; 8],
+            "under the listener's fingerprint"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ Two bindings, each with its own configured id (one under the
+    /// client's fingerprint, one naming another client, replaced by the
+    /// engine's), and one torrent: every handshake on either binding --
+    /// inbound plaintext, inbound MSE, outbound dial -- presents the same id,
+    /// the one its trackers are told (`peer_id_or` of the first binding's
+    /// id, as `announce_policy` and the runner build it). The torrent's tail
+    /// wins over a binding's; the binding only gives the fingerprint.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_torrent_presents_one_id_on_every_binding() {
+        let free = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let (pa, pb) = (free(), free());
+        let fp = serde_json::from_str::<crate::config::EngineConfig>("{}")
+            .unwrap()
+            .peer_fingerprint;
+        let cfg: crate::config::EngineConfig = toml::from_str(&format!(
+            "[[bindings]]\nlisten_addr = \"127.0.0.1\"\nlisten_port = {pa}\n\
+             peer_id = \"{fp}bindingAAAAA\"\n\
+             [[bindings]]\nlisten_addr = \"127.0.0.1\"\nlisten_port = {pb}\n\
+             peer_id = \"-qB5220-abcdefghijkl\"\n"
+        ))
+        .expect("config");
+        let bindings = cfg.resolved_bindings();
+        assert_eq!(bindings.len(), 2);
+        assert_ne!(bindings[0].peer_id, bindings[1].peer_id, "the fixture");
+
+        let (mgr, disk, root) = manager("two-bindings");
+        let (ih, _) = mgr
+            .add_torrent_bytes(
+                &torrent_bytes(),
+                root.join("data").to_str().unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+        let torrent = mgr.get(&ih).unwrap();
+        // What the trackers are told: the engine's announce policy takes the
+        // first binding's id, the runner announces `peer_id_or` of it.
+        let announced = torrent.peer_id_or(bindings[0].peer_id);
+        assert_eq!(&announced[..8], fp.as_bytes(), "the client's fingerprint");
+
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = crate::stop::Stop::new();
+        let listener = tokio::spawn({
+            let (b, m, d, f, st) = (
+                bindings.clone(),
+                mgr.clone(),
+                disk.clone(),
+                flag.clone(),
+                stop.clone(),
+            );
+            async move {
+                let _ = super::listen_until(b, pa, m, d, super::UtpHandle::off(), f, st).await;
+            }
+        });
+        for _ in 0..100 {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let mut seen: Vec<(String, [u8; 20])> = Vec::new();
+        for b in &bindings {
+            let at = b.addr;
+            // Inbound plaintext.
+            let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
+            let mut hs = vec![19u8];
+            hs.extend_from_slice(b"BitTorrent protocol");
+            hs.extend_from_slice(&[0u8; 8]);
+            hs.extend_from_slice(&ih);
+            hs.extend_from_slice(b"-TY0001-initiator000");
+            c.write_all(&hs).await.unwrap();
+            let mut got = [0u8; 68];
+            tokio::time::timeout(std::time::Duration::from_secs(5), c.read_exact(&mut got))
+                .await
+                .expect("answered in time")
+                .expect("a whole handshake");
+            seen.push((
+                format!("inbound plaintext on {at}"),
+                got[48..68].try_into().unwrap(),
+            ));
+            drop(c);
+
+            // Inbound MSE.
+            let mut t =
+                super::PeerTransport::Tcp(tokio::net::TcpStream::connect(at).await.unwrap());
+            let (_, _, r) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                crate::crypto::mse::handshake_outgoing(&mut t, &ih, b"-TY0001-initiator001"),
+            )
+            .await
+            .expect("in time")
+            .expect("MSE handshake");
+            seen.push((format!("inbound MSE on {at}"), r.peer_id));
+            drop(t);
+
+            // Outbound dial from this binding to a peer that records it.
+            let sink = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let sink_at = sink.local_addr().unwrap();
+            let heard = tokio::spawn(async move {
+                let (mut s, _) = sink.accept().await.unwrap();
+                let mut got = [0u8; 68];
+                s.read_exact(&mut got).await.map(|_| got).ok()
+            });
+            let egress = crate::netpin::Egress::default();
+            let dial = crate::tracker::dial_peer(
+                sink_at,
+                torrent.clone(),
+                disk.clone(),
+                b.peer_id,
+                None,
+                b.addr.port(),
+                &egress,
+            );
+            tokio::pin!(dial);
+            let mut heard = heard;
+            let got = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::select! {
+                    biased;
+                    r = &mut heard => r.unwrap(),
+                    _ = &mut dial => heard.await.unwrap(),
+                }
+            })
+            .await
+            .expect("dialled in time")
+            .expect("a whole handshake");
+            assert_eq!(got[0], 19, "a plaintext dial at the default policy");
+            seen.push((
+                format!("outbound dial from {at}"),
+                got[48..68].try_into().unwrap(),
+            ));
+        }
+        stop.begin();
+        listener.abort();
+
+        for (what, id) in &seen {
+            assert_eq!(
+                id,
+                &announced,
+                "{what}: {:?}, the trackers were told {:?}",
+                String::from_utf8_lossy(id),
+                String::from_utf8_lossy(&announced)
+            );
+        }
+        assert_eq!(seen.len(), 6);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `peer_encryption = require`: a plaintext handshake for a torrent we do
     /// have is closed unanswered. At the default (`allow`) the same handshake
     /// is answered, so the refusal is the option, not the fixture.
@@ -2245,9 +2432,11 @@ mod paused_inbound_tests {
             "an MSE initiator whose public key starts with byte 19 was taken for a plaintext handshake and dropped",
         );
         assert_eq!(
-            hs.peer_id, [7u8; 20],
-            "the reply is ours: the handshake went through the MSE path"
+            hs.peer_id,
+            mgr.get(&ih).unwrap().peer_id_or([7u8; 20]),
+            "the reply is ours: the handshake went through the MSE path, as the torrent's own id"
         );
+        assert_ne!(hs.peer_id, [7u8; 20], "not the listener's id");
 
         // Same keys on both sides: the session's first message decrypts into
         // something the codec reads, and what we send is understood.

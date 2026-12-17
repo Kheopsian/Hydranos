@@ -737,7 +737,10 @@ impl EngineConfig {
                 };
                 // A binding's own id must carry this client's fingerprint: one
                 // naming another client gets the engine's id instead, the way
-                // `peer_fingerprint` itself is never read from a config.
+                // `peer_fingerprint` itself is never read from a config. This
+                // is also what keeps a torrent one peer across bindings: a
+                // torrent presents its own tail under its binding's first
+                // eight bytes (`TorrentState::peer_id_or`), the same on all.
                 let pid = if b.peer_id.is_empty()
                     || !b.peer_id.starts_with(self.peer_fingerprint.as_str())
                 {

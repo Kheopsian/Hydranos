@@ -1493,6 +1493,9 @@ impl TorrentManager {
             }
         }
 
+        // A torrent added from here on presents its own peer id from its very
+        // first announce, drawn now so its first record carries it.
+        state.draw_own_peer_id();
         // Save resume data
         let rd = fastresume::ResumeData {
             info_hash: hex_encode(&ih),
@@ -1515,6 +1518,7 @@ impl TorrentManager {
             data_vol: 0,
             // Set by the recheck the caller queues next, if it does.
             recheck_pending: false,
+            peer_id_tail: state.own_peer_id_tail(),
         };
         // The record first, then the torrent: a store that refuses it refuses
         // the add, with nothing inserted and the error going back to the
@@ -2652,6 +2656,11 @@ impl TorrentManager {
             state
                 .recheck_owed
                 .store(rd.recheck_pending, Ordering::Relaxed);
+            // Its own peer id, the same as before the restart. A record from
+            // before per-torrent ids has none: nothing is drawn here (no
+            // million rows dirtied at once); `peer_id_or` draws it at the
+            // torrent's first announce (the restart's `started`) or handshake.
+            state.restore_own_peer_id(&rd.peer_id_tail);
             // Its own rate caps, if it had any. Nothing is allocated for the
             // (nearly all) torrents that have none.
             state.set_rate_limits(Some(rd.up_limit), Some(rd.down_limit));
@@ -3378,6 +3387,7 @@ impl TorrentManager {
             seed_only: t.is_seed_only(),
             data_vol: t.data_vol.load(Ordering::Relaxed),
             recheck_pending: t.recheck_owed.load(Ordering::Relaxed),
+            peer_id_tail: t.own_peer_id_tail(),
         }
     }
 
@@ -3856,6 +3866,9 @@ impl TorrentManager {
         state
             .recheck_owed
             .store(rd.recheck_pending, Ordering::Relaxed);
+        // Its peer id travels too: the torrent stays the same peer to its
+        // trackers and its swarm after a move.
+        state.restore_own_peer_id(&rd.peer_id_tail);
         // A cap set on the torrent travels with it, like its tracker edits.
         state.set_rate_limits(Some(rd.up_limit), Some(rd.down_limit));
         // And so does its download order.
@@ -4010,6 +4023,11 @@ fn edits_hash(t: &TorrentState) -> u64 {
     }
     t.meta.renamed_files().hash(&mut h);
     t.is_seed_only().hash(&mut h);
+    // Only when set: a torrent without one hashes as it always has, so the
+    // upgrade dirties no row; drawing one rewrites the row at the next sweep.
+    if t.has_own_peer_id() {
+        t.own_peer_id_tail().hash(&mut h);
+    }
     h.finish()
 }
 
@@ -10965,5 +10983,156 @@ mod arrival_queue_tests {
             "the newest stay"
         );
         assert!(q.take(10).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod own_peer_id_tests {
+    use super::*;
+
+    const ENGINE: [u8; 20] = *b"-HY4P00-engine000003";
+
+    fn manager(tag: &str) -> (Arc<TorrentManager>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "typhon-ownpid-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("resume")).unwrap();
+        (again(&root), root)
+    }
+
+    fn again(root: &std::path::Path) -> Arc<TorrentManager> {
+        Arc::new(TorrentManager::new(
+            root.join("data").to_string_lossy().into_owned(),
+            root.join("resume").to_string_lossy().into_owned(),
+            Arc::new(DiskManager::new(16)),
+        ))
+    }
+
+    fn torrent_bytes(name: &str) -> Vec<u8> {
+        let mut info = Vec::new();
+        info.extend_from_slice(format!("d6:lengthi16384e4:name{}:{name}", name.len()).as_bytes());
+        info.extend_from_slice(b"12:piece lengthi16384e6:pieces20:");
+        let mut piece = [0xCDu8; 20];
+        piece[0] = name.as_bytes()[0];
+        piece[1] = name.len() as u8;
+        info.extend_from_slice(&piece);
+        info.push(b'e');
+        let announce = "https://tracker.example/announce";
+        let mut out = format!("d8:announce{}:{announce}4:info", announce.len()).into_bytes();
+        out.extend_from_slice(&info);
+        out.push(b'e');
+        out
+    }
+
+    /// Every blob by its info hash, as the store serves them.
+    fn serve(mgr: &Arc<TorrentManager>, blobs: &[Vec<u8>]) {
+        let by_hash: std::collections::HashMap<String, Vec<u8>> = blobs
+            .iter()
+            .map(|b| {
+                let m = metainfo::parse_torrent_bytes(b).unwrap();
+                (hex_encode(&m.info_hash), b.clone())
+            })
+            .collect();
+        mgr.set_blob_source(Arc::new(move |h: &str| by_hash.get(h).cloned()));
+    }
+
+    /// ⭐ Two torrents, two peer ids; each keeps the client's fingerprint (the
+    /// engine's first eight bytes) and is not the engine's own id.
+    #[test]
+    fn each_torrent_has_its_own_peer_id_under_the_clients_fingerprint() {
+        let (mgr, root) = manager("two");
+        let blobs = [torrent_bytes("alpha"), torrent_bytes("bravo")];
+        serve(&mgr, &blobs);
+        let ids: Vec<[u8; 20]> = blobs
+            .iter()
+            .map(|b| {
+                let (ih, _) = mgr.add_torrent_bytes(b, "/tmp", true, true).unwrap();
+                mgr.get(&ih).unwrap().peer_id_or(ENGINE)
+            })
+            .collect();
+        assert_ne!(ids[0], ids[1], "one id per torrent");
+        for id in &ids {
+            assert_eq!(&id[..8], &ENGINE[..8], "{:?}", String::from_utf8_lossy(id));
+            assert_ne!(*id, ENGINE);
+            assert!(id[8..].iter().all(u8::is_ascii_alphanumeric));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ The id survives a restart: saved in the record, read back by the
+    /// next process, identical.
+    #[test]
+    fn a_torrent_keeps_its_peer_id_across_a_restart() {
+        let (mgr, root) = manager("restart");
+        let blobs = [torrent_bytes("charlie")];
+        serve(&mgr, &blobs);
+        let (ih, _) = mgr
+            .add_torrent_bytes(&blobs[0], "/tmp", true, true)
+            .unwrap();
+        let before = mgr.get(&ih).unwrap().peer_id_or(ENGINE);
+        assert_ne!(before, ENGINE);
+        mgr.save_all_resume();
+        mgr.flush_all_resume();
+        drop(mgr);
+
+        let next = again(&root);
+        serve(&next, &blobs);
+        assert_eq!(next.load_resume_data(), 1);
+        let t = next.get(&ih).unwrap();
+        assert_eq!(
+            t.peer_id_or(ENGINE),
+            before,
+            "the same peer after a restart"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A record from before per-torrent ids is loaded as it is (nothing is
+    /// drawn at load, so loading a million of them writes nothing), and the
+    /// torrent presents its own id the first time it is asked: under the
+    /// client's fingerprint, never the engine's, the same every time after,
+    /// and carried by its record from then on.
+    #[test]
+    fn an_old_record_presents_its_own_id_from_its_first_use() {
+        let (mgr, root) = manager("old");
+        let blob = torrent_bytes("delta");
+        serve(&mgr, std::slice::from_ref(&blob));
+        let (ih, _) = mgr.add_torrent_bytes(&blob, "/tmp", true, true).unwrap();
+        let mut rd = mgr.export_state(&ih).unwrap();
+        rd.peer_id_tail.clear();
+        let (other, root2) = manager("old-b");
+        other.import_state_bytes(&rd, &blob).unwrap();
+        let t = other.get(&ih).unwrap();
+        assert!(!t.has_own_peer_id(), "nothing drawn at load");
+        assert!(other.export_state(&ih).unwrap().peer_id_tail.is_empty());
+        let first = t.peer_id_or(ENGINE);
+        assert_ne!(first, ENGINE, "its own id from its first use");
+        assert_eq!(first[..8], ENGINE[..8], "under the client's fingerprint");
+        assert!(t.has_own_peer_id());
+        assert_eq!(t.peer_id_or(ENGINE), first, "the same every time");
+        assert!(!t.draw_own_peer_id(), "never a second draw");
+        assert_eq!(
+            other.export_state(&ih).unwrap().peer_id_tail.as_bytes(),
+            &first[8..],
+            "and the record carries it"
+        );
+        // The ordinary sweep saves it: the next restart presents the same id.
+        other.save_all_resume();
+        other.flush_all_resume();
+        drop(t);
+        drop(other);
+        let next = again(&root2);
+        serve(&next, std::slice::from_ref(&blob));
+        assert_eq!(next.load_resume_data(), 1);
+        let t = next.get(&ih).unwrap();
+        assert!(t.has_own_peer_id(), "read back from the store");
+        assert_eq!(t.peer_id_or(ENGINE), first, "the same peer after a restart");
+        for r in [root, root2] {
+            let _ = std::fs::remove_dir_all(r);
+        }
     }
 }

@@ -12034,7 +12034,10 @@ async fn get_torrent_trackers(
                 .read()
                 .map(|p| p.clone())
                 .unwrap_or_else(|e| e.into_inner().clone());
-            printable_peer_id(&crate::announce::policy::announced_peer_id(&p, &tiers))
+            // The torrent's own id (`peer_id_or`).
+            printable_peer_id(
+                &torrent.peer_id_or(crate::announce::policy::announced_peer_id(&p, &tiers)),
+            )
         });
 
     Json(serde_json::json!({
