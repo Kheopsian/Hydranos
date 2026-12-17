@@ -129,10 +129,12 @@ create_torrent_folder = false
 # for a scraper that cannot set a header, with api_key_in_query below): give
 # Prometheus one before enabling it.
 # metrics_require_key = false
-# Host names the API answers to. Absent = any. With a list, a request whose Host
-# is none of them, not an IP address, not localhost and not the host of
-# public_url is refused (403): a name someone else controls and points at this
-# machine is not served. Entries: "hydra.lan" or "hydra.lan:8199".
+# Host names the API answers to. A request whose Host is none of these gets a
+# 403 that names the host to add: an IP address, localhost, a name without a dot
+# (a container name such as hydra-go), a name ending in .local, .lan,
+# .home.arpa or .internal, the host of public_url, and the names listed here.
+# A public domain name you reach it by (a reverse proxy) goes here or in
+# public_url. Entries: "hydra.example.net" or "hydra.example.net:8199".
 # allowed_hosts = ["hydra.lan"]
 # The API key is read from the X-Api-Key header only. true also accepts it as
 # an ?apikey= parameter, for a client that cannot set a header; an address ends

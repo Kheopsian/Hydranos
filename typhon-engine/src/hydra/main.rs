@@ -492,7 +492,14 @@ async fn rescue(
     // configured: 4.3 bound 0.0.0.0:8199 here whatever api_host said, so an
     // instance kept on loopback became reachable from the network exactly
     // when it was broken.
-    let _ = slot.set(api::rescue_router(state));
+    let policy = Config::load(config_path)
+        .map(|c| api::HostPolicy::of(&c))
+        .unwrap_or_default();
+    let _ = slot.set(api::with_host_policy(
+        api::rescue_router(state),
+        policy,
+        || true,
+    ));
     startup::set_phase(startup::Phase::Rescue);
     serve
         .await
@@ -771,6 +778,12 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     //
     // Installed with the listener, so a stop during the load is heard too:
     // the load finishes, nothing more starts, and the flush runs.
+    // The startup screen is served under the same Host rule as the router
+    // that replaces it (which applies it with the live config).
+    let gate = api::with_host_policy(gate, api::HostPolicy::of(&config), {
+        let slot = router_slot.clone();
+        move || slot.get().is_none()
+    });
     let draining = std::sync::Arc::new(tokio::sync::Notify::new());
     let drain_started = draining.clone();
     // with_connect_info so a handler can see who dialled it. One thing needs it:

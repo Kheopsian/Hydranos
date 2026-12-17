@@ -1519,35 +1519,39 @@ async fn host_status(s: &AppState, host: &str, path: &str) -> StatusCode {
     call(s, "10.0.0.7", req).await.status()
 }
 
-/// `[daemon] allowed_hosts` is opt-in. Without it every Host is served. With
-/// it, a Host that is not listed, not an IP literal, not `localhost` and not
-/// the host of `public_url` is refused, on the open routes as well.
+/// A request is served only under a Host the daemon knows: by default an IP
+/// literal, `localhost`, a name without a dot, `.local` `.lan` `.home.arpa`
+/// `.internal`, the host of `public_url` and `[daemon] allowed_hosts`. The
+/// open routes and the qBittorrent shim are judged like the rest, and the
+/// refusal says what to add.
 #[tokio::test]
-async fn allowed_hosts_refuse_a_name_nobody_listed() {
-    let open = state_from("hosts-off", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
-    assert_eq!(
-        host_status(&open.state, "rebound.example:8199", "/health").await,
-        StatusCode::OK,
-        "no list, no change"
-    );
-
+async fn a_host_nobody_listed_is_refused_by_default() {
     let s = state_from(
-        "hosts-on",
+        "hosts-default",
         &format!(
-            "[daemon]\napi_key = \"{KEY}\"\nallowed_hosts = [\"Hydra.Lan\", \"seed.lan:9000\"]\npublic_url = \"https://hydra.example.net:9443/\"\n"
+            "[daemon]\napi_key = \"{KEY}\"\nallowed_hosts = [\"Seed.Example.net\", \"seed2.example.net:9000\"]\npublic_url = \"https://hydra.example.net:9443/\"\n"
         ),
     );
     for host in [
-        "hydra.lan",
-        "HYDRA.LAN:8199",
-        "hydra.lan.:8199",
-        "seed.lan:9000",
-        "localhost:8199",
         "192.0.2.10:8199",
+        "192.0.2.10",
         "[2001:db8::1]:8199",
+        "[2001:db8::1]",
+        "localhost:8199",
+        "LOCALHOST",
+        "hydra-go:8199",
+        "hydra-go.:8199",
+        "Seedbox",
+        "box.local",
+        "box.lan:8199",
+        "BOX.Home.Arpa",
+        "box.internal.:8199",
         "hydra.example.net:9443",
+        "seed.example.net",
+        "SEED.example.net.:8199",
+        "seed2.example.net:9000",
     ] {
-        for path in ["/health", "/metrics", "/api/status"] {
+        for path in ["/health", "/metrics", "/api/status", "/api/setup"] {
             assert_eq!(
                 host_status(&s.state, host, path).await,
                 StatusCode::OK,
@@ -1556,18 +1560,93 @@ async fn allowed_hosts_refuse_a_name_nobody_listed() {
         }
     }
     for host in [
-        "rebound.example",
-        "rebound.example:8199",
-        "seed.lan:1",
+        "rebind.example.com",
+        "rebind.example.com:8199",
+        "REBIND.example.com.",
+        "evil.com.",
+        "seed2.example.net:1",
         "hydra.lan.evil.example",
+        "lan.example",
+        "xhome.arpa",
     ] {
-        for path in ["/health", "/metrics", "/api/status", "/api/login"] {
+        for path in ["/health", "/metrics", "/api/status", "/api/setup"] {
             assert_eq!(
                 host_status(&s.state, host, path).await,
                 StatusCode::FORBIDDEN,
                 "{host} {path}"
             );
         }
+        for path in ["/api/login", "/api/v2/auth/login"] {
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", host)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{}"))
+                .unwrap();
+            assert_eq!(
+                call(&s.state, "10.0.0.7", req).await.status(),
+                StatusCode::FORBIDDEN,
+                "{host} {path}"
+            );
+        }
+    }
+    // No list at all: the same rule, which is the default.
+    let d = state_from("hosts-nolist", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    for host in ["hydra-go:8199", "192.0.2.10:8199", "box.lan", "localhost"] {
+        assert_eq!(host_status(&d.state, host, "/health").await, StatusCode::OK, "{host}");
+    }
+    for host in ["rebind.example.com", "evil.com.", "rebind.example.com:8199"] {
+        for path in ["/health", "/metrics", "/api/login", "/api/v2/auth/login"] {
+            assert_eq!(
+                host_status(&d.state, host, path).await,
+                StatusCode::FORBIDDEN,
+                "no list: {host} {path}"
+            );
+        }
+    }
+    // The refusal names the host to add.
+    let req = axum::http::Request::builder()
+        .uri("/health")
+        .header("host", "Rebind.Example.com:8199")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let r = call(&s.state, "10.0.0.7", req).await;
+    let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("allowed_hosts") && text.contains("rebind.example.com"),
+        "{text}"
+    );
+    // No Host at all: as before.
+    let req = axum::http::Request::builder()
+        .uri("/health")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(call(&s.state, "10.0.0.7", req).await.status(), StatusCode::OK);
+}
+
+/// The startup screen and the rescue screen answer under the same rule.
+#[tokio::test]
+async fn the_startup_and_rescue_surfaces_judge_the_host_too() {
+    let cfg: Config = toml::from_str("[daemon]\nallowed_hosts = [\"hydra.example.net\"]\n").unwrap();
+    let policy = HostPolicy::of(&cfg);
+    let app = with_host_policy(
+        Router::new().route("/health", get(|| async { "ok" })),
+        policy,
+        || true,
+    );
+    for (host, want) in [
+        ("hydra-go:8199", StatusCode::OK),
+        ("hydra.example.net", StatusCode::OK),
+        ("rebind.example.com", StatusCode::FORBIDDEN),
+    ] {
+        let req = axum::http::Request::builder()
+            .uri("/health")
+            .header("host", host)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), want, "{host}");
     }
 }
 

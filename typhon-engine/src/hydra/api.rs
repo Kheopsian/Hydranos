@@ -19876,17 +19876,13 @@ async fn refuse_by_default(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if !host_allowed(
+    if let Some(host) = host_refusal(
         req.headers(),
         req.uri().authority(),
         &state.cfg().daemon.allowed_hosts,
         &state.cfg().daemon.public_url,
     ) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "host not allowed"})),
-        )
-            .into_response();
+        return host_refused_response(&host);
     }
     if !is_open_path(req.uri().path()) {
         let query = req.uri().query().unwrap_or_default();
@@ -19944,48 +19940,128 @@ fn canon_host(authority: &str) -> String {
     }
 }
 
-/// `[daemon] allowed_hosts`: with no list every Host is served, as it always
-/// was. With one, the request must name a listed host, `localhost`, an IP
-/// literal (the address the daemon is reached on needs no name) or the host
-/// of `public_url`. A request that names no host at all is not a browser
-/// following a rebound name, and passes.
-fn host_allowed(
+/// Names that cannot be a public DNS name an attacker controls: the ones a
+/// container, a router or a home network gives out. A name without a dot
+/// (`hydra-go`, `seedbox`) is one too.
+const LOCAL_SUFFIXES: [&str; 4] = [".local", ".lan", ".home.arpa", ".internal"];
+
+/// `authority` as a name to judge: lower case, port and brackets removed, one
+/// trailing dot removed (`evil.example.` is still a public name, `hydra-go.`
+/// still a name without a dot).
+fn judged_host(authority: &str) -> String {
+    let with_port = canon_host(authority);
+    let host = match with_port.rsplit_once(':') {
+        Some((h, p)) if !p.contains(']') => h.to_string(),
+        _ => with_port,
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.strip_suffix('.').unwrap_or(bare).to_string()
+}
+
+/// Which Host names the API answers to. Every request is judged, the open
+/// routes and the qBittorrent shim included: a page whose name an attacker
+/// controls and points at this machine reaches the API under that name.
+///
+/// Served: an IP literal (v4, or v6 in brackets), `localhost`, the host of
+/// `public_url`, a name in `[daemon] allowed_hosts`, any name without a dot (a
+/// container name) and the suffixes `.local`, `.lan`, `.home.arpa` and
+/// `.internal`. A request that names no host at all is not a browser
+/// following a rebound name, and passes. Refused: the host as judged, so the
+/// answer can say what to add to `allowed_hosts`.
+pub(crate) fn host_refusal(
     headers: &HeaderMap,
     uri_authority: Option<&axum::http::uri::Authority>,
     allowed: &[String],
     public_url: &str,
-) -> bool {
-    if allowed.is_empty() {
-        return true;
-    }
+) -> Option<String> {
     let named = headers
         .get(axum::http::header::HOST)
         .and_then(|h| h.to_str().ok())
         .map(str::to_string)
         .or_else(|| uri_authority.map(|a| a.as_str().to_string()))
-        .filter(|h| !h.trim().is_empty());
-    let Some(named) = named else {
-        return true;
-    };
+        .filter(|h| !h.trim().is_empty())?;
     let with_port = canon_host(&named);
-    let (host, _) = match with_port.rsplit_once(':') {
-        Some((h, p)) if !p.contains(']') => (h.to_string(), Some(p.to_string())),
-        _ => (with_port.clone(), None),
-    };
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if bare == "localhost" || bare.parse::<std::net::IpAddr>().is_ok() {
-        return true;
+    let bare = judged_host(&named);
+    if bare.is_empty()
+        || !bare.contains('.')
+        || bare.parse::<std::net::IpAddr>().is_ok()
+        || bare == "localhost"
+        || LOCAL_SUFFIXES.iter().any(|s| bare.ends_with(s))
+    {
+        return None;
     }
     let public = public_url
         .split_once("://")
         .and_then(|(_, rest)| rest.split('/').next())
         .map(canon_host)
         .filter(|p| !p.is_empty());
-    allowed
+    let listed = allowed
         .iter()
         .map(|a| canon_host(a))
         .chain(public)
-        .any(|entry| entry == with_port || entry == host)
+        .any(|entry| entry == with_port || entry == bare);
+    if listed {
+        return None;
+    }
+    Some(bare)
+}
+
+/// The 403 for a Host that is not served, naming what to add.
+pub(crate) fn host_refused_response(host: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": format!(
+                "host not allowed: add \"{host}\" to [daemon] allowed_hosts in the config file to reach the API under this name"
+            )
+        })),
+    )
+        .into_response()
+}
+
+/// What `[daemon] allowed_hosts` and `public_url` said when the daemon started,
+/// for the surfaces served before the real router exists (the startup screen,
+/// the rescue screen).
+#[derive(Clone, Default)]
+pub struct HostPolicy {
+    allowed: Vec<String>,
+    public_url: String,
+}
+
+impl HostPolicy {
+    pub fn of(cfg: &Config) -> Self {
+        HostPolicy {
+            allowed: cfg.daemon.allowed_hosts.clone(),
+            public_url: cfg.daemon.public_url.clone(),
+        }
+    }
+}
+
+/// `router` with the Host check in front of it, while `when` says so.
+pub fn with_host_policy(
+    router: Router,
+    policy: HostPolicy,
+    when: impl Fn() -> bool + Send + Sync + Clone + 'static,
+) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let policy = policy.clone();
+            let when = when.clone();
+            async move {
+                if when() {
+                    if let Some(host) = host_refusal(
+                        req.headers(),
+                        req.uri().authority(),
+                        &policy.allowed,
+                        &policy.public_url,
+                    ) {
+                        return host_refused_response(&host);
+                    }
+                }
+                next.run(req).await
+            }
+        },
+    ))
 }
 
 /// What to say once at start when the API listens beyond this machine over
@@ -20023,7 +20099,7 @@ pub(crate) fn exposure_warning(cfg: &Config) -> Option<String> {
         return None;
     }
     Some(format!(
-        "the API listens on {host} over plain HTTP and {} answer without a key: they name the trackers and the store path, and the key and the password cross the network in clear. Put it behind HTTPS, bind it to 127.0.0.1, or set [daemon] metrics_require_key and health_detail_requires_key; [daemon] allowed_hosts restricts the names it answers to",
+        "the API listens on {host} over plain HTTP and {} answer without a key: they name the trackers and the store path, and the key and the password cross the network in clear. Put it behind HTTPS, bind it to 127.0.0.1, or set [daemon] metrics_require_key and health_detail_requires_key; [daemon] allowed_hosts lists the public names it answers to",
         open.join(" and ")
     ))
 }
