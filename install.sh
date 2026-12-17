@@ -42,11 +42,6 @@
 #   --listen ADDR   the address the node's API binds to (default 0.0.0.0, every
 #                   interface); the controller must be able to reach it
 #
-# Release signature (empty until the release key exists, then required):
-#   --force         install a release OLDER than the one installed (the way back
-#                   after a bad release; refused without it once releases are
-#                   signed)
-#
 # A new system install runs the daemon as a `hydranos` account, in a sandbox:
 # no new privileges, a read-only system (ProtectSystem=strict) with write access
 # to --dir only, no access to /home, a private /tmp, and only the capabilities it
@@ -75,20 +70,11 @@ IMAGE=""
 MODE=""
 HARDEN=0
 DROP_ROOT=0
-FORCE=0
 RW_PATHS=""
 LISTEN="0.0.0.0"
 # How long the node's own certificate is valid: ten years. A certificate that
 # expires is a node the controller can no longer reach until it is pinned again.
 CERT_DAYS=3650
-# The release public key (minisign, the base64 line of its .pub file).
-# TODO(release signing): EMPTY until the key is created, which is a decision of
-# its own. While empty, only the SHA-256 beside the archive is checked, and the
-# script says so. Once filled in, an archive without a valid .minisig is
-# refused, and so is a release older than the one installed (unless --force).
-# HYDRANOS_RELEASE_PUBKEY replaces it, for a mirror that signs with its own key.
-RELEASE_PUBKEY=""
-PUBKEY="${HYDRANOS_RELEASE_PUBKEY:-$RELEASE_PUBKEY}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -104,7 +90,6 @@ while [ $# -gt 0 ]; do
         --harden)      HARDEN=1;         shift ;;
         --drop-root|--migrate-user) DROP_ROOT=1; shift ;;
         --rw-path)     RW_PATHS="$RW_PATHS $2"; shift 2 ;;
-        --force)       FORCE=1;          shift ;;
         --listen)      LISTEN="$2";      shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -516,71 +501,6 @@ fi
 # leave it at the umask's 0644.
 $AS chmod 600 "$CONFIG"
 
-# Version of the hydranos installed at $BIN, asked of the binary itself, and
-# only if nobody but root and this account could have written it.
-installed_version() {
-    [ -x "$BIN" ] || return 0
-    owner=$(stat -c %u "$BIN" 2>/dev/null) || return 0
-    perm=$(stat -c %a "$BIN" 2>/dev/null) || return 0
-    case "$owner" in 0|"$(id -u)") ;; *) return 0 ;; esac
-    case "${perm#"${perm%??}"}" in *[2367]*) return 0 ;; esac
-    "$BIN" --version 2>/dev/null | awk 'NR==1 {print $2}'
-}
-
-# version_lt A B: A is an older release than B (dotted numbers, a -suffix
-# comes before the release it precedes).
-version_lt() {
-    awk -v a="$1" -v b="$2" 'function parse(v, o,   n, p, i) {
-        sub(/^v/, "", v); o["pre"] = ""
-        if (index(v, "-")) { o["pre"] = substr(v, index(v, "-") + 1); v = substr(v, 1, index(v, "-") - 1) }
-        n = split(v, p, "."); o["n"] = n; for (i = 1; i <= n; i++) o[i] = p[i] + 0
-    }
-    BEGIN {
-        parse(a, x); parse(b, y); m = (x["n"] > y["n"]) ? x["n"] : y["n"]
-        for (i = 1; i <= m; i++) { xi = (i in x) ? x[i] : 0; yi = (i in y) ? y[i] : 0
-            if (xi < yi) exit 0; if (xi > yi) exit 1 }
-        if (x["pre"] != "" && y["pre"] == "") exit 0
-        exit 1 }'
-}
-
-# A release older than the installed one is refused unless --force. Only with a
-# release key: without one the script behaves as it always has.
-refuse_rollback() {
-    [ -n "$PUBKEY" ] && [ "$FORCE" != 1 ] || return 0
-    have=$(installed_version)
-    [ -n "$have" ] || return 0
-    if version_lt "$1" "$have"; then
-        echo "$1 is older than the installed $have -- refusing to go back. To return to it on purpose (after a bad release), rerun with --force" >&2
-        return 1
-    fi
-}
-
-# The signature beside the archive, checked with minisign against the release
-# key. Its signed comment must name THIS release and THIS file: an older
-# genuine archive served under a newer name does not pass.
-verify_signature() { # <archive url> <archive file>
-    if ! command -v minisign >/dev/null 2>&1; then
-        echo "minisign is needed to verify the release signature: install it (apt install minisign) and rerun" >&2
-        return 1
-    fi
-    sigf="$2.minisig"
-    if ! curl -fsSL "$1.minisig" -o "$sigf" 2>/dev/null; then
-        echo "no signature published beside $1 -- refusing to install an unsigned release" >&2
-        return 1
-    fi
-    out=$(minisign -V -P "$PUBKEY" -m "$2" -x "$sigf" 2>&1) || {
-        echo "the signature of $1 does not verify -- nothing installed" >&2
-        return 1
-    }
-    want="hydranos $VER $(basename "$1")"
-    got=$(printf '%s\n' "$out" | sed -n 's/^Trusted comment: //p' | head -1)
-    if [ "$got" != "$want" ]; then
-        echo "the signature is for \"$got\", not \"$want\" -- nothing installed" >&2
-        return 1
-    fi
-    echo "==> signature ok" >&2
-}
-
 # Download the release binary into a temporary directory and print its path.
 fetch_binary() {
     # The names the release publishes: hydranos-<tag>-linux-amd64.tar.gz.
@@ -598,7 +518,6 @@ fetch_binary() {
     # 404 from the day it was written. The tag comes from the API first.
     [ -n "$VER" ] || VER="$(curl -fsSL https://api.github.com/repos/Kheopsian/Hydranos/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
     [ -n "$VER" ] || { echo "could not resolve the latest release tag" >&2; exit 1; }
-    refuse_rollback "$VER" || exit 1
     # HYDRANOS_RELEASE_BASE points at a mirror of the release downloads.
     URL="${HYDRANOS_RELEASE_BASE:-https://github.com/Kheopsian/Hydranos/releases/download}/$VER/hydranos-$VER-linux-$ARCH.tar.gz"
     echo "==> fetching $URL" >&2
@@ -622,11 +541,6 @@ fetch_binary() {
         rm -rf "$tmp"; exit 1
     fi
     echo "==> sha256 ok" >&2
-    if [ -n "$PUBKEY" ]; then
-        verify_signature "$URL" "$tmp/hydranos.tar.gz" || { rm -rf "$tmp"; exit 1; }
-    else
-        echo "warning: no release signing key in this script: the checksum proves the archive arrived intact, not who published it" >&2
-    fi
     tar -xzf "$tmp/hydranos.tar.gz" -C "$tmp"
     bin=$(find "$tmp" -maxdepth 2 -type f -name hydranos | head -1)
     [ -n "$bin" ] || { echo "no hydranos binary inside the tarball" >&2; rm -rf "$tmp"; exit 1; }

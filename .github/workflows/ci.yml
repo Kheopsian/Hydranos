@@ -172,7 +172,7 @@ jobs:
           shellcheck tools/interop/run.sh
           shellcheck -s sh packaging/install.sh packaging/test-install.sh
           shellcheck -s sh install.sh packaging/test-enrol.sh
-          shellcheck -s sh packaging/test-unit.sh packaging/test-entrypoint.sh packaging/test-options.sh packaging/test-signed-install.sh packaging/test-system-sandbox.sh packaging/test-enrol-register.sh packaging/test-enrol-tls.sh packaging/sign-release.sh
+          shellcheck -s sh packaging/test-unit.sh packaging/test-entrypoint.sh packaging/test-options.sh packaging/test-system-sandbox.sh packaging/test-enrol-register.sh packaging/test-enrol-tls.sh
           shellcheck -s sh packaging/release-notes.sh packaging/test-release-notes.sh
           shellcheck -s sh packaging/changelog-assemble.sh packaging/changelog-guard.sh packaging/test-changelog-assemble.sh
       - name: Bare-metal installer, run as root in a container
@@ -185,8 +185,6 @@ jobs:
         run: sh packaging/test-entrypoint.sh
       - name: Install options (--harden, --listen) and the heap-profile switch
         run: sh packaging/test-options.sh
-      - name: Enrolment script, release signature and rollback decisions
-        run: sh packaging/test-signed-install.sh
       - name: Enrolment script, system-mode account and sandbox decisions
         run: sh packaging/test-system-sandbox.sh
       - name: Enrolment script, what registration says when the controller refuses

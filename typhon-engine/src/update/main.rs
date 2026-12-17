@@ -19,8 +19,6 @@
 //! finds), resolved by the daemon's own rule in `typhon_engine::egress`. With
 //! no config to read, nothing is sent unless `--no-config` says so.
 
-mod sig;
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -44,7 +42,6 @@ struct Args {
     tag: Option<String>,
     check: bool,
     yes: bool,
-    force: bool,
 }
 
 fn parse() -> Args {
@@ -55,7 +52,6 @@ fn parse() -> Args {
         tag: None,
         check: false,
         yes: false,
-        force: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -71,7 +67,6 @@ fn parse() -> Args {
             "--no-config" => a.no_config = true,
             "--check" => a.check = true,
             "--yes" | "-y" => a.yes = true,
-            "--force" => a.force = true,
             "--help" | "-h" => {
                 println!("{}", HELP);
                 std::process::exit(0);
@@ -94,13 +89,9 @@ hydranos-update -- replace the daemon's binaries with a newer release
                    program, then where the installers put it)
   --no-config      there is no config: use this machine's default route
   --yes            do not ask before replacing
-  --force          install a release OLDER than the installed one (the way back
-                   after a bad release; refused without it once releases
-                   are signed)
 
 Nothing is replaced unless the archive downloads AND its SHA-256 matches the
-checksum published beside it. Once this build carries the release signing key,
-the archive's .minisig must also verify.";
+checksum published beside it.";
 
 fn run() -> Result<(), String> {
     let args = parse();
@@ -159,23 +150,7 @@ fn run() -> Result<(), String> {
         asset.size as f64 / 1e6
     );
 
-    let signing_key = sig::RELEASE_PUBKEY.trim();
-    if signing_key.is_empty() {
-        eprintln!(
-            "warning: this build has no release signing key: the archive is checked \
-             against the checksum published beside it, which proves it arrived intact, \
-             not who published it"
-        );
-    } else if let Some(installed) = running.as_deref() {
-        sig::refuse_rollback(installed, &latest.tag, args.force)?;
-    }
-
     let bytes = get_bytes(&asset.url)?;
-    if !signing_key.is_empty() {
-        let text = signature_text(&latest, &asset.name)?;
-        sig::authenticate(signing_key, &latest.tag, &asset.name, &bytes, &text)?;
-        println!("signature ok");
-    }
     let want = expected_sha(&latest, &asset.name)?;
     let got = sha256_hex(&bytes);
     if got != want {
@@ -338,16 +313,6 @@ fn expected_sha(r: &Release, archive: &str) -> Result<String, String> {
     asset_url_ok(&a.url)?;
     let text = get_text(&a.url)?;
     sha_from_text(&text).ok_or_else(|| format!("{name} does not hold a sha256"))
-}
-
-/// The `.minisig` published beside the archive.
-fn signature_text(r: &Release, archive: &str) -> Result<String, String> {
-    let name = format!("{archive}.minisig");
-    let a = r.assets.iter().find(|a| a.name == name).ok_or_else(|| {
-        format!("no {name} published beside the archive -- refusing to install an unsigned release")
-    })?;
-    asset_url_ok(&a.url)?;
-    get_text(&a.url)
 }
 
 /// The digest in a `.sha256` file: "<hex>  <filename>", the sha256sum format.
