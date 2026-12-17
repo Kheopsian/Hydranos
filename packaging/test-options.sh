@@ -123,14 +123,12 @@ if [ "$(id -u)" = 0 ] && [ -e /.dockerenv ] && ! command -v docker >/dev/null 2>
     chmod 755 "$T"
     env PATH="$T/bin:$PATH" sh "$root/install.sh" --register-to http://controller.example --token t0k3n \
         --port 18199 --dir "$T/sys0" > "$T/enrol.log" 2>&1 || { cat "$T/enrol.log"; fail=1; }
-    hasnt "system, default: unit not sandboxed" "$unit" "NoNewPrivileges"
+    has "system, default (new install): sandboxed" "$unit" "NoNewPrivileges=yes"
+    has "system, default: ProtectSystem=strict" "$unit" "ProtectSystem=strict"
     env PATH="$T/bin:$PATH" sh "$root/install.sh" --register-to http://controller.example --token t0k3n \
         --port 18199 --dir "$T/sys1" --harden > "$T/enrol.log" 2>&1 || { cat "$T/enrol.log"; fail=1; }
     has "system, --harden: NoNewPrivileges" "$unit" "NoNewPrivileges=yes"
     has "system, --harden: PrivateTmp" "$unit" "PrivateTmp=yes"
-    hasnt "system, --harden: no ProtectHome" "$unit" "ProtectHome"
-    hasnt "system, --harden: no ProtectSystem" "$unit" "ProtectSystem"
-    hasnt "system, --harden: no empty capability set" "$unit" "CapabilityBoundingSet"
 else
     echo "skip install.sh system mode (needs root in a container)"
 fi

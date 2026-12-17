@@ -39,10 +39,20 @@
 #                   after a bad release; refused without it once releases are
 #                   signed)
 #
-# A new system install runs the daemon as a `hydranos` account. One that already
-# runs as root stays root unless:
-#   --drop-root     move it to that account (system mode). Download folders
-#                   outside --dir then have to be made writable by it
+# A new system install runs the daemon as a `hydranos` account, in a sandbox:
+# no new privileges, a read-only system (ProtectSystem=strict) with write access
+# to --dir only, no access to /home, a private /tmp, and only the capabilities it
+# uses (NET_ADMIN for managed WireGuard, NET_BIND_SERVICE for a port below 1024).
+#   --rw-path DIR   let the daemon write in DIR as well, e.g. a download folder
+#                   outside --dir (repeatable; DIR must exist). Later, the same
+#                   in a drop-in: ReadWritePaths= under `systemctl edit hydranos`
+# An install that already exists is not changed silently: one that runs as root
+# stays root, and one that has no sandbox keeps its unit as it is, unless:
+#   --migrate-user  move it to the `hydranos` account (system mode), after
+#                   checking that the account can reach its data. Download
+#                   folders outside --dir then have to be made writable by it.
+#                   Nothing else changes: no sandbox is added (--harden does,
+#                   lightly). --drop-root is the older name of this option.
 set -eu
 
 REGISTER_TO=""
@@ -58,6 +68,7 @@ MODE=""
 HARDEN=0
 DROP_ROOT=0
 FORCE=0
+RW_PATHS=""
 LISTEN="0.0.0.0"
 # The release public key (minisign, the base64 line of its .pub file).
 # TODO(release signing): EMPTY until the key is created, which is a decision of
@@ -80,7 +91,8 @@ while [ $# -gt 0 ]; do
         --image)       IMAGE="$2";       shift 2 ;;
         --user)        MODE="user";      shift ;;
         --harden)      HARDEN=1;         shift ;;
-        --drop-root)   DROP_ROOT=1;      shift ;;
+        --drop-root|--migrate-user) DROP_ROOT=1; shift ;;
+        --rw-path)     RW_PATHS="$RW_PATHS $2"; shift 2 ;;
         --force)       FORCE=1;          shift ;;
         --listen)      LISTEN="$2";      shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -129,8 +141,9 @@ case "$MODE" in
 esac
 CONFIG="$CFG_DIR/default.toml"
 
-# --harden: lines added at the end of the unit's [Service] section. Only what
-# costs a torrent client nothing. Left out on purpose, because they break paths
+# --harden: lines added at the end of the unit's [Service] section of an install
+# that already exists (a NEW system install gets the stricter sandbox below).
+# Only what costs a torrent client nothing. Left out on purpose, because they break paths
 # or privileges the operator chose: ProtectHome, ProtectSystem (the downloads
 # and the config live wherever --dir and the config say), an empty
 # CapabilityBoundingSet (managed WireGuard needs NET_ADMIN), ProtectKernelTunables
@@ -164,7 +177,11 @@ case "$LISTEN" in
     *) HEALTH_HOST=$(url_host "$LISTEN"); LISTEN_SPECIFIC="$LISTEN" ;;
 esac
 
-if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
+# HYDRANOS_PLAN=1 (tests): say what would be decided, then stop before anything
+# is written, downloaded or needs root. HYDRANOS_PLAN_MODE picks the mode.
+PLAN="${HYDRANOS_PLAN:-}"
+[ -z "$PLAN" ] || MODE="${HYDRANOS_PLAN_MODE:-$MODE}"
+if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ] && [ -z "$PLAN" ]; then
     echo "the system install needs root: rerun with sudo, or pass --user" >&2
     exit 1
 fi
@@ -176,10 +193,21 @@ fi
 # names an account keeps it, and one that runs as root stays root unless
 # --drop-root asks: its download folders are owned by root, and the account
 # could not write them.
-UNIT_FILE=/etc/systemd/system/hydranos.service
+UNIT_FILE="${HYDRANOS_UNIT_FILE:-/etc/systemd/system/hydranos.service}"
 RUN_AS=root
 TAKE_OWNERSHIP=0
+NEW_INSTALL=0
+# The sandbox a NEW system install gets; an unit that carries this mark keeps it
+# on every re-run, and a unit that does not is never given it behind its owner's back.
+SANDBOX_MARK="# hydranos-sandbox: strict"
+STRICT=0
 if [ "$MODE" = "system" ] && command -v systemctl >/dev/null 2>&1; then
+    if [ ! -f "$UNIT_FILE" ]; then
+        NEW_INSTALL=1
+        STRICT=1
+    elif grep -qxF "$SANDBOX_MARK" "$UNIT_FILE" 2>/dev/null; then
+        STRICT=1
+    fi
     if [ ! -f "$UNIT_FILE" ] || [ "$DROP_ROOT" = 1 ]; then
         RUN_AS=hydranos
     else
@@ -213,6 +241,78 @@ if [ "$RUN_AS" != root ]; then
             exit 1
         fi
     fi
+fi
+
+# --migrate-user: the account must be able to reach the data the daemon already
+# has. What is under --dir is handed over; anything else must already be its.
+if [ "$MODE" = "system" ] && [ "$DROP_ROOT" = 1 ] && [ "$NEW_INSTALL" = 0 ] && [ -f "$CONFIG" ]; then
+    cfg_data=$(sed -n 's/^data_dir[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$CONFIG" | head -1)
+    if [ -n "$cfg_data" ]; then
+        real_cfg=$(readlink -m "$CFG_DIR"); real_data=$(readlink -m "$cfg_data")
+        case "$real_data/" in
+            "$real_cfg"/*) ;;
+            *)
+                if id "$RUN_AS" >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+                    runuser -u "$RUN_AS" -- test -w "$real_data" || {
+                        echo "$RUN_AS cannot write $real_data (the data_dir of $CONFIG, outside $CFG_DIR): make it writable by that account first (chown -R $RUN_AS: $real_data), then rerun. Nothing was changed" >&2
+                        exit 1
+                    }
+                else
+                    echo "the data_dir of $CONFIG ($real_data) is outside $CFG_DIR, so it would stay root's and $RUN_AS could not write it: chown it to $RUN_AS once the account exists, or keep the data under $CFG_DIR, then rerun. Nothing was changed" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+    fi
+fi
+
+# The sandbox of a new install: the system read-only, writes only where the
+# daemon keeps its config, data and log (and the folders --rw-path names).
+SANDBOX_STRICT=""
+if [ "$STRICT" = 1 ] && [ "$RUN_AS" != root ]; then
+    rw="$CFG_DIR"
+    for d in $RW_PATHS; do
+        [ -d "$d" ] || { echo "--rw-path $d: no such folder" >&2; exit 2; }
+        rw="$rw $d"
+    done
+    # Under /home a ProtectHome=yes would hide the folder itself.
+    case "$(readlink -m "$CFG_DIR") $RW_PATHS" in
+        /home/*|/root*|/run/user/*|*" /home/"*|*" /root"*) home_mode=read-only ;;
+        *) home_mode=yes ;;
+    esac
+    SANDBOX_STRICT="
+$SANDBOX_MARK
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$rw
+ProtectHome=$home_mode
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE"
+    SANDBOX_SYSTEM="$SANDBOX_STRICT"
+    if [ "$NEW_INSTALL" = 1 ]; then
+        echo "==> new install: the daemon runs as $RUN_AS in a sandbox that can write only $rw" >&2
+        echo "==> a download folder elsewhere needs --rw-path <folder>, or ReadWritePaths= in a systemd drop-in" >&2
+    fi
+elif [ "$MODE" = "system" ] && [ "$NEW_INSTALL" = 0 ] && [ -z "$SANDBOX_SYSTEM" ]; then
+    echo "==> this install keeps its unit's sandboxing as it is (none added); --harden adds a light set" >&2
+fi
+
+if [ -n "$PLAN" ]; then
+    sandbox=none
+    [ -z "$SANDBOX_SYSTEM" ] || sandbox=light
+    [ -z "$SANDBOX_STRICT" ] || sandbox=strict
+    echo "plan: mode=$MODE new=$NEW_INSTALL run_as=$RUN_AS sandbox=$sandbox take_ownership=$TAKE_OWNERSHIP"
+    printf '%s\n' "$SANDBOX_SYSTEM"
+    exit 0
 fi
 
 # The address the CONTROLLER will use to reach this node. Taken from the route
@@ -520,7 +620,7 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE"
     new_bin=$(fetch_binary)
     place_binary "$new_bin"
     if command -v systemctl >/dev/null 2>&1; then
-        cat > /etc/systemd/system/hydranos.service <<UNIT
+        cat > "$UNIT_FILE" <<UNIT
 [Unit]
 Description=Hydranos torrent daemon
 After=network-online.target
