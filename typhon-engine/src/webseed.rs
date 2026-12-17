@@ -126,6 +126,10 @@ pub struct WebseedState {
     /// `webseed_allow_internal`: a mirror may be an internal address. Off by
     /// default; `start` sets it from the config.
     allow_internal: std::sync::atomic::AtomicBool,
+    /// A mirror or redirect given by a NAME is not followed: the engine's proxy
+    /// is on a local address and resolves the name where internal services
+    /// are. `start` sets it from the config (`names_refused_behind_proxy`).
+    names_refused: std::sync::atomic::AtomicBool,
 }
 
 impl WebseedState {
@@ -360,6 +364,97 @@ fn mirror_allowed(url: &str, allow_internal: bool) -> Result<(), String> {
         return Err("webseed mirror is an internal address (webseed_allow_internal is off)".into());
     }
     Ok(())
+}
+
+/// Whether a proxy URL names a local address: loopback, private, link-local,
+/// `localhost`, or a name with no dot (a container or host name of the local
+/// network). Such a proxy resolves a mirror's name next to internal services.
+pub(crate) fn proxy_is_local(proxy_url: &str) -> bool {
+    let Some(host) = reqwest::Url::parse(proxy_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+    else {
+        return false;
+    };
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    is_internal_host(h)
+        || (h.parse::<std::net::IpAddr>().is_err() && !h.trim_end_matches('.').contains('.'))
+}
+
+/// Whether the engine fetches mirrors through a proxy on a local address while
+/// internal mirrors are not allowed: then a mirror or a redirect given by a
+/// NAME is refused (the proxy would resolve it among internal services), an
+/// address written as such stays judged by `is_internal_host`. A remote proxy
+/// changes nothing; neither does the I2P proxy, which resolves in its own network.
+pub(crate) fn names_refused_behind_proxy(cfg: &EngineConfig) -> bool {
+    if cfg.webseed_allow_internal || !cfg.i2p_sam.is_empty() {
+        return false;
+    }
+    crate::tracker::http::effective_proxy(&cfg.http_proxy())
+        .map(|u| proxy_is_local(&u))
+        .unwrap_or(false)
+}
+
+/// Whether `host` (a URL's `host_str`) is a name and not an address.
+fn host_is_a_name(host: &str) -> bool {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_err()
+}
+
+/// True the first time this host is refused, false after: one log line per host.
+fn first_name_refusal(host: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(host.to_ascii_lowercase())
+}
+
+/// `Err` when `names_refused` and the mirror's host is a name.
+fn mirror_name_allowed(url: &str, names_refused: bool) -> Result<(), String> {
+    if !names_refused {
+        return Ok(());
+    }
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    if host_is_a_name(&host) {
+        if first_name_refusal(&host) {
+            warn!("[webseed] {host}: not fetched, the proxy is on a local address and would resolve this name there (use an https mirror through a remote proxy, or set webseed_allow_internal)");
+        }
+        return Err("webseed mirror is a name behind a proxy on a local address".into());
+    }
+    Ok(())
+}
+
+/// The redirect policy behind a proxy on a local address: a redirect is
+/// followed only to an address written as a public one, never to a name.
+fn redirect_policy_literal_only() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let to = attempt.url();
+        if !matches!(to.scheme(), "http" | "https") {
+            return attempt.error("redirect to a scheme other than http(s)");
+        }
+        let host = to.host_str().unwrap_or("").to_string();
+        if is_internal_host(&host) {
+            return attempt.error("redirect to an internal address");
+        }
+        if host_is_a_name(&host) {
+            if first_name_refusal(&host) {
+                warn!("[webseed] redirect to {host}: not followed, the proxy is on a local address and would resolve this name there");
+            }
+            return attempt.error("redirect to a name behind a proxy on a local address");
+        }
+        attempt.follow()
+    })
 }
 
 /// Mirrors redirect: archive.org sends every download to a storage node. A
@@ -603,12 +698,14 @@ struct WalkEnd {
 /// rotating the start over the list so a multi-host `url-list` spreads load.
 /// The whole walk is bounded by `deadline`, and `wanted` is asked before each
 /// mirror.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_from_mirrors(
     client: &reqwest::Client,
     meta: &TorrentMeta,
     first: u32,
     last: u32,
     allow_internal: bool,
+    names_refused: bool,
     deadline: Duration,
     wanted: impl Fn() -> bool,
 ) -> Result<Vec<u8>, WalkEnd> {
@@ -629,7 +726,9 @@ async fn fetch_from_mirrors(
             break;
         }
         let base = &meta.url_list[(first as usize + k) % n];
-        if let Err(e) = mirror_allowed(base, allow_internal) {
+        if let Err(e) = mirror_allowed(base, allow_internal)
+            .and_then(|()| mirror_name_allowed(base, names_refused))
+        {
             last_err = e;
             continue;
         }
@@ -799,6 +898,7 @@ async fn drive_torrent(
             first,
             last,
             ws.allow_internal.load(Ordering::Relaxed),
+            ws.names_refused.load(Ordering::Relaxed),
             MIRROR_WALK_DEADLINE,
             || wants_webseed_in(t, ws),
         )
@@ -1108,8 +1208,9 @@ fn proxied_names_note(allow_internal: bool) -> Option<String> {
         return None;
     }
     Some(
-        "behind a proxy, mirrors and redirects are checked as written: a name that \
-         the proxy resolves to an internal address is not refused"
+        "behind a proxy on a remote address, mirrors and redirects are checked as written: a name that \
+         the proxy resolves to an internal address is not refused; behind a proxy on a local \
+         address, a mirror or redirect given by a name is not followed"
             .into(),
     )
 }
@@ -1130,6 +1231,8 @@ fn build_client_hosts(
         .pool_idle_timeout(Duration::from_secs(90))
         .redirect(if cfg.webseed_allow_internal {
             redirect_policy()
+        } else if names_refused_behind_proxy(cfg) {
+            redirect_policy_literal_only()
         } else {
             redirect_policy_from_start(Arc::new(StartGuard::public()))
         })
@@ -1200,6 +1303,9 @@ pub fn start(mgr: Arc<TorrentManager>, cfg: &EngineConfig) {
     mgr.webseed()
         .allow_internal
         .store(cfg.webseed_allow_internal, Ordering::Relaxed);
+    mgr.webseed()
+        .names_refused
+        .store(names_refused_behind_proxy(cfg), Ordering::Relaxed);
     let workers = cfg.webseed_max_concurrent.max(1);
     let disk = mgr.disk().clone();
     {
@@ -1373,6 +1479,157 @@ mod tests {
         for u in ["http://mirror.example.org/f", "https://93.184.216.34/f"] {
             assert!(mirror_allowed(u, false).is_ok(), "{u} untouched");
         }
+    }
+
+    /// Behind a proxy on a local address (loopback, private, a name with no
+    /// dot) a mirror given by a name is not fetched; behind a remote proxy, or
+    /// with `webseed_allow_internal`, nothing changes.
+    #[test]
+    fn a_proxy_on_a_local_address_refuses_mirrors_given_by_a_name() {
+        for u in [
+            "socks5h://127.0.0.1:1080",
+            "socks5h://user:pw@10.0.0.7:1080",
+            "socks5h://[::1]:1080",
+            "http://localhost:8888",
+            "socks5h://vpn:1080",
+        ] {
+            assert!(proxy_is_local(u), "{u} is local");
+        }
+        for u in [
+            "socks5h://203.0.113.9:1080",
+            "http://proxy.example:3128",
+            "socks5h://[2001:db8::1]:1080",
+        ] {
+            assert!(!proxy_is_local(u), "{u} is remote");
+        }
+        let cfg = |toml: &str| -> EngineConfig { toml::from_str(toml).expect("config") };
+        assert!(names_refused_behind_proxy(&cfg(
+            "announce_proxy = \"socks5h://127.0.0.1:1080\""
+        )));
+        assert!(!names_refused_behind_proxy(&cfg(
+            "announce_proxy = \"socks5h://203.0.113.9:1080\""
+        )));
+        assert!(!names_refused_behind_proxy(&cfg(
+            "announce_proxy = \"socks5h://127.0.0.1:1080\"\nwebseed_allow_internal = true"
+        )));
+        assert!(mirror_name_allowed("http://mirror.example/d/", false).is_ok());
+        assert!(mirror_name_allowed("http://mirror.example/d/", true).is_err());
+        assert!(mirror_name_allowed("http://203.0.113.5/d/", true).is_ok());
+        assert!(mirror_name_allowed("http://[2001:db8::5]/d/", true).is_ok());
+    }
+
+    /// The walk over the mirrors skips a name when the proxy is local, and asks
+    /// it otherwise.
+    #[tokio::test]
+    async fn the_walk_does_not_ask_a_mirror_name_behind_a_local_proxy() {
+        let (base, hits) = mirror("127.0.0.1", String::new()).await;
+        let port = base.rsplit(':').next().unwrap();
+        let mut m = meta(false, "w", vec![("x", 4)]);
+        m.url_list = vec![format!("http://mirror.test:{port}/")];
+        let client = build_client_hosts(
+            &cfg_internal(true),
+            &[("mirror.test", "127.0.0.1".parse().unwrap())],
+        )
+        .expect("client");
+        let end = fetch_from_mirrors(
+            &client,
+            &m,
+            0,
+            0,
+            true,
+            true,
+            Duration::from_secs(5),
+            || true,
+        )
+        .await
+        .expect_err("refused");
+        assert!(end.err.contains("local address"), "{}", end.err);
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            0,
+            "the mirror was never asked"
+        );
+    }
+
+    /// Behind a proxy on a local address a redirect to a name is not followed.
+    #[tokio::test]
+    async fn a_redirect_to_a_name_is_not_followed_behind_a_local_proxy() {
+        let (inner, hits) = mirror("127.0.0.1", String::new()).await;
+        let port = inner.rsplit(':').next().unwrap();
+        let (outer, _) = mirror("127.0.0.1", format!("http://redirect.test:{port}/x")).await;
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let client = |policy| {
+            reqwest::Client::builder()
+                .redirect(policy)
+                .resolve("redirect.test", addr)
+                .build()
+                .expect("client")
+        };
+        let out = fetch_range(
+            &client(redirect_policy_literal_only()),
+            &format!("{outer}/r"),
+            0,
+            3,
+            4,
+        )
+        .await;
+        assert!(out.is_err(), "refused: {out:?}");
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        let out = fetch_range(&client(redirect_policy()), &format!("{outer}/r"), 0, 3, 4).await;
+        assert_eq!(out.expect("followed without the guard"), b"abcd".to_vec());
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+    }
+
+    /// The client `build_client` makes for an engine whose proxy is on a local
+    /// address does not follow a redirect to a name; with
+    /// `webseed_allow_internal` it does.
+    #[tokio::test]
+    async fn a_client_behind_a_local_proxy_does_not_follow_a_redirect_to_a_name() {
+        use axum::response::IntoResponse;
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let log = seen.clone();
+        let app =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let uri = req.uri().to_string();
+                log.lock().unwrap().push(uri.clone());
+                async move {
+                    if uri.contains("redirect.test") {
+                        (axum::http::StatusCode::PARTIAL_CONTENT, b"abcd".to_vec()).into_response()
+                    } else {
+                        (
+                            axum::http::StatusCode::FOUND,
+                            [("location", "http://redirect.test/x")],
+                        )
+                            .into_response()
+                    }
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let proxy = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let cfg = |extra: &str| -> EngineConfig {
+            toml::from_str(&format!("announce_proxy = \"http://{proxy}\"\n{extra}"))
+                .expect("config")
+        };
+        let client = build_client(&cfg("")).expect("client");
+        let out = fetch_range(&client, "http://203.0.113.5/r", 0, 3, 4).await;
+        assert!(out.is_err(), "refused: {out:?}");
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.contains("redirect.test")),
+            "the name was never asked: {:?}",
+            seen.lock().unwrap()
+        );
+        let client = build_client(&cfg("webseed_allow_internal = true")).expect("client");
+        let out = fetch_range(&client, "http://203.0.113.5/r", 0, 3, 4).await;
+        assert_eq!(out.expect("followed"), b"abcd".to_vec());
     }
 
     /// By default even a redirect on the same internal host is not followed.
@@ -1677,7 +1934,16 @@ mod tests {
             .map(|i| format!("http://{addr}/m{i}/a.bin"))
             .collect();
         let c = client();
-        let walk = fetch_from_mirrors(&c, &m, 0, 0, true, Duration::from_millis(500), || true);
+        let walk = fetch_from_mirrors(
+            &c,
+            &m,
+            0,
+            0,
+            true,
+            false,
+            Duration::from_millis(500),
+            || true,
+        );
         let out = tokio::time::timeout(Duration::from_secs(10), walk)
             .await
             .expect("the walk ended at its deadline, not after a request timeout per mirror");
@@ -1693,9 +1959,18 @@ mod tests {
             m.url_list = vec!["http://127.0.0.1:9/a.bin".into()];
             m
         };
-        let end = fetch_from_mirrors(&client(), &m, 0, 0, true, Duration::from_secs(5), || false)
-            .await
-            .expect_err("stopped");
+        let end = fetch_from_mirrors(
+            &client(),
+            &m,
+            0,
+            0,
+            true,
+            false,
+            Duration::from_secs(5),
+            || false,
+        )
+        .await
+        .expect_err("stopped");
         assert!(end.stopped);
     }
 

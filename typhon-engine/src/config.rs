@@ -258,7 +258,10 @@ pub struct EngineConfig {
     /// a mirror you run on your own network. Behind a proxy (configured, from
     /// the environment, or the SOCKS5 one) the proxy resolves the names, so
     /// only mirrors and redirects written as an address are judged; a name
-    /// that resolves to an internal address on the proxy's side is not caught.
+    /// that resolves to an internal address on the proxy's side is not caught
+    /// when the proxy is remote. When the proxy itself is on a local address
+    /// (loopback, private, a name with no dot), a mirror or redirect given by
+    /// a name is not followed at all.
     #[serde(default)]
     pub webseed_allow_internal: bool,
     /// Open the peer listening port (TCP, uTP and the PROXY v2 relay) while
