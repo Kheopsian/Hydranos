@@ -501,8 +501,8 @@ pub struct Session {
     pub peer_encryption: String,
     /// Inbound handshakes naming an info_hash this engine does not have, per
     /// source IP per minute, before the source is ignored for ten minutes.
-    /// 0 / absent = no limit (the default). Applied live.
-    #[serde(default)]
+    /// 20 when absent (the default), 0 = no limit. Applied live.
+    #[serde(default = "default_max_unknown_infohash_per_ip")]
     pub max_unknown_infohash_per_ip: u32,
     #[serde(default)]
     pub enable_ipv6: bool,
@@ -874,6 +874,12 @@ impl Default for Dedup {
     }
 }
 
+/// Unknown info_hash handshakes one source IP may send per minute before it
+/// is ignored for ten minutes, when the config does not say.
+fn default_max_unknown_infohash_per_ip() -> u32 {
+    20
+}
+
 fn default_max_uploads() -> i64 {
     -1
 }
@@ -1171,6 +1177,18 @@ mod tests {
             std::env::temp_dir().join(format!("hydra-cfgtest-{name}-{}.toml", std::process::id()));
         std::fs::write(&path, body).unwrap();
         path
+    }
+
+    /// A section that does not name `max_unknown_infohash_per_ip` limits the
+    /// sources that guess info_hashes; an explicit 0 still turns it off.
+    #[test]
+    fn the_unknown_infohash_limit_is_20_unless_the_config_says_otherwise() {
+        let absent: Session = toml::from_str("").unwrap();
+        assert_eq!(absent.max_unknown_infohash_per_ip, 20);
+        let off: Session = toml::from_str("max_unknown_infohash_per_ip = 0\n").unwrap();
+        assert_eq!(off.max_unknown_infohash_per_ip, 0);
+        let set: Session = toml::from_str("max_unknown_infohash_per_ip = 7\n").unwrap();
+        assert_eq!(set.max_unknown_infohash_per_ip, 7);
     }
 
     /// The shipped template has `api_key = ""`. Booting on it used to leave the

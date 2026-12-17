@@ -163,8 +163,8 @@ pub struct EngineConfig {
     pub tracker_refuse_internal: bool,
     /// Inbound handshakes naming an info_hash this engine does not have, per
     /// source IP per minute, before the source is ignored for ten minutes.
-    /// 0 (default) = no limit. See `peer::UnknownHashLimiter`.
-    #[serde(default)]
+    /// 20 by default, 0 = no limit. See `peer::UnknownHashLimiter`.
+    #[serde(default = "default_max_unknown_infohash_per_ip")]
     pub max_unknown_infohash_per_ip: u32,
     #[serde(default = "default_peer_timeout")]
     pub inactivity_timeout: u64,
@@ -313,6 +313,9 @@ fn default_max_dials_per_sec() -> f64 {
 }
 fn default_max_uploads_per_torrent() -> i32 {
     -1
+}
+fn default_max_unknown_infohash_per_ip() -> u32 {
+    20
 }
 fn default_max_uploads() -> i32 {
     -1

@@ -510,7 +510,7 @@ async fn saving_peer_encryption_moves_the_running_engine() {
     assert_eq!(race.manager.policy().encryption(), Encryption::Require);
 }
 
-/// `max_unknown_infohash_per_ip` is a live engine key: off (0) until
+/// `max_unknown_infohash_per_ip` is a live engine key: 20 until
 /// saved, then the running engine follows the file without a restart.
 #[tokio::test]
 async fn saving_the_unknown_infohash_limit_moves_the_running_engine() {
@@ -521,8 +521,8 @@ async fn saving_the_unknown_infohash_limit_moves_the_running_engine() {
     let race = s.state.engines.get("race").unwrap();
     assert_eq!(
         race.manager.policy().unknown_hash_limit(),
-        0,
-        "off by default"
+        20,
+        "a source that guesses info_hashes is limited by default"
     );
     let body = serde_json::json!({"changes": [{"section": "race", "key": "max_unknown_infohash_per_ip", "value": 20}]});
     let (st, b) = call(&s, "POST", "/api/settings", &body.to_string()).await;
