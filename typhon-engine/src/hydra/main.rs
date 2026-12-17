@@ -844,7 +844,9 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         }
     };
     // Fleet nodes declared over cleartext http:// outside loopback and the
-    // managed WireGuard networks: said once at start, never refused.
+    // managed WireGuard networks are refused (nodes::refusal_for): said once at
+    // start, the node stays declared and says why when it is used.
+    nodes::set_conf_dir(wgtunnel::conf_dir(&cfg_data_dir));
     if let Ok(list) = store.nodes() {
         let declared: Vec<(String, String)> = list.into_iter().map(|n| (n.name, n.url)).collect();
         nodes::warn_cleartext(

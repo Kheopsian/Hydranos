@@ -701,3 +701,33 @@ async fn starting_a_rotation_needs_the_current_key() {
         super::post_api_key_rotate(State(node.state.clone()), RawQuery(None), keyed("wrong")).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// A node declared over cleartext http:// outside loopback is refused at the
+/// declaration, with what to do; one already stored that way never settles a
+/// move, so the local copy stays.
+#[tokio::test]
+async fn a_cleartext_node_is_refused_at_declaration_and_never_settles_a_move() {
+    let s = st("node-cleartext");
+    let body = serde_json::json!({
+        "name": "far", "url": "http://192.0.2.50:8199", "api_key": NODE_KEY
+    });
+    let resp = super::post_node(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        body.to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let v = body_json(resp).await;
+    let why = v["error"].as_str().unwrap_or_default();
+    assert!(why.contains("https") && why.contains("WireGuard"), "{v}");
+    assert!(s.store.lock().unwrap().node("far").unwrap().is_none());
+
+    declare(&s, "old", "http://192.0.2.51:8199", NODE_KEY);
+    let hash = add_local(&s, "node-cleartext-alpha");
+    let id = wait_job(&s, &hash, "old", "vpn1", far_future());
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(s.store.lock().unwrap().job(&id).unwrap().state, "waiting");
+    assert!(held_locally(&s, &hash));
+}

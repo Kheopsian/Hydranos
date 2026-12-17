@@ -120,37 +120,76 @@ async fn json_of(res: reqwest::Response) -> Result<serde_json::Value, NodeBodyEr
     serde_json::from_slice(&body).map_err(|_| NodeBodyError::Unreadable)
 }
 
-/// Nodes declared over cleartext `http://` toward a host that is neither
-/// loopback nor inside one of the `managed` WireGuard networks, as
-/// `(name, host)`. The control plane carries the node's API key, so on a path
-/// nobody encrypts it is readable by whoever sits on it. Only a report: a LAN
-/// node over plain HTTP stays a valid setup.
+/// The host of `url` when it is plain `http://` toward a host that is neither
+/// loopback nor inside one of the `managed` WireGuard networks. The control
+/// plane carries the node's API key and the torrents sent to it, so on a path
+/// nobody encrypts they are readable (and the answers replaceable) by whoever
+/// sits on it.
+fn cleartext_host(
+    url: &str,
+    managed: &[typhon_engine::peer::proxy_protocol::Cidr],
+) -> Option<String> {
+    let u = reqwest::Url::parse(url).ok()?;
+    if u.scheme() != "http" {
+        return None;
+    }
+    let host = u.host_str()?.trim_matches(|c| c == '[' || c == ']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() || managed.iter().any(|n| n.contains(ip)) {
+            return None;
+        }
+    }
+    Some(host.to_string())
+}
+
+/// Nodes declared over cleartext `http://` outside loopback and the managed
+/// WireGuard networks, as `(name, host)`.
 pub fn cleartext_nodes(
     nodes: &[(String, String)],
     managed: &[typhon_engine::peer::proxy_protocol::Cidr],
 ) -> Vec<(String, String)> {
     nodes
         .iter()
-        .filter_map(|(name, url)| {
-            let u = reqwest::Url::parse(url).ok()?;
-            if u.scheme() != "http" {
-                return None;
-            }
-            let host = u.host_str()?.trim_matches(|c| c == '[' || c == ']');
-            if host.eq_ignore_ascii_case("localhost") {
-                return None;
-            }
-            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                if ip.is_loopback() || managed.iter().any(|n| n.contains(ip)) {
-                    return None;
-                }
-            }
-            Some((name.clone(), host.to_string()))
-        })
+        .filter_map(|(name, url)| Some((name.clone(), cleartext_host(url, managed)?)))
         .collect()
 }
 
-/// Log a warning for each node `cleartext_nodes` finds. Nothing is refused.
+/// Why a node at `url` is not used, when it is declared over cleartext
+/// `http://` outside loopback and the managed WireGuard networks: nothing is
+/// sent to it, no key, token or .torrent, and no answer from it is trusted.
+pub fn cleartext_refusal(
+    url: &str,
+    managed: &[typhon_engine::peer::proxy_protocol::Cidr],
+) -> Option<String> {
+    let host = cleartext_host(url, managed)?;
+    Some(format!(
+        "{host} is declared over cleartext http://: its API key and the torrents sent to it would cross the network readable, and its answers could be forged. Declare it over https://, or reach it through a WireGuard network"
+    ))
+}
+
+/// Where the WireGuard config files live, set at start: the networks they put
+/// this host on are the second kind of path a node may be declared over.
+static CONF_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Tell the node calls where the WireGuard files are (`<data_dir>/wireguard`).
+pub fn set_conf_dir(dir: std::path::PathBuf) {
+    let _ = CONF_DIR.set(dir);
+}
+
+/// `cleartext_refusal` against the WireGuard networks as they are now.
+pub fn refusal_for(url: &str) -> Option<String> {
+    let managed = match CONF_DIR.get() {
+        Some(dir) => crate::wgtunnel::managed_networks(dir),
+        None => Vec::new(),
+    };
+    cleartext_refusal(url, &managed)
+}
+
+/// Log a warning for each node `cleartext_nodes` finds: from now on it is
+/// refused, whatever is asked of it.
 pub fn warn_cleartext(
     nodes: &[(String, String)],
     managed: &[typhon_engine::peer::proxy_protocol::Cidr],
@@ -159,14 +198,21 @@ pub fn warn_cleartext(
         tracing::warn!(
             node = %name,
             host = %host,
-            "fleet node is declared over cleartext http://: its API key and the torrents sent to it \
-             cross the network readable. Use https:// or reach it through a WireGuard network"
+            "fleet node is declared over cleartext http:// and is refused: nothing is sent to it. \
+             Declare it over https:// or reach it through a WireGuard network"
         );
     }
 }
 
 /// Ask a node what it is. Never fails: an error IS the answer.
 pub async fn probe(url: &str, api_key: &str) -> Health {
+    if let Some(why) = refusal_for(url) {
+        return Health {
+            online: false,
+            error: why,
+            ..Default::default()
+        };
+    }
     let target = format!("{}/api/status", url.trim_end_matches('/'));
     let res = client()
         .get(&target)
@@ -312,6 +358,9 @@ async fn forward_within(
     body: Vec<u8>,
     max: usize,
 ) -> Result<(reqwest::StatusCode, Vec<u8>, String), String> {
+    if let Some(why) = refusal_for(url) {
+        return Err(why);
+    }
     let target = format!(
         "{}/{}",
         url.trim_end_matches('/'),
@@ -414,6 +463,9 @@ pub async fn handoff(
     category: &str,
     engine: &str,
 ) -> Result<serde_json::Value, String> {
+    if let Some(why) = refusal_for(url) {
+        return Err(why);
+    }
     let base = url.trim_end_matches('/');
 
     // Cross-node I2P peering is unsupported. Verify the destination before
@@ -583,6 +635,9 @@ pub async fn add_torrent(
     name: &str,
     opts: &RemoteAdd<'_>,
 ) -> RemoteOutcome {
+    if let Some(why) = refusal_for(url) {
+        return RemoteOutcome::Refused(why);
+    }
     let base = url.trim_end_matches('/');
     let part = match reqwest::multipart::Part::bytes(torrent)
         .file_name(format!("{name}.torrent"))
@@ -654,6 +709,9 @@ pub async fn add_magnet(
     magnet: &str,
     opts: &RemoteAdd<'_>,
 ) -> RemoteOutcome {
+    if let Some(why) = refusal_for(url) {
+        return RemoteOutcome::Refused(why);
+    }
     let body = serde_json::json!({
         "magnet_uri": magnet,
         "category": opts.category,
@@ -710,6 +768,9 @@ pub async fn remote_progress(
     info_hash: &str,
     engine: &str,
 ) -> Result<Option<f64>, String> {
+    if let Some(why) = refusal_for(url) {
+        return Err(why);
+    }
     let base = url.trim_end_matches('/');
     let engines: Vec<String> = if engine.is_empty() {
         let list: serde_json::Value = json_of(
@@ -855,6 +916,9 @@ pub async fn prove_pieces(
     pieces: &[u32],
     nonce: &[u8],
 ) -> Result<std::collections::HashMap<u32, ProofPiece>, String> {
+    if let Some(why) = refusal_for(url) {
+        return Err(why);
+    }
     let base = url.trim_end_matches('/');
     let client = client_with(PROOF_TIMEOUT);
     let body = serde_json::json!({
@@ -977,6 +1041,9 @@ pub fn take_pending_key(presented: &str) -> Option<String> {
 /// Controller side: rotate a node's key. Returns the new key, already the
 /// only one the node accepts.
 pub async fn rotate_key(url: &str, old_key: &str) -> Result<String, String> {
+    if let Some(why) = refusal_for(url) {
+        return Err(why);
+    }
     let base = url.trim_end_matches('/');
     let res = client()
         .post(format!("{base}/api/auth/api-key/rotate"))
@@ -1033,6 +1100,9 @@ pub async fn fetch_metainfo(
     info_hash: &str,
     from_engine: &str,
 ) -> Result<(Vec<u8>, u16), String> {
+    if let Some(why) = refusal_for(url) {
+        return Err(why);
+    }
     let base = url.trim_end_matches('/');
 
     let res = client()
@@ -1488,6 +1558,74 @@ mod relay_tests {
         assert_eq!(names, vec!["lan", "named"]);
         // With no managed network, the WireGuard-side ones are reported too.
         assert_eq!(cleartext_nodes(&nodes, &[]).len(), 4);
+    }
+
+    /// A node over cleartext http:// outside loopback and the managed
+    /// WireGuard networks is refused, with what to do; https, loopback and a
+    /// managed network are not.
+    #[test]
+    fn cleartext_refusal_names_the_fix_and_spares_https_loopback_and_wireguard() {
+        use typhon_engine::peer::proxy_protocol::Cidr;
+        let managed = vec![Cidr::parse("198.51.100.2/24").unwrap()];
+        for url in ["http://192.0.2.10:8199", "http://box.example:8199"] {
+            let why = cleartext_refusal(url, &managed).unwrap_or_default();
+            assert!(
+                why.contains("https") && why.contains("WireGuard"),
+                "{url}: {why}"
+            );
+        }
+        for url in [
+            "https://192.0.2.11:8199",
+            "http://127.0.0.1:8199",
+            "http://[::1]:8199",
+            "http://localhost:8199",
+            "http://198.51.100.7:8199",
+        ] {
+            assert!(cleartext_refusal(url, &managed).is_none(), "{url}");
+        }
+    }
+
+    /// Every call to a node says the refusal instead of reaching for the
+    /// network: no key, token or .torrent is sent, and no answer is read.
+    #[tokio::test]
+    async fn no_call_reaches_a_node_declared_over_cleartext_http() {
+        let url = "http://192.0.2.50:8199";
+        let key = "k";
+        let h = probe(url, key).await;
+        assert!(!h.online && h.error.contains("cleartext"), "{}", h.error);
+        let e = forward(url, key, reqwest::Method::GET, "/api/status", Vec::new())
+            .await
+            .unwrap_err();
+        assert!(e.contains("cleartext"), "{e}");
+        let e = remote_progress(url, key, "ab", "").await.unwrap_err();
+        assert!(e.contains("cleartext"), "{e}");
+        let e = rotate_key(url, key).await.unwrap_err();
+        assert!(e.contains("cleartext"), "{e}");
+        let e = fetch_metainfo(url, key, "ab", "").await.unwrap_err();
+        assert!(e.contains("cleartext"), "{e}");
+        let e = prove_pieces(url, key, "ab", &[0], b"n").await.unwrap_err();
+        assert!(e.contains("cleartext"), "{e}");
+        let e = handoff(url, key, "ab", vec![1], "from", "", "")
+            .await
+            .unwrap_err();
+        assert!(e.contains("cleartext"), "{e}");
+        let opts = RemoteAdd {
+            category: "",
+            engine: "",
+            paused: false,
+            seed_mode: false,
+            seed_only: false,
+            tags: "",
+            save_path: "",
+        };
+        match add_magnet(url, key, "magnet:?xt=urn:btih:ab", &opts).await {
+            RemoteOutcome::Refused(why) => assert!(why.contains("cleartext"), "{why}"),
+            _ => panic!("a magnet was sent over cleartext"),
+        }
+        match add_torrent(url, key, vec![1, 2, 3], "x", &opts).await {
+            RemoteOutcome::Refused(why) => assert!(why.contains("cleartext"), "{why}"),
+            _ => panic!("a torrent was sent over cleartext"),
+        }
     }
 
     /// The node's own engine list wins over the shape of /api/status, and it

@@ -2027,6 +2027,13 @@ async fn get_node_open(
         )
             .into_response();
     };
+    if let Some(why) = crate::nodes::refusal_for(&node.url) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": why})),
+        )
+            .into_response();
+    }
     let target = format!("{}/#key={}", node.url.trim_end_matches('/'), node.api_key);
     (
         StatusCode::TEMPORARY_REDIRECT,
