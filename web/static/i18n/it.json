@@ -1384,6 +1384,7 @@
   "Other nodes": "Altri nodi",
   "Engines": "Motori",
   "No other node": "Nessun altro nodo",
+  "Certificate (SHA-256)": "Certificato (SHA-256)",
   "+ New workflow": "+ Nuovo workflow",
   "Conditions in, actions out, checked on a timer or run the moment a download completes. What people otherwise write as a script: file a torrent under another category once it finishes, seed for two days then stop. A new workflow starts disabled, and Preview shows what it would do before it is allowed to do anything.": "Condizioni in ingresso, azioni in uscita, controllate a intervalli o eseguite nel momento in cui un download finisce. Ciò che altrimenti si scriverebbe come script: archiviare un torrent in un'altra categoria quando finisce, condividere due giorni e poi fermarlo. Un nuovo workflow parte disattivato, e Anteprima mostra cosa farebbe prima che gli sia permesso di fare qualcosa.",
   "Seed two days then stop": "Condividi due giorni, poi ferma",

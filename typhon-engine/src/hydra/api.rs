@@ -627,6 +627,7 @@ async fn get_nodes(
                 "url": n.url,
                 "enabled": n.enabled,
                 "added_at": n.added_at,
+                "fingerprint": n.fingerprint,
                 "health": h,
             })
         })
@@ -674,7 +675,19 @@ async fn post_node_test(
         )
             .into_response();
     }
-    Json(crate::nodes::probe(url, key).await).into_response()
+    let fingerprint =
+        match node_pin_decision(url, v.get("fingerprint").and_then(|x| x.as_str()), "") {
+            Ok(f) => f,
+            Err(why) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": why})),
+                )
+                    .into_response()
+            }
+        };
+    let pin = (!fingerprint.is_empty()).then_some(fingerprint.as_str());
+    Json(crate::nodes::probe_pinned(url, key, pin).await).into_response()
 }
 
 /// Add or update a node.
@@ -747,7 +760,28 @@ async fn post_node(
             .into_response();
     }
 
-    let health = crate::nodes::probe(&url, &api_key).await;
+    let kept = state
+        .store
+        .lock()
+        .unwrap()
+        .node(&name)
+        .ok()
+        .flatten()
+        .map(|n| n.fingerprint)
+        .unwrap_or_default();
+    let fingerprint =
+        match node_pin_decision(&url, v.get("fingerprint").and_then(|x| x.as_str()), &kept) {
+            Ok(f) => f,
+            Err(why) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": why})),
+                )
+                    .into_response()
+            }
+        };
+    let pin = (!fingerprint.is_empty()).then_some(fingerprint.as_str());
+    let health = crate::nodes::probe_pinned(&url, &api_key, pin).await;
     if !health.online {
         return (
             StatusCode::BAD_REQUEST,
@@ -765,6 +799,7 @@ async fn post_node(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0),
+        fingerprint,
     };
     {
         let store = state.store.lock().unwrap();
@@ -804,6 +839,32 @@ async fn delete_node(
             .into_response();
     }
     Json(serde_json::json!({"status": "ok"})).into_response()
+}
+
+/// What a node declaration says about the pinned certificate, as the
+/// fingerprint to store. `given` is what the request carried, `kept` what the
+/// node already has.
+///
+/// A fingerprint goes with an https:// address and nothing else; a node that
+/// is pinned never goes back to http://, and one declared again over https://
+/// without a fingerprint keeps the one it has. Replacing the fingerprint is
+/// done by sending the new one, which needs the API key.
+fn node_pin_decision(url: &str, given: Option<&str>, kept: &str) -> Result<String, String> {
+    let https = crate::nodes::is_https(url);
+    match given.map(str::trim).filter(|g| !g.is_empty()) {
+        Some(g) => {
+            let Some(fp) = crate::nodes::normalize_fingerprint(g) else {
+                return Err("the fingerprint is the SHA-256 of the node's certificate: 64 hexadecimal digits".into());
+            };
+            if !https {
+                return Err("a fingerprint goes with an https:// address".into());
+            }
+            Ok(fp)
+        }
+        None if kept.is_empty() => Ok(String::new()),
+        None if https => Ok(kept.to_string()),
+        None => Err("this node is enrolled over https with a pinned certificate: it is not moved back to http://. Remove it and declare it again to do that".into()),
+    }
 }
 
 /// The host part of a URL, however it was written.
@@ -967,6 +1028,30 @@ async fn post_node_register(
     if is_loopback_host(&url_host(&url)) {
         return bad("a node cannot register itself at a loopback address");
     }
+    // An https:// node enrols with the fingerprint of its certificate: that is
+    // what it is called with from then on. Without one, or with one that is no
+    // fingerprint, nothing is stored and no token is spent: never a silent
+    // fall back to a certificate anyone could have issued.
+    let fingerprint = if crate::nodes::is_https(&url) {
+        match v
+            .get("fingerprint")
+            .and_then(|x| x.as_str())
+            .and_then(crate::nodes::normalize_fingerprint)
+        {
+            Some(f) => f,
+            None => {
+                return bad("an https:// node registers with the SHA-256 fingerprint of its certificate (64 hexadecimal digits), and none was given or it is malformed")
+            }
+        }
+    } else if v
+        .get("fingerprint")
+        .and_then(|x| x.as_str())
+        .is_some_and(|f| !f.trim().is_empty())
+    {
+        return bad("a fingerprint goes with an https:// address");
+    } else {
+        String::new()
+    };
 
     // A name already taken is refused BEFORE the token is spent: 4.3 burned
     // it first, so a node whose hostname matched an existing one could never
@@ -1040,6 +1125,7 @@ async fn post_node_register(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0),
+        fingerprint: fingerprint.clone(),
     };
     {
         let store = state.store.lock().unwrap();
@@ -1051,7 +1137,8 @@ async fn post_node_register(
                 .into_response();
         }
     }
-    Json(serde_json::json!({"status": "ok", "name": name})).into_response()
+    Json(serde_json::json!({"status": "ok", "name": name, "fingerprint": fingerprint}))
+        .into_response()
 }
 
 /// The enrolment script, served so the command is one line.
@@ -1630,8 +1717,11 @@ async fn patch_node(
         .and_then(|x| x.as_str())
         .map(|s| s.trim().trim_end_matches('/').to_string());
     let new_key = v.get("api_key").and_then(|x| x.as_str()).map(String::from);
-    if new_name.is_none() && new_url.is_none() && new_key.is_none() {
-        return bad("nothing to change: send name, url and/or api_key".into());
+    // A new certificate fingerprint replaces the pinned one: the way to move a
+    // node to a new certificate, and it needs the API key.
+    let new_fingerprint = v.get("fingerprint").and_then(|x| x.as_str());
+    if new_name.is_none() && new_url.is_none() && new_key.is_none() && new_fingerprint.is_none() {
+        return bad("nothing to change: send name, url, api_key and/or fingerprint".into());
     }
     if let Some(n) = &new_name {
         if let Some(why) = node_name_refusal(n) {
@@ -1639,19 +1729,27 @@ async fn patch_node(
         }
     }
     let mut probed = None;
-    if new_url.is_some() || new_key.is_some() {
+    if new_url.is_some() || new_key.is_some() || new_fingerprint.is_some() {
         let url = new_url.clone().unwrap_or_else(|| node.url.clone());
         if url.is_empty() {
             return bad("url cannot be empty".into());
         }
+        // Only a NEW address is judged: the one already stored passed this
+        // when it was declared, and a new key or certificate for it moves
+        // nothing.
         let host = url_host(&url);
-        if is_loopback_host(&host) {
+        if new_url.is_some() && is_loopback_host(&host) {
             return bad(format!(
                 "{host} is this machine's own loopback: the browser could never reach the node there. Use the address other machines use."
             ));
         }
         let key = new_key.clone().unwrap_or_else(|| node.api_key.clone());
-        let health = crate::nodes::probe(&url, &key).await;
+        let fingerprint = match node_pin_decision(&url, new_fingerprint, &node.fingerprint) {
+            Ok(f) => f,
+            Err(why) => return bad(why),
+        };
+        let pin = (!fingerprint.is_empty()).then_some(fingerprint.as_str());
+        let health = crate::nodes::probe_pinned(&url, &key, pin).await;
         if !health.online {
             return (
                 StatusCode::BAD_REQUEST,
@@ -1661,6 +1759,7 @@ async fn patch_node(
         }
         node.url = url;
         node.api_key = key;
+        node.fingerprint = fingerprint;
         probed = Some(health);
     }
     let store = state.store.lock().unwrap();

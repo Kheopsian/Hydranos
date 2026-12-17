@@ -21,11 +21,12 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1 = $3"; else echo "FAIL $1: expe
 mkdir -p "$T/bin" "$T/pkg"
 cat > "$T/bin/curl" <<'STUB'
 #!/bin/sh
-out=""; url=""
+out=""; url=""; wants_code=no
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift 2 ;;
         --data-binary) [ "$2" = "@-" ] && cat >/dev/null; shift 2 ;;
+        -w) wants_code=yes; shift 2 ;;
         -m|-H) shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
@@ -36,6 +37,9 @@ case "$url" in
     *.sha256) cat "$T/rel.sha" ;;
     *.minisig) [ -f "$T/rel.minisig" ] || exit 22; if [ -n "$out" ]; then cp "$T/rel.minisig" "$out"; else cat "$T/rel.minisig"; fi ;;
     *.tar.gz) cp "$T/rel.tar.gz" "$out" ;;
+    */api/nodes/register)
+        [ -z "$out" ] || echo '{"status":"ok"}' > "$out"
+        [ "$wants_code" = no ] || printf 200 ;;
     */health) printf '{"status": "ok", "version": "%s"}\n' "$(cat "$T/health_ver")" ;;
     *) echo '{}' ;;
 esac

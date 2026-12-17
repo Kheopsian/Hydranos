@@ -25,7 +25,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1 = $3"; else echo "FAIL $1: expe
 register() { # register <code> <reply body> -> sets status, out, err
     printf '%s' "$1" > "$t/code"; printf '%s' "$2" > "$t/reply"; : > "$t/argv"
     if CAP=$t PATH="$t/bin:$PATH" REGISTER_TO=http://x TOKEN=t NAME=n SELF_URL_HOST=192.0.2.9 PORT=8199 \
-        API_KEY=k CONFIG=/c sh "$t/block.sh" > "$t/out" 2> "$t/err"; then status=0; else status=$?; fi
+        API_KEY=k CONFIG=/c FINGERPRINT=$(printf "ab%.0s" $(seq 1 32)) sh "$t/block.sh" > "$t/out" 2> "$t/err"; then status=0; else status=$?; fi
 }
 
 echo "== a controller that refuses the node"

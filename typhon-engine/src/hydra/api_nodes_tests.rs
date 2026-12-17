@@ -207,6 +207,7 @@ fn declare(s: &TestState, name: &str, url: &str, api_key: &str) {
             api_key: api_key.into(),
             enabled: true,
             added_at: 1_700_000_000,
+            fingerprint: String::new(),
         })
         .unwrap();
 }

@@ -676,6 +676,7 @@ fn declare(s: &TestState, name: &str, url: &str) {
             api_key: NODE_KEY.into(),
             enabled: true,
             added_at: 1_700_000_000,
+            fingerprint: String::new(),
         })
         .unwrap();
 }

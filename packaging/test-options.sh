@@ -25,7 +25,7 @@ hasnt() {
 mkdir -p "$T/bin" "$T/pkg"
 cat > "$T/bin/curl" <<'STUB'
 #!/bin/sh
-out=""; url=""
+out=""; url=""; wants_code=no
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift 2 ;;
@@ -33,6 +33,7 @@ while [ $# -gt 0 ]; do
         --data-binary)
             if [ "$2" = "@-" ]; then cat >> "$T/body.log"; else printf '%s\n' "$2" >> "$T/body.log"; fi
             shift 2 ;;
+        -w) wants_code=yes; shift 2 ;;
         -m|-H) shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
@@ -42,6 +43,9 @@ echo "$url" >> "$T/curl.log"
 case "$url" in
     *.sha256) cat "$T/rel.sha" ;;
     *.tar.gz) cp "$T/rel.tar.gz" "$out" ;;
+    */api/nodes/register)
+        [ -z "$out" ] || echo '{"status":"ok"}' > "$out"
+        [ "$wants_code" = no ] || printf 200 ;;
     */health) echo '{"status": "ok", "version": "9.9.9"}' ;;
     *) echo '{}' ;;
 esac
@@ -79,15 +83,15 @@ h=$T/h0
 enrol "$h" || fail=1
 has "default: binds every interface" "$(conf_of "$h")" 'api_host = "0.0.0.0"'
 hasnt "default: unit not sandboxed" "$(unit_of "$h")" "NoNewPrivileges"
-has "default: the node is probed on loopback" "$T/curl.log" "http://127.0.0.1:18199/health"
+has "default: the node is probed on loopback" "$T/curl.log" "https://127.0.0.1:18199/health"
 
 echo "== install.sh --harden --listen <address>"
 h=$T/h1
 enrol "$h" --harden --listen 192.168.99.5 || fail=1
 has "--listen: written as api_host" "$(conf_of "$h")" 'api_host = "192.168.99.5"'
 hasnt "--listen: no wildcard left" "$(conf_of "$h")" 'api_host = "0.0.0.0"'
-has "--listen: the node is probed where it listens" "$T/curl.log" "http://192.168.99.5:18199/health"
-has "--listen: registered on that address, not the route's" "$T/body.log" '"url":"http://192.168.99.5:18199"'
+has "--listen: the node is probed where it listens" "$T/curl.log" "https://192.168.99.5:18199/health"
+has "--listen: registered on that address, not the route's" "$T/body.log" '"url":"https://192.168.99.5:18199"'
 has "--harden: NoNewPrivileges" "$(unit_of "$h")" "NoNewPrivileges=yes"
 has "--harden: LockPersonality" "$(unit_of "$h")" "LockPersonality=yes"
 has "--harden: the daemon is still started" "$(unit_of "$h")" "ExecStart="
@@ -99,20 +103,20 @@ hasnt "--harden: no empty capability set" "$(unit_of "$h")" "CapabilityBoundingS
 echo "== install.sh --listen with another precise address, and an IPv6 literal"
 h=$T/h2
 enrol "$h" --listen 192.168.99.77 || fail=1
-has "--listen ADDR: registered on ADDR" "$T/body.log" '"url":"http://192.168.99.77:18199"'
+has "--listen ADDR: registered on ADDR" "$T/body.log" '"url":"https://192.168.99.77:18199"'
 hasnt "--listen ADDR: not on the route's address" "$T/body.log" '192.168.99.5'
 h=$T/h3
 enrol "$h" --listen ::1 || fail=1
 has "--listen ::1: written bare as api_host" "$(conf_of "$h")" 'api_host = "::1"'
-has "--listen ::1: probed with brackets" "$T/curl.log" "http://[::1]:18199/health"
-has "--listen ::1: registered with brackets" "$T/body.log" '"url":"http://[::1]:18199"'
+has "--listen ::1: probed with brackets" "$T/curl.log" "https://[::1]:18199/health"
+has "--listen ::1: registered with brackets" "$T/body.log" '"url":"https://[::1]:18199"'
 h=$T/h4
 enrol "$h" --listen "[::1]" || fail=1
 has "--listen [::1]: written bare as api_host" "$(conf_of "$h")" 'api_host = "::1"'
-has "--listen [::1]: registered with brackets" "$T/body.log" '"url":"http://[::1]:18199"'
+has "--listen [::1]: registered with brackets" "$T/body.log" '"url":"https://[::1]:18199"'
 h=$T/h5
 enrol "$h" || fail=1
-has "default: still registered on the route's address" "$T/body.log" '"url":"http://192.168.99.5:18199"'
+has "default: still registered on the route's address" "$T/body.log" '"url":"https://192.168.99.5:18199"'
 
 if [ "$(id -u)" = 0 ] && [ -e /.dockerenv ] && ! command -v docker >/dev/null 2>&1; then
     echo "== install.sh system mode (root, in a container)"

@@ -854,6 +854,7 @@ async fn a_torrent_pulled_from_a_node_lands_only_where_this_node_allows() {
             api_key: "k".into(),
             enabled: true,
             added_at: 0,
+            fingerprint: String::new(),
         })
         .unwrap();
 

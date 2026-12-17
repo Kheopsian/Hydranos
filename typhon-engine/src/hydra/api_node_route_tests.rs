@@ -130,6 +130,7 @@ fn declare(s: &TestState, name: &str, url: &str, api_key: &str) {
             api_key: api_key.into(),
             enabled: true,
             added_at: 1_700_000_000,
+            fingerprint: String::new(),
         })
         .expect("stored");
 }
@@ -443,6 +444,7 @@ fn put_test_node(s: &super::AppState, name: &str) {
         api_key: String::new(),
         enabled: true,
         added_at: 0,
+        fingerprint: String::new(),
     };
     s.store.lock().unwrap().put_node(&node).unwrap();
 }
@@ -612,4 +614,276 @@ async fn register_over_cleartext_http_is_refused_before_the_token_is_spent() {
     let (status, v) = register("http://203.0.113.77:8199").await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert!(s.state.store.lock().unwrap().node("lan").unwrap().is_some());
+}
+
+fn pinned_node(name: &str, url: &str, fingerprint: &str) -> crate::store::Node {
+    crate::store::Node {
+        name: name.into(),
+        url: url.into(),
+        api_key: "k".into(),
+        enabled: true,
+        added_at: 0,
+        fingerprint: fingerprint.into(),
+    }
+}
+
+async fn register_json(
+    s: &super::AppState,
+    token: &str,
+    name: &str,
+    url: &str,
+    fingerprint: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut body = serde_json::json!({"token": token, "name": name, "url": url, "api_key": "k"});
+    if let Some(f) = fingerprint {
+        body["fingerprint"] = f.into();
+    }
+    let resp = super::post_node_register(State(s.clone()), keyed(KEY), body.to_string()).await;
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// ⭐ A node on a LAN enrols over https with the fingerprint of its
+/// certificate: it is accepted at a plain private address, stored with the
+/// fingerprint (colons and case normalised), and the answer says which
+/// fingerprint the controller recorded.
+#[tokio::test]
+async fn a_lan_node_enrols_over_https_with_its_fingerprint() {
+    let s = st("node-register-https");
+    let (token, _) = s
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .create_enrol_token(600)
+        .unwrap();
+    let fp = "0123456789abcdef".repeat(4);
+    let spelled: Vec<String> = fp
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8_lossy(c).to_uppercase())
+        .collect();
+    let (status, v) = register_json(
+        &s.state,
+        &token,
+        "lan",
+        "https://198.51.100.20:8199",
+        Some(&spelled.join(":")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["fingerprint"], fp.as_str(), "{v}");
+    let node = s.state.store.lock().unwrap().node("lan").unwrap().unwrap();
+    assert_eq!(node.fingerprint, fp);
+    assert_eq!(
+        crate::nodes::pin_for("https://198.51.100.20:8199").as_deref(),
+        Some(fp.as_str())
+    );
+    assert!(crate::nodes::refusal_for("https://198.51.100.20:8199").is_none());
+}
+
+/// An https node that registers without a fingerprint, or with one that is
+/// none, is refused and its token is not spent; so is a fingerprint on an
+/// http address. Nothing falls back to a certificate anyone could have issued.
+#[tokio::test]
+async fn register_refuses_an_https_node_without_a_valid_fingerprint() {
+    trust_test_lan();
+    let s = st("node-register-nofp");
+    let (token, _) = s
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .create_enrol_token(600)
+        .unwrap();
+    let good = "ab".repeat(32);
+    for (url, fp) in [
+        ("https://198.51.100.21:8199", None),
+        ("https://198.51.100.21:8199", Some("")),
+        ("https://198.51.100.21:8199", Some("not-a-fingerprint")),
+        ("https://198.51.100.21:8199", Some(&good[..62])),
+        ("http://10.0.0.9:8199", Some(good.as_str())),
+    ] {
+        let (status, v) = register_json(&s.state, &token, "lan", url, fp).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url} {fp:?}: {v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("fingerprint"),
+            "{v}"
+        );
+        assert!(s.state.store.lock().unwrap().node("lan").unwrap().is_none());
+        assert!(
+            s.state
+                .store
+                .lock()
+                .unwrap()
+                .enrol_token_is_live(&token)
+                .unwrap(),
+            "{url} {fp:?}: the token was spent"
+        );
+    }
+}
+
+/// A node enrolled over https with a fingerprint never goes back to http://:
+/// not by registering again under its name, nor by declaring it, nor by
+/// editing it; its row is left as it was.
+#[tokio::test]
+async fn a_pinned_node_is_never_moved_back_to_http() {
+    trust_test_lan();
+    let s = st("node-pinned-no-downgrade");
+    let fp = "cd".repeat(32);
+    s.state
+        .store
+        .lock()
+        .unwrap()
+        .put_node(&pinned_node("pin", "https://198.51.100.30:8199", &fp))
+        .unwrap();
+    let still_pinned = || {
+        let n = s.state.store.lock().unwrap().node("pin").unwrap().unwrap();
+        assert_eq!(
+            (n.url.as_str(), n.fingerprint.as_str()),
+            ("https://198.51.100.30:8199", fp.as_str())
+        );
+    };
+    let http = "http://10.0.0.9:8199";
+
+    let (token, _) = s
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .create_enrol_token(600)
+        .unwrap();
+    let (status, _) = register_json(&s.state, &token, "pin", http, None).await;
+    assert!(!status.is_success(), "{status}");
+    still_pinned();
+
+    let resp = super::post_node(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        serde_json::json!({"name": "pin", "url": http, "api_key": "k"}).to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(resp).await["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("pinned"));
+    still_pinned();
+
+    let resp = super::patch_node(
+        State(s.state.clone()),
+        axum::extract::Path("pin".to_string()),
+        RawQuery(None),
+        keyed(KEY),
+        serde_json::json!({"url": http}).to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(resp).await["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("pinned"));
+    still_pinned();
+}
+
+/// The nodes list shows the fingerprint recorded for each node, to compare
+/// with the one the node printed, and reads the node through the pin.
+#[tokio::test]
+async fn the_nodes_list_shows_the_fingerprint_and_reads_the_node_through_it() {
+    let node = crate::nodes::tls_tests::tls_node("127.0.0.1:0").await;
+    let s = st("node-list-fingerprint");
+    s.state
+        .store
+        .lock()
+        .unwrap()
+        .put_node(&pinned_node("good", &node.url(), &node.fingerprint))
+        .unwrap();
+    let other = crate::nodes::tls_tests::tls_node("127.0.0.1:0").await;
+    s.state
+        .store
+        .lock()
+        .unwrap()
+        .put_node(&pinned_node("wrong", &other.url(), &node.fingerprint))
+        .unwrap();
+    let resp = super::get_nodes(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+    let list = body_json(resp).await;
+    let of = |name: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == name)
+            .unwrap_or_else(|| panic!("{name} not listed: {list}"))
+            .clone()
+    };
+    let good = of("good");
+    assert_eq!(good["fingerprint"], node.fingerprint.as_str());
+    assert_eq!(good["health"]["online"], true, "{good}");
+    let wrong = of("wrong");
+    assert_eq!(wrong["health"]["online"], false, "{wrong}");
+}
+
+/// ⭐ Moving a node to a new certificate: the operator, with the API key,
+/// sends the new fingerprint. It is checked against the node first (a wrong
+/// one changes nothing), then replaces the old one, by editing the node or by
+/// declaring it again. The node is stored directly (its address was judged
+/// when it was declared); a new fingerprint alone does not move it.
+#[tokio::test]
+async fn a_new_fingerprint_replaces_the_pinned_one_once_the_node_proves_it() {
+    let node = crate::nodes::tls_tests::tls_node("127.0.0.1:0").await;
+    let url = format!("https://127.0.0.1:{}", node.addr.port());
+    let s = st("node-repin");
+    let old = "ee".repeat(32);
+    s.state
+        .store
+        .lock()
+        .unwrap()
+        .put_node(&pinned_node("n", &url, &old))
+        .unwrap();
+    let stored = || {
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .node("n")
+            .unwrap()
+            .unwrap()
+            .fingerprint
+    };
+    let patch = |fp: String| {
+        let state = s.state.clone();
+        async move {
+            super::patch_node(
+                State(state),
+                axum::extract::Path("n".to_string()),
+                RawQuery(None),
+                keyed(KEY),
+                serde_json::json!({"fingerprint": fp}).to_string(),
+            )
+            .await
+        }
+    };
+    // A fingerprint the node does not have: refused, nothing changes.
+    let resp = patch("11".repeat(32)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(stored(), old);
+    // Not a fingerprint at all.
+    assert_eq!(patch("zz".into()).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(stored(), old);
+    // The node's own: replaced.
+    let resp = patch(node.fingerprint.clone()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(stored(), node.fingerprint);
+
+    // Declared again (POST, which judges its address as a new declaration):
+    // the same decision, read where both routes take it.
+    assert_eq!(
+        super::node_pin_decision(&url, None, &node.fingerprint),
+        Ok(node.fingerprint.clone()),
+        "declared again without one: the pinned certificate is kept"
+    );
+    assert!(super::node_pin_decision(&url, Some("zz"), &node.fingerprint).is_err());
 }

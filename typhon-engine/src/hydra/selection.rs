@@ -3123,6 +3123,7 @@ mod tests {
                 api_key: "node-key".into(),
                 enabled: true,
                 added_at: 0,
+                fingerprint: String::new(),
             })
             .unwrap();
     }
@@ -4156,6 +4157,7 @@ mod remote_tests {
                         api_key: "k".into(),
                         enabled: true,
                         added_at: 0,
+                        fingerprint: String::new(),
                     })
                     .unwrap();
             }
@@ -4183,6 +4185,7 @@ mod remote_tests {
                         api_key: "k".into(),
                         enabled: true,
                         added_at: 0,
+                        fingerprint: String::new(),
                     })
                     .unwrap();
             }

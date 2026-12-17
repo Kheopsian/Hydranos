@@ -14,7 +14,7 @@ if [ "${1:-}" != "--inside" ]; then
         debian:bookworm-slim sh /src/test-enrol.sh --inside
 fi
 
-apt-get update -qq >/dev/null && apt-get install -y -qq curl iproute2 python3 >/dev/null 2>&1
+apt-get update -qq >/dev/null && apt-get install -y -qq curl iproute2 python3 openssl >/dev/null 2>&1
 
 fail=0
 check() { # check <what> <expected> <actual>
@@ -38,9 +38,12 @@ name="hydranos-$VER-linux-$ARCH.tar.gz"
 (cd /tmp && sha256sum good.tar.gz | sed "s/good.tar.gz/$name/") > "$srv/dl/$VER/$name.sha256"
 
 # The controller and the mirror in one: /health, the downloads, and the
-# registration the script ends with. The node's own /health is the same port.
+# registration the script ends with, over http on 18199. The node itself answers
+# /health over https on 18200 (the script makes its certificate; this one is the
+# stand-in daemon's own).
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /tmp/node.key -out /tmp/node.pem -days 2 -subj /CN=stand-in >/dev/null 2>&1
 cat > /tmp/srv.py <<'PY'
-import http.server, os, sys
+import http.server, os, ssl, sys, threading
 srv = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -58,6 +61,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.reply(200, b'{"ok": true}')
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/node.pem", "/tmp/node.key")
+node = http.server.ThreadingHTTPServer(("127.0.0.1", 18200), H)
+node.socket = ctx.wrap_socket(node.socket, server_side=True)
+threading.Thread(target=node.serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 18199), H).serve_forever()
 PY
 python3 /tmp/srv.py "$srv" &
@@ -65,7 +73,7 @@ i=0; until curl -fs -m 1 http://127.0.0.1:18199/health >/dev/null 2>&1 || [ $i -
 
 enrol() { # enrol [options...]; a later --dir wins
     HYDRANOS_RELEASE_BASE=http://127.0.0.1:18199/dl sh /src/install.sh \
-        --register-to http://127.0.0.1:18199 --token t0k3n --port 18199 --dir /opt/hydranos "$@" >/tmp/enrol.log 2>&1
+        --register-to http://127.0.0.1:18199 --token t0k3n --port 18200 --dir /opt/hydranos "$@" >/tmp/enrol.log 2>&1
 }
 unit=/etc/systemd/system/hydranos.service
 account_of_unit() { sed -n 's/^User=//p' "$unit"; }

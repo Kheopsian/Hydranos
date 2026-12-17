@@ -39,8 +39,10 @@ pub struct Health {
 /// catalogue-sized status, short enough that six dead nodes cost six seconds.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
-fn client() -> reqwest::Client {
-    client_with(PROBE_TIMEOUT)
+/// The client of a call to the node at `url`: the certificate pinned for it
+/// when it has one, else the public roots.
+fn client(url: &str) -> reqwest::Client {
+    client_with(url, PROBE_TIMEOUT)
 }
 
 /// The most redirects a node answer may chain, same host throughout.
@@ -71,13 +73,184 @@ fn node_redirects() -> reqwest::redirect::Policy {
     })
 }
 
-/// A client for the node routes, with `timeout` and the node redirect policy.
-fn client_with(timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
+/// A client for the node routes at `url`, with `timeout` and the node redirect
+/// policy, pinned to the certificate enrolled for that node if there is one.
+fn client_with(url: &str, timeout: Duration) -> reqwest::Client {
+    client_pinned(pin_for(url).as_deref(), timeout)
+}
+
+/// A client for the node routes that accepts, over https, only the certificate
+/// whose SHA-256 is `pin` (and no public certificate) when `pin` is given.
+fn client_pinned(pin: Option<&str>, timeout: Duration) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
         .timeout(timeout)
-        .redirect(node_redirects())
-        .build()
-        .unwrap_or_default()
+        .redirect(node_redirects());
+    match pin {
+        None => builder.build().unwrap_or_default(),
+        // Never the default client on a failure: it would trust the public
+        // roots, which a pinned node does not.
+        Some(pin) => builder
+            .use_preconfigured_tls(pinned_tls(pin))
+            .build()
+            .unwrap_or_else(|_| {
+                reqwest::Client::builder()
+                    .use_preconfigured_tls(pinned_tls(""))
+                    .build()
+                    .unwrap_or_default()
+            }),
+    }
+}
+
+/// Lowercase hex SHA-256 of a DER certificate: the fingerprint a node is
+/// enrolled with, as `openssl x509 -outform DER | sha256sum` prints it. The
+/// script computes it on the node; the tests compute it for their servers.
+#[cfg(test)]
+pub fn fingerprint_of_der(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    typhon_engine::torrent::hex_encode_bytes(&Sha256::digest(der))
+}
+
+/// A fingerprint as written by a person or a script: 64 hex digits, colons
+/// and case ignored. Anything else is not one.
+pub fn normalize_fingerprint(text: &str) -> Option<String> {
+    let hex: String = text
+        .trim()
+        .chars()
+        .filter(|c| *c != ':')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// Accepts a server whose certificate is the pinned one, whatever its name,
+/// issuer or dates: the pin is the whole of the trust. The handshake signature
+/// is still checked, so the peer must hold the key of that certificate.
+#[derive(Debug)]
+struct PinnedCert {
+    sha256: Vec<u8>,
+    algs: tokio_rustls::rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl tokio_rustls::rustls::client::danger::ServerCertVerifier for PinnedCert {
+    fn verify_server_cert(
+        &self,
+        end_entity: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[tokio_rustls::rustls::pki_types::CertificateDer<'_>],
+        _server_name: &tokio_rustls::rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: tokio_rustls::rustls::pki_types::UnixTime,
+    ) -> Result<tokio_rustls::rustls::client::danger::ServerCertVerified, tokio_rustls::rustls::Error>
+    {
+        use sha2::{Digest, Sha256};
+        if Sha256::digest(end_entity.as_ref()).as_slice() == self.sha256.as_slice() {
+            Ok(tokio_rustls::rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(tokio_rustls::rustls::Error::General(
+                "the node's certificate is not the one pinned for it".into(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        dss: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> Result<
+        tokio_rustls::rustls::client::danger::HandshakeSignatureValid,
+        tokio_rustls::rustls::Error,
+    > {
+        tokio_rustls::rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        dss: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> Result<
+        tokio_rustls::rustls::client::danger::HandshakeSignatureValid,
+        tokio_rustls::rustls::Error,
+    > {
+        tokio_rustls::rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<tokio_rustls::rustls::SignatureScheme> {
+        self.algs.supported_schemes()
+    }
+}
+
+/// The TLS client configuration that trusts the one certificate `pin` names.
+/// A pin that is not a fingerprint matches no certificate: it fails closed.
+fn pinned_tls(pin: &str) -> tokio_rustls::rustls::ClientConfig {
+    use tokio_rustls::rustls;
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let sha256 = normalize_fingerprint(pin)
+        .and_then(|h| unhex_bytes(&h))
+        .unwrap_or_default();
+    let verifier = PinnedCert {
+        sha256,
+        algs: provider.signature_verification_algorithms,
+    };
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("the ring provider supports the default protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(verifier))
+        .with_no_client_auth()
+}
+
+fn unhex_bytes(h: &str) -> Option<Vec<u8>> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// The certificate fingerprint each node origin (`host:port`) is pinned to,
+/// filled from the store whenever nodes are read or written: every call to a
+/// node reads its url from there first.
+static PINS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+fn pins() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
+    PINS.get_or_init(Default::default)
+}
+
+/// `host:port` of a node url, lowercase, the port defaulted by the scheme.
+fn origin_of(url: &str) -> Option<String> {
+    let u = reqwest::Url::parse(url).ok()?;
+    let host = u.host_str()?.trim_matches(|c| c == '[' || c == ']');
+    Some(format!(
+        "{}:{}",
+        host.to_ascii_lowercase(),
+        u.port_or_known_default()?
+    ))
+}
+
+/// Whether `url` is an `https://` address.
+pub fn is_https(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
+}
+
+/// Pin the node at `url` to the certificate `fingerprint` (empty: unpin).
+pub fn set_pin(url: &str, fingerprint: &str) {
+    let Some(origin) = origin_of(url) else { return };
+    let mut pins = pins().write().unwrap_or_else(|e| e.into_inner());
+    match normalize_fingerprint(fingerprint) {
+        Some(fp) => pins.insert(origin, fp),
+        None => pins.remove(&origin),
+    };
+}
+
+/// The fingerprint the node at `url` is pinned to, if it has one.
+pub fn pin_for(url: &str) -> Option<String> {
+    let origin = origin_of(url)?;
+    pins()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&origin)
+        .cloned()
 }
 
 /// Most bytes of a JSON answer from a node (status, engine list, a page of
@@ -203,6 +376,17 @@ pub fn clear_networks() -> Vec<typhon_engine::peer::proxy_protocol::Cidr> {
 /// `cleartext_refusal` against the WireGuard networks as they are now and the
 /// trusted networks of the settings.
 pub fn refusal_for(url: &str) -> Option<String> {
+    refusal_pinned(url, pin_for(url).as_deref())
+}
+
+/// `refusal_for` for a node whose pin is `pin`: one pinned to a certificate is
+/// reached over https only, whatever networks are trusted.
+fn refusal_pinned(url: &str, pin: Option<&str>) -> Option<String> {
+    if pin.is_some() && !is_https(url) {
+        return Some(
+            "this node is enrolled over https with a pinned certificate and is never called over plain http://".into(),
+        );
+    }
     cleartext_refusal(url, &clear_networks())
 }
 
@@ -217,14 +401,33 @@ pub fn warn_cleartext(
             node = %name,
             host = %host,
             "fleet node is declared over cleartext http:// and is refused: nothing is sent to it. \
-             Declare it over https:// or reach it through a WireGuard network"
+             Declare it over https://, reach it through a WireGuard network, or list its network in node_trusted_networks"
         );
     }
 }
 
+/// Whether a failed request was refused by the pin: the node answered with a
+/// certificate other than the one enrolled for it.
+fn pin_mismatch(e: &reqwest::Error) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = cur {
+        if err.to_string().contains("not the one pinned") {
+            return true;
+        }
+        cur = err.source();
+    }
+    false
+}
+
 /// Ask a node what it is. Never fails: an error IS the answer.
 pub async fn probe(url: &str, api_key: &str) -> Health {
-    if let Some(why) = refusal_for(url) {
+    probe_pinned(url, api_key, pin_for(url).as_deref()).await
+}
+
+/// `probe` against the certificate `pin` rather than the one stored for the
+/// node: to check a new fingerprint before it is saved.
+pub async fn probe_pinned(url: &str, api_key: &str, pin: Option<&str>) -> Health {
+    if let Some(why) = refusal_pinned(url, pin) {
         return Health {
             online: false,
             error: why,
@@ -232,7 +435,7 @@ pub async fn probe(url: &str, api_key: &str) -> Health {
         };
     }
     let target = format!("{}/api/status", url.trim_end_matches('/'));
-    let res = client()
+    let res = client_pinned(pin, PROBE_TIMEOUT)
         .get(&target)
         .header("X-API-Key", api_key)
         .send()
@@ -247,6 +450,8 @@ pub async fn probe(url: &str, api_key: &str) -> Health {
                 // habit is worth keeping: report the class, not the string.
                 error: if e.is_timeout() {
                     "timeout".into()
+                } else if pin_mismatch(&e) {
+                    "certificat different de celui epingle a l'enrolement".into()
                 } else if e.is_connect() {
                     "connexion refusee".into()
                 } else {
@@ -295,7 +500,7 @@ pub async fn probe(url: &str, api_key: &str) -> Health {
     // node hosts. /api/status only ever carries `race` and `hoard` -- its shape
     // is frozen for 3.x compatibility -- so a third engine is invisible there.
     let mut engines: Vec<String> = Vec::new();
-    if let Ok(r) = client()
+    if let Ok(r) = client(url)
         .get(format!("{}/api/engines", url.trim_end_matches('/')))
         .header("X-API-Key", api_key)
         .send()
@@ -384,7 +589,7 @@ async fn forward_within(
         url.trim_end_matches('/'),
         path_and_query.trim_start_matches('/')
     );
-    let mut req = client()
+    let mut req = client(url)
         .request(method, &target)
         .header("X-API-Key", api_key);
     if !body.is_empty() {
@@ -489,7 +694,7 @@ pub async fn handoff(
     // Cross-node I2P peering is unsupported. Verify the destination before
     // uploading metadata or starting any announce on the other network.
     let engines: serde_json::Value = json_of(
-        client()
+        client(url)
             .get(format!("{base}/api/engines"))
             .header("X-API-Key", api_key)
             .send()
@@ -533,7 +738,7 @@ pub async fn handoff(
     // would work. Creating it on the far side would need its save path, which
     // is that node's decision, not this one's.
     if !category.is_empty() {
-        if let Ok(r) = client()
+        if let Ok(r) = client(url)
             .get(format!("{base}/api/categories"))
             .header("X-API-Key", api_key)
             .send()
@@ -572,7 +777,7 @@ pub async fn handoff(
     if !engine.is_empty() {
         form = form.text("engine", engine.to_string());
     }
-    let res = client()
+    let res = client(url)
         .post(format!("{base}/api/torrents/upload"))
         .header("X-API-Key", api_key)
         .multipart(form)
@@ -588,7 +793,7 @@ pub async fn handoff(
 
     // 2. Where to fetch it from. Without this the torrent sits there knowing
     //    nobody, since nothing else will tell it about us.
-    let res = client()
+    let res = client(url)
         .post(format!("{base}/api/torrents/{info_hash}/peers"))
         .header("X-API-Key", api_key)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -686,7 +891,7 @@ pub async fn add_torrent(
     if opts.seed_only {
         form = form.text("seed_only", "true");
     }
-    let client = client_with(ADD_TIMEOUT);
+    let client = client_with(url, ADD_TIMEOUT);
     let res = match client
         .post(format!("{base}/api/torrents/upload"))
         .header("X-API-Key", api_key)
@@ -792,7 +997,7 @@ pub async fn remote_progress(
     let base = url.trim_end_matches('/');
     let engines: Vec<String> = if engine.is_empty() {
         let list: serde_json::Value = json_of(
-            client()
+            client(url)
                 .get(format!("{base}/api/engines"))
                 .header("X-API-Key", api_key)
                 .send()
@@ -818,7 +1023,7 @@ pub async fn remote_progress(
     let mut best: Option<f64> = None;
     let mut answered = false;
     for e in &engines {
-        let res = client()
+        let res = client(url)
             .get(format!(
                 "{base}/api/engines/{e}/page?limit=1&search={info_hash}"
             ))
@@ -938,7 +1143,7 @@ pub async fn prove_pieces(
         return Err(why);
     }
     let base = url.trim_end_matches('/');
-    let client = client_with(PROOF_TIMEOUT);
+    let client = client_with(url, PROOF_TIMEOUT);
     let body = serde_json::json!({
         "nonce": proof_hex(nonce),
         "pieces": pieces,
@@ -1063,7 +1268,7 @@ pub async fn rotate_key(url: &str, old_key: &str) -> Result<String, String> {
         return Err(why);
     }
     let base = url.trim_end_matches('/');
-    let res = client()
+    let res = client(url)
         .post(format!("{base}/api/auth/api-key/rotate"))
         .header("X-API-Key", old_key)
         .send()
@@ -1089,7 +1294,7 @@ pub async fn rotate_key(url: &str, old_key: &str) -> Result<String, String> {
     if new_key.len() < 16 {
         return Err("the node answered no usable key".into());
     }
-    let res = client()
+    let res = client(url)
         .post(format!("{base}/api/auth/api-key/confirm"))
         .header("X-API-Key", &new_key)
         .send()
@@ -1123,7 +1328,7 @@ pub async fn fetch_metainfo(
     }
     let base = url.trim_end_matches('/');
 
-    let res = client()
+    let res = client(url)
         .get(format!(
             "{base}/api/torrents/{info_hash}/torrent?transfer=standard"
         ))
@@ -1146,7 +1351,7 @@ pub async fn fetch_metainfo(
     // Which port to dial. Read from the node rather than assumed: an engine on
     // its own tunnel listens where its own session says, and guessing 16372
     // would point at a different engine or at nothing.
-    let res = client()
+    let res = client(url)
         .get(format!("{base}/api/engines"))
         .header("X-API-Key", api_key)
         .send()
@@ -1176,6 +1381,10 @@ pub async fn fetch_metainfo(
     }
     Ok((blob, port as u16))
 }
+
+#[cfg(test)]
+#[path = "nodes_tls_tests.rs"]
+pub(crate) mod tls_tests;
 
 #[cfg(test)]
 mod relay_tests {

@@ -172,7 +172,7 @@ jobs:
           shellcheck tools/interop/run.sh
           shellcheck -s sh packaging/install.sh packaging/test-install.sh
           shellcheck -s sh install.sh packaging/test-enrol.sh
-          shellcheck -s sh packaging/test-unit.sh packaging/test-entrypoint.sh packaging/test-options.sh packaging/test-signed-install.sh packaging/test-system-sandbox.sh packaging/test-enrol-register.sh packaging/sign-release.sh
+          shellcheck -s sh packaging/test-unit.sh packaging/test-entrypoint.sh packaging/test-options.sh packaging/test-signed-install.sh packaging/test-system-sandbox.sh packaging/test-enrol-register.sh packaging/test-enrol-tls.sh packaging/sign-release.sh
           shellcheck -s sh packaging/release-notes.sh packaging/test-release-notes.sh
           shellcheck -s sh packaging/changelog-assemble.sh packaging/changelog-guard.sh packaging/test-changelog-assemble.sh
       - name: Bare-metal installer, run as root in a container
@@ -191,6 +191,8 @@ jobs:
         run: sh packaging/test-system-sandbox.sh
       - name: Enrolment script, what registration says when the controller refuses
         run: sh packaging/test-enrol-register.sh
+      - name: Enrolment script, the node's https certificate and its fingerprint
+        run: sh packaging/test-enrol-tls.sh
       - name: Release notes come from the changelog, not the commit log
         run: sh packaging/test-release-notes.sh
       - name: Changelog fragments assemble into a release section

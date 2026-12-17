@@ -286,14 +286,14 @@ See [Race Drain, Graduation and Seed Obligations](https://github.com/Kheopsian/H
 
 | Route | Method | Purpose | Status |
 |---|---|---|---|
-| `/api/nodes` | GET, POST | List (probed live) / declare `{"name","url","api_key"}`. | ✓ |
+| `/api/nodes` | GET, POST | List (probed live, each with the `fingerprint` of its pinned certificate, empty if none) / declare `{"name","url","api_key"}`, and `"fingerprint"` (SHA-256 of the node's certificate, 64 hex digits) for an https node with a certificate of its own: it is then called with that certificate and no other. A node pinned this way is never declared over http://. | ✓ |
 | `/api/nodes/test` | POST | Probe without saving. | ✓ |
 | `/api/nodes/:name` | DELETE | Forget a node (the remote is untouched). | ✓ |
-| `/api/nodes/:name` | PATCH | Edit (4.4): any of `{"name","url","api_key"}`. A new URL or key is probed first (400 if the node does not answer, or on a loopback URL); a new name taken → 409; moves waiting on the node follow the rename. `{"status","name","health"}`. | ✓ |
+| `/api/nodes/:name` | PATCH | Edit (4.4): any of `{"name","url","api_key","fingerprint"}`. A new fingerprint replaces the pinned one (the way to move a node to a new certificate): it is checked against the node first, 400 if the node does not present that certificate; a pinned node cannot be moved to an `http://` URL. A new URL, key or fingerprint is probed first (400 if the node does not answer, or on a loopback URL); a new name taken → 409; moves waiting on the node follow the rename. `{"status","name","health"}`. | ✓ |
 | `/api/nodes/:name/rotate-key` | POST | Rotate the node's API key (4.4, node on 4.4): the node mints a key, adopts it once this instance presents it back, refuses the old one from then on; stored here. `{"status","name","api_key","health"}`: the new key is returned once, for the node's other clients. 502 with the reason if the node refused (it then keeps its old key). | ✓ |
 | `/api/auth/api-key/rotate` | POST | Node side, step 1: mint a pending key (valid 10 min, in memory), the current key still valid. `{"pending_key","expires_in"}`. | ✓ |
 | `/api/auth/api-key/confirm` | POST | Node side, step 2, authenticated by the pending key in `X-Api-Key`: written to `[daemon] api_key`, live at once; the old key is refused from the next request. 401 for any other key. Logged-in browser sessions stay valid. | ✓ |
-| `/api/nodes/enrol`, `/api/nodes/register` | POST | One-time token + install command (its address is `[daemon] public_url` when set, else the request's `Host`); called by the new machine with the token. A name already taken is refused before the token is spent. | ✓ |
+| `/api/nodes/enrol`, `/api/nodes/register` | POST | One-time token + install command (its address is `[daemon] public_url` when set, else the request's `Host`); called by the new machine with the token. A name already taken is refused before the token is spent, and so is an address that would be refused at every use (plain `http://` outside loopback, the managed WireGuard networks and `[daemon] node_trusted_networks`). An `https://` node registers with `"fingerprint"` (400 without one); the answer carries the fingerprint recorded. | ✓ |
 | `/api/nodes/:name/{handoff,fetch,move-engine}` | POST | Push / pull / move between that node's engines (bodies: [Nodes and Multiple Machines](https://github.com/Kheopsian/Hydranos/wiki/Nodes-and-Multiple-Machines)). | ✓ |
 | `/node/:name/open` | GET | Redirect to the node's UI with its key. | ✓ |
 | `/install.sh` | GET | Enrolment script (public). | ✓ |

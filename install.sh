@@ -20,6 +20,14 @@
 # The controller's Nodes page prints that command with the hash of the script it
 # serves, so a script altered on the way is refused before it runs.
 #
+# The node answers over https with a certificate it makes for itself (openssl is
+# needed): a key readable by its owner alone, valid for CERT_DAYS days, in
+# <config folder>/tls. The script prints the SHA-256 fingerprint of that
+# certificate and registers it with the node: the controller then calls the node
+# with that certificate and no other. When --register-to is plain http://, the
+# fingerprint travels in clear: compare the one printed here with the one the
+# Nodes page shows for the node. An https:// controller address avoids the doubt.
+#
 # Three ways to install, picked in this order unless --user forces the last:
 #   docker  docker is on the PATH: a container, config in --dir (/opt/hydranos)
 #   system  root without docker: /usr/local/bin and a system unit
@@ -70,6 +78,9 @@ DROP_ROOT=0
 FORCE=0
 RW_PATHS=""
 LISTEN="0.0.0.0"
+# How long the node's own certificate is valid: ten years. A certificate that
+# expires is a node the controller can no longer reach until it is pinned again.
+CERT_DAYS=3650
 # The release public key (minisign, the base64 line of its .pub file).
 # TODO(release signing): EMPTY until the key is created, which is a decision of
 # its own. While empty, only the SHA-256 beside the archive is checked, and the
@@ -349,6 +360,11 @@ if [ -n "$VER" ]; then
     fi
 fi
 
+command -v openssl >/dev/null 2>&1 || {
+    echo "openssl is needed to give the node an https certificate: install it (e.g. apt install openssl), then run the command again. Nothing was changed" >&2
+    exit 1
+}
+
 echo "==> node   : $NAME"
 echo "==> address: $SELF_URL_HOST:$PORT"
 echo "==> mode   : $MODE"
@@ -375,6 +391,45 @@ if [ -n "$AS" ] && { [ -e "$CONFIG" ] || [ -L "$CONFIG" ]; }; then
     fi
 fi
 $AS mkdir -p "$CFG_DIR" "$DATA_DIR"
+
+# The node's certificate. A config that already names one (tls_cert) keeps it;
+# otherwise a self-signed one is made once and kept across re-runs, its key
+# readable by the owner alone. No silent fall back to http: without a
+# certificate the script stops.
+TLS_DIR="$CFG_DIR/tls"
+if [ "$MODE" = "docker" ]; then TLS_DIR_IN="/configs/tls"; else TLS_DIR_IN="$TLS_DIR"; fi
+CERT_FILE="$TLS_DIR/cert.pem"
+TLS_IN_CONFIG=0
+if [ -f "$CONFIG" ]; then
+    cfg_cert=$($AS sed -n 's/^tls_cert[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$CONFIG" | head -1)
+    if [ -n "$cfg_cert" ]; then
+        TLS_IN_CONFIG=1
+        # In a container the config names the path as the container sees it.
+        if [ "$MODE" = "docker" ]; then cfg_cert="$CFG_DIR/${cfg_cert#/configs/}"; fi
+        CERT_FILE="$cfg_cert"
+    fi
+fi
+if [ "$TLS_IN_CONFIG" = 0 ] && ! { $AS test -s "$TLS_DIR/cert.pem" && $AS test -s "$TLS_DIR/key.pem"; }; then
+    echo "==> making the node's certificate (valid $CERT_DAYS days)"
+    # shellcheck disable=SC2016  # $1 and $2 belong to the inner shell
+    $AS sh -c 'umask 077; mkdir -p "$1"
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -keyout "$1/key.pem" -out "$1/cert.pem" -days "$2" -subj "/CN=hydranos-node" >/dev/null 2>&1' \
+        sh "$TLS_DIR" "$CERT_DAYS" || {
+        echo "openssl could not make the node's certificate: nothing was registered. Fix openssl, or set tls_cert and tls_key in $CONFIG, then run the command again" >&2
+        exit 1
+    }
+    $AS chmod 600 "$TLS_DIR/key.pem"
+fi
+# SHA-256 of the DER certificate: what the controller pins, and what a browser
+# or `openssl x509 -fingerprint -sha256` shows.
+FINGERPRINT=$($AS openssl x509 -in "$CERT_FILE" -outform DER 2>/dev/null | openssl dgst -sha256 -r 2>/dev/null | cut -d' ' -f1 | tr 'A-F' 'a-f') || FINGERPRINT=""
+printf '%s\n' "$FINGERPRINT" | grep -Eq '^[0-9a-f]{64}$' || {
+    echo "could not read the fingerprint of the certificate $CERT_FILE: nothing was registered" >&2
+    exit 1
+}
+echo "==> certificate fingerprint (SHA-256): $FINGERPRINT"
+
 if ! $AS test -f "$CONFIG"; then
     # Created owner-only rather than chmod-ed afterwards: the key in here is the
     # node's whole authority, and it must never sit readable by other accounts,
@@ -388,6 +443,8 @@ api_port = $PORT
 api_key = "$API_KEY"
 data_dir = "$CONFIG_DATA_DIR"
 enrolled = true
+tls_cert = "$TLS_DIR_IN/cert.pem"
+tls_key = "$TLS_DIR_IN/key.pem"
 
 [race]
 listen_port = 16371
@@ -418,6 +475,20 @@ else
         fi' sh "$CONFIG"
         # The file replaces the original: give it the original's owner (the
         # daemon may run as another user than this script) and mode.
+        $AS chown --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
+        $AS chmod --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
+        $AS mv "$CONFIG.new" "$CONFIG"
+    fi
+    # An install made before nodes spoke https: its API starts answering https
+    # with the certificate above, once the unit or container is restarted below.
+    if [ "$TLS_IN_CONFIG" = 0 ]; then
+        # shellcheck disable=SC2016  # $1, $2 and $3 belong to the inner shell
+        $AS sh -c 'set -e; umask 077
+        if grep -q "^\[daemon\]" "$1"; then
+            awk -v c="tls_cert = \"$2/cert.pem\"" -v k="tls_key = \"$2/key.pem\"" "{print} /^\[daemon\]/ && !d {print c; print k; d=1}" "$1" > "$1.new"
+        else
+            { cat "$1"; printf "\n[daemon]\ntls_cert = \"%s/cert.pem\"\ntls_key = \"%s/key.pem\"\n" "$2" "$2"; } > "$1.new"
+        fi' sh "$CONFIG" "$TLS_DIR_IN"
         $AS chown --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
         $AS chmod --reference="$CONFIG" "$CONFIG.new" 2>/dev/null || true
         $AS mv "$CONFIG.new" "$CONFIG"
@@ -750,32 +821,47 @@ i=0
 while [ $i -lt 60 ]; do
     # The port opens while the catalogue still loads, and /health then says
     # "starting": the controller would be handed a node that answers 503.
-    h=$(curl -fsS -m 2 "http://$HEALTH_HOST:$PORT/health" 2>/dev/null) && \
+    # -k: the node's own certificate is not signed by anyone this machine
+    # knows; the controller pins it by the fingerprint above.
+    h=$(curl -fsSk -m 2 "https://$HEALTH_HOST:$PORT/health" 2>/dev/null) && \
         ! printf '%s' "$h" | grep -q '"status": *"starting"' && break
     i=$((i + 1)); sleep 1
 done
 [ $i -lt 60 ] || { echo "the node did not come up; look at: $LOGS_HINT" >&2; exit 1; }
 
 echo "==> registering with $REGISTER_TO"
+case "$REGISTER_TO" in
+    https://*) ;;
+    *)
+        echo "!! $REGISTER_TO is plain http://: the fingerprint below travels in clear, and a machine on the path could swap it." >&2
+        echo "!! Once registered, check that the Nodes page shows exactly this fingerprint for $NAME:" >&2
+        echo "!!   $FINGERPRINT" >&2
+        ;;
+esac
 # The body (token and the node's key) goes to curl on stdin, never as an
 # argument: arguments are visible to every local user in the process table.
 # The answer is kept (not -f): a refusal says why, and the reason is shown.
 REPLY=$(mktemp)
 trap 'rm -f "$REPLY"' EXIT
-CODE=$(printf '{"token":"%s","name":"%s","url":"http://%s:%s","api_key":"%s"}' \
-        "$TOKEN" "$NAME" "$SELF_URL_HOST" "$PORT" "$API_KEY" |
+CODE=$(printf '{"token":"%s","name":"%s","url":"https://%s:%s","api_key":"%s","fingerprint":"%s"}' \
+        "$TOKEN" "$NAME" "$SELF_URL_HOST" "$PORT" "$API_KEY" "$FINGERPRINT" |
    curl -sS -m 15 -o "$REPLY" -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- \
      "$REGISTER_TO/api/nodes/register") || CODE=000
 case "$CODE" in
     2??)
+        RECORDED=$(sed -n 's/.*"fingerprint" *: *"\([^"]*\)".*/\1/p' "$REPLY" | head -1)
         echo ""
-        echo "==> done. The node is in the fleet."
+        if [ -n "$RECORDED" ] && [ "$RECORDED" != "$FINGERPRINT" ]; then
+            echo "the controller recorded the fingerprint $RECORDED, not $FINGERPRINT: do not trust this node until they match (remove it on the Nodes page and run the command again)" >&2
+            exit 1
+        fi
+        echo "==> done. The node is in the fleet, pinned to the certificate $FINGERPRINT"
         ;;
     *)
         REASON=$(sed -n 's/.*"error" *: *"\([^"]*\)".*/\1/p' "$REPLY" | head -1)
         echo "" >&2
         echo "the node is installed and running, but registering failed (HTTP $CODE): ${REASON:-no reason given}" >&2
-        echo "fix what the reason says, then declare it on the Nodes page (the key is in $CONFIG), or run the command again with a new token" >&2
+        echo "fix what the reason says, then declare it on the Nodes page (url https://$SELF_URL_HOST:$PORT, certificate fingerprint $FINGERPRINT, the key is in $CONFIG), or run the command again with a new token" >&2
         exit 1
         ;;
 esac

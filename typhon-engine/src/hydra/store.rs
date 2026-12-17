@@ -65,6 +65,11 @@ pub struct Node {
     pub api_key: String,
     pub enabled: bool,
     pub added_at: i64,
+    /// SHA-256 of the node's certificate (64 lowercase hex digits) when it was
+    /// enrolled over https with a certificate of its own: the only certificate
+    /// this node is then called with. Empty = none pinned (a plain http:// node
+    /// on a trusted path, or an https:// node with a public certificate).
+    pub fingerprint: String,
 }
 
 /// A member of an identical-payload group, with background file measurements.
@@ -2139,6 +2144,18 @@ impl Store {
                  enabled INTEGER NOT NULL DEFAULT 1,
                  added_at INTEGER NOT NULL DEFAULT 0);",
         )?;
+        // The pinned certificate, added after the table first shipped. A
+        // column an older build never selects: a rollback reads the same rows.
+        let has_fingerprint: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('nodes') WHERE name = 'fingerprint'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_fingerprint == 0 {
+            self.conn.execute_batch(
+                "ALTER TABLE nodes ADD COLUMN fingerprint TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
         Ok(())
     }
 
@@ -3195,9 +3212,9 @@ impl Store {
     }
 
     pub fn nodes(&self) -> anyhow::Result<Vec<Node>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name, url, api_key, enabled, added_at FROM nodes ORDER BY name")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT name, url, api_key, enabled, added_at, fingerprint FROM nodes ORDER BY name",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(Node {
                 name: r.get(0)?,
@@ -3205,9 +3222,16 @@ impl Store {
                 api_key: r.get(2)?,
                 enabled: r.get::<_, i64>(3)? != 0,
                 added_at: r.get(4)?,
+                fingerprint: r.get(5)?,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        let list: Vec<Node> = rows.filter_map(|r| r.ok()).collect();
+        // Every call to a node starts from a read of this table: the pins the
+        // calls check are the ones stored here, as of this read.
+        for n in &list {
+            crate::nodes::set_pin(&n.url, &n.fingerprint);
+        }
+        Ok(list)
     }
 
     pub fn node(&self, name: &str) -> anyhow::Result<Option<Node>> {
@@ -3215,21 +3239,30 @@ impl Store {
     }
 
     pub fn put_node(&self, n: &Node) -> anyhow::Result<()> {
+        // A node moved to another address leaves no pin behind on the old one.
+        if let Ok(Some(old)) = self.node(&n.name) {
+            if old.url != n.url {
+                crate::nodes::set_pin(&old.url, "");
+            }
+        }
         self.conn.execute(
-            "INSERT INTO nodes (name, url, api_key, enabled, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO nodes (name, url, api_key, enabled, added_at, fingerprint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(name) DO UPDATE SET
                  url = excluded.url,
                  api_key = excluded.api_key,
-                 enabled = excluded.enabled",
+                 enabled = excluded.enabled,
+                 fingerprint = excluded.fingerprint",
             rusqlite::params![
                 n.name,
                 n.url,
                 n.api_key,
                 if n.enabled { 1 } else { 0 },
-                n.added_at
+                n.added_at,
+                n.fingerprint
             ],
         )?;
+        crate::nodes::set_pin(&n.url, &n.fingerprint);
         Ok(())
     }
 
@@ -3240,6 +3273,9 @@ impl Store {
     /// nothing at all -- so the UI struck the entry off and it came back on the
     /// next reload, with no error anywhere to explain it.
     pub fn delete_node(&self, name: &str) -> anyhow::Result<bool> {
+        if let Ok(Some(node)) = self.node(name) {
+            crate::nodes::set_pin(&node.url, "");
+        }
         let n = self
             .conn
             .execute("DELETE FROM nodes WHERE name = ?1", [name])?;
@@ -7571,6 +7607,7 @@ mod jobs_nodes_drain_tests {
             api_key: "remote-key".into(),
             enabled: true,
             added_at: 1_700_000_000,
+            fingerprint: String::new(),
         }
     }
 
@@ -7654,6 +7691,32 @@ mod jobs_nodes_drain_tests {
         assert!(s.settle_waiting_job(&id2, "done", ""));
         assert!(!s.settle_waiting_job(&id2, "failed", "x"), "settled once");
         assert_eq!(s.job(&id2).unwrap().state, "done");
+    }
+
+    /// A database from before the certificate fingerprint existed opens: its
+    /// nodes come back with none pinned, the column is added once, and a
+    /// fingerprint written afterwards survives a second open.
+    #[test]
+    fn nodes_stored_before_the_fingerprint_column_read_back_unpinned() {
+        let s = store();
+        s.put_node(&node("old", "http://198.51.100.9:8199"))
+            .unwrap();
+        // The table as an earlier build made it.
+        s.conn
+            .execute_batch("ALTER TABLE nodes DROP COLUMN fingerprint;")
+            .unwrap();
+        s.ensure_nodes_table().unwrap();
+        let n = s.node("old").unwrap().unwrap();
+        assert_eq!(n.fingerprint, "");
+        assert_eq!(n.url, "http://198.51.100.9:8199");
+        let pinned = Node {
+            fingerprint: "ab".repeat(32),
+            url: "https://198.51.100.9:8199".into(),
+            ..n
+        };
+        s.put_node(&pinned).unwrap();
+        s.ensure_nodes_table().unwrap();
+        assert_eq!(s.node("old").unwrap().unwrap().fingerprint, "ab".repeat(32));
     }
 
     /// A rename carries the waiting handoffs with it, and never merges two

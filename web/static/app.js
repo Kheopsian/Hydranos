@@ -4280,7 +4280,7 @@ async function updateNodes() {
                 : "";
             return `<tr>
                 <td><strong>${esc(n.name)}</strong></td>
-                <td class="sr-desc">${esc(n.url)}</td>
+                <td class="sr-desc">${esc(n.url)}${n.fingerprint ? `<br><span title="${t("Certificate (SHA-256)")}">${t("Certificate (SHA-256)")}: <code>${esc(n.fingerprint)}</code></span>` : ""}</td>
                 <td>${esc(h.version || "-")}</td>
                 <td>${esc((h.engines || []).join(", ") || "-")}</td>
                 <td>${h.torrents ?? 0}</td>
