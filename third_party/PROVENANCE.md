@@ -19,6 +19,7 @@ below; anything a diff shows beyond this list is not ours.
 - `src/dht.rs`: `DhtConfig::bind_device` pins the socket with `SO_BINDTODEVICE`, and fails where that is not supported.
 - `src/dht.rs`: the node id is 20 random bytes (no client prefix), and the transaction id counter starts at a random value instead of 0.
 - `src/scrape.rs` (new), `src/bprotocol.rs`, `src/dht.rs`, `src/lib.rs`: BEP 33 scrape. `get_peers` carries an optional `scrape`, a response the optional `BFsd` / `BFpe` filters; `DhtState::get_peers_scrape` runs the usual search and, apart from it, asks the eight closest answering nodes for filters (at most every 10 minutes per search, 60 a minute per node, only when the caller says the swarm needs it) and reports the estimate to a callback. The search's own requests never carry `scrape`; an incoming `scrape` that is not an integer 0-255 reads as absent.
+- `src/dht.rs`: BEP 33 requests use independent wakeups and merge the filters in arrival order.
 
 ## librqbit-dualstack-sockets 0.7.0
 
