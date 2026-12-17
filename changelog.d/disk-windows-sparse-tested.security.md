@@ -1,0 +1,1 @@
+- On Windows, the tests that a new data file is marked sparse now run in the CI Windows job.

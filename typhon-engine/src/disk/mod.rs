@@ -2563,6 +2563,53 @@ mod disk_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// ⭐ Windows, for real: a data file made without preallocation carries
+    /// the sparse attribute and a piece far into it leaves a hole instead of
+    /// zero-filling the gap; one that was already there, or made with
+    /// preallocation, is not marked.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn win_a_new_file_is_really_sparse_without_preallocate() {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::{FileExt, MetadataExt};
+        use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
+        const SPARSE: u32 = 0x200; // FILE_ATTRIBUTE_SPARSE_FILE
+        let _l = prealloc_lock().await;
+        set_preallocate(false);
+        let root = std::env::temp_dir().join(format!("typhon-win-sparse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let sparse = |p: &PathBuf| std::fs::metadata(p).unwrap().file_attributes() & SPARSE != 0;
+
+        let fresh = root.join("fresh.bin");
+        let f = open_rw_fresh(&fresh).unwrap();
+        assert!(sparse(&fresh), "a new file was not marked sparse");
+        // A piece 256 MiB in: the clusters before it are not allocated.
+        f.seek_write(b"x", 256 << 20).unwrap();
+        let wide: Vec<u16> = fresh.as_os_str().encode_wide().chain([0]).collect();
+        let mut high = 0u32;
+        // SAFETY: a NUL-terminated wide path and a valid out pointer.
+        let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+        let on_disk = (u64::from(high) << 32) | u64::from(low);
+        assert!(
+            on_disk < (16 << 20),
+            "the gap before the piece was allocated: {on_disk} bytes on disk"
+        );
+
+        // Already there: not touched.
+        let old = root.join("old.bin");
+        std::fs::write(&old, b"abc").unwrap();
+        open_rw_fresh(&old).unwrap();
+        assert!(!sparse(&old), "an existing file was marked");
+
+        // Preallocation wants the clusters: not sparse.
+        let _on = PreallocOn::new();
+        let reserved = root.join("reserved.bin");
+        open_rw_fresh(&reserved).unwrap();
+        assert!(!sparse(&reserved), "a preallocated file was marked sparse");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Off (the default): the file is as long as what was written.
     #[tokio::test]
     async fn without_preallocate_a_file_is_as_long_as_what_was_written() {

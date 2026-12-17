@@ -334,6 +334,27 @@ jobs:
           RUSTFLAGS: "--cfg tokio_unstable"
         run: cargo test --locked --workspace --no-fail-fast
 
+      # The tests that only mean something on NTFS: a data file made without
+      # preallocation really is sparse. The run above
+      # already contains them; this step names them, and fails when the filters
+      # select fewer than there are -- a renamed test must not turn this green
+      # by running nothing.
+      - name: Windows disk tests (sparse files, junctions and links)
+        working-directory: typhon-engine
+        shell: pwsh
+        env:
+          RUSTFLAGS: "--cfg tokio_unstable"
+        run: |
+          $expected = 1
+          $out = cargo test --locked --lib disk::disk_tests::win_ -- --test-threads=1 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($out -notmatch "test result: ok\. (\d+) passed") { Write-Output "::error::no test result"; exit 1 }
+          if ([int]$Matches[1] -lt $expected) {
+            Write-Output "::error::the Windows disk tests selected $($Matches[1]) tests, expected $expected"
+            exit 1
+          }
+
   rust:
     runs-on: ubuntu-latest
     steps:
