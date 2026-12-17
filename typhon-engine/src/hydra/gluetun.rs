@@ -76,12 +76,13 @@ pub enum Verify {
 }
 
 impl Verify {
-    /// Empty or "off" is no check; an unknown word is `None`, which `gate`
-    /// reads as "warn" (it measures and says, never blocks) and says.
+    /// Empty (the key is absent) or "warn" measures the exit and says, never
+    /// blocks; "off" is no check; an unknown word is `None`, which `gate`
+    /// reads as "warn" and says.
     pub fn parse(s: &str) -> Option<Verify> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "" | "off" => Some(Verify::Off),
-            "warn" => Some(Verify::Warn),
+            "off" => Some(Verify::Off),
+            "" | "warn" => Some(Verify::Warn),
             "block" => Some(Verify::Block),
             _ => None,
         }
@@ -361,14 +362,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gluetun_verify_off_by_default_asks_nothing_and_warn_never_blocks() {
+    async fn gluetun_verify_is_warn_by_default_and_never_blocks_while_off_asks_nothing() {
         let (echo, control) = pair("203.0.113.5", "198.51.100.9").await;
-        // Unset: no check, so no request even to an unreachable server.
+        // Unset reads as warn: the exit is measured and said, never blocked,
+        // even when the control server cannot be reached.
+        assert_eq!(Verify::parse(""), Some(Verify::Warn));
+        assert_eq!(Verify::parse("off"), Some(Verify::Off));
         let unset: crate::config::Config = toml::from_str(
             "[race]\ngluetun_port_forward = true\ngluetun_url = \"http://127.0.0.1:9\"\n",
         )
         .unwrap();
         assert_eq!(gate(&unset).await, None);
+        assert!(verify_exit(&unset).await.is_err());
         assert_eq!(gate(&gluetun_cfg("off", "", &echo, &control)).await, None);
         // A mismatch is only said under warn.
         assert_eq!(gate(&gluetun_cfg("warn", "", &echo, &control)).await, None);

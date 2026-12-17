@@ -1112,7 +1112,7 @@ mod tests {
     #[test]
     fn gluetun_covered_says_when_the_exit_is_not_verified() {
         let off = plan_with(
-            &cfg("[network]\nmode = \"gluetun\"\n[race]\nbind_interface = \"\"\n"),
+            &cfg("[network]\nmode = \"gluetun\"\n[daemon]\ngluetun_verify = \"off\"\n[race]\nbind_interface = \"\"\n"),
             &|_| None,
             Some("tun0"),
         );
@@ -1128,6 +1128,17 @@ mod tests {
             Some("tun0"),
         );
         assert!(!warn
+            .verdict("race")
+            .unwrap()
+            .line()
+            .contains("not verified"));
+        // The key absent is warn, not off.
+        let unset = plan_with(
+            &cfg("[network]\nmode = \"gluetun\"\n"),
+            &|_| None,
+            Some("tun0"),
+        );
+        assert!(!unset
             .verdict("race")
             .unwrap()
             .line()

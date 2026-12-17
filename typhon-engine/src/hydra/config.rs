@@ -114,11 +114,11 @@ pub struct Daemon {
     #[serde(default)]
     pub exit_probe_url: String,
     /// In gluetun mode: whether to check that the address the daemon leaves
-    /// by is the one gluetun reports for its tunnel. "off" (empty, the
-    /// default) checks nothing; "warn" logs a mismatch; "block" keeps every
+    /// by is the one gluetun reports for its tunnel. "warn" (empty, the
+    /// default) logs a mismatch; "off" checks nothing; "block" keeps every
     /// engine off the network on a mismatch, or when the check cannot be made
     /// (`exit_probe = false`, gluetun's control server unreachable). An
-    /// unknown word is read as "off" and warned about by name. The check is
+    /// unknown word is read as "warn" and warned about by name. The check is
     /// made once, at startup (under "block", up to four tries five seconds
     /// apart); there is no later re-check, so an engine kept off because
     /// gluetun stayed unready needs the daemon restarted.
