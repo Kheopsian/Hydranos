@@ -88,6 +88,12 @@ impl Fingerprint {
 
 pub struct StateDb {
     conn: Mutex<Connection>,
+    /// The database file, for the connection of `checkpoint_if_due`.
+    path: std::path::PathBuf,
+    /// A second connection, opened on first use, that only checkpoints the
+    /// WAL between two slices of a batch (`checkpoint_if_due`), and when it
+    /// last did.
+    ckpt: Mutex<(Option<Connection>, Option<std::time::Instant>)>,
 }
 
 const SCHEMA: &str = "
@@ -118,6 +124,26 @@ CREATE TABLE IF NOT EXISTS torrent_state (
 
 /// Rows per commit in `put_batch`.
 const PUT_BATCH_SLICE: usize = 2000;
+
+/// How long one slice of `put_batch_with` (the sweeps) may hold the
+/// connection lock before it commits and lets go: an add, a removal or an
+/// edit waiting on the lock waits about this long, not a whole slice of 2000
+/// rows (~200 ms on a production copy, 650 ms at worst).
+const SLICE_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
+
+/// How often a batch checkpoints the WAL itself, between two slices and
+/// outside the lock (`checkpoint_if_due`). Otherwise SQLite does it inside
+/// whichever commit crosses its threshold, and that commit held the lock 70
+/// to 160 ms more on a production copy, where the budget is 15. Every 50 ms,
+/// each copy took 11 to 20 ms there (48 at most) and the WAL stayed under
+/// 2 MB; every 200 ms, 40 to 66 ms (170 at most).
+const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The pause between two slices of `put_batch_with`. The lock is not fair: a
+/// sweep that takes it again at once kept a waiting add out for the whole
+/// sweep (19 s for 167 000 rows on a production copy). A millisecond lets
+/// the waiter in.
+const SLICE_GAP: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// The database file and what SQLite keeps beside it.
 fn private_files_of(db: &Path) -> Vec<std::path::PathBuf> {
@@ -182,6 +208,12 @@ impl StateDb {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
+        // The batches checkpoint the WAL themselves, outside the lock
+        // (`checkpoint_if_due`). SQLite's own checkpoint, inside the commit
+        // that crosses this many pages, stays as the net for a WAL that only
+        // single writes fill: at the default 1000 it ran inside sweep commits
+        // and held the lock 70 to 160 ms more.
+        conn.pragma_update(None, "wal_autocheckpoint", 10_000)?;
         conn.execute_batch(SCHEMA)?;
         // The schema above only builds a NEW database. Every existing one --
         // including a 300k-row production file -- keeps the old layout, so the
@@ -266,6 +298,8 @@ impl StateDb {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            path: path.to_path_buf(),
+            ckpt: Mutex::new((None, None)),
         })
     }
 
@@ -343,7 +377,10 @@ impl StateDb {
     /// of them. In slices, what is committed stays committed, and a removal
     /// waiting for the connection gets it between two slices.
     pub fn put_batch(&self, records: &[ResumeData]) -> Result<usize, rusqlite::Error> {
-        for slice in records.chunks(PUT_BATCH_SLICE) {
+        for (n, slice) in records.chunks(PUT_BATCH_SLICE).enumerate() {
+            if n > 0 {
+                self.checkpoint_if_due();
+            }
             let mut conn = match self.conn.lock() {
                 Ok(c) => c,
                 Err(e) => e.into_inner(),
@@ -354,6 +391,7 @@ impl StateDb {
             }
             tx.commit()?;
         }
+        self.checkpoint_if_due();
         Ok(records.len())
     }
 
@@ -364,6 +402,12 @@ impl StateDb {
     /// return `None` to skip a key (gone, or nothing left to write).
     /// `on_commit` runs per committed record, lock still held.
     ///
+    /// A slice ends at `PUT_BATCH_SLICE` keys or once it has held the lock
+    /// `SLICE_BUDGET`, whichever comes first, and the next one starts
+    /// `SLICE_GAP` later: a sweep of a few hundred thousand rows (the hourly
+    /// seed time, a first sweep after an upgrade) never keeps the lock
+    /// from an add or an edit for longer than about one budget.
+    ///
     /// Returns the rows written, or the index of the first key of the slice
     /// that failed (it and every later key are unwritten) with the error.
     pub fn put_batch_with<K, M>(
@@ -373,19 +417,30 @@ impl StateDb {
         mut on_commit: impl FnMut(&K, &ResumeData, &M),
     ) -> Result<usize, (usize, rusqlite::Error)> {
         let mut written = 0;
-        for (n, slice) in keys.chunks(PUT_BATCH_SLICE).enumerate() {
-            let at = n * PUT_BATCH_SLICE;
+        let mut at = 0;
+        while at < keys.len() {
+            if at > 0 {
+                std::thread::sleep(SLICE_GAP);
+                self.checkpoint_if_due();
+            }
             let mut conn = match self.conn.lock() {
                 Ok(c) => c,
                 Err(e) => e.into_inner(),
             };
-            let built: Vec<(&K, ResumeData, M)> = slice
-                .iter()
-                .filter_map(|k| build(k).map(|(rd, m)| (k, rd, m)))
-                .collect();
+            let held = std::time::Instant::now();
+            let mut built: Vec<(&K, ResumeData, M)> = Vec::new();
+            let mut next = at;
             let res = conn.transaction().and_then(|tx| {
-                for (_, rd, _) in &built {
-                    put_in(&tx, rd)?;
+                while next < keys.len()
+                    && next - at < PUT_BATCH_SLICE
+                    && (next == at || held.elapsed() < SLICE_BUDGET)
+                {
+                    let k = &keys[next];
+                    next += 1;
+                    if let Some((rd, m)) = build(k) {
+                        put_in(&tx, &rd)?;
+                        built.push((k, rd, m));
+                    }
                 }
                 tx.commit()
             });
@@ -394,8 +449,44 @@ impl StateDb {
                 on_commit(k, rd, m);
             }
             written += built.len();
+            at = next;
         }
+        self.checkpoint_if_due();
         Ok(written)
+    }
+
+    /// Copy the WAL back into the database, at most every
+    /// `CHECKPOINT_EVERY`, from a connection of its own and without the
+    /// writers' lock: an add or an edit is not held by it, only the batch
+    /// that calls it, between two of its slices. `PASSIVE` only, never
+    /// `TRUNCATE` or `RESTART`, which wait for readers. Run while the batch
+    /// writes nothing, it copies the whole WAL, which then restarts from its
+    /// beginning at the next write: no commit reaches the threshold where
+    /// SQLite would checkpoint inside it. (On a thread of its own, the batch
+    /// kept writing during the copy, the WAL never restarted and grew to the
+    /// threshold.) Best effort: a failure leaves that to SQLite's own
+    /// checkpoint. The file is opened without `CREATE`: a database deleted
+    /// meanwhile is not brought back empty.
+    fn checkpoint_if_due(&self) {
+        let mut g = match self.ckpt.lock() {
+            Ok(c) => c,
+            Err(e) => e.into_inner(),
+        };
+        if g.1.is_some_and(|t| t.elapsed() < CHECKPOINT_EVERY) {
+            return;
+        }
+        if g.0.is_none() {
+            g.0 = Connection::open_with_flags(
+                &self.path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .ok();
+        }
+        if let Some(c) = g.0.as_ref() {
+            let _ = c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+        }
+        g.1 = Some(std::time::Instant::now());
     }
 
     pub fn remove(&self, info_hash_hex: &str) -> Result<(), rusqlite::Error> {
@@ -1054,6 +1145,48 @@ mod tests {
         let (records, unreadable) = db.load_all_reporting();
         assert!(unreadable.is_empty());
         assert_eq!(records[0].bitfield, "f0f0");
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// ⭐ A sweep lets an add in: while `put_batch_with` writes thousands of
+    /// rows, a one-row `put` waits about one slice budget, not the whole
+    /// sweep. Rows are slow to build here (1 ms each) so that a slice of 2000
+    /// would hold the lock two seconds.
+    #[test]
+    fn a_sweep_lets_a_single_write_in_between_its_slices() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let path = tmpdb("sweep-gap");
+        let db = Arc::new(StateDb::open(&path).unwrap());
+        let keys: Vec<String> = (0..3000).map(|i| format!("{i:040x}")).collect();
+        let started = Arc::new(AtomicBool::new(false));
+        let sweep = std::thread::spawn({
+            let (db, started) = (db.clone(), started.clone());
+            move || {
+                db.put_batch_with(
+                    &keys,
+                    |k| {
+                        started.store(true, Ordering::Relaxed);
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        Some((rec(k, 1), ()))
+                    },
+                    |_, _, _| {},
+                )
+                .unwrap()
+            }
+        });
+        while !started.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let t = std::time::Instant::now();
+        db.put(&rec(&"f".repeat(40), 2)).unwrap();
+        let waited = t.elapsed();
+        assert_eq!(sweep.join().unwrap(), 3000);
+        assert!(
+            waited < std::time::Duration::from_millis(500),
+            "the add waited {waited:?} behind the sweep"
+        );
+        assert_eq!(db.count(), 3001);
         std::fs::remove_file(&path).ok();
     }
 }
