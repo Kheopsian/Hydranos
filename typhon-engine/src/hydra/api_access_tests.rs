@@ -1656,18 +1656,66 @@ async fn the_startup_and_rescue_surfaces_judge_the_host_too() {
 #[test]
 fn the_exposure_warning_names_what_is_public() {
     let cfg = |toml: &str| toml::from_str::<Config>(toml).unwrap();
-    let w = exposure_warning(&cfg("")).expect("default: all interfaces, nothing gated");
-    assert!(w.contains("/metrics") && w.contains("/health"), "{w}");
-    let w = exposure_warning(&cfg("[daemon]\nmetrics_require_key = true\n")).unwrap();
-    assert!(!w.contains("/metrics and"), "{w}");
-    assert!(w.contains("/health"), "{w}");
-    assert!(exposure_warning(&cfg(
-        "[daemon]\nmetrics_require_key = true\nhealth_detail_requires_key = true\n"
+    assert!(
+        exposure_warning(&cfg("")).is_none(),
+        "default: both behind the key"
+    );
+    let w = exposure_warning(&cfg(
+        "[daemon]\nmetrics_require_key = false\nhealth_detail_requires_key = false\n",
     ))
-    .is_none());
-    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"127.0.0.1\"\n")).is_none());
-    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"localhost\"\n")).is_none());
-    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"::1\"\n")).is_none());
-    assert!(exposure_warning(&cfg("[daemon]\npublic_url = \"https://h.example.net\"\n")).is_none());
-    assert!(exposure_warning(&cfg("[daemon]\napi_host = \"192.0.2.10\"\n")).is_some());
+    .expect("both opened by hand");
+    assert!(w.contains("/metrics") && w.contains("/health"), "{w}");
+    let w = exposure_warning(&cfg("[daemon]\nmetrics_require_key = false\n")).unwrap();
+    assert!(w.contains("/metrics") && !w.contains("/health"), "{w}");
+    assert!(exposure_warning(&cfg("[daemon]\nmetrics_require_key = true\nhealth_detail_requires_key = true\n")).is_none());
+    let open = "metrics_require_key = false\nhealth_detail_requires_key = false\n";
+    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"127.0.0.1\"\n{open}"))).is_none());
+    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"localhost\"\n{open}"))).is_none());
+    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"::1\"\n{open}"))).is_none());
+    assert!(exposure_warning(&cfg(&format!("[daemon]\npublic_url = \"https://h.example.net\"\n{open}"))).is_none());
+    assert!(exposure_warning(&cfg(&format!("[daemon]\napi_host = \"192.0.2.10\"\n{open}"))).is_some());
+}
+
+/// By default `/health` without the key is the status word and the version
+/// (what a Docker healthcheck and the installer read), `/metrics` is refused,
+/// and the key brings both back in full; `Daemon::default()` and an empty
+/// config say the same.
+#[tokio::test]
+async fn health_detail_and_metrics_want_the_key_by_default() {
+    assert!(Config::default().daemon.metrics_needs_key());
+    assert!(Config::default().daemon.health_detail_needs_key());
+    let empty: Config = toml::from_str("").unwrap();
+    assert!(empty.daemon.metrics_needs_key() && empty.daemon.health_detail_needs_key());
+    let open: Config =
+        toml::from_str("[daemon]\nmetrics_require_key = false\nhealth_detail_requires_key = false\n")
+            .unwrap();
+    assert!(!open.daemon.metrics_needs_key() && !open.daemon.health_detail_needs_key());
+
+    let s = state_from("d69-default", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let get = |path: &'static str, key: bool| {
+        let mut b = axum::http::Request::builder().uri(path);
+        if key {
+            b = b.header("x-api-key", KEY);
+        }
+        b.body(axum::body::Body::empty()).unwrap()
+    };
+    let r = call(&s.state, "10.0.0.7", get("/health", false)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["status", "version"], "{v}");
+
+    let r = call(&s.state, "10.0.0.7", get("/health", true)).await;
+    let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    for k in ["uptime", "checks", "problems"] {
+        assert!(v.get(k).is_some(), "{k} comes with the key: {v}");
+    }
+
+    let r = call(&s.state, "10.0.0.7", get("/metrics", false)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = call(&s.state, "10.0.0.7", get("/metrics", true)).await;
+    assert_eq!(r.status(), StatusCode::OK);
 }

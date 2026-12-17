@@ -1067,17 +1067,18 @@ mod tests {
 
     /// `health_detail_requires_key`: without a key `/health` is the status
     /// word and the version (what a probe and the installer read); the
-    /// engines, the store and the problems need the key. Off (the default),
-    /// everything stays public.
+    /// engines, the store and the problems need the key, by default;
+    /// `health_detail_requires_key = false` leaves everything public.
     #[tokio::test]
     async fn health_detail_can_require_a_key() {
-        let open = with_daemon_options("obs-health-open", "");
+        let open = with_daemon_options("obs-health-open", "health_detail_requires_key = false");
         let (st, body) = get_with(&open, "/health", None).await;
         assert_eq!(st, StatusCode::OK, "{body}");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert!(v["checks"].is_object(), "the default stays public: {v}");
+        assert!(v["checks"].is_object(), "false leaves it public: {v}");
 
-        let s = with_daemon_options("obs-health-gated", "health_detail_requires_key = true");
+        // The default is the same as `true`.
+        let s = with_daemon_options("obs-health-gated", "");
         let (st, body) = get_with(&s, "/health", None).await;
         assert_eq!(st, StatusCode::OK, "{body}");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1100,15 +1101,15 @@ mod tests {
         );
     }
 
-    /// `metrics_require_key`: `/metrics` answers 401 without a key. Off (the
-    /// default), it is public as before.
+    /// `metrics_require_key`: `/metrics` answers 401 without a key, by
+    /// default. `false` makes it public.
     #[tokio::test]
     async fn metrics_can_require_a_key() {
-        let open = with_daemon_options("obs-metrics-open", "");
+        let open = with_daemon_options("obs-metrics-open", "metrics_require_key = false");
         let (st, _) = get_with(&open, "/metrics", None).await;
-        assert_eq!(st, StatusCode::OK, "the default stays public");
+        assert_eq!(st, StatusCode::OK, "false leaves it public");
 
-        let s = with_daemon_options("obs-metrics-gated", "metrics_require_key = true");
+        let s = with_daemon_options("obs-metrics-gated", "");
         let (st, body) = get_with(&s, "/metrics", None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
         assert!(!body.contains("hydra_up"), "{body}");
@@ -1120,7 +1121,7 @@ mod tests {
         );
         let q = with_daemon_options(
             "obs-metrics-query",
-            "metrics_require_key = true\napi_key_in_query = true",
+            "api_key_in_query = true",
         );
         let (st, body) = get_with(&q, &format!("/metrics?apikey={KEY}"), None).await;
         assert_eq!(st, StatusCode::OK, "{body}");

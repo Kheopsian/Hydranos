@@ -19081,7 +19081,7 @@ async fn get_health(State(state): State<AppState>) -> Response {
 }
 
 /// `/health` as the router serves it. `[daemon] health_detail_requires_key`
-/// (off by default) keeps the detail -- engines, store, problems, uptime --
+/// (on by default) keeps the detail -- engines, store, problems, uptime --
 /// for a caller with the key; any other caller gets the status word and the
 /// version (what a probe and `install.sh` read), with the same status code.
 async fn get_health_gated(
@@ -19090,7 +19090,7 @@ async fn get_health_gated(
     headers: HeaderMap,
 ) -> Response {
     let query = query.unwrap_or_default();
-    if state.cfg().daemon.health_detail_requires_key && !authorised(&state, &headers, &query) {
+    if state.cfg().daemon.health_detail_needs_key() && !authorised(&state, &headers, &query) {
         crate::obs::refresh_store(&state).await;
         let (ok, body) = crate::obs::health(&state);
         let code = if ok {
@@ -19107,8 +19107,7 @@ async fn get_health_gated(
     get_health(State(state)).await
 }
 
-/// `/metrics` as the router serves it: public unless `[daemon]
-/// metrics_require_key` is on, in which case it wants the key like the rest of
+/// `/metrics` as the router serves it: it wants the key like the rest of
 /// the API (`X-Api-Key`; `?apikey=` for a scraper that cannot set a header,
 /// with `[daemon] api_key_in_query`).
 async fn get_metrics_gated(
@@ -19117,7 +19116,7 @@ async fn get_metrics_gated(
     headers: HeaderMap,
 ) -> Response {
     let query = query.unwrap_or_default();
-    if state.cfg().daemon.metrics_require_key {
+    if state.cfg().daemon.metrics_needs_key() {
         guard!(state, headers, query);
     }
     crate::bootstrap::metrics(State(state)).await
@@ -20089,17 +20088,17 @@ pub(crate) fn exposure_warning(cfg: &Config) -> Option<String> {
         return None;
     }
     let mut open = Vec::new();
-    if !cfg.daemon.metrics_require_key {
+    if !cfg.daemon.metrics_needs_key() {
         open.push("/metrics");
     }
-    if !cfg.daemon.health_detail_requires_key {
+    if !cfg.daemon.health_detail_needs_key() {
         open.push("the detail of /health");
     }
     if open.is_empty() {
         return None;
     }
     Some(format!(
-        "the API listens on {host} over plain HTTP and {} answer without a key: they name the trackers and the store path, and the key and the password cross the network in clear. Put it behind HTTPS, bind it to 127.0.0.1, or set [daemon] metrics_require_key and health_detail_requires_key; [daemon] allowed_hosts lists the public names it answers to",
+        "the API listens on {host} over plain HTTP and {} answer without a key: they name the trackers and the store path, and the key and the password cross the network in clear. Put it behind HTTPS, bind it to 127.0.0.1, or remove metrics_require_key = false and health_detail_requires_key = false from [daemon]; [daemon] allowed_hosts lists the public names it answers to",
         open.join(" and ")
     ))
 }

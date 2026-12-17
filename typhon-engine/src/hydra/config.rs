@@ -71,18 +71,19 @@ pub struct Daemon {
     pub bypass: Vec<String>,
     /// `/health` answers anyone with the status word and the version; with
     /// this on, the engines, the store, the problems and the uptime need the
-    /// API key. The status code is the same either way. Off by default.
+    /// API key. The status code is the same either way. Absent = on; `false`
+    /// leaves the detail public.
     /// Exception: while the catalogue loads (before the API is up) `/health`
     /// still answers its startup form -- status "starting", version, uptime
     /// and restore progress -- to anyone, as `/api/startup` does: the
     /// startup screen reads that progress without a key.
-    #[serde(default)]
-    pub health_detail_requires_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_detail_requires_key: Option<bool>,
     /// `/metrics` needs the API key (`X-Api-Key`; `?apikey=` too when
-    /// `api_key_in_query` is on). Off by default: it is public, as a
-    /// Prometheus scrape without a key expects.
-    #[serde(default)]
-    pub metrics_require_key: bool,
+    /// `api_key_in_query` is on). Absent = on: a Prometheus scrape sends the
+    /// key. `false` leaves it public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_require_key: Option<bool>,
     /// Accept the API key as an `?apikey=` query parameter. Off by default:
     /// an address ends up in proxy access logs, browser history and the
     /// Referer, and the key is the whole instance. The `X-Api-Key` header is
@@ -238,6 +239,16 @@ impl Daemon {
     /// Put the read cache budget in force, now.
     pub fn apply_read_cache(&self) {
         typhon_engine::disk::ReadCache::process().set_budget(self.read_cache_bytes());
+    }
+
+    /// `/metrics` wants the key unless the file says `false`.
+    pub fn metrics_needs_key(&self) -> bool {
+        self.metrics_require_key.unwrap_or(true)
+    }
+
+    /// The detail of `/health` wants the key unless the file says `false`.
+    pub fn health_detail_needs_key(&self) -> bool {
+        self.health_detail_requires_key.unwrap_or(true)
     }
 
     pub fn exit_probe_enabled(&self) -> bool {
