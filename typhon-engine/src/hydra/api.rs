@@ -991,6 +991,12 @@ async fn post_node_register(
         )
             .into_response();
     }
+    // A node that would be refused at every use is not stored, and the token
+    // that would have enrolled it is not spent: the operator fixes the address
+    // and runs the same command again.
+    if let Some(why) = crate::nodes::refusal_for(&url) {
+        return bad(&why);
+    }
     if taken_before {
         return (
             StatusCode::CONFLICT,

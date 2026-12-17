@@ -759,15 +759,23 @@ done
 echo "==> registering with $REGISTER_TO"
 # The body (token and the node's key) goes to curl on stdin, never as an
 # argument: arguments are visible to every local user in the process table.
-if printf '{"token":"%s","name":"%s","url":"http://%s:%s","api_key":"%s"}' \
+# The answer is kept (not -f): a refusal says why, and the reason is shown.
+REPLY=$(mktemp)
+trap 'rm -f "$REPLY"' EXIT
+CODE=$(printf '{"token":"%s","name":"%s","url":"http://%s:%s","api_key":"%s"}' \
         "$TOKEN" "$NAME" "$SELF_URL_HOST" "$PORT" "$API_KEY" |
-   curl -fsS -m 15 -H 'Content-Type: application/json' --data-binary @- \
-     "$REGISTER_TO/api/nodes/register"; then
-    echo ""
-    echo "==> done. The node is in the fleet."
-else
-    echo "" >&2
-    echo "the node is installed and running, but registering failed." >&2
-    echo "add it by hand: url http://$SELF_URL_HOST:$PORT  (the key is in $CONFIG)" >&2
-    exit 1
-fi
+   curl -sS -m 15 -o "$REPLY" -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- \
+     "$REGISTER_TO/api/nodes/register") || CODE=000
+case "$CODE" in
+    2??)
+        echo ""
+        echo "==> done. The node is in the fleet."
+        ;;
+    *)
+        REASON=$(sed -n 's/.*"error" *: *"\([^"]*\)".*/\1/p' "$REPLY" | head -1)
+        echo "" >&2
+        echo "the node is installed and running, but registering failed (HTTP $CODE): ${REASON:-no reason given}" >&2
+        echo "fix what the reason says, then declare it on the Nodes page (the key is in $CONFIG), or run the command again with a new token" >&2
+        exit 1
+        ;;
+esac

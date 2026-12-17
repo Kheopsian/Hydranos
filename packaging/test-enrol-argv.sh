@@ -12,6 +12,9 @@ cat > "$t/bin/curl" <<'SH'
 #!/bin/sh
 printf '%s\n' "$@" >> "$CAP/argv"
 cat > "$CAP/stdin" 2>/dev/null || true
+# The answer goes to the -o file and the status code to stdout (-w).
+while [ $# -gt 0 ]; do case "$1" in -o) printf '{"status":"ok"}' > "$2"; shift 2 ;; *) shift ;; esac; done
+printf 200
 SH
 chmod 755 "$t/bin/curl"
 # the registration block: from its echo to the end of the script

@@ -154,6 +154,14 @@ create_torrent_folder = false
 # the Nodes page prints). Empty = the Host header of the request that asked for
 # it, which is whatever name the browser used. Set it behind a reverse proxy.
 # public_url = "https://hydra.example.net:9443"
+# Networks a fleet node may be declared over plain http:// on, besides loopback
+# and the WireGuard networks Hydranos manages: a LAN you control, or a
+# WireGuard or Tailscale network you run yourself. A node on any other plain
+# http:// address is refused (its key and torrents would cross the network
+# readable); an https:// node is never refused for that. Addresses or CIDR
+# ranges; empty (the default) = none. An entry that cannot be read stops the
+# daemon at start.
+# node_trusted_networks = ["192.0.2.0/24"]
 # Exit-address probe. The daemon asks an address-echo service which address it
 # leaves by (header, /api/public-ip, Network tab check) every 3 minutes.
 # exit_probe = false sends nothing to any echo service: whatever needs that

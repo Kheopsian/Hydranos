@@ -404,7 +404,28 @@ async fn registering_with_a_token_that_was_never_minted_is_refused() {
     assert!(!resp.status().is_success(), "got {:?}", resp.status());
 }
 
+/// The network the register tests declare their nodes on, listed in
+/// `node_trusted_networks` the way a LAN's owner would.
+fn trust_test_lan() {
+    trust_networks(&["10.0.0.0/24"]);
+}
+
+/// Add to the trusted networks. Tests run in parallel and share the setting,
+/// so it only grows: no test loses the LAN it relies on.
+fn trust_networks(extra: &[&str]) {
+    use typhon_engine::peer::proxy_protocol::Cidr;
+    static LISTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut listed = LISTED.lock().unwrap();
+    for c in extra {
+        if !listed.iter().any(|l| l == c) {
+            listed.push((*c).to_string());
+        }
+    }
+    crate::nodes::set_trusted_networks(listed.iter().map(|c| Cidr::parse(c).unwrap()).collect());
+}
+
 async fn register_status(s: &super::AppState, token: &str, name: &str) -> StatusCode {
+    trust_test_lan();
     super::post_node_register(
         State(s.clone()),
         keyed(KEY),
@@ -538,4 +559,57 @@ async fn the_install_script_is_served() {
         !bytes.is_empty(),
         "an empty install script installs nothing"
     );
+}
+
+/// A node that registers itself at a plain http:// address no one vouches for
+/// is refused with the reason, and the token it came with is not spent; the
+/// same address accepted once its network is in `node_trusted_networks`.
+#[tokio::test]
+async fn register_over_cleartext_http_is_refused_before_the_token_is_spent() {
+    trust_test_lan();
+    let s = st("node-register-clear");
+    let (token, _) = s
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .create_enrol_token(600)
+        .unwrap();
+    let register = |url: &'static str| {
+        let state = s.state.clone();
+        let token = token.clone();
+        async move {
+            let resp = super::post_node_register(
+                State(state),
+                keyed(KEY),
+                serde_json::json!({"token": token, "name": "lan", "url": url, "api_key": "k"})
+                    .to_string(),
+            )
+            .await;
+            let status = resp.status();
+            (status, body_json(resp).await)
+        }
+    };
+    let (status, v) = register("http://203.0.113.77:8199").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let why = v["error"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("https") && why.contains("node_trusted_networks"),
+        "{v}"
+    );
+    assert!(s.state.store.lock().unwrap().node("lan").unwrap().is_none());
+    assert!(
+        s.state
+            .store
+            .lock()
+            .unwrap()
+            .enrol_token_is_live(&token)
+            .unwrap(),
+        "the refusal must not spend the token"
+    );
+    // The network listed by the operator: the same registration goes through.
+    trust_networks(&["203.0.113.0/24"]);
+    let (status, v) = register("http://203.0.113.77:8199").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(s.state.store.lock().unwrap().node("lan").unwrap().is_some());
 }

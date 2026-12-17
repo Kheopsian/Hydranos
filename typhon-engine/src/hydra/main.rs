@@ -865,12 +865,11 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     // managed WireGuard networks are refused (nodes::refusal_for): said once at
     // start, the node stays declared and says why when it is used.
     nodes::set_conf_dir(wgtunnel::conf_dir(&cfg_data_dir));
+    // Already checked by Config::load: a bad entry never gets here.
+    nodes::set_trusted_networks(config.daemon.node_trusted_networks().unwrap_or_default());
     if let Ok(list) = store.nodes() {
         let declared: Vec<(String, String)> = list.into_iter().map(|n| (n.name, n.url)).collect();
-        nodes::warn_cleartext(
-            &declared,
-            &wgtunnel::managed_networks(&wgtunnel::conf_dir(&cfg_data_dir)),
-        );
+        nodes::warn_cleartext(&declared, &nodes::clear_networks());
     }
     startup::set_phase(startup::Phase::StartingWorkers);
     tracing::info!(torrents = engine_host.total_torrents(), "engines up");

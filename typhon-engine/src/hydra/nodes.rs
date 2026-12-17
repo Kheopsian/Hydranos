@@ -166,7 +166,7 @@ pub fn cleartext_refusal(
 ) -> Option<String> {
     let host = cleartext_host(url, managed)?;
     Some(format!(
-        "{host} is declared over cleartext http://: its API key and the torrents sent to it would cross the network readable, and its answers could be forged. Declare it over https://, or reach it through a WireGuard network"
+        "{host} is declared over cleartext http://: its API key and the torrents sent to it would cross the network readable, and its answers could be forged. Declare it over https://, reach it through a WireGuard network, or list its network in node_trusted_networks"
     ))
 }
 
@@ -179,13 +179,31 @@ pub fn set_conf_dir(dir: std::path::PathBuf) {
     let _ = CONF_DIR.set(dir);
 }
 
-/// `cleartext_refusal` against the WireGuard networks as they are now.
-pub fn refusal_for(url: &str) -> Option<String> {
-    let managed = match CONF_DIR.get() {
+/// `[daemon] node_trusted_networks`, as read at start: networks the operator
+/// vouches for (their own WireGuard or Tailscale, a LAN they control).
+static TRUSTED: std::sync::RwLock<Vec<typhon_engine::peer::proxy_protocol::Cidr>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Set the networks a node may be declared over plain `http://` on.
+pub fn set_trusted_networks(list: Vec<typhon_engine::peer::proxy_protocol::Cidr>) {
+    *TRUSTED.write().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// The networks a plain `http://` node is allowed on: the WireGuard ones
+/// Hydranos manages, then `node_trusted_networks`.
+pub fn clear_networks() -> Vec<typhon_engine::peer::proxy_protocol::Cidr> {
+    let mut nets = match CONF_DIR.get() {
         Some(dir) => crate::wgtunnel::managed_networks(dir),
         None => Vec::new(),
     };
-    cleartext_refusal(url, &managed)
+    nets.extend(TRUSTED.read().unwrap_or_else(|e| e.into_inner()).iter());
+    nets
+}
+
+/// `cleartext_refusal` against the WireGuard networks as they are now and the
+/// trusted networks of the settings.
+pub fn refusal_for(url: &str) -> Option<String> {
+    cleartext_refusal(url, &clear_networks())
 }
 
 /// Log a warning for each node `cleartext_nodes` finds: from now on it is

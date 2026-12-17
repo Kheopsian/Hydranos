@@ -112,6 +112,13 @@ pub struct Daemon {
     /// header, as before.
     #[serde(default)]
     pub public_url: String,
+    /// Networks (CIDR, or a bare address) a fleet node may be declared over
+    /// plain `http://` on, besides loopback and the WireGuard networks
+    /// Hydranos manages: for a LAN, or a WireGuard or Tailscale network you
+    /// run yourself. Empty (the default) = none. An entry that is not an
+    /// address or a CIDR stops the daemon at start, naming this setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_trusted_networks: Vec<String>,
     /// Whether the daemon asks an address-echo service which address it leaves
     /// by (the header's exit address, `/api/public-ip`, the Network tab's
     /// check). Absent = yes. `false` sends nothing to any echo service: what
@@ -190,6 +197,23 @@ pub struct Daemon {
 pub const DEFAULT_EXIT_PROBE_URL: &str = "https://api.ipify.org/";
 
 impl Daemon {
+    /// `node_trusted_networks`, read: every entry, or the first one that is
+    /// neither an address nor a CIDR, said with the setting's name.
+    pub fn node_trusted_networks(
+        &self,
+    ) -> Result<Vec<typhon_engine::peer::proxy_protocol::Cidr>, String> {
+        self.node_trusted_networks
+            .iter()
+            .map(|s| {
+                typhon_engine::peer::proxy_protocol::Cidr::parse(s.trim()).map_err(|e| {
+                    format!(
+                        "[daemon] node_trusted_networks: {s:?} is not an address or a CIDR ({e})"
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// The three recheck limits, named as in the file, as set there.
     pub fn recheck_limits(&self) -> [(&'static str, Option<i64>); 3] {
         [
@@ -1070,6 +1094,9 @@ impl Config {
         if let Some(e) = cfg.daemon.read_cache_error() {
             anyhow::bail!("{}: {e}", path.display());
         }
+        cfg.daemon
+            .node_trusted_networks()
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         for engine in cfg.local_engines_as_written() {
             if let Some(list) = &engine.session.trusted_proxies {
                 typhon_engine::peer::proxy_protocol::parse_trusted_proxies(list).map_err(|e| {
@@ -1370,6 +1397,30 @@ mod tests {
             .to_string();
         assert!(
             err.contains("memory_alert_mb") && err.contains("-1"),
+            "{err}"
+        );
+    }
+
+    /// `node_trusted_networks`: empty by default, addresses and CIDRs are read,
+    /// and an entry that is neither stops the load with the setting's name.
+    #[test]
+    fn node_trusted_networks_default_empty_and_a_bad_entry_is_refused() {
+        let absent = Config::load(&write_tmp("ntn-absent", "[daemon]\n")).unwrap();
+        assert!(absent.daemon.node_trusted_networks().unwrap().is_empty());
+        let ok = Config::load(&write_tmp(
+            "ntn-ok",
+            "[daemon]\nnode_trusted_networks = [\"198.51.100.0/24\", \"2001:db8::/32\", \"192.0.2.9\"]\n",
+        ))
+        .unwrap();
+        assert_eq!(ok.daemon.node_trusted_networks().unwrap().len(), 3);
+        let err = Config::load(&write_tmp(
+            "ntn-bad",
+            "[daemon]\nnode_trusted_networks = [\"198.51.100.0/24\", \"lan\"]\n",
+        ))
+        .expect_err("a network that cannot be read must stop the start")
+        .to_string();
+        assert!(
+            err.contains("node_trusted_networks") && err.contains("lan"),
             "{err}"
         );
     }
