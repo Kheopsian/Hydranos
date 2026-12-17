@@ -275,13 +275,63 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Signs the archives with a key the release-asset writer does not hold (a
+  # repository secret). The only job that sees that key: it has no write token
+  # and runs nothing the build produced, only minisign over the files. Off while
+  # MINISIGN_KEY is not set: nothing is signed and the release is what it was.
+  # hydranos-update and install.sh require the .minisig only once their public
+  # key is filled in. Not run yet with a key: the first signed release is its
+  # first real run. If it fails, `publish` does not run and no archive goes out
+  # (an unsigned release would be refused by the updaters once they carry the
+  # key): rerun the workflow on the tag.
+  sign:
+    needs: [meta, build, build-windows]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.build.result == 'success' || needs.build-windows.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+
+      - name: Sign the archives
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          mkdir -p sigs
+          if [ -n "$MINISIGN_KEY" ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q minisign
+          fi
+          for f in dist/hydranos-*.tar.gz dist/hydranos-*.zip; do
+            [ -e "$f" ] || continue
+            sh packaging/sign-release.sh "$REL_TAG" "$f"
+            if [ -e "$f.minisig" ]; then mv "$f.minisig" sigs/; fi
+          done
+          # An empty artifact is not an error: unsigned while the key is absent.
+          touch sigs/.keep
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signatures
+          path: sigs/
+          include-hidden-files: true
+          retention-days: 1
+
   # The only job with a write token, and it compiles nothing: it downloads what
   # the build jobs uploaded, attests it, and publishes. One architecture failing
   # must not cost the other its release, so it runs when at least one archive
   # exists and then fails the run if any build failed.
   publish:
-    needs: [meta, build, build-windows]
-    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.build.result == 'success' || needs.build-windows.result == 'success') }}
+    needs: [meta, build, build-windows, sign]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.sign.result == 'success' && (needs.build.result == 'success' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -313,6 +363,7 @@ jobs:
             dist/hydranos-*.tar.gz.sha256
             dist/hydranos-*.zip
             dist/hydranos-*.zip.sha256
+            dist/hydranos-*.minisig
 
       - name: A failed build fails the run
         if: ${{ needs.build.result != 'success' || needs.build-windows.result != 'success' }}
