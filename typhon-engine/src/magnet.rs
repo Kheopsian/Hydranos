@@ -916,7 +916,11 @@ mod tests {
         let (port, events) = recording_tracker().await;
         let trackers = vec![format!("http://127.0.0.1:{port}/announce")];
         let jobs = Arc::new(MagnetJobs::default());
-        assert!(jobs.start(ih(8), trackers, vec![], &test_config(), None, None));
+        // The tracker is on loopback: `tracker_refuse_internal` (on by
+        // default) is off for this one.
+        let cfg: crate::config::EngineConfig =
+            toml::from_str("tracker_refuse_internal = false").expect("config");
+        assert!(jobs.start(ih(8), trackers, vec![], &cfg, None, None));
         // Several rounds: each would ask the trackers again, DISCOVERY_EVERY
         // being a fraction of a second under test.
         tokio::time::sleep(Duration::from_secs(8)).await;
@@ -947,9 +951,10 @@ mod tests {
                 format!("http://127.0.0.1:{keyed_port}/announce?passkey=0123456789abcdef0123"),
                 format!("http://127.0.0.1:{plain_port}/announce"),
             ];
-            let cfg: crate::config::EngineConfig =
-                toml::from_str(&format!("announce_cleartext_passkey = \"{mode}\""))
-                    .expect("config");
+            let cfg: crate::config::EngineConfig = toml::from_str(&format!(
+                "announce_cleartext_passkey = \"{mode}\"\ntracker_refuse_internal = false"
+            ))
+            .expect("config");
             assert!(
                 !cfg.resolved_bindings().is_empty(),
                 "the job needs a binding to run"

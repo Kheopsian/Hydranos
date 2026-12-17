@@ -63,7 +63,7 @@ pub struct Policy {
     /// out unchanged.
     pub cleartext_passkey: CleartextPasskey,
     /// `tracker_refuse_internal`: a tracker whose URL writes an internal address
-    /// is not announced to. Off by default.
+    /// is not announced to. On when the config does not say.
     pub refuse_internal: bool,
     /// How far down the tiers a hoard's periodic announce goes. `Auto` by
     /// default: every tier for a public torrent, the first that answers for
@@ -172,7 +172,7 @@ pub fn refusal(policy: &Policy, tracker_url: &str) -> Option<String> {
     }
     if refused_internal(policy, tracker_url) {
         return Some(
-            "refused: the announce URL writes an internal address (tracker_refuse_internal)"
+            "refused: the announce URL writes an internal address (tracker_refuse_internal; set it to false to allow)"
                 .to_string(),
         );
     }
@@ -1059,8 +1059,8 @@ mod tests {
         assert!(!r.url.contains(K1), "{}", r.url);
     }
 
-    /// `tracker_refuse_internal`: off by default (every address announces as
-    /// before); on, a tracker URL that writes a loopback, LAN or `localhost`
+    /// `tracker_refuse_internal`: on when the config does not say, off when it
+    /// says false (every address announces); on, a tracker URL that writes a loopback, LAN or `localhost`
     /// address builds no request, announce or scrape, while public ones do.
     #[test]
     fn tracker_refuse_internal_refuses_only_written_internal_addresses() {
@@ -1076,8 +1076,19 @@ mod tests {
             "udp://tracker.example:6969/announce",
             "https://tracker.example/announce",
         ];
-        let off = policy();
-        assert!(!off.refuse_internal, "off by default");
+        let absent: crate::config::Config = toml::from_str("").unwrap();
+        assert!(
+            crate::announce::policy_from_config(&absent, String::new(), String::new())
+                .refuse_internal,
+            "on by default"
+        );
+        let off_cfg: crate::config::Config =
+            toml::from_str("tracker_refuse_internal = false\n").unwrap();
+        let mut off = policy();
+        off.refuse_internal =
+            crate::announce::policy_from_config(&off_cfg, String::new(), String::new())
+                .refuse_internal;
+        assert!(!off.refuse_internal, "off when the config says false");
         let cfg: crate::config::Config =
             toml::from_str("tracker_refuse_internal = true\n").unwrap();
         let mut on = policy();
