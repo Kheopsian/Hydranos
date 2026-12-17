@@ -41,6 +41,8 @@
 #                   daemon may read or write, or which capabilities it has
 #   --listen ADDR   the address the node's API binds to (default 0.0.0.0, every
 #                   interface); the controller must be able to reach it
+#   --force         install a release OLDER than the one installed (the way back
+#                   after a bad release); refused without it
 #
 # A new system install runs the daemon as a `hydranos` account, in a sandbox:
 # no new privileges, a read-only system (ProtectSystem=strict) with write access
@@ -70,6 +72,7 @@ IMAGE=""
 MODE=""
 HARDEN=0
 DROP_ROOT=0
+FORCE=0
 RW_PATHS=""
 LISTEN="0.0.0.0"
 # How long the node's own certificate is valid: ten years. A certificate that
@@ -90,6 +93,7 @@ while [ $# -gt 0 ]; do
         --harden)      HARDEN=1;         shift ;;
         --drop-root|--migrate-user) DROP_ROOT=1; shift ;;
         --rw-path)     RW_PATHS="$RW_PATHS $2"; shift 2 ;;
+        --force)       FORCE=1;          shift ;;
         --listen)      LISTEN="$2";      shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -344,6 +348,46 @@ SELF_URL_HOST=$(url_host "$SELF_IP")
 
 API_KEY=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 
+# Version of the hydranos installed at $BIN, asked of the binary itself, and
+# only if nobody but root and this account could have written it.
+installed_version() {
+    [ -x "$BIN" ] || return 0
+    owner=$(stat -c %u "$BIN" 2>/dev/null) || return 0
+    perm=$(stat -c %a "$BIN" 2>/dev/null) || return 0
+    case "$owner" in 0|"$(id -u)") ;; *) return 0 ;; esac
+    case "${perm#"${perm%??}"}" in *[2367]*) return 0 ;; esac
+    "$BIN" --version 2>/dev/null | awk 'NR==1 {print $2}'
+}
+
+# version_lt A B: A is an older release than B (dotted numbers, a -suffix
+# comes before the release it precedes).
+version_lt() {
+    awk -v a="$1" -v b="$2" 'function parse(v, o,   n, p, i) {
+        sub(/^v/, "", v); o["pre"] = ""
+        if (index(v, "-")) { o["pre"] = substr(v, index(v, "-") + 1); v = substr(v, 1, index(v, "-") - 1) }
+        n = split(v, p, "."); o["n"] = n; for (i = 1; i <= n; i++) o[i] = p[i] + 0
+    }
+    BEGIN {
+        parse(a, x); parse(b, y); m = (x["n"] > y["n"]) ? x["n"] : y["n"]
+        for (i = 1; i <= m; i++) { xi = (i in x) ? x[i] : 0; yi = (i in y) ? y[i] : 0
+            if (xi < yi) exit 0; if (xi > yi) exit 1 }
+        if (x["pre"] != "" && y["pre"] == "") exit 0
+        exit 1 }'
+}
+
+# A release older than the installed one is refused unless --force: the
+# version comes from the controller's /health, which nothing authenticates, and
+# an old release is a genuine archive with a valid checksum.
+refuse_rollback() {
+    [ "$FORCE" != 1 ] || return 0
+    have=$(installed_version)
+    [ -n "$have" ] || return 0
+    if version_lt "$1" "$have"; then
+        echo "$1 is older than the installed $have -- refusing to go back. To return to it on purpose (after a bad release), rerun with --force" >&2
+        return 1
+    fi
+}
+
 # The node runs the controller's version, not whatever :latest is today: a
 # re-run months later must not upgrade one node of the fleet behind the
 # operator's back. HYDRANOS_VERSION_PIN overrides it.
@@ -518,6 +562,7 @@ fetch_binary() {
     # 404 from the day it was written. The tag comes from the API first.
     [ -n "$VER" ] || VER="$(curl -fsSL https://api.github.com/repos/Kheopsian/Hydranos/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
     [ -n "$VER" ] || { echo "could not resolve the latest release tag" >&2; exit 1; }
+    refuse_rollback "$VER" || exit 1
     # HYDRANOS_RELEASE_BASE points at a mirror of the release downloads.
     URL="${HYDRANOS_RELEASE_BASE:-https://github.com/Kheopsian/Hydranos/releases/download}/$VER/hydranos-$VER-linux-$ARCH.tar.gz"
     echo "==> fetching $URL" >&2

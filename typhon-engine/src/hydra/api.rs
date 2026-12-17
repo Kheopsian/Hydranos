@@ -983,11 +983,14 @@ async fn post_node_enrol(
         use sha2::{Digest, Sha256};
         typhon_engine::torrent::hex_encode_bytes(&Sha256::digest(INSTALL_SCRIPT.as_bytes()))
     };
+    // The release to install travels in the command too, beside that hash: the
+    // version the script would otherwise read from /health is unauthenticated,
+    // and an old release is a genuine archive with a valid checksum.
     Json(serde_json::json!({
         "token": token,
         "expires_at": expires,
         "command": format!(
-            "curl -fsSL {base}/install.sh -o hydranos-enrol.sh && echo '{sha}  hydranos-enrol.sh' | sha256sum -c - && HYDRANOS_ENROL_TOKEN={token} sh hydranos-enrol.sh --register-to {base}"
+            "curl -fsSL {base}/install.sh -o hydranos-enrol.sh && echo '{sha}  hydranos-enrol.sh' | sha256sum -c - && HYDRANOS_VERSION_PIN=v{HYDRANOS_VERSION} HYDRANOS_ENROL_TOKEN={token} sh hydranos-enrol.sh --register-to {base}"
         ),
     }))
     .into_response()

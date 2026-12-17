@@ -387,6 +387,29 @@ async fn the_enrol_command_keeps_the_token_off_the_command_line() {
     );
 }
 
+/// The enrolment command names the release to install, this controller's own:
+/// the version /health answers travels unauthenticated, the command is checked
+/// by the same hand that checks the script's hash.
+#[tokio::test]
+async fn the_enrol_command_pins_the_controller_release() {
+    let mut h = keyed(KEY);
+    h.insert(axum::http::header::HOST, "10.0.0.2:8199".parse().unwrap());
+    let s = st("node-enrol-pin");
+    let cmd = body_json(super::post_node_enrol(State(s.state.clone()), RawQuery(None), h).await)
+        .await["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pin = format!("HYDRANOS_VERSION_PIN=v{} ", super::HYDRANOS_VERSION);
+    let (before, _) = cmd
+        .split_once("sh hydranos-enrol.sh")
+        .expect("the command runs the script");
+    assert!(
+        before.contains(&pin),
+        "the release is pinned in the install shell's environment: {cmd}"
+    );
+}
+
 /// `[daemon] public_url` is the base of the enrolment command when set;
 /// empty (the default), the caller's `Host` header is, as before.
 #[tokio::test]
