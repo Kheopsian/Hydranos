@@ -77,6 +77,16 @@ check "an account without sandbox stays so" "mode=system new=0 run_as=hydranos s
 printf '[Service]\nUser=hydranos\n# hydranos-sandbox: strict\nExecStart=/usr/local/bin/hydranos\n' > "$unit"
 plan || { cat "$T/err"; fail=1; }
 check "a sandboxed install keeps it on a re-run" "mode=system new=0 run_as=hydranos sandbox=strict take_ownership=1" "$(head_of)"
+# The folders a first run was given with --rw-path stay writable on a re-run
+# that does not repeat them (a re-enrolment, an update).
+printf '[Service]\nUser=hydranos\n# hydranos-sandbox: strict\nReadWritePaths=%s/node %s/media\nExecStart=/usr/local/bin/hydranos\n' "$T" "$T" > "$unit"
+plan || { cat "$T/err"; fail=1; }
+has "a re-run keeps the folders already writable" "$T/plan" "ReadWritePaths=$T/node $T/media"
+plan --rw-path "$T/media" || { cat "$T/err"; fail=1; }
+has "a folder named again is listed once" "$T/plan" "ReadWritePaths=$T/node $T/media"
+printf '[Service]\nUser=hydranos\n# hydranos-sandbox: strict\nReadWritePaths=%s/node %s/rootlink\nExecStart=/usr/local/bin/hydranos\n' "$T" "$T" > "$unit"
+plan || { cat "$T/err"; fail=1; }
+has "a kept folder under /root keeps home reachable" "$T/plan" "ProtectHome=read-only"
 
 echo "== --migrate-user"
 printf '[Service]\nExecStart=/usr/local/bin/hydranos\n' > "$unit"

@@ -284,8 +284,23 @@ if [ "$STRICT" = 1 ] && [ "$RUN_AS" != root ]; then
     rw="$CFG_DIR"
     for d in $RW_PATHS; do
         [ -d "$d" ] || { echo "--rw-path $d: no such folder" >&2; exit 2; }
-        rw="$rw $d"
+        case " $rw " in *" $d "*) ;; *) rw="$rw $d" ;; esac
     done
+    # A re-run keeps the folders the unit already lets the daemon write: a
+    # re-enrolment or an update that does not repeat --rw-path must not turn a
+    # download folder read-only behind its owner's back.
+    if [ "$NEW_INSTALL" = 0 ] && [ -f "$UNIT_FILE" ]; then
+        for d in $(sed -n 's/^ReadWritePaths=//p' "$UNIT_FILE" | head -1); do
+            case " $rw " in
+                *" $d "*) ;;
+                *)
+                    rw="$rw $d"
+                    RW_PATHS="$RW_PATHS $d"
+                    echo "==> kept from the unit: the daemon can still write $d" >&2
+                    ;;
+            esac
+        done
+    fi
     # Under /home a ProtectHome=yes would hide the folder itself. A folder is
     # judged by where it really is: a link to /home is under /home.
     real_paths="$(readlink -m "$CFG_DIR")"
