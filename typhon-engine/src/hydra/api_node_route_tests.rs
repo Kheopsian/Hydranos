@@ -80,6 +80,63 @@ async fn a_node_declared_on_loopback_is_refused() {
     }
 }
 
+/// The loopback is refused however the address is written: an IPv6 form of
+/// an IPv4 address names the same place as the IPv4 one, at declaration and
+/// at registration alike.
+#[tokio::test]
+async fn a_loopback_written_as_ipv6_is_refused_at_declaration_and_registration() {
+    let s = st("node-loopback-v6");
+    let (token, _) = s
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .create_enrol_token(600)
+        .unwrap();
+    // A fingerprint goes with https only: each address is otherwise valid.
+    let node_body = |url: &str, token: Option<&str>| {
+        let mut b = serde_json::json!({"name": "x", "url": url, "api_key": "k"});
+        if url.starts_with("https://") {
+            b["fingerprint"] = "aa".repeat(32).into();
+        }
+        if let Some(t) = token {
+            b["token"] = t.into();
+        }
+        b
+    };
+    for url in [
+        "http://[::ffff:127.0.0.1]:8499",
+        "https://[::ffff:7f00:1]:8499",
+        "https://[0:0:0:0:0:ffff:127.0.0.9]:8499",
+    ] {
+        let resp = super::post_node(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            node_body(url, None).to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{url}");
+        let v = body_json(resp).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains("loopback"),
+            "{url} declared: {v}"
+        );
+        let resp = super::post_node_register(
+            State(s.state.clone()),
+            keyed(KEY),
+            node_body(url, Some(&token)).to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{url}");
+        let v = body_json(resp).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains("loopback"),
+            "{url} registered: {v}"
+        );
+    }
+}
+
 /// A node needs a name and a URL; neither is optional.
 #[tokio::test]
 async fn a_node_without_a_name_or_a_url_is_refused() {

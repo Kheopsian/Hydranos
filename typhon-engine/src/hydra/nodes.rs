@@ -311,6 +311,9 @@ fn cleartext_host(
         return None;
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        // Canonical form: an IPv6 spelling of an IPv4 address is judged as
+        // that address, like the loopback guard of the routes.
+        let ip = ip.to_canonical();
         if ip.is_loopback() || managed.iter().any(|n| n.contains(ip)) {
             return None;
         }
@@ -1807,6 +1810,9 @@ mod relay_tests {
             "http://[::1]:8199",
             "http://localhost:8199",
             "http://198.51.100.7:8199",
+            // The IPv6 form of the same addresses: the same answer.
+            "http://[::ffff:127.0.0.1]:8199",
+            "http://[::ffff:198.51.100.7]:8199",
         ] {
             assert!(cleartext_refusal(url, &managed).is_none(), "{url}");
         }

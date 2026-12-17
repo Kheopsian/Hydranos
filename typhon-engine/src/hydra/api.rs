@@ -895,7 +895,31 @@ fn url_host(url: &str) -> String {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1" | "0.0.0.0") || host.starts_with("127.")
+    let h = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.');
+    if h.eq_ignore_ascii_case("localhost") || h.starts_with("127.") {
+        return true;
+    }
+    // Read as the HTTP client reads it (a URL host: decimal, hex or short
+    // IPv4 forms are addresses too), then in canonical form: an IPv6 spelling
+    // of an IPv4 address is that IPv4 address.
+    let bracketed = if h.contains(':') {
+        format!("[{h}]")
+    } else {
+        h.to_string()
+    };
+    let ip = match reqwest::Url::parse(&format!("http://{bracketed}/"))
+        .ok()
+        .and_then(|u| u.host().map(|h| h.to_owned()))
+    {
+        Some(url::Host::Ipv4(v4)) => std::net::IpAddr::V4(v4),
+        Some(url::Host::Ipv6(v6)) => std::net::IpAddr::V6(v6),
+        Some(url::Host::Domain(d)) => return d.eq_ignore_ascii_case("localhost"),
+        None => return false,
+    };
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified()
 }
 
 /// Mint a one-time enrolment token and the command that spends it.

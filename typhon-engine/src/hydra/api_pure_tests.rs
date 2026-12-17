@@ -106,7 +106,22 @@ fn the_loopback_guard_sees_through_an_ipv6_literal() {
 
 #[test]
 fn loopback_is_recognised_by_every_spelling_the_ui_offers() {
-    for h in ["127.0.0.1", "localhost", "::1", "0.0.0.0", "127.1.2.3"] {
+    for h in [
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "0.0.0.0",
+        "127.1.2.3",
+        "::ffff:127.0.0.1",
+        "::ffff:7f00:1",
+        "0:0:0:0:0:0:0:1",
+        "LOCALHOST",
+        "localhost.",
+        "2130706433",
+        "0x7f.1",
+        "0177.0.0.1",
+        "127.1",
+    ] {
         assert!(is_loopback_host(h), "{h} is loopback");
     }
     for h in ["example.com", "192.168.99.200", "", "127x"] {
