@@ -49,6 +49,17 @@ has "writable as well" "$T/plan" "ReadWritePaths=$T/node $T/media"
 if plan --rw-path "$T/missing"; then s=accepted; else s=refused; fi
 check "a folder that does not exist" refused "$s"
 
+echo "== a download folder that is a link into /home"
+# The folder is judged where it really is: a link to a folder under /root
+# (or /home) leaves ProtectHome reachable for it, as the folder itself would.
+[ -d /root ] || { echo "FAIL this test needs a /root folder"; fail=1; }
+ln -s /root "$T/rootlink"
+plan --rw-path "$T/rootlink" || { cat "$T/err"; fail=1; }
+has "a link to /root: home stays reachable" "$T/plan" "ProtectHome=read-only"
+ln -s "$T/media" "$T/medialink"
+plan --rw-path "$T/medialink" || { cat "$T/err"; fail=1; }
+has "a link elsewhere: home stays hidden" "$T/plan" "ProtectHome=yes"
+
 echo "== a folder under /home"
 plan --dir /home/p4-test/hydranos || { cat "$T/err"; fail=1; }
 has "its own folder stays reachable" "$T/plan" "ProtectHome=read-only"

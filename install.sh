@@ -286,8 +286,11 @@ if [ "$STRICT" = 1 ] && [ "$RUN_AS" != root ]; then
         [ -d "$d" ] || { echo "--rw-path $d: no such folder" >&2; exit 2; }
         rw="$rw $d"
     done
-    # Under /home a ProtectHome=yes would hide the folder itself.
-    case "$(readlink -m "$CFG_DIR") $RW_PATHS" in
+    # Under /home a ProtectHome=yes would hide the folder itself. A folder is
+    # judged by where it really is: a link to /home is under /home.
+    real_paths="$(readlink -m "$CFG_DIR")"
+    for d in $RW_PATHS; do real_paths="$real_paths $(readlink -m "$d")"; done
+    case "$real_paths" in
         /home/*|/root*|/run/user/*|*" /home/"*|*" /root"*) home_mode=read-only ;;
         *) home_mode=yes ;;
     esac
