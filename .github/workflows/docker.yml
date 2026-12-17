@@ -7,9 +7,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+# Read-only by default. The registry token is held by `push` and `merge` alone,
+# which build nothing and run no image: the build jobs hand their image over as
+# an artifact. pin_guard.py refuses a job that holds a write token and builds.
 permissions:
   contents: read
-  packages: write
 
 env:
   IMAGE: ghcr.io/kheopsian/hydranos
@@ -23,8 +25,9 @@ jobs:
   # nobody runs the workflow on purpose. release.yml already builds its arm64
   # binaries on ubuntu-24.04-arm, so the toolchain is known to work there.
   #
-  # Each job pushes an untagged image and reports only its digest; the merge
-  # job below is what publishes the tags, as a manifest list pointing at both.
+  # Each build job saves its image as an artifact, with no registry access; the
+  # push job pushes it and reports only its digest; the merge job below is what
+  # publishes the tags, as a manifest list pointing at both.
   build:
     strategy:
       # Run both to completion: when arm64 is what broke, seeing amd64 go green
@@ -50,20 +53,14 @@ jobs:
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          # No tags here on purpose: two jobs pushing the same tag would race,
-          # and the loser's architecture would vanish from the registry.
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          # Not pushed from here: this job has no registry token. The image
+          # leaves as a file; `push` sends it.
+          tags: ${{ env.IMAGE }}:build-${{ matrix.arch }}
+          outputs: type=docker,dest=/tmp/image.tar
           # Scoped per architecture: a shared cache key would have each job
           # restoring the other's layers and rebuilding them anyway.
           cache-from: type=gha,scope=${{ matrix.arch }}
@@ -71,8 +68,48 @@ jobs:
           # stage -- by far the most expensive one -- was never reused.
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
-      - name: Export digest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: /tmp/image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Sends each image to the registry and reports its digest. It compiles and
+  # runs nothing: `docker load` unpacks the file, `docker push` sends it.
+  push:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: /tmp/image
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A per-run tag: two jobs pushing the same tag would race, and the
+      # loser's architecture would vanish from the registry. The manifest list
+      # built by `merge` points at the digests, not at this tag.
+      - name: Push and export the digest
         run: |
+          docker load -i /tmp/image/image.tar
+          REF="${IMAGE}:build-${{ matrix.arch }}-${{ github.run_id }}"
+          docker tag "${IMAGE}:build-${{ matrix.arch }}" "$REF"
+          docker push "$REF"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$REF")"
+          digest="${digest##*@}"
           mkdir -p /tmp/digests
           # The digest is the whole payload; the file name carries it and the
           # file itself stays empty.
@@ -81,7 +118,6 @@ jobs:
           # file name, so keeping it fails the job after the image has already
           # been pushed. The merge step re-adds the prefix when it rebuilds the
           # reference, which is why it expects the bare hex here.
-          digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -95,8 +131,13 @@ jobs:
   # sometimes carries arm64 and sometimes does not is worse than a failed run,
   # because it fails on the user's machine instead of here.
   merge:
-    needs: build
+    needs: push
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -132,6 +173,21 @@ jobs:
         run: |
           docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.version }}"
 
+  # Runs the published image, with a token that can only read: a program the
+  # build produced never sees the write token.
+  smoke:
+    needs: merge
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       # Nothing in this pipeline had ever RUN the image. v4.1.0 through v4.1.4
       # built, pushed, tagged and inspected an image whose binary was named
       # hydranosnos while the entrypoint exec'd hydranos -- every one of them
@@ -139,7 +195,7 @@ jobs:
       # a manifest proves the layers exist, not that the program runs.
       - name: The image actually starts
         run: |
-          REF="${IMAGE}:${{ steps.meta.outputs.version }}"
+          REF="${IMAGE}:${{ needs.merge.outputs.version }}"
           docker pull -q "$REF"
           # --version exits immediately; it still goes through entrypoint.sh,
           # so a broken exec path or a missing binary fails right here.

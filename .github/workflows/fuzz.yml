@@ -66,7 +66,7 @@ jobs:
         with:
           workspaces: fuzz
       - name: Install cargo-fuzz
-        run: command -v cargo-fuzz >/dev/null 2>&1 || cargo install cargo-fuzz --locked
+        run: command -v cargo-fuzz >/dev/null 2>&1 || cargo install cargo-fuzz --version 0.13.2 --locked
       # The corpus is the committed seeds; libFuzzer writes what it finds into
       # it, in the runner's checkout only (grown files are not committed).
       - name: Fuzz ${{ matrix.target }}

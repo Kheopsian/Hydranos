@@ -12,6 +12,13 @@ with that workflow's token and ends up in the binaries and the image. So:
   3. Every `cargo build`, `cargo check` and `cargo test` the CI, the release
      and the Dockerfile run is `--locked`: the Cargo.lock in the repository is
      the one that gets built, never one rewritten on the way.
+  4. Every tool a workflow installs from a registry (`cargo install`,
+     `choco install`) names its version: "the latest on the day" is a label too.
+  5. A job that holds a write token (`contents`, `packages`, `attestations`,
+     `id-token`: write, its own or inherited from the workflow) runs nothing
+     that compiles or installs: no cargo, docker run/build, package manager,
+     build action. The token is spent in a publishing job that downloads what
+     the build jobs, read-only, uploaded.
 
 The pins are kept fresh by .github/dependabot.yml, which proposes new SHAs and
 digests as pull requests; this check only ever says no.
@@ -37,6 +44,17 @@ CARGO = re.compile(r"\bcargo\s+(build|check|test)\b")
 # with a value are listed so their value is not taken for the image.
 RUN_OPTS_WITH_VALUE = {"-v", "--volume", "-w", "--workdir", "-e", "--env", "--name",
                        "--network", "--entrypoint", "-u", "--user", "--platform", "-p"}
+
+
+INSTALL = re.compile(r"\b(cargo\s+install|choco\s+install)\b")
+# What a write-token job may not run: anything that compiles, or that fetches
+# and runs a dependency's code.
+BUILDS = re.compile(
+    r"\b(cargo|rustc|rustup|docker\s+(?:run|build|buildx\s+build)|npm|npx|pip3?|make|cmake|"
+    r"choco|apk|apt-get|go\s+(?:build|install|run)|pnpm|yarn)\b")
+BUILD_ACTIONS = ("docker/build-push-action@", "dtolnay/rust-toolchain@", "Swatinem/rust-cache@",
+                 "actions/cache@", "actions/cache/restore@", "actions/cache/save@")
+WRITE = re.compile(r"^\s*([\w-]+):\s*write\s*$")
 
 
 def check_uses(line: str) -> str | None:
@@ -108,12 +126,94 @@ def check_cargo(line: str) -> str | None:
     return None if "--locked" in line else f"cargo {m.group(1)} without --locked"
 
 
+def check_install(line: str) -> str | None:
+    if line.lstrip().startswith("#"):
+        return None
+    m = INSTALL.search(line)
+    if not m:
+        return None
+    return None if re.search(r"--version\b|\s-v\s", line) else f"{m.group(1)} without --version"
+
+
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def blocks(lines: list[str], start: int, indent: int) -> list[tuple[str, int, int]]:
+    """The direct children (name, first line, end) of the mapping at `indent`
+    that starts at `start`: just enough YAML for a workflow's `jobs:`."""
+    out = []
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        ind = indent_of(line)
+        if ind < indent:
+            break
+        m = re.match(r"\s*([\w.-]+):", line) if ind == indent else None
+        if m:
+            if out:
+                out[-1] = (out[-1][0], out[-1][1], i)
+            out.append((m.group(1), i, len(lines)))
+    return out
+
+
+def write_scopes(lines: list[str]) -> list[str]:
+    """The write scopes a block of lines grants through a `permissions:` key."""
+    scopes = []
+    for i, line in enumerate(lines):
+        if re.match(r"\s*permissions:\s*write-all\s*$", line):
+            scopes.append("write-all")
+        elif re.match(r"\s*permissions:\s*$", line):
+            base = indent_of(line)
+            for nxt in lines[i + 1:]:
+                if not nxt.strip() or nxt.lstrip().startswith("#"):
+                    continue
+                if indent_of(nxt) <= base:
+                    break
+                m = WRITE.match(nxt)
+                if m:
+                    scopes.append(m.group(1))
+    return scopes
+
+
+def scan_write_jobs(text: str) -> list[str]:
+    """Rule 5: no build or install in a job that holds a write token."""
+    lines = text.splitlines()
+    jobs_at = next((i for i, l in enumerate(lines) if re.match(r"^jobs:\s*$", l)), None)
+    if jobs_at is None:
+        return []
+    top = write_scopes(lines[:jobs_at])
+    problems = []
+    for name, a, b in blocks(lines, jobs_at + 1, 2):
+        body = lines[a:b]
+        own = any(re.match(r"\s*permissions:", l) and indent_of(l) == 4 for l in body)
+        scopes = write_scopes(body) if own else top
+        if not scopes:
+            continue
+        who = f"job {name} holds {'/'.join(scopes)}: write and"
+        for n, line in enumerate(body, a + 1):
+            code = line.split(" #")[0]
+            if code.lstrip().startswith("#"):
+                continue
+            m = USES.match(code)
+            if m:
+                if m.group(1).startswith(BUILD_ACTIONS):
+                    problems.append(f"{n}: {who} uses {m.group(1).split('@')[0]}")
+                continue
+            b2 = BUILDS.search(code)
+            if b2 and not re.match(r"\s*(name|description|if):", code):
+                problems.append(f"{n}: {who} runs {b2.group(1)}")
+    return problems
+
+
 def scan_workflow(text: str) -> list[str]:
     problems = []
     for n, line in enumerate(text.splitlines(), 1):
-        for p in (check_uses(line), check_cargo(line)):
+        for p in (check_uses(line), check_cargo(line), check_install(line)):
             if p:
                 problems.append(f"{n}: {p}")
+    problems += scan_write_jobs(text)
     for image in docker_run_images(text):
         p = check_run_image(image)
         if p:
@@ -136,6 +236,15 @@ def scan_dockerfile(text: str) -> list[str]:
     return problems
 
 
+_HEAD = "permissions:\n  contents: read\njobs:\n"
+WRITE_BUILD = _HEAD + "  pub:\n    permissions:\n      contents: write\n    steps:\n      - run: cargo build --locked\n"
+WRITE_INHERITED = "permissions:\n  packages: write\njobs:\n  pub:\n    steps:\n      - run: npm ci\n"
+WRITE_ACTION = _HEAD + "  pub:\n    permissions:\n      packages: write\n    steps:\n      - uses: docker/build-push-action@" + "0" * 40 + "\n"
+WRITE_PUBLISH = _HEAD + ("  build:\n    steps:\n      - run: cargo build --locked\n"
+                        "  pub:\n    permissions:\n      contents: write\n    steps:\n      - run: gh release create v1\n")
+READ_BUILD = _HEAD + "  build:\n    steps:\n      - run: cargo build --locked\n"
+
+
 def self_test() -> int:
     sha = "0" * 40
     dig = "@sha256:" + "a" * 64
@@ -153,6 +262,15 @@ def self_test() -> int:
         ("docker run quoted env", scan_workflow("          docker run --rm -e R=\"--cfg x\" rust:alpine sh -c '\n"), True),
         ("docker run digest", scan_workflow(f"          docker run --rm -v a:/b rust:alpine{dig} sh\n"), False),
         ("docker run own image", scan_workflow('          OUT="$(docker run --rm "$REF" --version)"\n'), False),
+        ("cargo install latest", scan_workflow("        run: cargo install cargo-fuzz --locked\n"), True),
+        ("cargo install pinned", scan_workflow("        run: cargo install cargo-fuzz --version 0.1.0 --locked\n"), False),
+        ("choco latest", scan_workflow("          choco install nasm -y\n"), True),
+        ("choco pinned", scan_workflow("          choco install nasm --version 2.16.3 -y\n"), False),
+        ("write job builds", scan_workflow(WRITE_BUILD), True),
+        ("write job inherited", scan_workflow(WRITE_INHERITED), True),
+        ("write job action build", scan_workflow(WRITE_ACTION), True),
+        ("write job only publishes", scan_workflow(WRITE_PUBLISH), False),
+        ("read job builds", scan_workflow(READ_BUILD), False),
         ("FROM tag", scan_dockerfile("FROM rust:1-bookworm AS b\n"), True),
         ("FROM digest", scan_dockerfile(f"FROM rust:1-bookworm{dig} AS b\nFROM b\n"), False),
         ("Dockerfile cargo continued", scan_dockerfile("RUN --mount=x \\\n    cargo build --release \\\n    --bin h\n"), True),
@@ -177,7 +295,7 @@ def main() -> int:
     if problems:
         print(f"{len(problems)} unpinned input(s)")
         return 1
-    print("every action, image and cargo build is pinned")
+    print("every action, image, tool and cargo build is pinned, and no write token builds")
     return 0
 
 
