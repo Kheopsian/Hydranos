@@ -1252,6 +1252,22 @@ fn is_partial_copy_of(from: &std::path::Path, to: &std::path::Path) -> bool {
     std::fs::symlink_metadata(to).is_ok_and(|m| m.is_file()) && is_our_copy(from, to, false)
 }
 
+/// Why a copy into `to` failed, worded the same on every platform: an
+/// exclusive create that finds a file is `AlreadyExists` (EEXIST on Unix,
+/// ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS on Windows), whose OS text differs.
+fn copy_failure(from: &std::path::Path, to: &std::path::Path, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        return format!(
+            "{} already holds another file; the copies were removed, nothing moved",
+            to.display()
+        );
+    }
+    format!(
+        "copying {}: {e}; the copies were removed, nothing moved",
+        from.display()
+    )
+}
+
 /// Move `from` to `to` without ever replacing something already at `to`:
 /// a hard link fails with `AlreadyExists` where `rename` would overwrite, then
 /// the source name goes. A filesystem that cannot link (FAT, some shares) falls
@@ -1564,10 +1580,7 @@ fn move_data(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
             for c in &copied {
                 let _ = std::fs::remove_file(c);
             }
-            return Err(format!(
-                "copying {}: {e}; the copies were removed, nothing moved",
-                f.from.display()
-            ));
+            return Err(copy_failure(&f.from, &f.to, &e));
         }
         copied.push(f.to.clone());
         done += f.size as i64;
@@ -2207,6 +2220,26 @@ mod graduate_tests {
         assert_eq!(std::fs::read(src.join("grad")).unwrap(), vec![7u8; 16384]);
     }
 
+    /// A copy that finds a file at its destination says so in its own words,
+    /// whatever text the OS gives (Windows: "The file exists. (os error 80)").
+    #[test]
+    fn h5_a_copy_onto_an_existing_file_is_worded_the_same_everywhere() {
+        let (from, to) = (std::path::Path::new("a"), std::path::Path::new("b"));
+        let kinds = [std::io::Error::from(std::io::ErrorKind::AlreadyExists)];
+        #[cfg(windows)]
+        let kinds = [
+            kinds[0].kind().into(),
+            std::io::Error::from_raw_os_error(80),
+            std::io::Error::from_raw_os_error(183),
+        ];
+        for e in kinds {
+            let m = copy_failure(from, to, &e);
+            assert!(m.contains("b already holds another file"), "{m}");
+        }
+        let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(copy_failure(from, to, &other).starts_with("copying a:"));
+    }
+
     /// A file planted between the last look and the action is never replaced,
     /// by a copy (exclusive create) or by a rename (hard link, not rename).
     #[test]
@@ -2219,7 +2252,7 @@ mod graduate_tests {
             PLANT_AFTER_CHECK.with(|c| c.borrow_mut().push((dst.join("grad"), theirs.clone())));
             let err = move_data(&s.state, &j).expect_err("refused");
             assert!(
-                err.contains("already holds another file") || err.contains("File exists"),
+                err.contains("already holds another file"),
                 "{copying}: {err}"
             );
             assert_eq!(
