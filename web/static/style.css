@@ -4793,3 +4793,86 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
     .net-row { grid-template-columns:10px minmax(0,1fr); gap:8px; }
     .net-row .nr-ip { grid-column:2; text-align:left; }
 }
+
+/* Benchmark v1: engines table left, three groups right, same height.
+   Each group is a row: its name, then four equal cells (small label over the
+   figure) so the figures line up from one group to the next. */
+.bm-live-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: stretch; }
+.bm-live-left { display: flex; flex-direction: column; min-width: 0; }
+.bm-live-right { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; }
+.bm-kv { position: relative; }
+/* The frame (fill, border, radius) is on the wrapper, and the same three lines frame
+   the groups on the right: one set of variables, so the two blocks match edge to edge. */
+.bm-eng-wrap { flex: 1; overflow-x: auto; margin: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); }
+.bm-eng-table { margin: 0; width: 100%; height: 100%; table-layout: fixed; border: 0; border-radius: 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.bm-eng-table th, .bm-eng-table td { padding: 5px 12px; white-space: nowrap; }
+.bm-eng-table th:first-child { width: 22%; }
+.bm-eng-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.bm-eng-table td.num { font-weight: 600; font-size: 13px; }
+.bm-eng-name { font-weight: 600; color: var(--text-primary); }
+.bm-eng-table tr.bm-empty td { opacity: 0.5; }
+
+.bm-kv { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: center; column-gap: 12px; padding: 6px 2px; border-top: 1px solid rgba(255, 255, 255, 0.05); flex: 1; }
+.bm-kv:first-child { border-top: 0; padding-top: 0; }
+.bm-kv-label { display: flex; flex-direction: column; font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); opacity: 0.85; }
+.bm-kv-label .bm-metric-sub { display: block; font-size: 10px; text-transform: none; letter-spacing: 0; margin: 2px 0 0; }
+.bm-kv-label .bm-metric-sub:empty { display: none; }
+.bm-kv-items { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 14px; row-gap: 4px; align-items: end; min-width: 0; }
+.bm-kv-item { display: flex; flex-direction: column; gap: 1px; min-width: 0; white-space: nowrap; font-size: 12px; }
+.bm-kv-k { font-size: 10px; line-height: 1.2; color: var(--text-secondary); }
+.bm-kv-v { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; }
+.bm-kv .bm-metric-value { display: inline; font-size: 14px; }
+.bm-kv .bm-metric-sub { display: inline; font-size: 11px; margin: 0; }
+.bm-kv .bm-metric-sub:empty { display: none; }
+
+/* Stacked (table above, groups below): the label sits beside the figure, so a
+   group is one short line instead of two. */
+@media (max-width: 1099px) and (min-width: 561px) {
+    .bm-eng-table th, .bm-eng-table td { padding-top: 3px; padding-bottom: 3px; }
+    .bm-kv { padding: 2px 2px; }
+    .bm-kv-items { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.5fr); align-items: baseline; }
+    .bm-kv-item { flex-direction: row; align-items: baseline; gap: 6px; }
+}
+@media (min-width: 1100px) {
+    .bm-live-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; }
+    /* Same frame as the engines table (same variables), so the two blocks share a top and a bottom. */
+    .bm-live-right { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 0 12px; }
+    .bm-kv:first-child { padding-top: 6px; }
+    .bm-kv:last-child { padding-bottom: 6px; }
+    /* The note sits under the group name, out of the figures' grid. */
+    .bm-kv-note { position: absolute; left: 2px; bottom: 6px; }
+    .bm-kv-label { align-self: start; }
+    .bm-kv-items { align-items: start; }
+}
+@media (min-width: 1100px) and (max-width: 1699px) {
+    .bm-kv { padding-top: 4px; padding-bottom: 4px; }
+}
+@media (min-width: 1700px) {
+    .bm-live-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
+@media (min-width: 1700px) {
+    .bm-eng-table th:first-child { width: 30%; }
+    .bm-eng-table th { font-size: 12px; }
+    .bm-eng-table td { font-size: 14px; }
+    .bm-eng-table td.num { font-size: 15px; }
+    .bm-kv { grid-template-columns: 104px minmax(0, 1fr); }
+    .bm-kv-label { font-size: 11px; }
+    .bm-kv-k { font-size: 11px; }
+    .bm-kv .bm-metric-value { font-size: 16px; }
+    .bm-kv .bm-metric-sub { font-size: 12px; }
+    .bm-kv-label .bm-metric-sub { font-size: 11px; }
+}
+@media (max-width: 768px) {
+    .bm-eng-table th, .bm-eng-table td { padding: 5px 6px; font-size: 12px; }
+    .bm-eng-table th { font-size: 9px; letter-spacing: 0; }
+    .bm-eng-table th:first-child { width: 16%; }
+}
+@media (max-width: 560px) {
+    .bm-live-cols { gap: 8px; }
+    .bm-kv { grid-template-columns: minmax(0, 1fr); row-gap: 1px; padding: 2px 2px; }
+    .bm-kv-label .bm-metric-sub { margin: 0; }
+    .bm-kv-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
+    .bm-kv-item { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .bm-kv-item:has(#bm-rc-size) .bm-kv-v { flex-direction: column; align-items: flex-end; row-gap: 0; }
+    .bm-kv-label { flex-direction: row; align-items: baseline; gap: 8px; }
+}
