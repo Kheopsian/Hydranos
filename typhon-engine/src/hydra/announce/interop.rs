@@ -143,9 +143,12 @@ fn finish(st: &TorrentState) {
 
 /// Time passing, as far as the floor is concerned. The tests would otherwise
 /// wait out a real `min interval` -- 13 minutes on opentracker, 15 here.
+/// Each tracker's own interval as well as the shared floor: a tracker that
+/// answered waits `last_ok + pace`, whatever `not_before` says.
 fn let_the_interval_pass(st: &TorrentState) {
     for slot in st.announce_book.lock().unwrap().iter_mut() {
         slot.not_before = 0;
+        slot.last_ok = 0;
     }
 }
 
