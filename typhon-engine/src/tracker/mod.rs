@@ -50,6 +50,7 @@ use tracing::{info, warn};
 
 use crate::disk::DiskManager;
 use crate::torrent::meta::TorrentState;
+use dial_backoff::Pause;
 
 pub static DIAL_ATTEMPTED: AtomicU64 = AtomicU64::new(0);
 /// Dials where the TCP connect succeeded but the peer never sent its half of
@@ -347,20 +348,35 @@ const DIAL_BATCH: usize = 256;
 /// download dials such a peer again at once, as does a seed for a peer that
 /// still wants pieces from it. A seed leaves another seed alone for a while:
 /// the DHT names it again every minute, and it has nothing to take from us.
-fn records_backoff(outcome: DialOutcome, seeding: bool) -> bool {
+fn pause_after(outcome: DialOutcome, seeding: bool) -> Option<Pause> {
     match outcome {
-        DialOutcome::Failed => true,
-        DialOutcome::SessionEnded { peer_was_seed } => seeding && peer_was_seed,
-        DialOutcome::Skipped => false,
+        DialOutcome::Failed => Some(Pause::Failed),
+        DialOutcome::SessionEnded { peer_was_seed } => {
+            (seeding && peer_was_seed).then_some(Pause::NothingToTake)
+        }
+        DialOutcome::Skipped => None,
     }
 }
 
-/// Whether the torrent only seeds now: complete (by its status, which a
-/// recheck that found pieces missing has taken it out of), and neither
-/// stopped nor removed, which end a session themselves and dial their peers
-/// again when started or added back.
+/// Whether a recorded pause still keeps the torrent from dialling the peer. A
+/// seed left alone by a torrent that only served is wanted again as soon as
+/// the torrent may download: seed-only lifted, or a recheck that found pieces
+/// missing.
+fn pause_holds(pause: Option<Pause>, t: &TorrentState) -> bool {
+    match pause {
+        None => false,
+        Some(Pause::Failed) => true,
+        Some(Pause::NothingToTake) => is_only_seeding(t),
+    }
+}
+
+/// Whether the torrent only serves now: complete (by its status, which a
+/// recheck that found pieces missing has taken it out of) or seed-only,
+/// whatever it holds, and neither stopped nor removed, which end a session
+/// themselves and dial their peers again when started or added back.
 fn is_only_seeding(t: &TorrentState) -> bool {
-    t.status.load(AtomicOrdering::Relaxed) == crate::torrent::meta::TorrentStatus::Seeding as u8
+    (t.status.load(AtomicOrdering::Relaxed) == crate::torrent::meta::TorrentStatus::Seeding as u8
+        || t.is_seed_only())
         && !t.is_paused.load(AtomicOrdering::Relaxed)
         && !t.is_removed.load(AtomicOrdering::Relaxed)
 }
@@ -785,7 +801,7 @@ pub fn start_announce_loop(
                     }
                     let key = (t.info_hash, addr);
                     if ask == DialAsk::Discovered
-                        && backoff.is_backing_off(&key, std::time::Instant::now())
+                        && pause_holds(backoff.pause_of(&key, std::time::Instant::now()), &t)
                     {
                         DIAL_SKIPPED_BACKOFF.fetch_add(1, AtomicOrdering::Relaxed);
                         if traced {
@@ -808,8 +824,8 @@ pub fn start_announce_loop(
                     tokio::spawn(async move {
                         let outcome =
                             dial_peer(addr, t.clone(), d, b.peer_id, u, port, &b.egress).await;
-                        if records_backoff(outcome, is_only_seeding(&t)) {
-                            backoff.record_failure(key, std::time::Instant::now());
+                        if let Some(why) = pause_after(outcome, is_only_seeding(&t)) {
+                            backoff.record(key, why, std::time::Instant::now());
                         }
                     });
                 }
@@ -1248,9 +1264,6 @@ pub async fn dial_peer(
     listen_port: u16,
     egress: &crate::netpin::Egress,
 ) -> DialOutcome {
-    use crate::wire::codec::BtCodec;
-    use tokio_util::codec::Framed;
-
     let traced = is_traced(&torrent.info_hash);
     if traced {
         info!("[dialtrace] {} dial_peer entered", addr);
@@ -1322,7 +1335,7 @@ pub async fn dial_peer(
             addr, is_encrypted
         );
     }
-    let framed = Framed::new(cs, BtCodec::new());
+    let framed = crate::wire::codec::peer_framed(cs);
     let remote_seed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     crate::peer::session::run_noting_seed(
         framed,
@@ -1671,31 +1684,22 @@ mod per_engine_dial_tests {
     /// session that ran, never as a failure, so a download backs nothing off.
     #[test]
     fn a_download_backs_off_only_a_failed_dial() {
-        assert!(records_backoff(DialOutcome::Failed, false));
+        assert_eq!(pause_after(DialOutcome::Failed, false), Some(Pause::Failed));
         for peer_was_seed in [false, true] {
             let ended = DialOutcome::SessionEnded { peer_was_seed };
-            assert!(!records_backoff(ended, false));
+            assert_eq!(pause_after(ended, false), None);
         }
-        assert!(!records_backoff(DialOutcome::Skipped, false));
-        assert!(!records_backoff(DialOutcome::Skipped, true));
+        assert_eq!(pause_after(DialOutcome::Skipped, false), None);
+        assert_eq!(pause_after(DialOutcome::Skipped, true), None);
     }
 
     /// A seed backs off a peer that was a seed itself, and no other: one still
     /// downloading from us is dialled again at once.
     #[test]
     fn a_seed_backs_off_only_a_peer_that_was_a_seed() {
-        assert!(records_backoff(
-            DialOutcome::SessionEnded {
-                peer_was_seed: true
-            },
-            true
-        ));
-        assert!(!records_backoff(
-            DialOutcome::SessionEnded {
-                peer_was_seed: false
-            },
-            true
-        ));
+        let ended = |peer_was_seed| DialOutcome::SessionEnded { peer_was_seed };
+        assert_eq!(pause_after(ended(true), true), Some(Pause::NothingToTake));
+        assert_eq!(pause_after(ended(false), true), None);
     }
 
     /// Complete by status, not by `seed_mode`, which stays set after a recheck
@@ -1708,6 +1712,11 @@ mod per_engine_dial_tests {
         let set = |s: TorrentStatus| t.status.store(s as u8, AtomicOrdering::Relaxed);
         set(TorrentStatus::Downloading);
         assert!(!is_only_seeding(&t));
+        // A seed-only torrent never asks for a piece, complete or not: it is
+        // `Downloading` while it is incomplete, and takes nothing from a seed.
+        t.seed_only.store(true, AtomicOrdering::Relaxed);
+        assert!(is_only_seeding(&t), "seed-only, incomplete");
+        t.seed_only.store(false, AtomicOrdering::Relaxed);
         set(TorrentStatus::Seeding);
         assert!(is_only_seeding(&t));
         t.is_paused.store(true, AtomicOrdering::Relaxed);
@@ -1771,6 +1780,52 @@ mod per_engine_dial_tests {
         assert!(
             !seed_redials(35, true).await,
             "the seed was dialled again at once"
+        );
+    }
+
+    /// ⭐ A seed left alone because the torrent only served is dialled as soon as
+    /// the torrent may download: lifting seed-only must not leave it without the
+    /// seeds it just hung up on until a later announce names them again.
+    #[tokio::test]
+    async fn lifting_seed_only_dials_the_seeds_it_had_left_alone() {
+        use crate::torrent::meta::TorrentStatus;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let limiter = engine(0.0);
+        let t = torrent_of(&limiter, 38);
+        t.status
+            .store(TorrentStatus::Downloading as u8, AtomicOrdering::Relaxed);
+        t.seed_only.store(true, AtomicOrdering::Relaxed);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        enqueue_dial(addr, t.clone());
+        let (mut s, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .expect("never dialled")
+            .unwrap();
+        let mut hello = [0u8; 68];
+        s.read_exact(&mut hello).await.unwrap();
+        hello[48..].copy_from_slice(&[7; 20]);
+        s.write_all(&hello).await.unwrap();
+        // One piece, and the peer has it: a seed, which the engine hangs up on.
+        s.write_all(&[0, 0, 0, 2, 5, 0x80]).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut rest)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        enqueue_dial(addr, t.clone());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .is_err(),
+            "control: still seed-only, the seed is left alone"
+        );
+        t.seed_only.store(false, AtomicOrdering::Relaxed);
+        enqueue_dial(addr, t.clone());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .is_ok(),
+            "the torrent downloads now, and its seed was still left alone"
         );
     }
 

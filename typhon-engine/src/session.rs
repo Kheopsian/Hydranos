@@ -228,7 +228,13 @@ pub async fn start(
     } else if unpinnable || no_listen {
         crate::peer::UtpHandle::off()
     } else {
-        match crate::peer::UtpHandle::bind(listen_port, egress.device()).await {
+        match crate::peer::UtpHandle::bind_with(
+            listen_port,
+            egress.device(),
+            crate::peer::UtpMemory::for_connections(config.max_connections),
+        )
+        .await
+        {
             Ok(h) => {
                 info!("[engine] uTP socket bound on 0.0.0.0:{}", listen_port);
                 h
