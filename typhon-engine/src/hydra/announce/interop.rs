@@ -39,7 +39,6 @@ struct Fixture {
     policy: Policy,
     breaker: Breaker,
     cache: Cache,
-    peer_id: String,
 }
 
 impl Drop for Fixture {
@@ -74,7 +73,6 @@ fn fixture(tag: &str) -> Fixture {
         policy,
         breaker: Breaker::default(),
         cache: Cache::default(),
-        peer_id,
     }
 }
 
@@ -388,7 +386,9 @@ async fn interop_torrust_private_tracker_stores_exactly_what_we_report() {
     announce(&fx, &hash, Mode::Hoard).await;
     let v = t.torrent(&hash).await;
     let peer = &v["peers"][0];
-    assert_eq!(peer["peer_id"]["id"], peer_id_hex(&fx.peer_id), "{v}");
+    // The announce carries the torrent's own peer id, not the engine's.
+    let announced = super::runner::torrent_peer_id(&st, &fx.policy);
+    assert_eq!(peer["peer_id"]["id"], peer_id_hex(&announced), "{v}");
     assert_eq!(peer["event"], "Started", "{v}");
     assert_eq!(peer["uploaded"], 0, "a new session reports from zero: {v}");
     assert_eq!(peer["left"], 0, "{v}");
