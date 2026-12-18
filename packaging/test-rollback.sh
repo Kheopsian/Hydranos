@@ -64,7 +64,7 @@ run() {
     # shellcheck disable=SC2086
     if env HOME="$h" PATH="$T/bin:$PATH" XDG_CONFIG_HOME="" XDG_DATA_HOME="" "$@" \
         sh "$INSTALL_SH" --user --register-to http://controller.example --token t0k3n --port 18199 $INSTALL_OPTS \
-        > "$T/log" 2>&1; then status=done; else status=refused; fi
+        > "$T/log" 2>&1; then status="done"; else status=refused; fi
     bin=$("$h/.local/bin/hydranos" 2>/dev/null || echo none)
 }
 

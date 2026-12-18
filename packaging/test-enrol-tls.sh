@@ -52,7 +52,6 @@ printf '#!/bin/sh\necho "192.168.99.1 dev eth0 src 192.168.99.5 uid 0"\n' > "$T/
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
 printf '#!/bin/sh\necho yes\n' > "$T/bin/loginctl"
 chmod 755 "$T"/bin/*
-case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
 printf '#!/bin/sh\necho hydranos 9.9.9\n' > "$T/pkg/hydranos"; chmod 755 "$T/pkg/hydranos"
 tar -czf "$T/rel.tar.gz" -C "$T/pkg" hydranos
 (cd "$T" && sha256sum rel.tar.gz) > "$T/rel.sha"
@@ -65,7 +64,7 @@ enrol() {
     : > "$T/curl.log"; : > "$T/curl.insecure.log"; rm -f "$T/register.body"
     if env HOME="$h" PATH="$T/bin:$PATH" XDG_CONFIG_HOME="" XDG_DATA_HOME="" HYDRANOS_RELEASE_BASE=http://mirror.example "$@" \
         sh "$INSTALL_SH" --user --register-to "$ctl" --token t0k3n --name node1 --port 18199 \
-        > "$T/log" 2>&1; then status=done; else status=failed; fi
+        > "$T/log" 2>&1; then status="done"; else status=failed; fi
 }
 fresh_home() { n=$((n + 1)); h=$T/h$n; mkdir -p "$h/.local/bin"; cfg=$h/.config/hydranos; }
 independent_fp() { openssl x509 -in "$1" -outform DER | sha256sum | cut -d' ' -f1; }
@@ -73,7 +72,7 @@ independent_fp() { openssl x509 -in "$1" -outform DER | sha256sum | cut -d' ' -f
 echo "== a new node makes its certificate and registers it by fingerprint"
 fresh_home
 enrol http://controller.example 200 '{"status":"ok"}'
-check "install" done "$status"
+check "install" "done" "$status"
 check "certificate made" yes "$(yes_no test -s "$cfg/tls/cert.pem")"
 check "key made" yes "$(yes_no test -s "$cfg/tls/key.pem")"
 check "mode of the key" 600 "$(stat -c %a "$cfg/tls/key.pem")"
@@ -95,7 +94,7 @@ check "expired in 3651 days" no "$(yes_no openssl x509 -in "$cfg/tls/cert.pem" -
 
 echo "== a re-run keeps the certificate and the key"
 enrol https://controller.example 200 "{\"status\":\"ok\",\"fingerprint\":\"$fp\"}"
-check "re-run" done "$status"
+check "re-run" "done" "$status"
 check "same fingerprint" "$fp" "$(independent_fp "$cfg/tls/cert.pem")"
 check "an https controller is not warned about" no "$(grep -q 'plain http://' "$T/log" && echo yes || echo no)"
 check "the controller's record is said" yes "$(grep -q 'pinned to the certificate' "$T/log" && echo yes || echo no)"
@@ -105,7 +104,7 @@ fresh_home
 mkdir -p "$cfg"
 printf '[daemon]\napi_key = "keep-this-key"\nenrolled = true\n' > "$cfg/default.toml"; chmod 600 "$cfg/default.toml"
 enrol http://controller.example 200 '{"status":"ok"}'
-check "re-run" done "$status"
+check "re-run" "done" "$status"
 check "key kept" 1 "$(grep -c 'api_key = "keep-this-key"' "$cfg/default.toml")"
 check "tls_cert added once" 1 "$(grep -c '^tls_cert' "$cfg/default.toml")"
 check "tls_key added once" 1 "$(grep -c '^tls_key' "$cfg/default.toml")"
@@ -128,6 +127,7 @@ check "said" yes "$(grep -q 'do not trust this node' "$T/log" && echo yes || ech
 echo "== openssl cannot make the certificate"
 fresh_home
 mkdir -p "$T/badssl"
+# shellcheck disable=SC2016 # the stub's $1 and $@ belong to the stub, not to this script
 printf '#!/bin/sh\n[ "$1" = req ] && exit 1\nexec %s "$@"\n' "$(command -v openssl)" > "$T/badssl/openssl"; chmod 755 "$T/badssl/openssl"
 enrol http://controller.example 200 '{"status":"ok"}' PATH="$T/badssl:$T/bin:$PATH"
 check "exit" failed "$status"
@@ -142,7 +142,7 @@ for c in sh env sed awk grep head od tr cut mkdir chmod chown stat id readlink l
 done
 cp "$T/bin/"* "$T/noossl/"
 : > "$T/curl.log"; rm -f "$T/register.body"
-if env HOME="$h" PATH="$T/noossl" XDG_CONFIG_HOME="" XDG_DATA_HOME="" "$T/noossl/sh" "$INSTALL_SH" --user --register-to http://controller.example --token t0k3n --name node1 --port 18199 > "$T/log" 2>&1; then status=done; else status=failed; fi
+if env HOME="$h" PATH="$T/noossl" XDG_CONFIG_HOME="" XDG_DATA_HOME="" "$T/noossl/sh" "$INSTALL_SH" --user --register-to http://controller.example --token t0k3n --name node1 --port 18199 > "$T/log" 2>&1; then status="done"; else status=failed; fi
 check "exit" failed "$status"
 check "said, with what to do" yes "$(grep -q 'openssl is needed' "$T/log" && echo yes || echo no)"
 check "nothing was written" no "$(test -e "$h/.config/hydranos/default.toml" && echo yes || echo no)"
