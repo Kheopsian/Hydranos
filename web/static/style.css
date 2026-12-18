@@ -4827,17 +4827,20 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
 .bm-kv .bm-metric-value { display: inline; font-size: 14px; }
 .bm-kv .bm-metric-sub { display: inline; font-size: 11px; margin: 0; }
 .bm-kv .bm-metric-sub:empty { display: none; }
+/* What an Announces figure is set against ("of 470/s needed", "latency 0.22 s") sits under
+   it, on its own line, and may break between its words instead of running into the next cell. */
+.bm-kv .bm-metric-sub[id^="bm-ann-"][id$="-sub"] { flex-basis: 100%; white-space: normal; text-wrap: balance; line-height: 1.25; }
 
 /* Stacked (table above, groups below): the label sits beside the figure, so a
    group is one short line instead of two. */
-@media (max-width: 1199px) and (min-width: 900px) {
+@media (max-width: 1239px) and (min-width: 900px) {
     .bm-eng-table th, .bm-eng-table td { padding-top: 3px; padding-bottom: 3px; }
     .bm-kv, .bm-kv:first-child, .bm-kv:last-child { padding: 3px 2px; }
     .bm-kv-items { grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1.75fr) minmax(0, 1.5fr); align-items: baseline; }
     .bm-kv-item { flex-direction: row; align-items: baseline; gap: 6px; }
-    .bm-kv-v { flex-wrap: nowrap; }
+    .bm-kv-item:has(#bm-rc-size) .bm-kv-v { flex-wrap: nowrap; }
 }
-@media (min-width: 1200px) {
+@media (min-width: 1240px) {
     .bm-live-cols { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 28px; }
     .bm-kv, .bm-kv:first-child, .bm-kv:last-child { padding-top: 4px; padding-bottom: 4px; }
     .bm-kv:first-child { padding-top: 6px; }
@@ -4845,8 +4848,8 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
     .bm-kv-label { align-self: start; }
     /* The same four tracks in every group, so the figures line up from one group to the
        next; the third is wider for "767.9 MiB / 768.0 MiB", which stays on one line. */
-    .bm-kv-items { grid-template-columns: minmax(0, 0.75fr) minmax(0, 0.75fr) minmax(0, 1.5fr) minmax(0, 1.3fr); align-items: start; }
-    .bm-kv-v { flex-wrap: nowrap; }
+    .bm-kv-items { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.25fr); align-items: start; }
+    .bm-kv-item:has(#bm-rc-size) .bm-kv-v { flex-wrap: nowrap; }
     /* The note follows the last figure of the line, not the group name. */
     .bm-kv-note { white-space: nowrap; }
 }
@@ -4876,8 +4879,11 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
     .bm-kv, .bm-kv:first-child, .bm-kv:last-child { grid-template-columns: minmax(0, 1fr); row-gap: 1px; padding: 3px 2px; }
     .bm-kv-label .bm-metric-sub { margin: 0; }
     .bm-kv-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
-    .bm-kv-item { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .bm-kv-item:has(#bm-rc-size) .bm-kv-v { flex-direction: column; align-items: flex-end; row-gap: 0; }
+    .bm-kv-item { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; }
+    /* Label left, figure right, and the line under it (budget, "of 470/s needed") right-aligned. */
+    .bm-kv-v { display: contents; }
+    .bm-kv-item .bm-metric-value { margin-left: auto; }
+    .bm-kv .bm-metric-sub#bm-rc-size-sub, .bm-kv .bm-metric-sub[id^="bm-ann-"][id$="-sub"] { flex-basis: 100%; text-align: right; }
     .bm-kv-label { flex-direction: row; align-items: baseline; gap: 8px; }
 }
 /* A phone: the groups sit on the page itself, without a frame of their own. */
