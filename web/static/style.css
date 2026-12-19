@@ -4881,10 +4881,11 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
     .bm-kv-label .bm-metric-sub { margin: 0; }
     .bm-kv-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; align-items: start; }
     .bm-kv-item { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; }
-    /* Label left, figure right, and the line under it (budget, "of 470/s needed") right-aligned. */
+    /* Label left, figure right, one line per figure: the detail under it (budget, "of 470/s needed")
+       is left to wider screens, where it fits beside the figure. */
     .bm-kv-v { display: contents; }
     .bm-kv-item .bm-metric-value { margin-left: auto; }
-    .bm-kv .bm-metric-sub#bm-rc-size-sub, .bm-kv .bm-metric-sub[id^="bm-ann-"][id$="-sub"] { flex-basis: 100%; text-align: right; }
+    .bm-kv-item .bm-metric-sub { display: none; }
     .bm-kv-label { flex-direction: row; align-items: baseline; gap: 8px; }
 }
 /* A phone: the groups sit on the page itself, without a frame of their own. */
