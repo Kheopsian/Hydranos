@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hydranos - Torrent Daemon</title>
     <link rel="icon" type="image/png" href="/static/hydra-logo.png">
-    <link rel="stylesheet" href="/static/style.css?v=1.6.7-benchmark-announces">
+    <link rel="stylesheet" href="/static/style.css?v=1.6.8-benchmark-review">
     <!-- Before the stylesheet paints anything. app.js loads at the end of the
          body, so choosing the theme there means a dark flash on a light theme
          and a navy one on every other. A file of its own, since the page
@@ -1483,8 +1483,8 @@
                 <span class="bm-kv-items">
                     <span class="bm-kv-item"><span class="bm-kv-k">IOWait</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-iowait">--</span></span></span>
                     <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">ARC hit</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-hit">--</span></span></span>
-                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">miss</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-miss">--</span></span></span>
-                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">size</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-size">--</span></span></span>
+                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">ARC miss</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-miss">--</span></span></span>
+                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">ARC size</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-size">--</span></span></span>
                 </span>
             </div>
             <!-- The daemon's own read cache: on every host, ZFS or not. Rates

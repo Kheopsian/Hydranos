@@ -4876,9 +4876,10 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
 /* Narrow: one column, each group's figures two by two with the name above. */
 @media (max-width: 899px) {
     .bm-live-cols { gap: 8px; }
-    .bm-kv, .bm-kv:first-child, .bm-kv:last-child { grid-template-columns: minmax(0, 1fr); row-gap: 1px; padding: 3px 2px; }
+    /* Room between groups and between rows: three groups packed tight read as one block. */
+    .bm-kv, .bm-kv:first-child, .bm-kv:last-child { grid-template-columns: minmax(0, 1fr); row-gap: 4px; padding: 9px 2px; }
     .bm-kv-label .bm-metric-sub { margin: 0; }
-    .bm-kv-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
+    .bm-kv-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; align-items: start; }
     .bm-kv-item { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; }
     /* Label left, figure right, and the line under it (budget, "of 470/s needed") right-aligned. */
     .bm-kv-v { display: contents; }
