@@ -4885,7 +4885,9 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
        is left to wider screens, where it fits beside the figure. */
     .bm-kv-v { display: contents; }
     .bm-kv-item .bm-metric-value { margin-left: auto; }
-    .bm-kv-item .bm-metric-sub { display: none; }
+    .bm-kv-item .bm-metric-sub:not(.bm-kv-note) { display: none; }
+    /* "not measured yet" explains the "--" of the whole line: it stays, under the figures. */
+    .bm-kv-note { flex-basis: 100%; text-align: right; }
     .bm-kv-label { flex-direction: row; align-items: baseline; gap: 8px; }
 }
 /* A phone: the groups sit on the page itself, without a frame of their own. */
