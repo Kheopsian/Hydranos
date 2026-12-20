@@ -1,1 +1,0 @@
-- A node address is read the way the HTTP client reads it (decimal, hexadecimal and short IPv4 forms, the IPv6 form of an IPv4 address) before it is judged as this machine's own loopback, at declaration, registration and editing; the cleartext check reads addresses the same way.

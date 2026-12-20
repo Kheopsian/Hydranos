@@ -1,1 +1,0 @@
-- A reply to a BEP 33 DHT scrape no longer polls unrelated requests waiting for their own wakeup. The node combines the filters as they arrive.
