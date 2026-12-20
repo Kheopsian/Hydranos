@@ -4793,3 +4793,18 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
     .net-row { grid-template-columns:10px minmax(0,1fr); gap:8px; }
     .net-row .nr-ip { grid-column:2; text-align:left; }
 }
+
+/* Tracker warnings retain their meaning without relying on colour or hover. */
+.tracker-alert-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
+.tracker-alert-badges .tab-badge { margin-left: 0; white-space: nowrap; }
+#tracker-alert-summary { line-height: 1.6; margin-bottom: 12px; }
+.tracker-nav { display: inline-flex; align-items: center; }
+.tracker-alert-badges button { border: 0; cursor: pointer; }
+.tracker-alert-badges button:hover { text-decoration: underline; }
+#tracker-alert-filter:not([hidden]) { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+button.facet-label { color: var(--text-secondary); background: none; border: 0; text-align: left; cursor: pointer; padding: 6px 0; }
+button.facet-label::before { content: "▾ "; }
+button.facet-label[aria-expanded="false"]::before { content: "▸ "; }
+button.facet-label[aria-expanded="false"] + .hoard-chips-row { display: none; }
+button.facet-label:hover, .facet-group:has(.chip.active, .chip.excluded) .facet-label { color: var(--text-primary); }
+.facet-group:has(.chip.active, .chip.excluded) .facet-label::after { content: " •"; color: var(--accent-yellow); }

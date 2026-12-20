@@ -296,3 +296,51 @@ async fn the_page_routes_answer_a_caller_with_the_key() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], serde_json::json!("alpha"));
 }
+
+#[tokio::test]
+async fn search_combines_metadata_and_file_names_before_paging() {
+    let s = st("page-fields");
+    add(&s, "hoard", "alpha");
+    add(&s, "hoard", "beta");
+    let page = engine_page_value(&s.state, "hoard", "search=alpha").await;
+    let hash = rows(&page)[0]["info_hash"].as_str().unwrap();
+    {
+        let store = s.state.store.read().unwrap();
+        store
+            .insert_torrent(
+                hash,
+                "hoard",
+                &torrent_bytes("alpha"),
+                "",
+                "Films",
+                0.,
+                true,
+                "Favoris",
+            )
+            .unwrap();
+    }
+    let engines = s.engines.engines();
+    let engine = engines.iter().find(|e| e.id == "hoard").unwrap();
+    let all = engine.manager.all();
+    let torrent = all.iter().find(|t| t.meta.name == "alpha").unwrap();
+    torrent.meta.set_disk_rel(0, "Episode_07.mkv".into());
+    let page = engine_page_value(
+        &s.state,
+        "hoard",
+        "search=FILMS%20fav%20example%20episode.07%20alpha&limit=1&facets=1",
+    )
+    .await;
+    assert_eq!(page["filtered"], 1, "{page}");
+    assert_eq!(rows(&page)[0]["info_hash"], hash);
+    assert_eq!(page["facets"]["tag"]["Favoris"], 1);
+    let mut tags: Vec<_> = (0..70).map(|i| format!("label{i}")).collect();
+    tags.push("RareTag".into());
+    s.state.store.read().unwrap().set_tags(hash, &tags).unwrap();
+    let extra = engine_page_value(&s.state, "hoard", "search=raretag").await;
+    assert_eq!(extra["filtered"], 1);
+    s.state.store.read().unwrap().set_tags(hash, &[]).unwrap();
+    let cleared = engine_page_value(&s.state, "hoard", "search=raretag").await;
+    assert_eq!(cleared["filtered"], 0);
+    let no = engine_page_value(&s.state, "hoard", "search=announce").await;
+    assert!(rows(&no).is_empty());
+}

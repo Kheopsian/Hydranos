@@ -306,6 +306,7 @@ function applyHiddenTabs() {
     const hidden = hiddenTabs();
     document.querySelectorAll("nav .tab").forEach(tab => {
         tab.style.display = hidden.includes(tab.dataset.tab) ? "none" : "";
+        if (tab.dataset.tab === "trackers") tab.parentElement.style.display = tab.style.display;
     });
     // Landing on a hidden tab -- from a bookmarked #hash, or from hiding the
     // one you are standing on -- would leave the page on a section with no way
@@ -1353,7 +1354,10 @@ function _activateTabNow(name) {
 }
 
 document.querySelectorAll(".tab").forEach(tab => {
-    tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+    tab.addEventListener("click", () => {
+        if (tab.dataset.tab === "trackers") _trackerAlert = "";
+        activateTab(tab.dataset.tab);
+    });
 });
 
 // Restore tab from URL hash on load. Deferred to DOMContentLoaded so module-level
@@ -3731,6 +3735,19 @@ function _chipCount(key, n) {
     return `<span class="chip-count" data-w="${fmtInt(_chipCountMax.get(key))}">${fmtInt(n)}</span>`;
 }
 
+document.querySelectorAll(".facet-group .facet-label").forEach(button => {
+    const key = "hydra_fold_" + button.parentElement.id;
+    function setFolded(folded) {
+        button.setAttribute("aria-expanded", String(!folded));
+    }
+    setFolded(localStorage.getItem(key) === "1");
+    button.addEventListener("click", () => {
+        const folded = button.getAttribute("aria-expanded") === "true";
+        setFolded(folded);
+        localStorage.setItem(key, folded ? "1" : "0");
+    });
+});
+
 /// Fold the facet families away on a phone.
 ///
 /// They come to two screens of chips before the first torrent. The state lives
@@ -4218,7 +4235,7 @@ function _searchMatches(t, search) {
     // Separators in the name and in the query both collapse to spaces, so
     // "demo music" and "demo.music" both find "demo_03_music.bin". Terms are
     // ANDed and order does not matter.
-    const hay = (t.name || hash).toLowerCase().split(_SEARCH_SEP).join(" ");
+    const hay = [t.name || hash, t.category, t.tracker_host, ...(t.tags || [])].join(" ").toLowerCase().split(_SEARCH_SEP).join(" ");
     return q.split(_SEARCH_SEP).filter(Boolean).every(tok => hay.includes(tok));
 }
 
@@ -4539,7 +4556,8 @@ async function openNode(name) {
 function _hoardMatches(t, search, skip) {
     const agent = !t.agent || t.agent === "local" ? "local-hoard" : t.agent;
     if (_hoardEngine && agent !== "local-" + _hoardEngine) return false;
-    if (skip !== "search" && search && !_searchMatches(t, search)) return false;
+    // Paged rows can match an internal file path unavailable in the SSE payload.
+    if (!t._pg && skip !== "search" && search && !_searchMatches(t, search)) return false;
     if (skip !== "cat") {
         const cv = t.category || "__none__";
         if (_hoardCatInc.length && !_hoardCatInc.includes(cv)) return false;
@@ -10697,21 +10715,48 @@ async function updateTabBadges() {
     _updateRaceBadge();
     try {
         const h = await api("/api/announce/health");
-        const b = (h && h.badges) || {};
-        const el = document.querySelector('.tab[data-tab="trackers"]');
-        if (!el) return;
-        let dot = el.querySelector(".tab-badge");
-        const n = (b.trackers_red || 0) + (b.trackers_amber || 0);
-        if (!n) { if (dot) dot.remove(); return; }
-        if (!dot) {
-            dot = document.createElement("span");
-            dot.className = "tab-badge";
-            el.appendChild(dot);
-        }
-        dot.textContent = String(n);
-        dot.className = "tab-badge " + (b.trackers_red ? "red" : "amber");
-        dot.title = (b.trackers_red || 0) + " needing action, " + (b.trackers_amber || 0) + " throttled or unreachable";
+        if (h && h.badges) _renderTrackerAlerts(h.badges);
     } catch (e) { /* the tab still works without its badge */ }
+}
+
+// Keep actionable faults apart from connection/rate-limit warnings. Counts
+// already come deduplicated by tracker from the API, excluding hidden/muted hosts.
+function _renderTrackerAlerts(badges) {
+    const red = badges.trackers_red || 0;
+    const amber = badges.trackers_amber || 0;
+    const hint = t("Distinct trackers, not torrents or errors. Hidden and muted trackers are excluded. Errors cover the last hour; address checks use the latest result.");
+    const action = t("Action needed: {n}", { n: red });
+    const connection = t("Connection: {n}", { n: amber });
+    const actionHint = t("Tracker rejects the passkey, or an address check reports an IPv4/IPv6 discrepancy.");
+    const connectionHint = t("Tracker unreachable (timeout, DNS or connection failure), or requests rate-limited.");
+    const tab = document.querySelector('.tracker-nav');
+    if (tab) {
+        let badgesEl = tab.querySelector(".tracker-alert-badges");
+        if (!red && !amber) {
+            if (badgesEl) badgesEl.remove();
+        } else {
+            if (!badgesEl) {
+                badgesEl = document.createElement("span");
+                badgesEl.className = "tracker-alert-badges";
+                badgesEl.onclick = event => {
+                    const button = event.target.closest("button[data-alert]");
+                    if (!button) return;
+                    _trackerAlert = button.dataset.alert;
+                    activateTab("trackers");
+                };
+                tab.appendChild(badgesEl);
+            }
+            const html = (red ? `<button type="button" data-alert="red" class="tab-badge red" title="${esc(actionHint + " " + hint)}">${esc(action)}</button>` : "")
+                + (amber ? `<button type="button" data-alert="amber" class="tab-badge amber" title="${esc(connectionHint + " " + hint)}">${esc(connection)}</button>` : "");
+            if (badgesEl.innerHTML !== html) badgesEl.innerHTML = html;
+        }
+    }
+    const summary = document.getElementById("tracker-alert-summary");
+    if (summary) {
+        const text = (red || amber ? action + " · " + connection : t("No tracker alerts."))
+            + " " + hint + " " + t("Action needed") + ": " + actionHint + " " + t("Connection alerts") + ": " + connectionHint;
+        if (summary.textContent !== text) summary.textContent = text;
+    }
 }
 
 // Whether the hidden list is unfolded. A view choice about a view choice, so
@@ -10823,6 +10868,17 @@ function _trackerHealthByHost(health) {
     return agg;
 }
 
+let _trackerAlert = "";
+
+function clearTrackerAlert() {
+    _trackerAlert = "";
+    updateTrackers();
+}
+
+function _visibleTrackers(rows, agg, alert) {
+    return rows.filter(r => !r.hidden && (!alert || agg[r.host]?.severity === alert));
+}
+
 async function updateTrackers() {
     try {
         // Two sources: /api/trackers carries the per-host settings and the LAST
@@ -10837,7 +10893,11 @@ async function updateTrackers() {
         // Keep one row per tracker while retaining each engine’s diagnosis.
         const agg = _trackerHealthByHost(health);
         const tbody = document.getElementById("trackers-tbody");
+        const filter = document.getElementById("tracker-alert-filter");
+        filter.hidden = !_trackerAlert;
+        filter.querySelector("span").textContent = t(_trackerAlert === "red" ? "Action needed" : "Connection alerts");
         if (!rows || !rows.length) {
+            _trackersSig = "";
             tbody.innerHTML = `<tr><td colspan="8" class="empty">${t("No tracker known yet. They appear here as soon as a torrent names one, announced to or not.")}</td></tr>`;
             return;
         }
@@ -10850,7 +10910,7 @@ async function updateTrackers() {
         //
         // The way back is the switch below, never an automatic one.
         const hiddenRows = rows.filter(r => r.hidden);
-        const shown = _sortTrackerRows(rows.filter(r => !r.hidden), agg, _trackerSortCol, _trackerSortAsc);
+        const shown = _sortTrackerRows(_visibleTrackers(rows, agg, _trackerAlert), agg, _trackerSortCol, _trackerSortAsc);
         document.querySelectorAll("#trackers-table th[data-col]").forEach(th => {
             const selected = th.dataset.col === _trackerSortCol;
             th.setAttribute("aria-sort", selected ? (_trackerSortAsc ? "ascending" : "descending") : "none");
@@ -10945,7 +11005,7 @@ async function updateTrackers() {
                 : esc(trackerErrorText(r.last_error || ""));
             const errTip = counts.some(([c]) => c === "udp_proxied") ? t(UDP_PROXIED_MSG) : (incoMsg(trackerErrorText(r.last_error, true)) || "");
             return `<tr title="${rowTip}"><td><strong>${esc(incoTracker(r.host))}</strong></td><td>${r.torrents}</td><td>${status}</td><td>${passkey}</td><td>${minseed}</td><td>${ipmode}</td><td class="sr-desc" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(errTip)}">${counts.length ? `<a href="#" class="trk-err-link" data-host="${esc(r.host)}" data-on-click="showTrackerErrors(this.dataset.host);return false">${err}</a>` : err}</td><td>${mute} ${hide} <button class="btn-small" data-host="${esc(r.host)}" data-cur="${esc(cur)}" data-msh="${typeof r.min_seed_hours === "number" ? r.min_seed_hours : -1}" data-on-click="editTracker(this.dataset.host,this.dataset.cur,Number(this.dataset.msh))">Edit</button></td></tr>`;
-        }).join("");
+        }).join("") || (_trackerAlert ? `<tr><td colspan="8" class="empty">${esc(t(health ? "No tracker alerts." : "Tracker health unavailable."))}</td></tr>` : "");
         updateTabBadges();
         if (_thtml === _trackersSig) return;
         _trackersSig = _thtml;
@@ -10979,8 +11039,9 @@ async function showTrackerErrors(host) {
     if (_trkErrHost !== host) return;
     // Hoard above race: the engine that seeds all the time is the one that
     // matters day to day.
+    const isHoard = eng => (eng.role || eng.engine) === "hoard";
     const engines = ((data && data.engines) || [])
-        .sort((a, b) => (a.engine === "hoard" ? -1 : 1) - (b.engine === "hoard" ? -1 : 1));
+        .sort((a, b) => Number(isHoard(b)) - Number(isHoard(a)));
     if (!engines.length) {
         body.innerHTML = `<p class="sr-desc">${esc(t("No error left in the last hour."))}</p>`;
         return;
@@ -10988,14 +11049,12 @@ async function showTrackerErrors(host) {
     let html = "";
     engines.forEach(eng => {
         (eng.classes || []).forEach(c => {
-            const tag = eng.engine === "hoard"
-                ? '<span class="mode-tag mode-hoard">hoard</span>'
-                : '<span class="mode-tag mode-race">race</span>';
+            const tag = `<span class="mode-tag ${isHoard(eng) ? "mode-hoard" : "mode-race"}">${esc(eng.engine)}</span>`;
             // The list files errors under its own classes; the samples say
             // which of them finds these torrents.
             const listClasses = [...new Set((c.samples || []).map(s => s.list_class).filter(Boolean))];
-            const show = eng.engine === "hoard" && listClasses.length
-                ? `<button class="btn-small" data-host="${esc(host)}" data-classes="${esc(listClasses.join(","))}" data-on-click="showTrackerErrorTorrents(this.dataset.host,this.dataset.classes)">${esc(t("Show the torrents"))}</button>`
+            const show = isHoard(eng) && listClasses.length
+                ? `<button class="btn-small" data-host="${esc(host)}" data-classes="${esc(listClasses.join(","))}" data-engine="${esc(eng.engine)}" data-on-click="showTrackerErrorTorrents(this.dataset.host,this.dataset.classes,this.dataset.engine)">${esc(t("Show the torrents"))} · ${esc(listClasses.map(k => t(ERR_CLASS_LABEL[k] || k)).join(", "))}</button>`
                 : "";
             html += `<div class="trk-err-class"><div class="trk-err-head">${tag} <strong>${esc(c.class)}</strong> <span class="sr-desc">x${c.count}</span> ${show}</div>`;
             (c.samples || []).forEach(sm => {
@@ -11035,7 +11094,7 @@ function closeTrackerErrors() {
 // The whole gesture, not half of it: the Hoard list opens already narrowed to
 // this tracker and these errors, every other filter cleared so nothing hides
 // part of them.
-function showTrackerErrorTorrents(host, listClasses) {
+function showTrackerErrorTorrents(host, listClasses, engine) {
     closeTrackerErrors();
     _hoardCatInc = []; _hoardCatExc = [];
     _hoardTagInc = []; _hoardTagExc = [];
@@ -11053,8 +11112,8 @@ function showTrackerErrorTorrents(host, listClasses) {
     _paintChips(".chip-tag", "tag", _hoardTagInc, _hoardTagExc);
     _paintChips(".chip-tracker", "tracker", _hoardTrackerInc, _hoardTrackerExc);
     _paintChips(".chip-err", "err", _hoardErrInc, _hoardErrExc);
+    _selectHoardEngine(engine);
     activateTab("hoard");
-    fetchHoardPage(true);
 }
 
 document.addEventListener("keydown", e => {
@@ -11837,6 +11896,7 @@ const TABLE_COLS = {
         { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => _swarmCell(t, "leechers") },
         { id: "download_rate", label: "Down", sort: "download_rate", render: t => `<td>${formatSpeed(t.download_rate ?? 0)}</td>` },
         { id: "upload_rate", label: "Up", sort: "upload_rate", mobile: true, render: t => `<td>${formatSpeed(t.upload_rate)}</td>` },
+        { id: "total_upload", label: "Uploaded", sort: "total_upload", mobile: true, render: t => `<td>${t.total_upload == null ? "-" : formatBytes(t.total_upload)}</td>` },
         { id: "ratio", label: "Ratio", sort: "ratio", render: t => `<td>${displayRatio(t).toFixed(2)}</td>` },
         { id: "tracker_host", label: "Tracker", sort: "tracker_host", render: t => `<td>${esc(incoTracker(t.tracker_host) || "-")}</td>` },
         { id: "category", label: "Category", sort: "category", render: t => `<td>${esc(incoCat(t.category))}</td>` },
@@ -11870,6 +11930,7 @@ const TABLE_COLS = {
         { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => _swarmCell(t, "leechers") },
         { id: "download_rate", label: "Down", sort: "download_rate", mobile: true, render: t => `<td>${formatSpeed(t.download_rate)}</td>` },
         { id: "upload_rate", label: "Up", sort: "upload_rate", mobile: true, render: t => `<td>${formatSpeed(t.upload_rate)}</td>` },
+        { id: "total_upload", label: "Uploaded", sort: "total_upload", mobile: true, render: t => `<td>${t.total_upload == null ? "-" : formatBytes(t.total_upload)}</td>` },
         { id: "ratio", label: "Ratio", sort: "ratio", render: t => `<td>${displayRatio(t).toFixed(2)}</td>` },
         { id: "tracker_host", label: "Tracker", sort: "tracker_host", render: t => `<td>${esc(incoTracker(t.tracker_host) || "-")}</td>` },
         { id: "save_path", label: "Save Path", sort: null, hidden: true, render: t => `<td class="col-path" title="${esc(t.save_path || "")}">${esc(t.save_path || "-")}</td>` },
@@ -11928,7 +11989,8 @@ function _colCfg(tableId) {
     cfg.hidden = Array.isArray(cfg.hidden) ? cfg.hidden.filter(id => known.has(id)) : [];
     ids.forEach(id => {
         if (cfg.order.includes(id)) return;
-        cfg.order.push(id);
+        if (id === "total_upload" && cfg.order.includes("ratio")) cfg.order.splice(cfg.order.indexOf("ratio"), 0, id);
+        else cfg.order.push(id);
         if (optional.includes(id) && !cfg.hidden.includes(id)) cfg.hidden.push(id);
     });
     return cfg;

@@ -17,6 +17,20 @@ Dropping opens the form with a preview; nothing is uploaded until you press
   Without a category a folder is required; choosing an engine does not choose
   one.
 
+## Finding torrents and tracker errors
+
+Click **Uploaded** in Race or Hoard to sort by cumulative bytes sent.
+In Hoard, a search like `films favourites mkv` can match a category, a tag
+and a file name on the same torrent. Click a filter heading to fold it.
+A dot marks a group with active filters. The browser remembers each fold.
+
+Click **Action needed** or **Connection** beside Trackers to show only the
+affected hosts. A host in both groups counts once under **Action needed**.
+Click **All trackers** to reset. Open an error breakdown and select **Show
+the torrents** to filter Hoard by engine, tracker and current error classes.
+An error from the last hour may have cleared, and a failed address check
+can affect the tracker without any torrent currently reporting an error.
+
 ## Trackers: "presence unconfirmed"
 
 The tracker's peer list did not confirm your address: it was not in the list, or

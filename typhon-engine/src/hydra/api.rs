@@ -2424,7 +2424,8 @@ async fn get_announce_errors(
             })
             .collect();
         if !classes.is_empty() {
-            engines.push(serde_json::json!({"engine": id, "classes": classes}));
+            engines
+                .push(serde_json::json!({"engine": id, "role": engine.role, "classes": classes}));
         }
     }
     Json(serde_json::json!({"host": host, "engines": engines})).into_response()
@@ -4280,6 +4281,19 @@ pub(crate) async fn engine_page_value(
     let err_inc = split(&param("error_class"));
     let err_exc = split(&param("error_class_not"));
 
+    let search_masks: Vec<u64> = search_tokens
+        .iter()
+        .map(|tok| {
+            facts
+                .tags
+                .iter()
+                .take(64)
+                .enumerate()
+                .filter(|(_, tag)| name_has_token(tag, tok))
+                .fold(0, |mask, (i, _)| mask | (1u64 << i))
+        })
+        .collect();
+
     // "__none__" is uncategorised / untagged: a state, not a name, so it is
     // resolved separately from the ids.
     let cat_none_inc = cat_inc.iter().any(|c| c == "__none__");
@@ -4418,22 +4432,25 @@ pub(crate) async fn engine_page_value(
             let torrent_error =
                 core.status_u8 == typhon_engine::torrent::meta::TorrentStatus::Error as u8;
 
-            let m_search = search_tokens.is_empty() || {
-                if search_is_hex
-                    && ascii_contains_folded(&hex40(&t.info_hash), search_raw.as_bytes())
-                {
-                    true
-                } else if t.meta.name.is_empty() {
-                    let hex = hex40(&t.info_hash);
-                    search_tokens
-                        .iter()
-                        .all(|tok| ascii_contains_folded(&hex, tok.as_bytes()))
-                } else {
-                    search_tokens
-                        .iter()
-                        .all(|tok| name_has_token(&t.meta.name, tok))
-                }
-            };
+            // Match across fields before pagination. Never inspect announce
+            // paths (they may contain credentials) or walk the filesystem.
+            let m_search = search_tokens.is_empty()
+                || (search_is_hex
+                    && ascii_contains_folded(&hex40(&t.info_hash), search_raw.as_bytes()))
+                || search_tokens.iter().zip(&search_masks).all(|(tok, mask)| {
+                    name_has_token(&t.meta.name, tok)
+                        || f.tag_bits & mask != 0
+                        || (f.tag_bits & (1u64 << crate::store::TAG_OVERFLOW_BIT) != 0
+                            && facts.overflow_tags.get(&t.info_hash).is_some_and(|tags| {
+                                tags.iter().any(|tag| name_has_token(tag, tok))
+                            }))
+                        || name_has_token(facts.category(f.category_id), tok)
+                        || name_has_token(&tracker_names[tracker_id as usize], tok)
+                        || (t.meta.name.is_empty()
+                            && ascii_contains_folded(&hex40(&t.info_hash), tok.as_bytes()))
+                        || t.meta
+                            .any_file_path(|path| name_has_token(&path.to_string_lossy(), tok))
+                });
             let m_tracker = (trk_inc.is_empty() || trk_flag_inc[tracker_id as usize])
                 && !trk_flag_exc[tracker_id as usize];
             // A torrent with no tracker error is in no class, so it can never be

@@ -80,6 +80,10 @@ curl -s --compressed -H "X-Api-Key: $KEY" \
   "$HY/api/hoard/page?category=tv&limit=100&sort=added_time"
 ```
 
+The Hoard page's `search` matches all words across the torrent name, original
+and renamed file paths, category, tags and primary tracker host before paging.
+Use `sort=total_upload` to order by cumulative bytes sent.
+
 Create a category (there is no default save path, so adds need one):
 
 ```bash
@@ -221,7 +225,7 @@ Body: `{"selection": ..., "params": {...}}`, strict (unknown keys → 400).
 
 | Route | Method | Purpose | Status |
 |---|---|---|---|
-| `/api/announce/{health,policy}`, `/api/announce/errors?host=` | GET | Tracker health, live policy, error details. Every engine (extra ones included, keyed by id); `badges` count distinct trackers, not one per engine. | ✓ |
+| `/api/announce/{health,policy}`, `/api/announce/errors?host=` | GET | Tracker health, live policy, error details (each engine includes its ID and role). Every engine (extra ones included, keyed by id); `badges` count distinct trackers, not one per engine. | ✓ |
 | `/api/announce/ip-modes` | GET, POST | `{"host","mode"}` IP family per tracker. | ✓ |
 | `/api/announce/passkeys` | GET, POST | GET: `{host: "********"}` for each host that has a passkey (the value is never returned). POST `{"host","passkey"}` (empty passkey clears; the mask leaves it unchanged). | ✓ |
 | `/api/announce/min-seed` | POST | `{"host","hours"}` or `{"host","clear":true}`. | ✓ |
