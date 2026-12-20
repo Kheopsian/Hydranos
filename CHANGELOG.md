@@ -383,7 +383,6 @@ section; this file never holds one.
 
 - When the table that tracks sources of unknown-info_hash handshakes is full,
   the oldest entry now makes room for a new source, which keeps being counted.
-  `max_unknown_infohash_per_ip` keeps its default (0, off).
 
 - The port mapping asked the gateway of a later default route when the first one, a tunnel's, had none, so the request could go to the local network instead of through the tunnel. The first default route now decides, and without a gateway no mapping is attempted.
 
@@ -510,10 +509,11 @@ section; this file never holds one.
 
 ### Added
 
-- `tracker_refuse_internal` (default `false`, nothing changes): when `true`, no
-  announce, scrape or magnet lookup goes to a tracker whose URL writes a
-  loopback, private or link-local address. A public torrent that announces to
-  such an address is logged once, whatever the setting.
+- `tracker_refuse_internal` (default `true`): no announce, scrape or magnet
+  lookup goes to a tracker whose URL writes a loopback, private or link-local
+  address (or `localhost`). If a tracker of yours is on your LAN, set
+  `tracker_refuse_internal = false`. A public torrent that announces to such an
+  address is logged once, whatever the setting.
 
 - New `[daemon] tls_cert` and `tls_key` (paths of a PEM certificate chain and a
   PEM private key): when both are set the API answers https on its port, so the
@@ -573,11 +573,6 @@ section; this file never holds one.
   `clone_unmeasurable_files`.
 
 ### Changed
-
-- `tracker_refuse_internal` now defaults to `true` (it was `false`): no
-  announce, scrape or magnet lookup goes to a tracker whose URL writes a
-  loopback, private or link-local address (or `localhost`). If a tracker of
-  yours is on your LAN, set `tracker_refuse_internal = false`.
 
 - `/metrics` and the detail of `/health` (uptime, store, engines, problems) now
   need the API key by default. Without it `/health` still answers the status
