@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hydranos - Torrent Daemon</title>
     <link rel="icon" type="image/png" href="/static/hydra-logo.png">
-    <link rel="stylesheet" href="/static/style.css?v=1.6.5-hoard-volumes">
+    <link rel="stylesheet" href="/static/style.css?v=1.6.9-benchmark-mobile">
     <!-- Before the stylesheet paints anything. app.js loads at the end of the
          body, so choosing the theme there means a dark flash on a light theme
          and a navy one on every other. A file of its own, since the page
@@ -1449,88 +1449,69 @@
                 <h2>Benchmark</h2>
             </div>
 
-            <!-- Live metrics -->
-            <div class="bm-metrics-grid">
-                <div class="bm-metric-card">
-                    <span class="bm-metric-label">Upload Race</span>
-                    <span class="bm-metric-value" id="bm-race-upload">--</span>
-                </div>
-                <div class="bm-metric-card">
-                    <span class="bm-metric-label">Download Race</span>
-                    <span class="bm-metric-value" id="bm-race-download">--</span>
-                </div>
-                <div class="bm-metric-card">
-                    <span class="bm-metric-label">Upload Hoard</span>
-                    <span class="bm-metric-value" id="bm-hoard-upload">--</span>
-                </div>
-                <div class="bm-metric-card">
-                    <span class="bm-metric-label">Peers Race</span>
-                    <span class="bm-metric-value" id="bm-race-peers">--</span>
-                </div>
-                <div class="bm-metric-card">
-                    <span class="bm-metric-label">IOWait</span>
-                    <span class="bm-metric-value" id="bm-iowait">--</span>
-                </div>
-                <div class="bm-metric-card" data-zfs-only>
-                    <span class="bm-metric-label">ARC Hit Rate</span>
-                    <span class="bm-metric-value" id="bm-arc-hit">--</span>
-                </div>
-                <div class="bm-metric-card" data-zfs-only>
-                    <span class="bm-metric-label">ARC Miss/s</span>
-                    <span class="bm-metric-value" id="bm-arc-miss">--</span>
-                </div>
-                <div class="bm-metric-card" data-zfs-only>
-                    <span class="bm-metric-label">ARC Size</span>
-                    <span class="bm-metric-value" id="bm-arc-size">--</span>
-                </div>
-                <!-- The daemon's own read cache: on every host, ZFS or not. Rates
-                     come from two frames' counters (see _renderReadCache). -->
-                <div class="bm-metric-card" title="Peer requests answered from memory instead of the disk">
-                    <span class="bm-metric-label">Read Cache Hit Rate</span>
-                    <span class="bm-metric-value" id="bm-rc-hit">--</span>
-                </div>
-                <div class="bm-metric-card" title="Slices read from disk because the cache did not hold them">
-                    <span class="bm-metric-label">Read Cache Reads/s</span>
-                    <span class="bm-metric-value" id="bm-rc-reads">--</span>
-                </div>
-                <div class="bm-metric-card" title="Bytes held now / budget ([daemon] read_cache_mb)">
-                    <span class="bm-metric-label">Read Cache Size</span>
-                    <span class="bm-metric-value" id="bm-rc-size">--</span>
-                </div>
-                <div class="bm-metric-card" title="Slices read ahead that left the cache unused: a disk read for nothing">
-                    <span class="bm-metric-label">Read-ahead Wasted</span>
-                    <span class="bm-metric-value" id="bm-rc-waste">--</span>
-                </div>
+            <div id="bm-live">
+            <!-- Live metrics: one table row per engine, then one line per group. -->
+            <div class="bm-live-cols">
+            <div class="bm-live-left">
+            <div class="bm-eng-wrap">
+                <table class="bm-compare-table bm-eng-table">
+                    <thead><tr><th>Engine</th><th class="num">Upload</th><th class="num">Download</th><th class="num">Peers</th><th class="num">Torrents</th></tr></thead>
+                    <tbody>
+                    <tr id="bm-row-race">
+                        <td class="bm-eng-name">race</td>
+                        <td class="num" id="bm-race-upload">--</td>
+                        <td class="num" id="bm-race-download">--</td>
+                        <td class="num" id="bm-race-peers">--</td>
+                        <td class="num" id="bm-race-torrents">--</td>
+                    </tr>
+                    <tr id="bm-row-hoard">
+                        <td class="bm-eng-name">hoard</td>
+                        <td class="num" id="bm-hoard-upload">--</td>
+                        <td class="num" id="bm-hoard-download">--</td>
+                        <td class="num" id="bm-hoard-peers">--</td>
+                        <td class="num" id="bm-hoard-torrents">--</td>
+                    </tr>
+                    </tbody>
+                    <tbody id="bm-extra-engines"></tbody>
+                </table>
             </div>
+            </div>
+            <div class="bm-live-right">
 
-            <!-- Engines beyond race and hoard: upload, download and peers each,
-                 filled by _renderExtraBenchCards. Hidden when there are none. -->
-            <div class="bm-metrics-grid" id="bm-extra-engines" style="display:none"></div>
-
+            <div class="bm-kv" title="">
+                <span class="bm-kv-label">Disk</span>
+                <span class="bm-kv-items">
+                    <span class="bm-kv-item"><span class="bm-kv-k">IOWait</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-iowait">--</span></span></span>
+                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">ARC hit</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-hit">--</span></span></span>
+                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">ARC miss</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-miss">--</span></span></span>
+                    <span class="bm-kv-item" data-zfs-only><span class="bm-kv-k">ARC size</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-arc-size">--</span></span></span>
+                </span>
+            </div>
+            <!-- The daemon's own read cache: on every host, ZFS or not. Rates
+                 come from two frames' counters (see _renderReadCache). -->
+            <div class="bm-kv">
+                <span class="bm-kv-label">Read cache</span>
+                <span class="bm-kv-items">
+                    <span class="bm-kv-item" title="Peer requests answered from memory instead of the disk"><span class="bm-kv-k">hit</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-rc-hit">--</span></span></span>
+                    <span class="bm-kv-item" title="Slices read from disk because the cache did not hold them"><span class="bm-kv-k">reads</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-rc-reads">--</span></span></span>
+                    <span class="bm-kv-item" title="Bytes held now / budget ([daemon] read_cache_mb)"><span class="bm-kv-k">size / budget</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-rc-size">--</span> <span class="bm-metric-sub" id="bm-rc-size-sub"></span></span></span>
+                    <span class="bm-kv-item" title="Slices read ahead that left the cache unused: a disk read for nothing"><span class="bm-kv-k">read-ahead wasted</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-rc-waste">--</span></span></span>
+                </span>
+            </div>
             <!-- Is the announce schedule keeping up? Figures, not a chart: on a
                  healthy node lateness is zero, and a chart of zeros is noise.
                  The history lives in the Announce Rate chart below. -->
-            <div class="bm-metrics-grid bm-announce-grid">
-                <div class="bm-metric-card" title="Hoard announces per second over the last 5 minutes, against what every torrent's interval requires.">
-                    <span class="bm-metric-label">Announces</span>
-                    <span class="bm-metric-value" id="bm-ann-rate">--</span>
-                    <span class="bm-metric-sub" id="bm-ann-rate-sub"></span>
-                </div>
-                <div class="bm-metric-card" title="Hoard torrents whose announce deadline passed more than 5 seconds ago.">
-                    <span class="bm-metric-label">Late</span>
-                    <span class="bm-metric-value" id="bm-ann-late">--</span>
-                    <span class="bm-metric-sub" id="bm-ann-late-sub"></span>
-                </div>
-                <div class="bm-metric-card" title="Announces out now, against how many are allowed. Each tracker has its own limit, raised while it answers at its usual speed and lowered as soon as it slows down, refuses (429) or times out.">
-                    <span class="bm-metric-label">In flight</span>
-                    <span class="bm-metric-value" id="bm-ann-conc">--</span>
-                    <span class="bm-metric-sub" id="bm-ann-conc-sub"></span>
-                </div>
-                <div class="bm-metric-card" title="Share of tracker answers that were 429 Too Many Requests over the last 10 seconds. Above 2% the announcer backs off.">
-                    <span class="bm-metric-label">Refused (429)</span>
-                    <span class="bm-metric-value" id="bm-ann-429">--</span>
-                    <span class="bm-metric-sub" id="bm-ann-429-sub"></span>
-                </div>
+            <div class="bm-kv">
+                <span class="bm-kv-label">Announces</span>
+                <span class="bm-kv-items">
+                    <span class="bm-kv-item" title="Hoard announces per second over the last 5 minutes, against what every torrent's interval requires."><span class="bm-kv-k">rate</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-ann-rate">--</span> <span class="bm-metric-sub" id="bm-ann-rate-sub"></span></span></span>
+                    <span class="bm-kv-item" title="Hoard torrents whose announce deadline passed more than 5 seconds ago."><span class="bm-kv-k">late</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-ann-late">--</span> <span class="bm-metric-sub" id="bm-ann-late-sub"></span></span></span>
+                    <span class="bm-kv-item" title="Announces out now, against how many are allowed. Each tracker has its own limit, raised while it answers at its usual speed and lowered as soon as it slows down, refuses (429) or times out."><span class="bm-kv-k">in flight</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-ann-conc">--</span> <span class="bm-metric-sub" id="bm-ann-conc-sub"></span></span></span>
+                    <span class="bm-kv-item" title="Share of tracker answers that were 429 Too Many Requests over the last 10 seconds. Above 2% the announcer backs off."><span class="bm-kv-k">refused (429)</span><span class="bm-kv-v"><span class="bm-metric-value" id="bm-ann-429">--</span> <span class="bm-metric-sub" id="bm-ann-429-sub"></span> <span class="bm-metric-sub bm-kv-note" id="bm-ann-note"></span></span></span>
+                </span>
+            </div>
+            </div>
+            </div>
             </div>
 
             <!-- Range selector + charts -->
@@ -1962,7 +1943,7 @@
 
     <script src="/static/inline-handlers.js?v=1.0.0"></script>
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.143-engine-folder-actions-i2p-engines-dht-swarm"></script>
+    <script src="/static/app.js?v=1.6.144-benchmark-groups"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>
