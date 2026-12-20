@@ -460,7 +460,7 @@ nav {
     border-bottom-color: var(--accent-hoard);
 }
 
-.tab:last-child {
+.tab[data-tab="add"] {
     margin-left: auto;
     color: var(--accent-hoard);
     font-weight: 600;
@@ -4482,7 +4482,7 @@ nav {
     border-bottom-color: var(--accent);
 }
 /* "+ Add Torrent" is an action, not a place: it reads as a button. */
-.tab:last-child {
+.tab[data-tab="add"] {
     align-self: center;
     margin-left: auto;
     padding: 6px 14px;
@@ -4492,8 +4492,8 @@ nav {
     color: var(--accent);
     font-weight: 600;
 }
-.tab:last-child:hover,
-.tab:last-child.active {
+.tab[data-tab="add"]:hover,
+.tab[data-tab="add"].active {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 18%, transparent);
     color: var(--accent);
@@ -4739,7 +4739,7 @@ tbody > tr:only-child:hover > td[colspan] { background: transparent; }
 .changelog-card .changelog > h1:first-child { display: none; }
 
 @media (max-width: 768px) {
-    .tab:last-child { margin-left: 0; }
+    .tab[data-tab="add"] { margin-left: 0; }
     .subhead { margin-top: 24px; }
     .cat-form-actions .btn-cancel { margin-left: 0; }
     #tab-add .add-form-container, .add-preview-col { padding: 14px; }
@@ -4798,6 +4798,7 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
 .tracker-alert-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
 .tracker-alert-badges .tab-badge { margin-left: 0; white-space: nowrap; }
 #tracker-alert-summary { line-height: 1.6; margin-bottom: 12px; }
+.search-files { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; cursor: pointer; }
 .tracker-nav { display: inline-flex; align-items: center; }
 .tracker-alert-badges button { border: 0; cursor: pointer; }
 .tracker-alert-badges button:hover { text-decoration: underline; }

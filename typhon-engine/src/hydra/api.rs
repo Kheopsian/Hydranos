@@ -4185,6 +4185,8 @@ pub(crate) async fn engine_page_value(
     };
 
     let param = |k: &str| query_param(query, k).unwrap_or_default();
+    // File lists can dwarf the catalogue. Only walk them on explicit request.
+    let search_files = param("search_files") == "1";
     let search_raw = param("search").trim().to_lowercase();
     // Tokens are ANDed and order-free, so "demo music" and "music demo" both
     // find "demo_03_music.bin". Split once per request, never per row.
@@ -4448,8 +4450,9 @@ pub(crate) async fn engine_page_value(
                         || name_has_token(&tracker_names[tracker_id as usize], tok)
                         || (t.meta.name.is_empty()
                             && ascii_contains_folded(&hex40(&t.info_hash), tok.as_bytes()))
-                        || t.meta
-                            .any_file_path(|path| name_has_token(&path.to_string_lossy(), tok))
+                        || (search_files
+                            && t.meta
+                                .any_file_path(|path| name_has_token(&path.to_string_lossy(), tok)))
                 });
             let m_tracker = (trk_inc.is_empty() || trk_flag_inc[tracker_id as usize])
                 && !trk_flag_exc[tracker_id as usize];

@@ -63,3 +63,18 @@ const matches = new Function(src.match(/const _SEARCH_SEP = .*;/)[0] + grab('_se
 const row = {name:'Episode_07.mkv', tags:['Favoris'], category:'Films', tracker_host:'tracker.example'};
 assert(matches(row, 'films EXAMPLE fav 07.mkv'));
 assert(!matches(row, 'films musique'));
+
+const filters = new Function('document', `
+    const _hoardEngine = "", _hoardStateFilter = "";
+    const _hoardCatInc=[], _hoardCatExc=[], _hoardTagInc=[], _hoardTagExc=[],
+          _hoardTrackerInc=[], _hoardTrackerExc=[], _hoardErrInc=[], _hoardErrExc=[];
+    ${grab('_hoardFilterParams')}
+    return () => _hoardFilterParams(new URLSearchParams());
+`);
+const searchBox = {value:'episode'}, filesBox = {checked:false};
+const query = filters({getElementById: id => id === 'hoard-search' ? searchBox : filesBox});
+assert.equal(query().get('search_files'), null);
+filesBox.checked = true;
+assert.equal(query().get('search_files'), '1');
+searchBox.value = '';
+assert.equal(query().get('search_files'), null);

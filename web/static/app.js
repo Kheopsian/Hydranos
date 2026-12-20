@@ -3521,7 +3521,10 @@ function _selectHoardEngine(id) {
 function _hoardFilterParams(q) {
     if (_hoardEngine) q.set("local_engine", _hoardEngine);
     const search = document.getElementById("hoard-search")?.value || "";
-    if (search) q.set("search", search);
+    if (search) {
+        q.set("search", search);
+        if (document.getElementById("hoard-search-files")?.checked) q.set("search_files", "1");
+    }
     if (_hoardCatInc.length) q.set("category", _hoardCatInc.join(","));
     if (_hoardCatExc.length) q.set("category_not", _hoardCatExc.join(","));
     if (_hoardTagInc.length) q.set("tag", _hoardTagInc.join(","));
@@ -3800,6 +3803,8 @@ function resetHoardFilters() {
     _paintCheckPills();
     const box = document.getElementById("hoard-search");
     if (box) box.value = "";
+    const files = document.getElementById("hoard-search-files");
+    if (files) files.checked = false;
     document.querySelectorAll(".chip-state").forEach(c => {
         c.classList.toggle("active", c.dataset.state === "");
     });
@@ -11105,6 +11110,8 @@ function showTrackerErrorTorrents(host, listClasses, engine) {
     _paintCheckPills();
     const box = document.getElementById("hoard-search");
     if (box) box.value = "";
+    const files = document.getElementById("hoard-search-files");
+    if (files) files.checked = false;
     document.querySelectorAll(".chip-state").forEach(c => {
         c.classList.toggle("active", c.dataset.state === "");
     });

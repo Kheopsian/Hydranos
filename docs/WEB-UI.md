@@ -20,7 +20,9 @@ Dropping opens the form with a preview; nothing is uploaded until you press
 ## Finding torrents and tracker errors
 
 Click **Uploaded** in Race or Hoard to sort by cumulative bytes sent.
-In Hoard, a search like `films favourites mkv` can match a category, a tag
+In Hoard, select **Include files** to search original and renamed file paths.
+This is off by default to avoid scanning large file lists on every refresh.
+With it enabled, a search like `films favourites mkv` can match a category, a tag
 and a file name on the same torrent. Click a filter heading to fold it.
 A dot marks a group with active filters. The browser remembers each fold.
 

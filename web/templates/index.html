@@ -483,7 +483,8 @@
                  "945 with peers" are sub-pixel slivers: the bar read as full and
                  said nothing the summary line above does not say in numbers. -->
             <div class="hoard-filter-bar">
-                <input type="text" id="hoard-search" placeholder="Name, file, tag, category, tracker…" aria-label="Name, file, tag, category, tracker…" data-on-input="scheduleHoardPage(250)">
+                <input type="text" id="hoard-search" placeholder="Name, tag, category, tracker…" aria-label="Name, tag, category, tracker…" data-on-input="scheduleHoardPage(250)">
+                <label class="search-files"><input type="checkbox" id="hoard-search-files" autocomplete="off" data-on-change="scheduleHoardPage(0)"><span>Include files</span></label>
                 <span id="hoard-filter-count"></span>
                 <!-- Ctrl+A for a phone: everything the filters match, not the
                      rows on screen; clears the selection once there is one. -->

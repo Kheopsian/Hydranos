@@ -324,10 +324,14 @@ async fn search_combines_metadata_and_file_names_before_paging() {
     let all = engine.manager.all();
     let torrent = all.iter().find(|t| t.meta.name == "alpha").unwrap();
     torrent.meta.set_disk_rel(0, "Episode_07.mkv".into());
+    let by_name = engine_page_value(&s.state, "hoard", "search=episode.07").await;
+    assert_eq!(by_name["filtered"], 0);
+    let metadata = engine_page_value(&s.state, "hoard", "search=fav+films+example").await;
+    assert_eq!(metadata["filtered"], 1);
     let page = engine_page_value(
         &s.state,
         "hoard",
-        "search=FILMS%20fav%20example%20episode.07%20alpha&limit=1&facets=1",
+        "search=FILMS%20fav%20example%20episode.07%20alpha&search_files=1&limit=1&facets=1",
     )
     .await;
     assert_eq!(page["filtered"], 1, "{page}");

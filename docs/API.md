@@ -80,8 +80,9 @@ curl -s --compressed -H "X-Api-Key: $KEY" \
   "$HY/api/hoard/page?category=tv&limit=100&sort=added_time"
 ```
 
-The Hoard page's `search` matches all words across the torrent name, original
-and renamed file paths, category, tags and primary tracker host before paging.
+The Hoard page's `search` matches all words across the torrent name,
+category, tags and primary tracker host before paging. Set `search_files=1`
+to also search original and renamed file paths (off by default).
 Use `sort=total_upload` to order by cumulative bytes sent.
 
 Create a category (there is no default save path, so adds need one):
