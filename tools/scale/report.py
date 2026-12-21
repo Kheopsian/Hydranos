@@ -16,6 +16,9 @@ Charts:
   series_<client>_<count>.svg  CPU, private memory and announce rate over the whole run
   projected_*.svg   memory, CPU and check time extended to 1k, 3k and 100k torrents from a
                     straight line per client. PROJECTIONS, not measurements (see --fit-max)
+Only tiers made with this checkout's harness (client settings included), with
+the same run parameters and, for Hydranos, one image are drawn: those of the
+newest such tier. --all-versions draws everything and says so on the page.
 Where several ladders ran the same client and count, the newest successful run
 wins; failed tiers are listed at the end of index.html. CPU figures above the
 run's cap are sampling errors and are left blank (the raw files keep them).
@@ -35,6 +38,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ladder  # noqa: E402  (row() turns result.json into the flat numbers)
+import run as run_harness  # noqa: E402  (the harness version)
 
 COLORS = {"hydranos": "#1f77b4", "qbittorrent": "#ff7f0e", "transmission": "#2ca02c", "rtorrent": "#d62728"}
 PHASE_FILL = {"warmup": "#eef6ff", "first_start": "#eeeeee", "add": "#ffe9b3", "check": "#ffd27a", "steady": "#dcefff",
@@ -206,11 +210,35 @@ def possible_cpu(value, cpus):
     return v if v is not None and v <= cpus * 1.1 else None
 
 
-def collect(work, only=None):
+def comparable(found, harness):
+    """Splits (stamp, row) pairs into those that can share a chart and those
+    that cannot: another harness, other run parameters than the newest tier's,
+    or another Hydranos image than the newest Hydranos tier's."""
+    left_out, same = [], []
+    for stamp, row in sorted(found, key=lambda x: x[0], reverse=True):
+        if row.get("harness") != harness:
+            left_out.append((row["ladder"], row["count"], "made with another harness version (%s, now %s)"
+                             % (row.get("harness") or "unrecorded", harness)))
+        else:
+            same.append((stamp, row))
+    params = same[0][1].get("params") if same else None
+    image = next((r.get("image_id") for _, r in same if r["client"] == "hydranos"), None)
+    kept = []
+    for stamp, row in same:
+        if row.get("params") != params:
+            left_out.append((row["ladder"], row["count"], "other run parameters than the newest tier"))
+        elif row["client"] == "hydranos" and row.get("image_id") != image:
+            left_out.append((row["ladder"], row["count"], "another Hydranos image than the newest tier"))
+        else:
+            kept.append((stamp, row))
+    return kept, left_out
+
+
+def collect(work, only=None, all_versions=False):
     """One row per client and torrent count: the newest tier that succeeded
     among the ladders. `only`: folder names to take (default: all ladder
     folders under work). Returns (rows, the tiers left out and why)."""
-    newest, left_out = {}, []
+    newest, found, left_out = {}, [], []
     for ldir in sorted(glob.glob(os.path.join(work, "ladder-*"))):
         name = os.path.basename(ldir)
         if only and name not in only:
@@ -241,12 +269,18 @@ def collect(work, only=None):
                         "run_dir": run, "cpus": cpus, "mem": (lad.get("args") or {}).get("mem"), "ladder": name})
             # results folders are named by their start time
             stamp = os.path.basename(tier["results"].replace("\\", "/"))
-            old = newest.get((client, count))
-            if old:
-                drop = old[1] if stamp > old[0] else row
-                left_out.append((drop["ladder"], count, "a newer run of this tier exists"))
-            if not old or stamp > old[0]:
-                newest[(client, count)] = (stamp, row)
+            found.append((stamp, row))
+    if not all_versions:
+        found, other = comparable(found, run_harness.harness_version())
+        left_out += other
+    for stamp, row in found:
+        key = (row["client"], row["count"])
+        old = newest.get(key)
+        if old:
+            drop = old[1] if stamp > old[0] else row
+            left_out.append((drop["ladder"], row["count"], "a newer run of this tier exists"))
+        if not old or stamp > old[0]:
+            newest[key] = (stamp, row)
     return [row for _, row in newest.values()], left_out
 
 
@@ -444,8 +478,7 @@ def projection_html(rows, charts, fit_max):
            "y = a + b&middot;n is fitted on its measured counts from 1 to %d (<code>--fit-max</code>) and extended "
            "to %s torrents. It assumes growth stays linear: it cannot see caps, swapping, a full CPU, longer "
            "announce cycles or anything else that only starts at a larger count. Measured tiers above the fit "
-           "are held out and compared below. The tiers can come from different builds and steady lengths "
-           "(see the tables above).</p>" % (fit_max, ", ".join(_count_label(n) for n in TARGETS))]
+           "are held out and compared below.</p>" % (fit_max, ", ".join(_count_label(n) for n in TARGETS))]
     table = []
     for fname, title, unit, key, scale, cap in PROJECTIONS:
         series = per_client(rows, key, scale)
@@ -496,12 +529,14 @@ def main():
     ap.add_argument("--fit-max", type=int, default=1000,
                     help="largest torrent count the projections are fitted on; larger measured tiers are "
                          "held out to show the error (default 1000)")
+    ap.add_argument("--all-versions", action="store_true",
+                    help="also draw tiers from other harness versions, run parameters and Hydranos images")
     a = ap.parse_args()
     work = os.path.abspath(a.work)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = os.path.join(work, "report-" + stamp)
     os.makedirs(os.path.join(out, "charts"), exist_ok=True)
-    rows, left_out = collect(work, set(a.ladder) if a.ladder else None)
+    rows, left_out = collect(work, set(a.ladder) if a.ladder else None, a.all_versions)
     if not rows:
         raise SystemExit("no successful ladder tier under %s" % work)
     copy_raw(rows, out)
@@ -526,8 +561,10 @@ def main():
              "table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ccc;padding:3px 6px}"
              "svg{max-width:100%;height:auto}</style>",
              "<h1>Hydranos and the other clients: scale ladder</h1>",
+             "<p><strong>WARNING: drawn with --all-versions. These charts mix harness versions, run "
+             "parameters or Hydranos images and do not compare like with like.</strong></p>" if a.all_versions else "",
              "<p>Generated %s from <code>%s</code>. One row per client and torrent count, the newest "
-             "successful run of each, so rows can come from different builds (see client_version). "
+             "successful run of each. "
              "Charts draw a dashed least-squares line; a linear system has points on it.</p>" % (
                  time.strftime("%Y-%m-%d %H:%M"), html.escape(work))]
     for fname, title, xl, yl, cols in specs:

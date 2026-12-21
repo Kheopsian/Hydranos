@@ -70,6 +70,9 @@ def row(res):
         "log_violations": dig(res, "log_analysis.violations_total"),
         "announce_check": {True: "ok", False: "FAILED"}.get((res.get("announce_check") or {}).get("ok")),
         "client_version": res.get("client_version") or res.get("hydranos_version"),
+        "harness": res.get("harness"),
+        "image_id": res.get("image_id"),
+        "params": res.get("params"),
         "error": res.get("error"),
     }
 
@@ -92,15 +95,25 @@ def main():
     ap.add_argument("--counts", default="100,200,300,500,1000")
     ap.add_argument("--avg-kib", type=int, default=20,
                     help="mean payload per torrent; 20 keeps 300k near 6 GB of payload (default 20)")
-    ap.add_argument("--steady", type=int, default=300, help="steady-state seconds per tier (default 300)")
+    ap.add_argument("--interval", type=int, default=300,
+                    help="announce interval the tracker advertises (default 300, the shortest qBittorrent keeps to)")
+    ap.add_argument("--warmup", type=int, default=60,
+                    help="seconds between the checks and the measured window (default 60; above about 6000 "
+                         "torrents Hydranos needs 1800 to have announced them all)")
+    ap.add_argument("--steady", type=int, default=330,
+                    help="measured seconds per tier, at least one interval (default 330)")
+    ap.add_argument("--tracker-profile", default="clean", choices=["default", "clean"],
+                    help="clean (default): no injected faults, so the curve has no random noise")
     ap.add_argument("--outage-at", type=int, default=120, help="outage starts this many s into steady state")
-    ap.add_argument("--outage-for", type=int, default=120, help="outage length, s")
-    ap.add_argument("--settle", type=int, default=60, help="seconds after each restart before the next step")
+    ap.add_argument("--outage-for", type=int, default=0, help="outage length, s (default 0: none)")
+    ap.add_argument("--settle", type=int, default=30, help="seconds after each restart before the next step")
     ap.add_argument("--check-timeout", type=int, default=28800,
                     help="seconds to wait for hash checks (default 8 h: qBittorrent hashes ~1.5 torrents/s)")
     ap.add_argument("--cpus", default="4")
     ap.add_argument("--mem", default="4g")
     a = ap.parse_args()
+    if a.steady < a.interval:
+        raise SystemExit("--steady must be at least --interval, or the announces cannot be checked")
     work = os.path.abspath(a.work)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = os.path.join(work, "ladder-%s-%s" % (a.client, stamp))
@@ -108,7 +121,8 @@ def main():
     rows, log = [], []
     for c in [int(x) for x in a.counts.split(",") if x.strip()]:
         cmd = [sys.executable, RUN, "--work", work, "--count", str(c), "--avg-kib", str(a.avg_kib),
-               "--steady", str(a.steady), "--client", a.client, "--runs", "1",
+               "--steady", str(a.steady), "--interval", str(a.interval), "--warmup", str(a.warmup),
+               "--tracker-profile", a.tracker_profile, "--client", a.client, "--runs", "1",
                "--cpus", a.cpus, "--mem", a.mem, "--check-timeout", str(a.check_timeout),
                "--outage-at", str(a.outage_at), "--outage-for", str(a.outage_for), "--settle", str(a.settle)]
         if a.client == "hydranos" and a.image:

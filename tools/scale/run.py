@@ -194,7 +194,10 @@ class Run:
         if hasattr(os, "getuid"):
             env["SCALE_UID"], env["SCALE_GID"] = str(os.getuid()), str(os.getgid())
         self.dc = Compose(env)
-        self.r = {"run": n, "tracker": a.tracker}
+        self.r = {"run": n, "tracker": a.tracker, "harness": harness_version(),
+                  "params": {k: getattr(a, k) for k in ("interval", "warmup", "steady", "tracker", "tracker_profile",
+                                                        "outage_at", "outage_for", "settle", "cpus", "mem",
+                                                        "avg_kib")}}
         self.key = None
         self.timeline = []
         os.makedirs(self.dir, exist_ok=True)
@@ -907,6 +910,19 @@ def file_hash(*paths):
     return h.hexdigest()
 
 
+# What shapes the figures. report.py and ladder.py are not in it: they only
+# read results.
+HARNESS_FILES = ("compose.yml", "run.py", "sample.py", "clients.py", "catalogue.py", "trackers.py", "tracker.py",
+                 "analyse_log.py", "nginx/faults.js", "nginx/torrust.toml", "clients/*/*")
+
+
+def harness_version():
+    """A short hash of the harness, every client's settings included. Results
+    with different ones are not compared."""
+    paths = sorted(p for f in HARNESS_FILES for p in glob.glob(os.path.join(HERE, *f.split("/"))))
+    return file_hash(*paths)[:12]
+
+
 def compose_default(var, override=None):
     if override:
         return override
@@ -959,6 +975,7 @@ def metadata(a, manifest):
                    "os": info.get("OperatingSystem"), "cgroup": info.get("CgroupVersion"),
                    "ncpu": info.get("NCPU"), "mem_total": info.get("MemTotal"),
                    "storage_driver": info.get("Driver")},
+        "harness": harness_version(),
         "config_hash": hashlib.sha256((file_hash(COMPOSE, *[os.path.join(HERE, f) for f in (
                                            "tracker.py", "catalogue.py", "run.py", "trackers.py", "analyse_log.py",
                                            "sample.py", "clients.py", "nginx/faults.js", "nginx/torrust.toml")],
