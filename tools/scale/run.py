@@ -57,6 +57,20 @@ PROJECT = "hydranos-scale"
 ALL_PROFILES = ["torrust", "opentracker", "homemade", "tools"]
 SAVE_PATH = "/data/payload"
 
+# Hydranos's first config: the image's own template with DHT, PEX and LSD off,
+# as in the other clients' settings (clients/). The entrypoint seeds a config
+# only when there is none, so this does what it would do, then the three keys.
+HYDRANOS_CONFIG_SH = (
+    "set -e; cp /app/configs/default.toml /config/default.toml; "
+    "sed -i -e 's/^enable_dht = .*/enable_dht = false/' -e 's/^enable_pex = .*/enable_pex = false/' "
+    "-e 's/^enable_lsd = .*/enable_lsd = false/' -e 's#^data_dir = .*#data_dir = \"/config\"#' "
+    "/config/default.toml; "
+    "if grep -q '^\\[network\\]' /config/default.toml; then "
+    "sed -i '/^\\[network\\]/a mode_unconfirmed = true' /config/default.toml; "
+    "else printf '\\n[network]\\nmode_unconfirmed = true\\n' >> /config/default.toml; fi; "
+    "for k in enable_dht enable_pex enable_lsd; do test $(grep -c \"^$k = false\" /config/default.toml) -eq 2; done; "
+    "chmod 600 /config/default.toml; chown -R ${PUID:-1000}:${PGID:-1000} /config")
+
 
 def log(msg):
     print("[%s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
@@ -265,6 +279,7 @@ class Run:
         t = time.time()
         self.dc("run", "--rm", "loader", capture=True)
         self.r["payload_load_s"] = round(time.time() - t, 1)
+        self.prepare_config()
         log("run %d: %s first start" % (self.n, self.svc))
         t = time.time()
         self.dc("up", "-d", self.svc, capture=True)
@@ -276,6 +291,30 @@ class Run:
         wait_for(self.startup, 120, 0.5, "%s to answer" % self.svc)
         self.wait_ready(300)
         self.r["first_start_ready_s"] = round(time.time() - t, 2)
+
+    def prepare_config(self):
+        self.dc("run", "--rm", "--no-deps", "--entrypoint", "sh", self.svc, "-c", HYDRANOS_CONFIG_SH, capture=True)
+
+    def settings(self):
+        """What the daemon says it runs with, read from its start-up log."""
+        r = self.dc("logs", "--no-color", self.svc, capture=True, check=False)
+        text = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+        engines = re.findall(r"engine starting, announcing engine=(\S+) listen_port=\d+ dht=(\w+) pex=(\w+)", text)
+        return {
+            "dht": any(d == "true" for _, d, _ in engines) if engines else None,
+            "pex": any(p == "true" for _, _, p in engines) if engines else None,
+            "lsd": "[lsd] listening" in text,
+            "utp": "uTP listening" in text or "uTP socket bound" in text,
+            "engines": [e for e, _, _ in engines],
+        }
+
+    def record_settings(self):
+        s = self.settings()
+        self.r["settings"] = s
+        on = [k for k in ("dht", "pex", "lsd", "utp") if s.get(k) is not False and k in s]
+        self.r["settings_check"] = {"ok": not on, "not_off": on}
+        if on:
+            log("run %d: !!! settings differ from the other clients, not off: %s" % (self.n, ", ".join(on)))
 
     def setup(self):
         code = wait_for(self.setup_code, 60, 1, "the setup code in the container log")
@@ -601,6 +640,7 @@ class Run:
         try:
             self.bring_up()
             self.setup()
+            self.record_settings()
             self.add_all()
             self.check_phase()
             log("run %d: added in %.1fs, checks done %.1fs after the add started; %s" % (
@@ -635,6 +675,12 @@ class ClientRun(Run):
         # point it at a port nothing listens on, so those polls fail fast.
         self.api = self.impl.base if hasattr(self.impl, "base") else "http://127.0.0.1:1"
         clients.write_configs(self.dir, a.client)
+
+    def prepare_config(self):
+        pass  # clients/<name>/, copied into the run directory in __init__
+
+    def settings(self):
+        return self.impl.settings()
 
     def startup(self):
         ok, _ = self.impl.ready()
@@ -805,6 +851,8 @@ def write_md(path, meta, summ, results):
     last = results[-1]
     bad = ["run %d: %s" % (r["run"], r["announce_check"]["why"]) for r in results
            if (r.get("announce_check") or {}).get("ok") is False]
+    bad += ["run %d: not switched off: %s" % (r["run"], ", ".join(r["settings_check"]["not_off"])) for r in results
+            if (r.get("settings_check") or {}).get("ok") is False]
     if bad:
         lines[2:2] = ["", "**ANNOUNCE CHECK FAILED, these figures are not usable.** " + " / ".join(bad)]
     if last.get("by_kind"):

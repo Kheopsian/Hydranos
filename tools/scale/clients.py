@@ -5,7 +5,7 @@ scripts would. Only what run.py needs: add .torrent files over existing data,
 wait for hash checks, count torrents by state, and say which state each
 torrent is in. Nothing here tunes the client, so each runs with its own
 defaults apart from the settings in clients/<name>/ (no DHT, no PEX, no LSD,
-the save path at /data/payload, and the WebUI or RPC open to the benchmark).
+no uTP, the save path at /data/payload, and the WebUI or RPC open to the benchmark).
 
 Standard library only. Stdlib xmlrpc is used for rTorrent's XML-RPC.
 """
@@ -68,6 +68,17 @@ class QBittorrent:
         except OSError as e:  # still starting: refused or reset, not an error
             return False, str(e)[:120]
         return st == 200, body.decode("utf-8", "replace").strip()
+
+    def settings(self):
+        st, _, body = _req("GET", self.base + "/api/v2/app/preferences", timeout=30)
+        p = json.loads(body) if st == 200 else {}
+        utp = p.get("bittorrent_protocol")
+        return {"dht": p.get("dht"), "pex": p.get("pex"), "lsd": p.get("lsd"),
+                "utp": None if utp is None else utp != 1,  # 1 = TCP only
+                "encryption": p.get("encryption"), "max_connec": p.get("max_connec"),
+                "max_connec_per_torrent": p.get("max_connec_per_torrent"),
+                "disk_cache_mb": p.get("disk_cache"), "queueing": p.get("queueing_enabled"),
+                "max_active_checking": p.get("max_active_checking_torrents")}
 
     def add_all(self, blobs, batch):
         """Add in groups of `batch` files; qBittorrent takes many per request."""
@@ -152,8 +163,13 @@ class Transmission:
         except Exception as e:  # not up yet
             return False, str(e)[:120]
 
-    def session(self):
-        return self._rpc("session-get")["arguments"]
+    def settings(self):
+        p = self._rpc("session-get")["arguments"]
+        return {"dht": p.get("dht-enabled"), "pex": p.get("pex-enabled"), "lsd": p.get("lpd-enabled"),
+                "utp": p.get("utp-enabled"), "encryption": p.get("encryption"),
+                "peer_limit_global": p.get("peer-limit-global"),
+                "peer_limit_per_torrent": p.get("peer-limit-per-torrent"), "cache_mb": p.get("cache-size-mb"),
+                "version": p.get("version")}
 
     def add_all(self, blobs, batch=None):
         tally = {"added": 0, "present": 0, "refused": 0, "requests": len(blobs)}
@@ -223,6 +239,20 @@ class RTorrent:
             return True, "scgi"
         except Exception as e:
             return False, str(e)[:120]
+
+    def settings(self):
+        def get(method):
+            try:
+                return self.call(method, "", timeout=30)
+            except Exception:  # not in this build: recorded as unknown
+                return None
+        dht = get("dht.statistics")
+        pex = get("protocol.pex")
+        return {"dht": None if not isinstance(dht, dict) else dht.get("dht") != "disable",
+                "pex": None if pex is None else bool(pex),
+                "lsd": False, "utp": False,  # rTorrent has neither
+                "max_open_sockets": get("network.max_open_sockets"),
+                "pieces_memory_max": get("pieces.memory.max"), "version": get("system.client_version")}
 
     def add_all(self, blobs, batch=None):
         tally = {"added": 0, "present": 0, "refused": 0, "requests": len(blobs)}

@@ -121,6 +121,9 @@ services:
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
+      # No uTP: rTorrent has none and the other clients have it switched off.
+      # DHT, PEX and LSD are switched off in the config run.py writes first.
+      TYPHON_DISABLE_UTP: "1"
     ports:
       # Host ports shifted by default so a real Hydranos on this machine
       # (8199, 16171, 16172) is not in the way.
