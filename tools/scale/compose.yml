@@ -102,9 +102,9 @@ services:
       - data:/data
 
   hydranos:
-    # A release, pinned by digest (v4.9.2). Override HYDRANOS_IMAGE to test
+    # A release, pinned by digest (v4.14.0). Override HYDRANOS_IMAGE to test
     # another build; run.py records whatever ran.
-    image: ${HYDRANOS_IMAGE:-ghcr.io/kheopsian/hydranos:v4.9.2@sha256:6d6766bfb79811f4e652331fc2c8be1e1097e1a1bc5e073f2b9741f83bc6d43b}
+    image: ${HYDRANOS_IMAGE:-ghcr.io/kheopsian/hydranos:v4.14.0@sha256:3f760b62f986bc593930ac0f375891eef6d44cba25dbeb62ae4fe526675d90cc}
     # No depends_on: the tracker service depends on the profile; run.py
     # starts it first.
     # The machine envelope: what "a standard machine" means for these numbers.
