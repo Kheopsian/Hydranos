@@ -9,6 +9,7 @@ at the first tier that fails, and keeps what finished.
 
     python tools/scale/ladder.py --work /path/to/scale-work --image hydranos-bench:main-<sha>
     python tools/scale/ladder.py --work /path/to/scale-work --client qbittorrent --counts 10000
+    python tools/scale/ladder.py --work /path/to/scale-work --counts 0,1,2,3,4,5,10,15,20,30,50
 
 Writes <work>/ladder-<client>-<stamp>/ladder.md and ladder.json.
 """
@@ -90,6 +91,7 @@ def main():
     ap.add_argument("--steady", type=int, default=300, help="steady-state seconds per tier (default 300)")
     ap.add_argument("--outage-at", type=int, default=120, help="outage starts this many s into steady state")
     ap.add_argument("--outage-for", type=int, default=120, help="outage length, s")
+    ap.add_argument("--settle", type=int, default=60, help="seconds after each restart before the next step")
     ap.add_argument("--check-timeout", type=int, default=28800,
                     help="seconds to wait for hash checks (default 8 h: qBittorrent hashes ~1.5 torrents/s)")
     ap.add_argument("--cpus", default="4")
@@ -104,7 +106,7 @@ def main():
         cmd = [sys.executable, RUN, "--work", work, "--count", str(c), "--avg-kib", str(a.avg_kib),
                "--steady", str(a.steady), "--client", a.client, "--runs", "1",
                "--cpus", a.cpus, "--mem", a.mem, "--check-timeout", str(a.check_timeout),
-               "--outage-at", str(a.outage_at), "--outage-for", str(a.outage_for)]
+               "--outage-at", str(a.outage_at), "--outage-for", str(a.outage_for), "--settle", str(a.settle)]
         if a.client == "hydranos" and a.image:
             cmd += ["--image", a.image]
         before = set(glob.glob(os.path.join(work, "results", "*")))
