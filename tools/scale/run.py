@@ -53,7 +53,8 @@ import sample  # noqa: E402
 import trackers  # noqa: E402
 
 COMPOSE = os.path.join(HERE, "compose.yml")
-PROJECT = "hydranos-scale"
+# Another name, ports and work directory let two runs go side by side.
+PROJECT = os.environ.get("SCALE_PROJECT", "hydranos-scale")
 ALL_PROFILES = ["torrust", "opentracker", "homemade", "tools"]
 SAVE_PATH = "/data/payload"
 
@@ -671,10 +672,11 @@ class Run:
             self.steady()
             if self.a.ramp:
                 self.ramp()
-            self.restart("graceful")
-            log("run %d: graceful restart ready in %ss" % (self.n, self.r["graceful_restart"]["ready_s"]))
-            self.restart("kill")
-            log("run %d: kill -9 restart ready in %ss" % (self.n, self.r["kill_restart"]["ready_s"]))
+            if not self.a.no_restart:
+                self.restart("graceful")
+                log("run %d: graceful restart ready in %ss" % (self.n, self.r["graceful_restart"]["ready_s"]))
+                self.restart("kill")
+                log("run %d: kill -9 restart ready in %ss" % (self.n, self.r["kill_restart"]["ready_s"]))
         finally:
             if hasattr(self, "sampler"):
                 self.finish()
@@ -1016,6 +1018,7 @@ def main():
     ap.add_argument("--ramp-steps", help="intervals, s (Hydranos floors at 60; default 180,90,60, --quick 60)")
     ap.add_argument("--ramp-profile", default="clean", help="tracker profile during the ramp ('' = keep)")
     ap.add_argument("--settle", type=int, default=60, help="seconds after each restart before the next step")
+    ap.add_argument("--no-restart", action="store_true", help="skip the graceful and kill -9 restarts")
     ap.add_argument("--batch", type=int, default=500, help=".torrent files per upload request")
     ap.add_argument("--add-concurrency", type=int, default=4,
                     help="parallel requests when the build adds one .torrent per request")
@@ -1024,11 +1027,11 @@ def main():
     ap.add_argument("--cpus", default=os.environ.get("HYDRANOS_CPUS", "4"))
     ap.add_argument("--mem", default=os.environ.get("HYDRANOS_MEM", "4g"))
     ap.add_argument("--image", default=os.environ.get("HYDRANOS_IMAGE"))
-    ap.add_argument("--hydranos-port", type=int, default=18199)
+    ap.add_argument("--hydranos-port", type=int, default=int(os.environ.get("HYDRANOS_PORT", 18199)))
     ap.add_argument("--client", default="hydranos", choices=["hydranos"] + sorted(clients.PORTS),
                     help="the daemon under test; the others run the same phases through clients.py")
-    ap.add_argument("--tracker-port", type=int, default=16969)
-    ap.add_argument("--tracker-api-port", type=int, default=16970, help="Torrust REST API / opentracker /stats")
+    ap.add_argument("--tracker-port", type=int, default=int(os.environ.get("TRACKER_PORT", 16969)))
+    ap.add_argument("--tracker-api-port", type=int, default=int(os.environ.get("TRACKER_API_PORT", 16970)), help="Torrust REST API / opentracker /stats")
     ap.add_argument("--keep", action="store_true", help="leave the last run's containers and volumes")
     ap.add_argument("--quick", action="store_true",
                     help="smoke test: 300 torrents, 60 s interval, 150 s steady, short outage")

@@ -111,8 +111,12 @@ def main():
                     help="seconds to wait for hash checks (default 8 h: qBittorrent hashes ~1.5 torrents/s)")
     ap.add_argument("--cpus", default="4")
     ap.add_argument("--mem", default="4g")
+    ap.add_argument("--curve", action="store_true",
+                    help="memory curve only: 30 s warm-up, 60 s measured, no restarts (CPU is not meaningful)")
     a = ap.parse_args()
-    if a.steady < a.interval:
+    if a.curve:
+        a.warmup, a.steady = 30, 60
+    elif a.steady < a.interval:
         raise SystemExit("--steady must be at least --interval, or the announces cannot be checked")
     work = os.path.abspath(a.work)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -125,6 +129,8 @@ def main():
                "--tracker-profile", a.tracker_profile, "--client", a.client, "--runs", "1",
                "--cpus", a.cpus, "--mem", a.mem, "--check-timeout", str(a.check_timeout),
                "--outage-at", str(a.outage_at), "--outage-for", str(a.outage_for), "--settle", str(a.settle)]
+        if a.curve:
+            cmd += ["--no-restart"]
         if a.client == "hydranos" and a.image:
             cmd += ["--image", a.image]
         before = set(glob.glob(os.path.join(work, "results", "*")))

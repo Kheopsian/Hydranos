@@ -172,8 +172,11 @@ def announce_check(log_path, events, torrents, interval):
     if not torrents or start is None or end is None:
         return {"ok": None, "why": "no torrents or no steady window"}
     window = end - start
-    if window < interval:
-        return {"ok": None, "why": "steady window %.0fs shorter than the %ss interval" % (window, interval)}
+    # A window shorter than the interval cannot count re-announces; it can
+    # still tell that every torrent's first announce was answered and read.
+    short = window < interval
+    if short:
+        start = float("-inf")
     ann = read_log(log_path)[0]
     seen, repeated, started, accepted = set(), set(), set(), 0
     for q in ann:
@@ -191,7 +194,7 @@ def announce_check(log_path, events, torrents, interval):
             started.add(key)
         elif ev == "stopped":
             started.discard(key)
-    expected = torrents * window / interval
+    expected = torrents if short else torrents * window / interval
     slack = max(1, torrents // 10)
     missing = max(0, torrents - len(seen))
     why = []
