@@ -264,7 +264,7 @@ class Run:
         t = time.time()
         self.dc("run", "--rm", "loader", capture=True)
         self.r["payload_load_s"] = round(time.time() - t, 1)
-        log("run %d: Hydranos first start" % self.n)
+        log("run %d: %s first start" % (self.n, self.svc))
         t = time.time()
         self.dc("up", "-d", self.svc, capture=True)
         self.cid = self.dc.container(self.svc)
@@ -272,7 +272,7 @@ class Run:
                                       self.a.sample_every)
         self.set_phase("first_start")
         self.sampler.start()
-        wait_for(self.startup, 120, 0.5, "Hydranos to answer")
+        wait_for(self.startup, 120, 0.5, "%s to answer" % self.svc)
         self.wait_ready(300)
         self.r["first_start_ready_s"] = round(time.time() - t, 2)
 
@@ -920,6 +920,8 @@ def main():
         a.steady, a.outage_at, a.outage_for, a.interval, a.settle = 150, 30, 60, 60, 20
         a.ramp_steps = a.ramp_steps or "60"
     a.ramp_steps = a.ramp_steps or "180,90,60"
+    if a.ramp and a.client != "hydranos":
+        raise SystemExit("--ramp needs Hydranos's reannounce API, not offered for --client %s" % a.client)
     if a.tracker != "homemade" and a.outage_mode == "timeout":
         raise SystemExit("--outage-mode timeout needs --tracker homemade (nginx does reset or 503)")
     if a.tracker == "homemade" and a.tracker_config:
