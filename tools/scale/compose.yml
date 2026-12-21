@@ -169,12 +169,15 @@ services:
     ports:
       - "127.0.0.1:${QBIT_PORT:-28080}:8080"   # WebUI API, run.py adds torrents here
     volumes:
-      - { type: bind, source: "${SCALE_WORK:?set SCALE_WORK}/${SCALE_RUN_DIR:-results/manual}/client-conf", target: /config }
+      # A volume like the others, not a host folder: resume files on a Docker
+      # Desktop bind mount would slow this client alone. run.py copies the
+      # settings in before the first start.
+      - config:/config
       - data:/data
     networks: [scale]
 
   transmission:
-    image: ${SCALE_TRANSMISSION_IMAGE:-linuxserver/transmission@sha256:5baf08cd73a566699f35baad3c4a84ba7d7057220566c5fb29969bf2292dc2ff}
+    image: ${SCALE_TRANSMISSION_IMAGE:-linuxserver/transmission:4.1.5@sha256:1e4550fd5a2ad828a77b80f7ebdebf1d28d1b442f6047a9dd4c307e4a3666a2a}
     cpus: ${HYDRANOS_CPUS:-4}
     mem_limit: ${HYDRANOS_MEM:-4g}
     memswap_limit: ${HYDRANOS_MEM:-4g}
@@ -189,7 +192,7 @@ services:
     ports:
       - "127.0.0.1:${TRANSMISSION_PORT:-29091}:9091"   # RPC, run.py adds torrents here
     volumes:
-      - { type: bind, source: "${SCALE_WORK:?set SCALE_WORK}/${SCALE_RUN_DIR:-results/manual}/client-conf", target: /config }
+      - config:/config
       - data:/data
     networks: [scale]
 

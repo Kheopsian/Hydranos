@@ -703,7 +703,13 @@ class ClientRun(Run):
         clients.write_configs(self.dir, a.client)
 
     def prepare_config(self):
-        pass  # clients/<name>/, copied into the run directory in __init__
+        """clients/<name>/, copied into the run directory in __init__, then into
+        the config volume (rTorrent's settings are in its image)."""
+        if self.svc == "rtorrent":
+            return
+        self.dc("create", self.svc, capture=True)
+        subprocess.run(["docker", "cp", os.path.join(self.dir, "client-conf") + os.sep + ".",
+                        self.dc.container(self.svc) + ":/config/"], check=True, capture_output=True)
 
     def settings(self):
         return self.impl.settings()
