@@ -313,7 +313,9 @@ def analyse(log_path, timeline=None, manifest=None, seed=None, interval=1800, mi
             hi = c["end"] + TOL
             last = None
             for q in qs:
-                if lo < q["t"] <= hi:
+                # A `started` after the stop began is the client already back
+                # up, within the tolerance of the window's end.
+                if lo < q["t"] <= hi and not (q["t"] > c["start"] and q.get("ev") == "started"):
                     last = q
             if last is None:
                 continue
