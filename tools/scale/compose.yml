@@ -154,7 +154,7 @@ services:
   # trackers and network as Hydranos above. Their settings come from
   # clients/<name>/ and are copied into the run directory by clients.py.
   qbittorrent:
-    image: ${SCALE_QBIT_IMAGE:-linuxserver/qbittorrent@sha256:2be038f3421f60f62e8e4bf201f66f385b68e4fbc9ed3ab79051069ea22e2650}
+    image: ${SCALE_QBIT_IMAGE:-linuxserver/qbittorrent:5.3.1@sha256:af8cc154ff9011302b023e3e9b62366e6c5abaadacb9cbb18b8c346a2802835e}
     cpus: ${HYDRANOS_CPUS:-4}
     mem_limit: ${HYDRANOS_MEM:-4g}
     memswap_limit: ${HYDRANOS_MEM:-4g}
@@ -201,7 +201,7 @@ services:
       context: ./clients/rtorrent
       args:
         ALPINE_IMAGE: ${SCALE_ALPINE_IMAGE:-alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab}
-    image: hydranos-scale/rtorrent:alpine
+    image: hydranos-scale/rtorrent:0.16.31
     # rtorrent is an ncurses program: it refuses to start without a terminal.
     tty: true
     cpus: ${HYDRANOS_CPUS:-4}
