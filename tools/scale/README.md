@@ -88,6 +88,27 @@ For the low end of the curve, where 0 is the idle daemon with no torrent:
 python tools/scale/ladder.py --work W --image hydranos-bench:main-<sha> --counts 0,1,2,3,4,5,10,15,20,30,50
 ```
 
+### Quick tier: a memory curve in about a quarter of an hour
+
+```sh
+python tools/scale/quick.py --work W --image hydranos-bench:main-<sha>
+```
+
+The four clients run side by side, each in its own compose project, ports and subnet. Per client, one container takes the torrents of a 1000-torrent catalogue (no injected faults) in steps of 0, 1, 2, 3, 4, 5, 10, 15, 20, 30, 50 and 1000, and an idle twin with no torrent is started at the same moment. A step is: add; wait for no check running; for a successful announce of every torrent in the nginx log; for the memory to rise less than 1% over 20 s (min 20 s, at most 120 s); then the median of 30 s. The reported value is growing minus twin at the same uptime (anon + kernel + sock), next to the twin's own value. A step that misses a gate, or whose torrents are not all seeding, is marked invalid with the reason, and left out of the fit and the chart. From 500 new torrents in one step, qBittorrent is told to skip the check (`skip_checking` in `curve.csv`).
+
+Output: `W/quick-<stamp>/curve.json`, `curve.csv` and `curve.html`, all labelled dev only.
+
+What it can show: roughly what an idle daemon holds, what the first torrents cost, and an order of magnitude per torrent, good enough to see a regression between two builds.
+
+What it cannot show:
+
+- **Nothing to publish.** One run per client, on a shared machine with all four at once.
+- **Nothing under about 1 MiB.** Growing and twin differ by up to a MiB with no torrent at all (two processes are never identical), so the steps below a few dozen torrents, and the KiB-per-torrent figure fitted on 0 to 50, are rough. The 1000 step is the one to compare.
+- **No time, CPU or add-rate figures.** The clients compete for the machine.
+- **No steady state.** A step is about a minute. Memory that keeps growing for hours (caches filling, history databases) is only partly in the twin's figure, and anything that depends on torrents being old (re-announces at a 1800 s interval) never happens.
+- **No large counts.** Do not extend the line to 100k from 1000: fixed costs, caches with a ceiling and allocator slack all bend it.
+- The sampler's own shell loop runs inside each container's cgroup, so absolute values are a little high; it is in both twins and cancels in the difference.
+
 The report also **projects** steady memory, steady CPU and check time to 1k, 3k and 100k torrents. Per client it fits a straight line on the measured counts from 1 to `--fit-max` (default 1000; count 0 is left out) and needs at least three of them. Projections are drawn dashed on their own log-log charts, listed with their basis in `projection.csv`, and compared with every measured tier above `--fit-max`. They are not measurements: to see how far the small counts alone can be trusted, run the report with `--fit-max 50` and read the error column.
 
 A ladder stops at the first tier that fails and keeps what finished. `report.py` takes every `ladder-*` folder in the work directory (or the ones named with `--ladder`) and keeps the newest successful run of each client and count; failed and replaced tiers are listed at the end of the page. It only draws tiers made with the current harness (client settings included), with the run parameters of the newest tier and one Hydranos image; `--all-versions` draws the rest too and says so on the page.

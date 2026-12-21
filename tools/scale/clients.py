@@ -82,13 +82,13 @@ class QBittorrent:
                 "disk_cache_mb": p.get("disk_cache"), "queueing": p.get("queueing_enabled"),
                 "max_active_checking": p.get("max_active_checking_torrents")}
 
-    def add_all(self, blobs, batch):
+    def add_all(self, blobs, batch, skip_checking=False):
         """Add in groups of `batch` files; qBittorrent takes many per request."""
         tally = {"added": 0, "present": 0, "refused": 0, "requests": 0}
         for i in range(0, len(blobs), batch):
             group = blobs[i:i + batch]
             tally["requests"] += 1
-            body, ctype = _multipart({"savepath": SAVE_PATH, "skip_checking": "false",
+            body, ctype = _multipart({"savepath": SAVE_PATH, "skip_checking": "true" if skip_checking else "false",
                                       "paused": "false", "autoTMM": "false"}, group)
             st, _, res = _req("POST", self.base + "/api/v2/torrents/add", body,
                               {"Content-Type": ctype}, timeout=900)
