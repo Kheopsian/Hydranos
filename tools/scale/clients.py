@@ -88,7 +88,10 @@ class QBittorrent:
         for i in range(0, len(blobs), batch):
             group = blobs[i:i + batch]
             tally["requests"] += 1
-            body, ctype = _multipart({"savepath": SAVE_PATH, "skip_checking": "true" if skip_checking else "false",
+            body, ctype = _multipart({"savepath": SAVE_PATH, # qBittorrent 5.3 renamed skip_checking to seedMode and ignores
+                                      # the old name: send both.
+                                      "skip_checking": "true" if skip_checking else "false",
+                                      "seedMode": "true" if skip_checking else "false",
                                       "paused": "false", "autoTMM": "false"}, group)
             st, _, res = _req("POST", self.base + "/api/v2/torrents/add", body,
                               {"Content-Type": ctype}, timeout=900)
