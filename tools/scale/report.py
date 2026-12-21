@@ -8,11 +8,14 @@ charts as standalone SVG (standard library only, so nothing to install).
 
     python tools/scale/report.py --work /path/to/scale-work
 
-Writes <work>/report-<stamp>/: index.html, data.csv, charts/*.svg, raw/<client>/<count>/.
+Writes <work>/report-<stamp>/: index.html, data.csv, projection.csv, charts/*.svg,
+raw/<client>/<count>/.
 Charts:
   scaling_*.svg     each metric against torrent count, one line per client, with a linear fit
   per_torrent_*.svg the same metrics divided by the count, flat if the growth is linear
   series_<client>_<count>.svg  CPU, working set and announce rate over the whole run
+  projected_*.svg   memory, CPU and check time extended to 1k, 3k and 100k torrents from a
+                    straight line per client. PROJECTIONS, not measurements (see --fit-max)
 Where several ladders ran the same client and count, the newest successful run
 wins; failed tiers are listed at the end of index.html. CPU figures above the
 run's cap are sampling errors and are left blank (the raw files keep them).
@@ -23,6 +26,7 @@ import csv
 import glob
 import html
 import json
+import math
 import os
 import shutil
 import sys
@@ -231,7 +235,7 @@ def collect(work, only=None):
             row = ladder.row(res)
             row["steady_cpu_cores_mean"] = possible_cpu(row["steady_cpu_cores_mean"], cpus)
             row.update({"client": client, "count": count, "rc": 0, "run_seconds": tier.get("seconds"),
-                        "run_dir": run, "cpus": cpus, "ladder": name})
+                        "run_dir": run, "cpus": cpus, "mem": (lad.get("args") or {}).get("mem"), "ladder": name})
             # results folders are named by their start time
             stamp = os.path.basename(tier["results"].replace("\\", "/"))
             old = newest.get((client, count))
@@ -284,11 +288,211 @@ def per_client(rows, key, scale=1.0):
     return out
 
 
+# ---------------------------------------------------------------- projection
+
+
+TARGETS = (1000, 3000, 100000)
+MIN_POINTS = 3  # distinct torrent counts needed before a line is extended
+PROJECTIONS = (
+    # file, title, unit, result key, scale, run cap the value can be held against
+    ("projected_memory", "steady working set", "MiB", "steady_mem_working_set_median", 1 / 2 ** 20, "mem"),
+    ("projected_cpu", "steady CPU", "cores", "steady_cpu_cores_mean", 1.0, "cpus"),
+    ("projected_check", "add + hash checks", "seconds", "checks_done_after_add_s", 1.0, None),
+)
+
+
+def fit_line(pts):
+    """Least squares y = a + b*x."""
+    n = len(pts)
+    mx = sum(x for x, _ in pts) / n
+    my = sum(y for _, y in pts) / n
+    den = sum((x - mx) ** 2 for x, _ in pts)
+    b = sum((x - mx) * (y - my) for x, y in pts) / den
+    return my - b * mx, b
+
+
+def project(points, fit_max):
+    """One client's projection. The basis is the measured counts from 1 to
+    fit_max: count 0 is left out (the first torrents add a step that is not
+    per-torrent growth) and larger tiers are held out, to show the error."""
+    basis = sorted((x, y) for x, y in points if 0 < x <= fit_max)
+    out = {"points": sorted(points), "basis": [int(x) for x, _ in basis], "line": None, "why": None}
+    if len(set(out["basis"])) < MIN_POINTS:
+        out["why"] = "fewer than %d measured counts from 1 to %d" % (MIN_POINTS, fit_max)
+        return out
+    a, b = fit_line(basis)
+    if b < 0:
+        out["why"] = "the value does not grow over the fitted counts, so there is no trend to extend"
+        return out
+    out["line"] = (a, b)
+    return out
+
+
+def projection_rows(client, p, fit_max):
+    """The targets, and every measured count that was held out of the fit."""
+    measured = dict(p["points"])
+    counts = sorted(set(TARGETS) | {int(x) for x in measured if x > fit_max})
+    rows = []
+    for n in counts:
+        if p["line"] is None:
+            break
+        a, b = p["line"]
+        proj = a + b * n
+        real = measured.get(float(n))
+        rows.append({"client": client, "count": n, "projected": proj, "measured": real,
+                     "measured_in_fit": real is not None and n <= fit_max,
+                     "error_pct": 100.0 * (proj - real) / real if real else None,
+                     "beyond": n / max(p["basis"])})
+    return rows
+
+
+def _count_label(n):
+    return "%gk" % (n / 1000) if n >= 1000 else "%g" % n
+
+
+def log_chart(title, ylabel, fits, fit_max, width=860, height=440):
+    """Log-log chart. Filled dots are measurements; dashed lines and hollow
+    squares are projections. fits: list of (client, color, project() result)."""
+    xs = [x for _, _, p in fits for x, y in p["points"] if x > 0 and y > 0] + list(TARGETS)
+    ys = [y for _, _, p in fits for x, y in p["points"] if x > 0 and y > 0]
+    for _, _, p in fits:
+        if p["line"]:
+            ys += [y for y in (p["line"][0] + p["line"][1] * n for n in TARGETS) if y > 0]
+    if not ys:
+        return "<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='60'><text x='10' y='30'>%s: no data</text></svg>" % (
+            width, html.escape(title))
+    L, R, T, B = 80, 30, 62, 55
+    x0, x1 = 0, math.ceil(math.log10(max(xs)))
+    y0, y1 = math.floor(math.log10(min(ys))), math.ceil(math.log10(max(ys)))
+    y1 = max(y1, y0 + 1)
+
+    def px(x):
+        return L + (math.log10(x) - x0) / (x1 - x0) * (width - L - R)
+
+    def py(y):
+        return height - B - (math.log10(y) - y0) / (y1 - y0) * (height - T - B)
+
+    out = ["<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' font-family='sans-serif' font-size='12'>"
+           % (width, height + 34 * len(fits)), "<rect width='100%' height='100%' fill='white'/>",
+           "<text x='%d' y='22' font-size='15' font-weight='bold'>%s</text>" % (L, html.escape(title)),
+           "<text x='%d' y='40' fill='#a00'>Dashed lines and hollow squares are PROJECTED, not measured. "
+           "Filled dots are measured.</text>" % L,
+           "<text x='%d' y='55' fill='#555'>Straight line y = a + b*n fitted on measured counts 1 to %d; "
+           "both axes are logarithmic (count 0 is not shown).</text>" % (L, fit_max)]
+    for e in range(y0, y1 + 1):
+        v = 10.0 ** e
+        out.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='#e5e5e5'/>" % (L, width - R, py(v), py(v)))
+        out.append("<text x='%d' y='%.1f' text-anchor='end'>%g</text>" % (L - 6, py(v) + 4, v))
+    for n in sorted({10 ** e for e in range(x0, x1 + 1)} | set(TARGETS)):
+        out.append("<line x1='%.1f' x2='%.1f' y1='%d' y2='%d' stroke='#e5e5e5'/>" % (px(n), px(n), T, height - B))
+        out.append("<text x='%.1f' y='%d' text-anchor='middle'>%s</text>" % (px(n), height - B + 16, _count_label(n)))
+    out.append("<line x1='%d' x2='%d' y1='%d' y2='%d' stroke='#333'/>" % (L, L, T, height - B))
+    out.append("<line x1='%d' x2='%d' y1='%d' y2='%d' stroke='#333'/>" % (L, width - R, height - B, height - B))
+    out.append("<text x='%d' y='%d' text-anchor='middle'>torrents</text>" % ((L + width - R) / 2, height - 12))
+    out.append("<text transform='translate(16,%d) rotate(-90)' text-anchor='middle'>%s</text>" % (
+        (T + height - B) / 2, html.escape(ylabel)))
+    legend_y = height + 6
+    for client, color, p in fits:
+        if p["line"]:
+            a, b = p["line"]
+            end = max(TARGETS)
+            # within the basis a faint dotted line, past it the dashed projection
+            for lo, hi, dash, opacity in ((min(p["basis"]), max(p["basis"]), "1,4", 0.7),
+                                          (max(p["basis"]), end, "8,5", 1.0)):
+                steps = [lo * (hi / lo) ** (i / 80.0) for i in range(81)] if hi > lo else []
+                d = " ".join("%.1f,%.1f" % (px(n), py(a + b * n)) for n in steps if a + b * n >= 10.0 ** y0)
+                if d:
+                    out.append("<polyline points='%s' fill='none' stroke='%s' stroke-width='2' "
+                               "stroke-dasharray='%s' opacity='%s'/>" % (d, color, dash, opacity))
+            for n in TARGETS:
+                v = a + b * n
+                if v > 0 and n > max(p["basis"]):  # up to there it is measured, not projected
+                    out.append("<rect x='%.1f' y='%.1f' width='8' height='8' fill='white' stroke='%s' "
+                               "stroke-width='2'><title>%s projected at %d: %.4g</title></rect>" % (
+                                   px(n) - 4, py(v) - 4, color, html.escape(client), n, v))
+        for x, y in p["points"]:
+            if x > 0 and y > 0:
+                out.append("<circle cx='%.1f' cy='%.1f' r='3.5' fill='%s'><title>%s measured at %d: %.4g</title></circle>" % (
+                    px(x), py(y), color, html.escape(client), x, y))
+        out.append("<rect x='%d' y='%d' width='12' height='12' fill='%s'/>" % (L, legend_y - 9, color))
+        if p["line"]:
+            text = "%s: projected = %.4g + %.4g * n" % (client, p["line"][0], p["line"][1])
+        else:
+            text = "%s: measured only, no projection" % client
+        out.append("<text x='%d' y='%d'>%s</text>" % (L + 16, legend_y + 1, html.escape(text)))
+        basis = "fitted on n = %s" % ", ".join(map(str, p["basis"])) if p["line"] else p["why"]
+        out.append("<text x='%d' y='%d' fill='#555' font-size='11'>%s</text>" % (L + 16, legend_y + 15, html.escape(basis)))
+        legend_y += 34
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def parse_mem(text):
+    """A Docker memory limit such as 4g, in MiB."""
+    units = {"k": 1 / 1024, "m": 1, "g": 1024}
+    t = str(text or "4g").strip().lower().rstrip("b")
+    return float(t[:-1]) * units[t[-1]] if t[-1:] in units else float(t) / 2 ** 20
+
+
+def projection_html(rows, charts, fit_max):
+    """Writes the projected charts and projection.csv; returns the HTML section."""
+    out = ["<h2>Projections (not measurements)</h2>",
+           "<p><strong>Everything marked projected is an extrapolation.</strong> For each client a straight line "
+           "y = a + b&middot;n is fitted on its measured counts from 1 to %d (<code>--fit-max</code>) and extended "
+           "to %s torrents. It assumes growth stays linear: it cannot see caps, swapping, a full CPU, longer "
+           "announce cycles or anything else that only starts at a larger count. Measured tiers above the fit "
+           "are held out and compared below. The tiers can come from different builds and steady lengths "
+           "(see the tables above).</p>" % (fit_max, ", ".join(_count_label(n) for n in TARGETS))]
+    table = []
+    for fname, title, unit, key, scale, cap in PROJECTIONS:
+        series = per_client(rows, key, scale)
+        fits = [(c, COLORS.get(c, "#333"), project(series[c], fit_max)) for c in sorted(series)]
+        svg = log_chart("PROJECTED %s vs torrents" % title, unit, fits, fit_max)
+        with open(os.path.join(charts, fname + ".svg"), "w", encoding="utf-8") as fh:
+            fh.write(svg)
+        out.append("<h3>Projected %s</h3>%s" % (html.escape(title), svg))
+        caps = [r.get("cpus") if cap == "cpus" else parse_mem(r.get("mem")) for r in rows] if cap else []
+        limit = min(caps) if caps else None
+        for client, _, p in fits:
+            if p["line"] is None:
+                table.append({"metric": title, "unit": unit, "client": client, "note": "no projection: " + p["why"]})
+            for r in projection_rows(client, p, fit_max):
+                notes = []
+                if r["measured"] is not None:
+                    notes.append("measured point is in the fit" if r["measured_in_fit"] else "held out")
+                if limit and r["projected"] > limit:
+                    notes.append("above the %g %s cap of the runs, so it could not happen as drawn" % (limit, unit))
+                table.append(dict(r, metric=title, unit=unit, basis=" ".join(map(str, p["basis"])),
+                                  note="; ".join(notes)))
+    cols = ["metric", "unit", "client", "count", "projected", "measured", "error_pct", "beyond", "basis", "note"]
+    head = ["metric", "unit", "client", "torrents", "projected", "measured", "projection error %",
+            "times the largest fitted count", "fitted on", "note"]
+
+    def cell(v):
+        return "" if v is None else "%.4g" % v if isinstance(v, float) else str(v)
+
+    out.append("<h3>Projected against measured</h3><table><tr>%s</tr>" % "".join("<th>%s</th>" % h for h in head))
+    for r in table:
+        out.append("<tr>%s</tr>" % "".join("<td>%s</td>" % html.escape(cell(r.get(c))) for c in cols))
+    out.append("</table>")
+    if not any(r.get("measured") is not None and not r.get("measured_in_fit") for r in table):
+        out.append("<p>No measured tier is above %d torrents, so <strong>the projection error is unknown</strong>. "
+                   "Run a large tier, or lower <code>--fit-max</code> to hold some out.</p>" % fit_max)
+    with open(os.path.join(os.path.dirname(charts), "projection.csv"), "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(table)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", required=True)
     ap.add_argument("--ladder", action="append",
                     help="ladder folder name to include (repeatable); default: every ladder-* folder")
+    ap.add_argument("--fit-max", type=int, default=1000,
+                    help="largest torrent count the projections are fitted on; larger measured tiers are "
+                         "held out to show the error (default 1000)")
     a = ap.parse_args()
     work = os.path.abspath(a.work)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -345,6 +549,7 @@ def main():
         with open(os.path.join(charts, slug + ".svg"), "w", encoding="utf-8") as fh:
             fh.write(svg)
         index.append("<h2>Per torrent: %s</h2>%s" % (html.escape(label), svg))
+    index += projection_html(rows, charts, a.fit_max)
     # time series for each tier that has samples
     index.append("<h2>Time series per run</h2>")
     for r in rows:

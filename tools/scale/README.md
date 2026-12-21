@@ -82,6 +82,14 @@ python tools/scale/ladder.py --work W --client transmission
 python tools/scale/report.py --work W
 ```
 
+For the low end of the curve, where 0 is the idle daemon with no torrent:
+
+```sh
+python tools/scale/ladder.py --work W --image hydranos-bench:main-<sha> --counts 0,1,2,3,4,5,10,15,20,30,50 --settle 20
+```
+
+The report also **projects** steady memory, steady CPU and check time to 1k, 3k and 100k torrents. Per client it fits a straight line on the measured counts from 1 to `--fit-max` (default 1000; count 0 is left out) and needs at least three of them. Projections are drawn dashed on their own log-log charts, listed with their basis in `projection.csv`, and compared with every measured tier above `--fit-max`. They are not measurements: to see how far the small counts alone can be trusted, run the report with `--fit-max 50` and read the error column.
+
 A ladder stops at the first tier that fails and keeps what finished. `report.py` takes every `ladder-*` folder in the work directory (or the ones named with `--ladder`) and keeps the newest successful run of each client and count; failed and replaced tiers are listed at the end of the page. Rows can therefore come from different builds: check `client_version`, and name the ladders when that matters. CPU figures above the run's cap are left blank: ladders run before the sampler read `/proc/uptime` report nonsense CPU for rTorrent.
 
 Only one run at a time per work directory (`.scale-run.lock`).
