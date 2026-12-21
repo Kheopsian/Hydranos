@@ -155,8 +155,7 @@ class Transmission:
 
     def ready(self):
         try:
-            self._rpc("session-get", timeout=5)
-            return True, "rpc"
+            return True, self._rpc("session-get", timeout=5)["arguments"].get("version")
         except Exception as e:  # not up yet
             return False, str(e)[:120]
 
@@ -236,8 +235,8 @@ class RTorrent:
 
     def ready(self):
         try:
-            self.call("system.pid", timeout=5)
-            return True, "scgi"
+            return True, "%s, libtorrent %s" % (self.call("system.client_version", timeout=5),
+                                                self.call("system.library_version", timeout=5))
         except Exception as e:
             return False, str(e)[:120]
 
