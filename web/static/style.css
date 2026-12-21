@@ -4794,6 +4794,108 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
     .net-row .nr-ip { grid-column:2; text-align:left; }
 }
 
+/* Benchmark v1: engines table left, three groups right, same height.
+   Each group is a row: its name, then four equal cells (small label over the
+   figure) so the figures line up from one group to the next. */
+.bm-live-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: stretch; }
+.bm-live-left { display: flex; flex-direction: column; min-width: 0; }
+.bm-live-right { --bm-kv-label: 88px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 0 12px; }
+/* A longer language needs a wider name column (Cache de lecture): no name breaks in two. */
+:lang(fr) .bm-live-right { --bm-kv-label: 116px; }
+/* The frame (fill, border, radius) is on the wrapper, and the same three lines frame
+   the groups on the right at every width: one set of variables, so the two blocks
+   match edge to edge, side by side or stacked. */
+.bm-eng-wrap { flex: 1; overflow-x: auto; margin: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); }
+.bm-eng-table { margin: 0; width: 100%; height: 100%; table-layout: auto; border: 0; border-radius: 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.bm-eng-table th, .bm-eng-table td { padding: 5px 12px; white-space: nowrap; }
+.bm-eng-table th:first-child { width: 22%; }
+.bm-eng-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.bm-eng-table td.num { font-weight: 600; font-size: 13px; }
+.bm-eng-name { font-weight: 600; color: var(--text-primary); }
+.bm-eng-table tr.bm-empty td { opacity: 0.5; }
+
+.bm-kv { display: grid; grid-template-columns: var(--bm-kv-label) minmax(0, 1fr); align-items: center; column-gap: 12px; padding: 6px 2px; border-top: 1px solid rgba(255, 255, 255, 0.05); flex: 1; }
+.bm-kv:first-child { border-top: 0; }
+.bm-kv-label { display: flex; flex-direction: column; font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); opacity: 0.85; }
+.bm-kv-label .bm-metric-sub { display: block; font-size: 10px; text-transform: none; letter-spacing: 0; margin: 2px 0 0; }
+.bm-kv-label .bm-metric-sub:empty { display: none; }
+.bm-kv-items { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 14px; row-gap: 4px; align-items: end; min-width: 0; }
+.bm-kv-item { display: flex; flex-direction: column; gap: 1px; min-width: 0; white-space: nowrap; font-size: 12px; }
+.bm-kv-k { font-size: 10px; line-height: 1.2; color: var(--text-secondary); }
+.bm-kv-v { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; }
+.bm-kv .bm-metric-value { display: inline; font-size: 14px; }
+.bm-kv .bm-metric-sub { display: inline; font-size: 11px; margin: 0; }
+.bm-kv .bm-metric-sub:empty { display: none; }
+/* What an Announces figure is set against ("of 470/s needed", "latency 0.22 s") sits under
+   it, on its own line, and may break between its words instead of running into the next cell. */
+.bm-kv .bm-metric-sub[id^="bm-ann-"][id$="-sub"] { flex-basis: 100%; white-space: normal; text-wrap: balance; line-height: 1.25; }
+
+/* Stacked (table above, groups below): the label sits beside the figure, so a
+   group is one short line instead of two. */
+@media (max-width: 1239px) and (min-width: 900px) {
+    .bm-eng-table th, .bm-eng-table td { padding-top: 3px; padding-bottom: 3px; }
+    .bm-kv, .bm-kv:first-child, .bm-kv:last-child { padding: 3px 2px; }
+    .bm-kv-items { grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1.75fr) minmax(0, 1.5fr); align-items: baseline; }
+    .bm-kv-item { flex-direction: row; align-items: baseline; gap: 6px; }
+    .bm-kv-item:has(#bm-rc-size) .bm-kv-v { flex-wrap: nowrap; }
+}
+@media (min-width: 1240px) {
+    .bm-live-cols { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 28px; }
+    .bm-kv, .bm-kv:first-child, .bm-kv:last-child { padding-top: 4px; padding-bottom: 4px; }
+    .bm-kv:first-child { padding-top: 6px; }
+    .bm-kv:last-child { padding-bottom: 6px; }
+    .bm-kv-label { align-self: start; }
+    /* The same four tracks in every group, so the figures line up from one group to the
+       next; the third is wider for "767.9 MiB / 768.0 MiB", which stays on one line. */
+    .bm-kv-items { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.25fr); align-items: start; }
+    .bm-kv-item:has(#bm-rc-size) .bm-kv-v { flex-wrap: nowrap; }
+    /* The note follows the last figure of the line, not the group name. */
+    .bm-kv-note { white-space: nowrap; }
+}
+@media (min-width: 1700px) {
+    .bm-live-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+    .bm-kv-items { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .bm-eng-table th:first-child { width: 30%; }
+    .bm-eng-table th { font-size: 12px; }
+    .bm-eng-table td { font-size: 14px; }
+    .bm-eng-table td.num { font-size: 15px; }
+    .bm-live-right { --bm-kv-label: 104px; }
+    :lang(fr) .bm-live-right { --bm-kv-label: 128px; }
+    .bm-kv-label { font-size: 11px; }
+    .bm-kv-k { font-size: 11px; }
+    .bm-kv .bm-metric-value { font-size: 16px; }
+    .bm-kv .bm-metric-sub { font-size: 12px; }
+    .bm-kv-label .bm-metric-sub { font-size: 11px; }
+}
+@media (max-width: 768px) {
+    .bm-eng-table th, .bm-eng-table td { padding: 5px 6px; font-size: 12px; }
+    .bm-eng-table th { font-size: 9px; letter-spacing: 0; }
+    .bm-eng-table th:first-child { width: 16%; }
+}
+/* Narrow: one column, each group's figures two by two with the name above. */
+@media (max-width: 899px) {
+    .bm-live-cols { gap: 8px; }
+    /* Room between groups and between rows: three groups packed tight read as one block. */
+    .bm-kv, .bm-kv:first-child, .bm-kv:last-child { grid-template-columns: minmax(0, 1fr); row-gap: 4px; padding: 9px 2px; }
+    .bm-kv-label .bm-metric-sub { margin: 0; }
+    .bm-kv-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; align-items: start; }
+    .bm-kv-item { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; }
+    /* Label left, figure right, one line per figure: the detail under it (budget, "of 470/s needed")
+       is left to wider screens, where it fits beside the figure. */
+    .bm-kv-v { display: contents; }
+    .bm-kv-item .bm-metric-value { margin-left: auto; }
+    .bm-kv-item .bm-metric-sub:not(.bm-kv-note) { display: none; }
+    /* "not measured yet" explains the "--" of the whole line: it stays, under the figures. */
+    .bm-kv-note { flex-basis: 100%; text-align: right; }
+    .bm-kv-label { flex-direction: row; align-items: baseline; gap: 8px; }
+}
+/* A phone: the groups sit on the page itself, without a frame of their own. */
+@media (max-width: 560px) {
+    .bm-live-right { background: none; border: 0; border-radius: 0; padding: 0; }
+    .bm-kv:first-child { padding-top: 0; }
+}
+
 /* Tracker warnings retain their meaning without relying on colour or hover. */
 .tracker-alert-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
 .tracker-alert-badges .tab-badge { margin-left: 0; white-space: nowrap; }

@@ -7813,9 +7813,11 @@ function _renderAnnounceFigures(history) {
     // printing zeros that read as "all is well".
     if (!last || !(last.hoard_announce_concurrency > 0)) {
         for (const id of ["bm-ann-rate", "bm-ann-late", "bm-ann-conc", "bm-ann-429"]) set(id, "--", "");
-        for (const id of ["bm-ann-rate-sub", "bm-ann-late-sub", "bm-ann-conc-sub", "bm-ann-429-sub"]) set(id, t("not measured yet"));
+        for (const id of ["bm-ann-rate-sub", "bm-ann-late-sub", "bm-ann-conc-sub", "bm-ann-429-sub"]) set(id, "");
+        set("bm-ann-note", t("not measured yet"));   // one note for the whole line
         return;
     }
+    set("bm-ann-note", "");
     // The last minute, not five: right after a restart the need starts again
     // from zero while five minutes of history still hold the old rate, and the
     // card read "419/s of 8/s needed" in green.
@@ -8082,21 +8084,25 @@ document.querySelectorAll(".bm-range-btn").forEach(btn => {
 // Colours for engines beyond race (orange) and hoard (green).
 const _EXTRA_ENGINE_COLORS = ["#58a6ff", "#bc8cff", "#f778ba", "#39c5cf", "#d29922"];
 
-// Upload, download and peers for each engine beyond race and hoard, from
-// /api/benchmark/current's `engines`. The fixed cards above name race and
-// hoard; 4.3 showed nothing at all for an `[[engine]]` block.
+// A table row per engine: race and hoard are fixed rows, the others are drawn
+// here. An engine that COUNTS zero torrents is dimmed; idle is not empty.
+function _engineIsEmpty(e) { return typeof e.torrents === "number" && e.torrents === 0; }
+function _extraEngineRowsHtml(extra) {
+    return extra.map(e => `<tr class="${_engineIsEmpty(e) ? "bm-empty" : ""}" data-engine="${esc(e.id)}">` +
+        `<td class="bm-eng-name">${esc(e.id)}</td><td class="num">${formatSpeed(e.upload_rate || 0)}</td>` +
+        `<td class="num">${formatSpeed(e.download_rate || 0)}</td><td class="num">${fmtInt(e.peers || 0)}</td>` +
+        `<td class="num">${typeof e.torrents === "number" ? fmtInt(e.torrents) : "--"}</td></tr>`).join("");
+}
 function _renderExtraBenchCards(engines) {
     const box = document.getElementById("bm-extra-engines");
     if (!box) return;
-    const extra = engines.filter(e => e.id !== "race" && e.id !== "hoard");
-    box.style.display = extra.length ? "" : "none";
-    const card = (label, value) =>
-        `<div class="bm-metric-card"><span class="bm-metric-label">${esc(label)}</span><span class="bm-metric-value">${value}</span></div>`;
-    box.innerHTML = extra.map(e =>
-        card(t("Upload {id}", { id: e.id }), formatSpeed(e.upload_rate || 0)) +
-        card(t("Download {id}", { id: e.id }), formatSpeed(e.download_rate || 0)) +
-        card(t("Peers {id}", { id: e.id }), fmtInt(e.peers || 0))
-    ).join("");
+    box.innerHTML = _extraEngineRowsHtml(engines.filter(e => e.id !== "race" && e.id !== "hoard"));
+    for (const e of engines) {
+        if (e.id !== "race" && e.id !== "hoard") continue;
+        const tr = document.getElementById("bm-row-" + e.id), n = document.getElementById("bm-" + e.id + "-torrents");
+        if (tr) tr.classList.toggle("bm-empty", _engineIsEmpty(e));
+        if (n && typeof e.torrents === "number") n.textContent = fmtInt(e.torrents);
+    }
 }
 
 // The live cards of the Performance tab, from the status frame the header
@@ -8109,7 +8115,11 @@ function _renderBenchmarkLive(data) {
         set("bm-race-download", formatSpeed(data.race.total_download_rate ?? 0));
         set("bm-race-peers", fmtInt(data.race.total_peers ?? 0));
     }
-    if (data.hoard) set("bm-hoard-upload", formatSpeed(data.hoard.active_upload_rate ?? 0));
+    if (data.hoard) {
+        set("bm-hoard-upload", formatSpeed(data.hoard.active_upload_rate ?? 0));
+        set("bm-hoard-download", formatSpeed(data.hoard.active_download_rate ?? 0));
+        set("bm-hoard-peers", fmtInt(data.hoard.active_peers ?? 0));
+    }
     if (Array.isArray(data.engines)) _renderExtraBenchCards(data.engines.map(e => ({ ...e.stats, id: e.id })));
     const p = data.performance;
     if (p) {
@@ -8118,7 +8128,7 @@ function _renderBenchmarkLive(data) {
         // is read as before: shown once the sampler has measured.
         const io = p.has_iowait ?? p.measured;
         set("bm-iowait", io ? (p.iowait_pct ?? 0).toFixed(1) + "%" : "-");
-        set("bm-arc-hit", p.measured ? (p.arc_hit_rate_pct ?? 0).toFixed(3) + "%" : "-");
+        set("bm-arc-hit", p.measured ? (p.arc_hit_rate_pct ?? 0).toFixed(1) + "%" : "-");
         set("bm-arc-miss", p.measured ? (p.arc_miss_per_sec ?? 0).toFixed(1) + "/s" : "-");
         set("bm-arc-size", p.measured ? formatBytes(p.arc_size_bytes ?? 0) : "-");
         _renderReadCache(p.read_cache);
@@ -8142,7 +8152,8 @@ let _rcPrev = null;
 function _renderReadCache(rc, now = Date.now()) {
     if (!rc) return;
     const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    set("bm-rc-size", formatBytes(rc.bytes ?? 0) + " / " + formatBytes(rc.budget_bytes ?? 0));
+    set("bm-rc-size", formatBytes(rc.bytes ?? 0));
+    set("bm-rc-size-sub", "/ " + formatBytes(rc.budget_bytes ?? 0));
     const prev = _rcPrev;
     _rcPrev = { t: now, hits: rc.hits ?? 0, reads: rc.reads ?? 0,
                 issued: rc.prefetch_issued ?? 0, wasted: rc.prefetch_wasted ?? 0 };
@@ -8155,7 +8166,7 @@ function _renderReadCache(rc, now = Date.now()) {
     // No request in the interval: say nothing new rather than 0 % or 100 %.
     if (dh + dr > 0) set("bm-rc-hit", (dh / (dh + dr) * 100).toFixed(1) + "%");
     set("bm-rc-reads", (dr / dt).toFixed(1) + "/s");
-    if (di > 0) set("bm-rc-waste", Math.min(100, dw / di * 100).toFixed(0) + "%");
+    if (di > 0) set("bm-rc-waste", Math.min(100, dw / di * 100).toFixed(1) + "%");
 }
 
 // One point per pixel the graphs are wide: more could not be told apart, fewer
@@ -8192,9 +8203,12 @@ function _renderBenchmarkCards(cur) {
     document.getElementById("bm-race-upload").textContent   = formatSpeed(cur.race_upload_rate ?? 0);
     document.getElementById("bm-race-download").textContent = formatSpeed(cur.race_download_rate ?? 0);
     document.getElementById("bm-hoard-upload").textContent  = formatSpeed(cur.hoard_upload_rate ?? 0);
+    const hoard = (cur.engines || []).find(e => e.id === "hoard");
+    document.getElementById("bm-hoard-download").textContent = formatSpeed(hoard?.download_rate ?? 0);
+    document.getElementById("bm-hoard-peers").textContent    = fmtInt(cur.hoard_peers ?? hoard?.peers ?? 0);
     document.getElementById("bm-race-peers").textContent    = (cur.race_peers ?? 0).toFixed(0);
     document.getElementById("bm-iowait").textContent        = (cur.iowait_pct ?? 0).toFixed(1) + "%";
-    document.getElementById("bm-arc-hit").textContent       = (cur.arc_hit_rate_pct ?? 0).toFixed(3) + "%";
+    document.getElementById("bm-arc-hit").textContent       = (cur.arc_hit_rate_pct ?? 0).toFixed(1) + "%";
     document.getElementById("bm-arc-miss").textContent      = (cur.arc_miss_per_sec ?? 0).toFixed(1) + "/s";
     document.getElementById("bm-arc-size").textContent      = formatBytes(cur.arc_size_bytes ?? 0);
 }

@@ -1,1 +1,0 @@
-- With `preallocate` on, the space a torrent still has to reserve is now compared with the free space before anything is reserved. A set that does not fit fails with the same "not enough space to reserve" error, and the files that would have fit are no longer left reserved. The option stays opt-in and nothing else about it changes.

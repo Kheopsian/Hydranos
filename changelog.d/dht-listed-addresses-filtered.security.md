@@ -1,1 +1,0 @@
-- Addresses that other DHT nodes list as nodes or peers are now ignored when they are unusable (port 0, multicast, broadcast, reserved), and so are local and private-network addresses unless the node that listed them is on a private network itself.

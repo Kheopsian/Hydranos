@@ -1,1 +1,0 @@
-- The tracker announce `key` is now a SHA-1 of a 128-bit per-process secret, the peer id and the info hash, instead of a 32-bit FNV that could be reversed. It stays stable for the process and per torrent, as before.
