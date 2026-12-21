@@ -30,6 +30,7 @@ Python standard library and the docker CLI (with compose v2) only.
 import argparse
 import concurrent.futures
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -862,7 +863,9 @@ def metadata(a, manifest):
                    "storage_driver": info.get("Driver")},
         "config_hash": hashlib.sha256((file_hash(COMPOSE, *[os.path.join(HERE, f) for f in (
                                            "tracker.py", "catalogue.py", "run.py", "trackers.py", "analyse_log.py",
-                                           "nginx/faults.js", "nginx/torrust.toml")])
+                                           "sample.py", "clients.py", "nginx/faults.js", "nginx/torrust.toml")],
+                                           # the client's own settings; Hydranos has no folder
+                                           *sorted(glob.glob(os.path.join(HERE, "clients", a.client, "*"))))
                                        + json.dumps(args, sort_keys=True)
                                        + json.dumps(manifest["params"], sort_keys=True)).encode()).hexdigest(),
         "args": args,
