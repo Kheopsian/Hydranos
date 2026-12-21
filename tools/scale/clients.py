@@ -102,14 +102,6 @@ class QBittorrent:
         st, _, body = _req("GET", self.base + "/api/v2/torrents/info" + q, timeout=300)
         return json.loads(body) if st == 200 else []
 
-    def checking(self):
-        # Count from the full list: qBittorrent's "checking" filter did not
-        # match every hashing state (checkingResumeData, queued checks).
-        return sum(1 for t in self.torrents() if t.get("state", "").startswith("checking"))
-
-    def total(self):
-        return len(self.torrents())
-
     # qBittorrent's own state names, folded to the names the harness uses
     # everywhere (seeding, downloading, checking, paused, error).
     MAP = {"stalledUP": "seeding", "uploading": "seeding", "queuedUP": "seeding", "forcedUP": "seeding",
@@ -192,16 +184,12 @@ class Transmission:
         out = []
         for t in res["arguments"]["torrents"]:
             st = self.STATUS.get(t["status"], str(t["status"]))
-            if t.get("error"):
+            # 1 and 2 are the tracker's warning and error: not the torrent's
+            # state. Only 3, a local error, is.
+            if t.get("error") == 3:
                 st = "error"
             out.append((t["hashString"].lower(), st))
         return out
-
-    def checking(self):
-        return sum(1 for _, s in self.rows() if s in ("checking", "check_wait"))
-
-    def total(self):
-        return len(self.rows())
 
 
 class RTorrent:
@@ -291,11 +279,11 @@ class RTorrent:
             out.append((h.lower(), st))
         return out
 
-    def checking(self):
-        return sum(1 for _, s in self.rows() if s == "checking")
 
-    def total(self):
-        return len(self.rows())
+def progress(impl):
+    """(torrents checking, torrents held) from one listing, for the check wait."""
+    rows = impl.rows()
+    return sum(1 for _, s in rows if s in ("checking", "check_wait")), len(rows)
 
 
 def for_name(name, host="127.0.0.1", port=None):

@@ -249,6 +249,10 @@ class Run:
         page = body.get("filtered") if st == 200 and isinstance(body, dict) else None
         return max(page or 0, self.states().get("checking", 0))
 
+    def progress(self):
+        """(torrents checking, torrents held), at the cost of one poll."""
+        return self.checking(), self.total()
+
     def wait_checks(self, timeout, expect_total=None):
         """Until nothing is checking (three polls in a row) and, when given,
         every torrent is in the catalogue. Returns the peak seen."""
@@ -256,9 +260,8 @@ class Run:
         quiet = 0
         end = time.time() + timeout
         while time.time() < end:
-            c = self.checking()
+            c, total = self.progress()
             peak = max(peak, c)
-            total = self.total()
             if c == 0 and (expect_total is None or total >= expect_total):
                 quiet += 1
                 if quiet >= 3:
@@ -731,11 +734,8 @@ class ClientRun(Run):
             log("run %d: WARNING only %d of %d torrents went in" % (
                 self.n, tally["added"] + tally["present"], len(blobs)))
 
-    def checking(self):
-        return self.impl.checking()
-
-    def total(self):
-        return self.impl.total()
+    def progress(self):
+        return clients.progress(self.impl)
 
     def states(self):
         out = {}
