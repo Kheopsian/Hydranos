@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Run tools/scale/run.py at several torrent counts, one after another, and
-collect one table: the scale ladder (Hydranos at 10k, 40k, 100k, 200k, 300k),
-or one count for another client (the 10k comparison).
+collect one table: the scale ladder (100 to 1000 torrents by default), or
+other counts with --counts.
 
 Each count is a full run.py run, with its own catalogue, fresh volumes and
 results directory, so nothing carries over between tiers. The ladder stops
 at the first tier that fails, and keeps what finished.
 
-    python tools/scale/ladder.py --work D:\\hydranos-scale-work --image hydranos-bench:main-<sha>
-    python tools/scale/ladder.py --work D:\\hydranos-scale-work --client qbittorrent --counts 10000
+    python tools/scale/ladder.py --work /path/to/scale-work --image hydranos-bench:main-<sha>
+    python tools/scale/ladder.py --work /path/to/scale-work --client qbittorrent --counts 10000
 
 Writes <work>/ladder-<client>-<stamp>/ladder.md and ladder.json.
 """

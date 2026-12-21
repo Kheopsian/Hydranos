@@ -301,7 +301,7 @@ class Run:
     def add_all(self):
         """Add the whole catalogue through POST /api/torrents/upload.
 
-        Builds with the batch upload (unreleased after v4.9.2, see CHANGELOG)
+        Builds with the batch upload (4.10.0 and later)
         take many files per request; releases up to v4.9.2 keep ONE file per
         request and silently ignore the others. The first torrent goes alone
         with batch=true: a batch-shaped answer ("results") says the build

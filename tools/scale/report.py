@@ -6,7 +6,7 @@ raw files (result.json, samples.csv, tracker.csv, timeline.json, log analysis)
 into one report folder, writes data.csv with every number, and draws the
 charts as standalone SVG (standard library only, so nothing to install).
 
-    python tools/scale/report.py --work D:\\hydranos-scale-work
+    python tools/scale/report.py --work /path/to/scale-work
 
 Writes <work>/report-<stamp>/: index.html, data.csv, charts/*.svg, raw/<client>/<count>/.
 Charts:
