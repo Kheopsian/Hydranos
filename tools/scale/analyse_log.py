@@ -309,13 +309,17 @@ def analyse(log_path, timeline=None, manifest=None, seed=None, interval=1800, mi
             prev = q
         # graceful stops: who was still active when the stop ended?
         for i, c in enumerate(stop_checks):
-            lo = stop_checks[i - 1]["end"] + TOL if i else float("-inf")
+            prev_stop = stop_checks[i - 1] if i else None
             hi = c["end"] + TOL
             last = None
             for q in qs:
-                # A `started` after the stop began is the client already back
-                # up, within the tolerance of the window's end.
-                if lo < q["t"] <= hi and not (q["t"] > c["start"] and q.get("ev") == "started"):
+                # A `started` after a stop began is the client already back up,
+                # even within the tolerance of that stop's end: it belongs to
+                # the next window.
+                started = q.get("ev") == "started"
+                after = prev_stop is None or q["t"] > prev_stop["end"] + TOL or (
+                    started and q["t"] > prev_stop["start"])
+                if after and q["t"] <= hi and not (started and q["t"] > c["start"]):
                     last = q
             if last is None:
                 continue
