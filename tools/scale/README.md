@@ -2,11 +2,13 @@
 
 This harness runs a Hydranos scale test that you can reproduce yourself, on an ordinary machine, in about an hour. It loads **~20,000 generated torrents** into one Hydranos, points them at **six local tracker hosts that misbehave on purpose** (Torrust Tracker behind nginx), and measures how long the add and the hash checks take, memory and CPU, the announce rate, graceful and `kill -9` restarts, and what the trackers saw.
 
+The same scenario also runs against **qBittorrent, Transmission and rTorrent** (`--client`), with the same caps, catalogue and trackers, so the figures can be put side by side. `ladder.py` repeats it at several torrent counts and `report.py` turns those runs into a CSV and charts.
+
 It is not the 290,000-torrent comparison from the main README and [`docs/scale-290k.md`](../../docs/scale-290k.md). That run is described at the end of this page.
 
 ## What is measured, and what is not
 
-Measured, per run:
+Measured, per run (the Hydranos API and `/metrics` rows apply to Hydranos only; for the other clients, states come from their own API):
 
 | Figure | Source |
 |---|---|
@@ -30,7 +32,7 @@ Not measured:
 - **Transfer.** No real peer exists. Nothing is uploaded or downloaded, so peer-wire code, choking and disk reads for peers are not exercised. The tracker returns an empty peer list.
 - **Real tracker latency.** The trackers run on the same Docker network as Hydranos, so the delays are the ones nginx adds (the `default` profile adds 15-250 ms medians). Live trackers on the internet behave differently. **Do not put these numbers next to the main README's live-tracker table.**
 - **A tracker's own limits.** Torrust and opentracker answer in microseconds here. The caps and faults are nginx's, not the tracker software's.
-- **Other clients.** Only Hydranos is measured for now. See "Adding another client" below.
+- **Tuning.** The other clients run with their own defaults, apart from what `clients/<name>/` sets (no DHT, PEX or local discovery, the save path, an API open to the harness). Nothing is tuned for scale.
 - **Admission is part of steady state.** Hydranos spreads a catalogue's first announces over one default interval (30 min, by design: `admit_quota` in `typhon-engine/src/hydra/announce/scheduler.rs`). A 30-minute steady phase therefore shows the climb toward `N / interval` announces/s, not a flat line.
 
 ## Machine envelope
@@ -45,6 +47,13 @@ The default catalogue is ~1.9 GiB of payload (`--avg-kib 100`). The Docker data 
 
 You need Python 3.10+ on the host and Docker with compose v2. The harness uses no Python packages beyond the standard library.
 
+Without `--image`, Hydranos is the release pinned in `compose.yml` (4.14.0). To measure another commit, build it from an LF export of the tree (a Windows checkout with CRLF line endings does not make a working image):
+
+```sh
+mkdir /tmp/src && git -c core.autocrlf=false -c core.eol=lf archive <sha> | tar -x -C /tmp/src
+docker build -t hydranos-bench:main-<sha> /tmp/src
+```
+
 ```sh
 # 1. smoke test: 300 torrents, 60 s interval, about 8 minutes
 python tools/scale/run.py --work /path/outside/repo/scale-work --quick
@@ -57,11 +66,29 @@ python tools/scale/run.py --work /path/outside/repo/scale-work --runs 3
 
 # 4. cross-check against opentracker (no faults, fixed interval, no ramp)
 python tools/scale/run.py --work /path/outside/repo/scale-work --tracker opentracker
+
+# 5. the same smoke test on another client
+python tools/scale/run.py --work /path/outside/repo/scale-work --quick --client qbittorrent
 ```
+
+### Several counts, and the report
+
+```sh
+# one full run per count (100,200,300,500,1000 by default), about 40-75 min per client
+python tools/scale/ladder.py --work W --image hydranos-bench:main-<sha>
+python tools/scale/ladder.py --work W --client transmission
+
+# CSV, scaling charts and one time series per tier, into W/report-<stamp>/index.html
+python tools/scale/report.py --work W
+```
+
+A ladder stops at the first tier that fails and keeps what finished. `report.py` takes every `ladder-*` folder in the work directory (or the ones named with `--ladder`) and keeps the newest successful run of each client and count; failed and replaced tiers are listed at the end of the page. Rows can therefore come from different builds: check `client_version`, and name the ladders when that matters. CPU figures above the run's cap are left blank: ladders run before the sampler read `/proc/uptime` report nonsense CPU for rTorrent.
+
+Only one run at a time per work directory (`.scale-run.lock`).
 
 On Windows, give `--work` as a normal path (`C:\bench\scale-work`). The catalogue is generated once per `--count/--seed/--avg-kib` and reused. Each run starts from **fresh volumes** (`docker compose down -v`), and the harness removes its containers and volumes at the end unless you pass `--keep`.
 
-Useful options: `--tracker torrust|opentracker|homemade` (default `torrust`), `--count`, `--seed`, `--steady SECONDS`, `--interval` (advertised to clients, default 1800; Torrust only), `--tracker-profile default|clean`, `--tracker-config '{"t2": {"rate_cap": 5}}'` (JSON or a file, merged over the profile), `--outage-host/--outage-at/--outage-for/--outage-mode reset|503`, `--ramp-steps 180,90,60`, `--settle 60` (seconds after each restart, so the first announces after it reach the tracker), `--batch 500`, `--add-concurrency 4`, `--image REF` (another build). The Hydranos API is published on `127.0.0.1:18199`, nginx (the six tracker hosts) on `127.0.0.1:16969`, and Torrust's REST API or opentracker's `/stats` on `127.0.0.1:16970`. The ports are shifted from the usual ones so they do not collide with a real install.
+Useful options: `--client hydranos|qbittorrent|transmission|rtorrent`, `--tracker torrust|opentracker|homemade` (default `torrust`), `--count`, `--seed`, `--steady SECONDS`, `--interval` (advertised to clients, default 1800; Torrust only), `--tracker-profile default|clean`, `--tracker-config '{"t2": {"rate_cap": 5}}'` (JSON or a file, merged over the profile), `--outage-host/--outage-at/--outage-for/--outage-mode reset|503`, `--ramp-steps 180,90,60` (`--ramp` is Hydranos only), `--settle 60` (seconds after each restart, so the first announces after it reach the tracker), `--batch 500`, `--add-concurrency 4`, `--image REF` (another build). The Hydranos API is published on `127.0.0.1:18199`, nginx (the six tracker hosts) on `127.0.0.1:16969`, and Torrust's REST API or opentracker's `/stats` on `127.0.0.1:16970`. The ports are shifted from the usual ones so they do not collide with a real install.
 
 All images are pinned by digest in `compose.yml` (Torrust and opentracker with the same digests as `tools/interop/run.sh`). `run.py` pulls whatever is missing.
 
@@ -80,6 +107,8 @@ python tools/scale/sample.py --container hydranos-scale-hydranos-1 --out s.csv -
 
 1. Generate the catalogue on the host (`.torrent` files and the manifest; no payload).
 2. Start the tracker (Torrust, then nginx in front of it). Then run a one-shot `loader` container that regenerates the payload from the seed **directly into the data volume** (so nothing crosses a slow host bind mount), re-hashes a sample with `verify`, and chowns it to uid 1000.
+Steps 3 to 6 are written for Hydranos. Another client gets the same phases through its own API (`clients.py`), and has no ramp.
+
 3. Start Hydranos. Read the setup code from its log, `POST /api/setup`, and keep the returned API key.
 4. Add everything with `mode=hoard`, `savepath=/data/payload`, over data that already exists, so the add runs a hash check. A build with the batch upload (4.10.0 and later) takes 500 files per request, under the 64 MB limit. v4.9.2 and earlier keep **one** file per request, so the runner detects this with its first request and sends one torrent per request on 4 connections. `add_mode` in the results says which path ran.
 5. Wait until no torrent is checking. Record states by kind and memory.
@@ -164,20 +193,27 @@ How to read some of the figures:
 - **`missing_stopped`** is the number of peers still active after a graceful stop: their last announce in the log was not `event=stopped`. Hydranos gives its `stopped` announces at most 5 s, so at 20k torrents across slow, rate-capped hosts some are expected.
 - **`nonzero_transfer`** should be 0, since no peer exists.
 
+## Known limits of the comparison
+
+Seen on quick runs (300 torrents) and the first ladders. Not yet explained, so check them before quoting a figure:
+
+- **qBittorrent** takes about one second per torrent to finish its hash checks, and sends `event=stopped` for only a few torrents on a graceful stop.
+- **Transmission** has ended some clean torrents in `error` and some corrupted ones as `seeding`.
+- **rTorrent** sends `event=stopped` for almost none, and reports "Could not parse bencoded data" for tracker replies. Its earlier ladders failed at 300-500 torrents (timeouts after `kill -9`, empty SCGI replies).
+- **Client versions** are recorded for Hydranos and qBittorrent; Transmission and rTorrent show only `rpc` and `scgi`. The images are pinned by digest in `compose.yml` (rTorrent is built from Alpine's package).
+- **Timing on Docker Desktop** is noisy; a container stop has taken from 2 s to several minutes for the same configuration.
+- **Short steady phases** (`--quick`, ladder tiers) say little about CPU. Repeat runs and compare the spread.
+
 ## Adding another client
 
-The client-specific code is all in `run.py`:
+`run.py` has a `ClientRun` class that runs the same phases for a client that is not Hydranos; only the protocol differs. To add one:
 
-| Hydranos step | What another client needs |
-|---|---|
-| `compose.yml` service `hydranos` | a service with the same caps, `cgroup: private`, the `data` volume at its download path, and the `scale` network |
-| `Run.setup` | log in and get credentials |
-| `Run.add_all` | add `.torrent` files over existing data at `/data/payload`, with no subfolder for single-file torrents |
-| `Run.wait_checks` / `states` / `states_by_kind` | count torrents per state |
-| `Run.wait_ready` | "the API answers and the library is loaded" |
-| `Sampler` `/metrics` fields | optional. The cgroup and tracker columns work for any client. |
+1. In `clients.py`, write a class with `ready()` (answering, and the version), `add_all()` (add `.torrent` files over existing data at `/data/payload`, with no subfolder for single-file torrents), `checking()`, `total()` and `rows()` (info hash and state per torrent). Add it to `for_name` and `PORTS`.
+2. Put its settings in `clients/<name>/`, and copy them in `write_configs`.
+3. Add a service to `compose.yml` with the same caps, `cgroup: private`, the `data` volume at its download path and the `scale` network.
+4. Add the name to `--client` in `ladder.py`, and a colour in `report.py`.
 
-The trackers, the log analysis, the catalogue, the cgroup sampling and the summary do not depend on the client. The cleanest way to add one is a subclass of `Run` plus a `--client` switch. That switch is not built yet. qBittorrent's WebUI API (`/api/v2/torrents/add`), Transmission's RPC (`torrent-add` with `metainfo`) and rtorrent's XML-RPC (`load.raw_start`) all cover the add step.
+The trackers, the log analysis, the catalogue, the cgroup sampling and the summary do not depend on the client.
 
 ## Reproducing the 290k run
 
