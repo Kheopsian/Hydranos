@@ -167,6 +167,7 @@ class Transmission:
 
     def add_all(self, blobs, batch=None):
         tally = {"added": 0, "present": 0, "refused": 0, "requests": len(blobs)}
+        ids = []
         for name, blob in blobs:
             res = self._rpc("torrent-add", {"metainfo": base64.b64encode(blob).decode(),
                                             "download-dir": SAVE_PATH, "paused": False})
@@ -179,10 +180,13 @@ class Transmission:
                 tally["present"] += 1
             else:
                 tally["added"] += 1
+                ids.append(args.get("torrent-added", {}).get("id"))
         # Transmission takes files of the right size on trust (a corrupt piece
         # in the middle stays "seeding"), while the others hash everything on
-        # add. Ask for the check, so that all of them do the same work.
-        self._rpc("torrent-verify", {})
+        # add. Ask for the check, so that all of them do the same work. Only
+        # the new ones: a later batch must not re-check the earlier ones.
+        if ids:
+            self._rpc("torrent-verify", {"ids": ids})
         return tally
 
     def rows(self):
