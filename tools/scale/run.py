@@ -431,9 +431,11 @@ class Run:
         peak = self.wait_checks(self.a.check_timeout, tl["added"] + tl["present"])
         self.r["checks_done_after_add_s"] = round(time.time() - self.t_add, 1)
         self.r["checking_peak"] = peak
+        # Memory before the full listings below: they are the harness's doing.
+        time.sleep(5)
+        self.r["mem_after_check"] = self.mem_now()
         self.r["states_after_check"] = self.states()
         self.r["by_kind"] = self.states_by_kind()
-        self.r["mem_after_check"] = self.mem_now()
 
     def states_by_kind(self):
         st, rows = http("GET", self.api + "/api/engines/hoard/torrents", self.key, timeout=120)
@@ -456,11 +458,17 @@ class Run:
     def mem_now(self):
         cg = sample.read_cgroup(self.cid) or {}
         cur = cg.get("current", 0)
-        return {"working_set": cur - cg.get("inactive_file", 0), "current": cur, "anon": cg.get("anon")}
+        return {"private": sample.private_bytes(cg), "file": cg.get("file"), "anon": cg.get("anon"),
+                "working_set": cur - cg.get("inactive_file", 0), "current": cur}
 
     def steady(self):
-        self.set_phase("steady")
         a = self.a
+        # Nothing asks the client anything from here to the end of the window.
+        self.sampler.poll_api = False
+        self.set_phase("warmup")
+        log("run %d: warm-up %ds" % (self.n, a.warmup))
+        time.sleep(a.warmup)
+        self.set_phase("steady")
         s0 = self.trk.stats()
         t0 = time.time()
         outage = a.outage_for > 0 and self.trk.has_faults
@@ -470,18 +478,27 @@ class Run:
         time.sleep(a.steady)
         s1 = self.trk.stats()
         dur = time.time() - t0
+        self.set_phase("after_steady")
+        # Hydranos's own figures, asked once, outside the window.
+        own = self.sampler.api_fields() if self.sampler.api else {}
+        self.sampler.poll_api = True
         rows = self.sampler.rows_in("steady")
         tail = [r for r in rows if r["ts"] >= rows[-1]["ts"] - min(300, a.steady / 2)] if rows else []
         self.r["steady"] = {
             "seconds": round(dur),
+            "warmup_s": a.warmup,
+            "mem_private_median": med([r.get("mem_private") for r in rows]),
+            "mem_private_max": mx([r.get("mem_private") for r in rows]),
+            "mem_anon_median": med([r.get("mem_anon") for r in rows]),
+            "mem_file_median": med([r.get("mem_file") for r in rows]),
             "mem_working_set_median": med([r.get("mem_working_set") for r in rows]),
             "mem_working_set_max": mx([r.get("mem_working_set") for r in rows]),
             "mem_working_set_end": rows[-1].get("mem_working_set") if rows else None,
-            "jemalloc_resident_end": rows[-1].get("jemalloc_resident") if rows else None,
-            "cpu_cores_mean": mean([r.get("cpu_cores") for r in rows]),
-            "cpu_cores_mean_last_5min": mean([r.get("cpu_cores") for r in tail]),
-            "announce_needed_per_s": rows[-1].get("announce_needed_per_s") if rows else None,
-            "announce_late_end": rows[-1].get("announce_late") if rows else None,
+            "jemalloc_resident_end": own.get("jemalloc_resident"),
+            "cpu_cores_mean": cpu_over(rows),
+            "cpu_cores_mean_last_5min": cpu_over(tail),
+            "announce_needed_per_s": own.get("announce_needed_per_s"),
+            "announce_late_end": own.get("announce_late"),
             "tracker": tracker_delta(s0, s1, dur),
             "tracker_rate_last_5min": rate_tail(tail),
             "outage": {"host": a.outage_host, "at_s": a.outage_at, "for_s": a.outage_for,
@@ -671,9 +688,8 @@ class ClientRun(Run):
         super().__init__(a, n, out_dir, manifest)
         self.svc = a.client
         self.impl = clients.for_name(a.client)
-        # The sampler also polls the API for Hydranos fields; for the others
-        # point it at a port nothing listens on, so those polls fail fast.
-        self.api = self.impl.base if hasattr(self.impl, "base") else "http://127.0.0.1:1"
+        # The sampler's API polling is for Hydranos fields only.
+        self.api = None
         clients.write_configs(self.dir, a.client)
 
     def prepare_config(self):
@@ -769,6 +785,16 @@ def mx(xs):
     return max(xs) if xs else None
 
 
+def cpu_over(rows):
+    """Cores used over a window: the CPU time spent between its first and last
+    sample over the time between them, so no sample weighs more than another."""
+    pts = [(r["cpu_clock_s"], r["cpu_usage_usec"]) for r in rows
+           if isinstance(r.get("cpu_usage_usec"), int) and r.get("cpu_clock_s")]
+    if len(pts) < 2 or pts[-1][0] <= pts[0][0] or pts[-1][1] < pts[0][1]:
+        return None
+    return round((pts[-1][1] - pts[0][1]) / 1e6 / (pts[-1][0] - pts[0][0]), 4)
+
+
 def tracker_delta(s0, s1, dur):
     if not s0 or not s1:
         return None
@@ -794,6 +820,10 @@ HEADLINE = [
     ("add_s", "add all torrents, s"),
     ("add_per_s", "adds per second"),
     ("checks_done_after_add_s", "add + hash checks done, s"),
+    ("mem_after_check.private", "private memory (anon+kernel+sock) after checks, bytes"),
+    ("steady.mem_private_median", "steady private memory median, bytes"),
+    ("steady.mem_private_max", "steady private memory max, bytes"),
+    ("steady.mem_file_median", "steady file cache median, bytes"),
     ("mem_after_check.working_set", "working set after checks, bytes"),
     ("steady.mem_working_set_median", "steady working set median, bytes"),
     ("steady.mem_working_set_max", "steady working set max, bytes"),
@@ -953,6 +983,8 @@ def main():
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--steady", type=int, default=1800, help="steady-state seconds (default one interval)")
     ap.add_argument("--interval", type=int, default=1800, help="interval the trackers advertise")
+    ap.add_argument("--warmup", type=int,
+                    help="seconds between the checks and the measured steady window (default one interval)")
     ap.add_argument("--tracker", default="torrust", choices=["torrust", "opentracker", "homemade"],
                     help="torrust (nginx + Torrust, default), opentracker (nginx + opentracker, no faults, "
                          "fixed interval) or homemade (legacy tracker.py)")
@@ -987,10 +1019,13 @@ def main():
     if a.quick:
         if a.count == 20000:
             a.count = 300
-        # A 60 s interval, so the outage and the steady phase see re-announces.
-        a.steady, a.outage_at, a.outage_for, a.interval, a.settle = 150, 30, 60, 60, 20
+        # libtorrent (qBittorrent) never announces more often than every 300 s,
+        # so a shorter interval would not be the same load for every client.
+        a.steady, a.outage_at, a.outage_for, a.interval, a.settle = 330, 30, 60, 300, 20
+        a.warmup = 60 if a.warmup is None else a.warmup
         a.ramp_steps = a.ramp_steps or "60"
     a.ramp_steps = a.ramp_steps or "180,90,60"
+    a.warmup = a.interval if a.warmup is None else a.warmup
     if a.ramp and a.client != "hydranos":
         raise SystemExit("--ramp needs Hydranos's reannounce API, not offered for --client %s" % a.client)
     if a.tracker != "homemade" and a.outage_mode == "timeout":

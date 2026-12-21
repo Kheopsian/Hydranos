@@ -5,9 +5,14 @@ tracker's counters into a CSV time series.
 Memory and CPU come from the container's cgroup v2 files, read through
 `docker exec`, never from `docker stats`: `docker stats` counts the page cache,
 which at this size is mostly the payload the hash check just read and says
-nothing about the client. Working set = memory.current - inactive_file, the
-figure the kernel would not give back without swapping. CPU cores = the delta
-of cpu.stat usage_usec over the wall-clock delta.
+nothing about the client.
+
+The headline memory figure is "private": anon + kernel + sock, without the
+reclaimable slab. That is what the process holds; file pages are left out, and
+how many are charged to a container depends on what the host had cached before.
+The file cache (mem_file) and the working set (memory.current - inactive_file,
+which still counts active file pages) are written next to it. CPU cores = the
+delta of cpu.stat usage_usec over the time delta.
 
     sample.py --container hydranos-scale-hydranos-1 --out samples.csv \
               [--api http://127.0.0.1:8199] [--tracker http://127.0.0.1:6969] \
@@ -30,6 +35,7 @@ import urllib.request
 
 FIELDS = [
     "ts", "elapsed_s", "phase",
+    "mem_private", "mem_kernel", "mem_sock", "mem_slab_reclaimable", "cpu_usage_usec", "cpu_clock_s",
     "mem_current", "mem_working_set", "mem_anon", "mem_file", "mem_inactive_file", "mem_peak",
     "cpu_cores", "cpu_throttled_ms",
     "ready", "startup_phase", "restored", "total",
@@ -62,6 +68,14 @@ def parse_cgroup(lines):
         if len(parts) == 2 and parts[1].isdigit():
             d[parts[0]] = int(parts[1])
     return d
+
+
+def private_bytes(cg):
+    """anon + kernel + sock, less the slab the kernel can drop (dentries and
+    inodes of files merely looked at)."""
+    if "anon" not in cg:
+        return None
+    return cg["anon"] + max(0, cg.get("kernel", 0) - cg.get("slab_reclaimable", 0)) + cg.get("sock", 0)
 
 
 class CgroupStream:
@@ -155,11 +169,12 @@ def msum(m, name, **match):
 class Sampler:
     def __init__(self, container, out, api, tracker=None, every=2.0):
         self.container = container
-        self.api = api.rstrip("/")
+        self.api = api.rstrip("/") if api else None
         self.tracker = tracker.rstrip("/") if isinstance(tracker, str) else tracker
         self.every = every
         self.phase = "start"
         self.key = None  # Hydranos API key, set once setup has returned it
+        self.poll_api = True  # off while a run measures: the daemon is left alone
         self._warned = False
         self.out = out
         self.rows = []
@@ -175,11 +190,14 @@ class Sampler:
         if cg:
             cur = cg.get("current", 0)
             inact = cg.get("inactive_file", 0)
-            row.update(mem_current=cur, mem_working_set=max(0, cur - inact), mem_anon=cg.get("anon"),
+            row.update(mem_private=private_bytes(cg), mem_kernel=cg.get("kernel"), mem_sock=cg.get("sock"),
+                       mem_slab_reclaimable=cg.get("slab_reclaimable"),
+                       mem_current=cur, mem_working_set=max(0, cur - inact), mem_anon=cg.get("anon"),
                        mem_file=cg.get("file"), mem_inactive_file=inact, mem_peak=cg.get("peak"))
             usage = cg.get("usage_usec")
             thr = cg.get("throttled_usec", 0)
             when = cg.get("uptime_ms", 0) / 1000.0  # the container's clock, read with the files (10 ms steps)
+            row.update(cpu_usage_usec=usage, cpu_clock_s=when)
             if self._prev and usage is not None and usage >= self._prev[1] and when > self._prev[0]:
                 dt = when - self._prev[0]
                 row["cpu_cores"] = round((usage - self._prev[1]) / 1e6 / dt, 3)
@@ -188,6 +206,13 @@ class Sampler:
                 self._prev = (when, usage, thr) if usage is not None else None
         else:
             self._prev = None
+        if self.api and self.poll_api:
+            row.update(self.api_fields())
+        return self.tracker_fields(row)
+
+    def api_fields(self):
+        """Hydranos's own figures, from /api/startup and /metrics."""
+        row = {}
         st = get_json(self.api + "/api/startup", timeout=5)
         if st:
             row.update(ready=int(bool(st.get("ready"))), startup_phase=st.get("phase"),
@@ -217,6 +242,9 @@ class Sampler:
                 jemalloc_allocated=msum(m, "hydra_memory_allocated_bytes"),
                 jemalloc_resident=msum(m, "hydra_memory_resident_bytes"),
             )
+        return row
+
+    def tracker_fields(self, row):
         if self.tracker:
             # A URL serving tracker.py's /stats, or a callable returning the
             # same shape (run.py's nginx log tail).

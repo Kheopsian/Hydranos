@@ -54,6 +54,9 @@ def row(res):
         "first_start_ready_s": res.get("first_start_ready_s"),
         "payload_load_s": res.get("payload_load_s"),
         "mem_working_set_after_checks": dig(res, "mem_after_check.working_set"),
+        "mem_private_after_checks": dig(res, "mem_after_check.private"),
+        "steady_mem_private_median": st.get("mem_private_median"),
+        "steady_mem_file_median": st.get("mem_file_median"),
         "steady_mem_working_set_median": st.get("mem_working_set_median"),
         "steady_mem_working_set_max": st.get("mem_working_set_max"),
         "steady_cpu_cores_mean": st.get("cpu_cores_mean"),
@@ -72,8 +75,8 @@ def row(res):
 
 
 def table(rows):
-    cols = ["count", "add_s", "add_per_s", "checks_done_after_add_s", "mem_working_set_after_checks",
-            "steady_mem_working_set_median", "steady_cpu_cores_mean", "steady_tracker_rate_per_s",
+    cols = ["count", "add_s", "add_per_s", "checks_done_after_add_s", "mem_private_after_checks",
+            "steady_mem_private_median", "steady_mem_file_median", "steady_mem_working_set_median", "steady_cpu_cores_mean", "steady_tracker_rate_per_s",
             "graceful_stop_s", "graceful_ready_s", "kill_ready_s", "clean_seeding", "announce_check", "log_violations"]
     out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in rows:

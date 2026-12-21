@@ -13,7 +13,7 @@ raw/<client>/<count>/.
 Charts:
   scaling_*.svg     each metric against torrent count, one line per client, with a linear fit
   per_torrent_*.svg the same metrics divided by the count, flat if the growth is linear
-  series_<client>_<count>.svg  CPU, working set and announce rate over the whole run
+  series_<client>_<count>.svg  CPU, private memory and announce rate over the whole run
   projected_*.svg   memory, CPU and check time extended to 1k, 3k and 100k torrents from a
                     straight line per client. PROJECTIONS, not measurements (see --fit-max)
 Where several ladders ran the same client and count, the newest successful run
@@ -37,7 +37,7 @@ sys.path.insert(0, HERE)
 import ladder  # noqa: E402  (row() turns result.json into the flat numbers)
 
 COLORS = {"hydranos": "#1f77b4", "qbittorrent": "#ff7f0e", "transmission": "#2ca02c", "rtorrent": "#d62728"}
-PHASE_FILL = {"first_start": "#eeeeee", "add": "#ffe9b3", "check": "#ffd27a", "steady": "#dcefff",
+PHASE_FILL = {"warmup": "#eef6ff", "first_start": "#eeeeee", "add": "#ffe9b3", "check": "#ffd27a", "steady": "#dcefff",
               "graceful_stop": "#f5d0d0", "graceful_start": "#f5d0d0", "kill_stop": "#f0b8b8",
               "kill_start": "#f0b8b8"}
 
@@ -130,13 +130,13 @@ def line_chart(title, xlabel, ylabel, series, fit=False, width=760, height=420):
 
 
 def write_series_svg(path, title, samples, tracker_rows, cpus, width=900):
-    """CPU, working set and announce rate over the whole run, one SVG: three
+    """CPU, private memory and announce rate over the whole run, one SVG: three
     panels on the same time axis, the run's phases shaded behind them."""
     rows = [r for r in samples if _num(r.get("elapsed_s")) is not None]
     cpu = [(_num(r["elapsed_s"]), v) for r in rows
            for v in [possible_cpu(r.get("cpu_cores"), cpus)] if v is not None]
-    mem = [(_num(r["elapsed_s"]), _num(r["mem_working_set"]) / 2 ** 20)
-           for r in rows if _num(r.get("mem_working_set")) is not None]
+    mem = [(_num(r["elapsed_s"]), _num(r["mem_private"]) / 2 ** 20)
+           for r in rows if _num(r.get("mem_private")) is not None]
     trk = {}
     for r in tracker_rows:
         t, v = _num(r.get("elapsed_s")), _num(r.get("announces_per_s"))
@@ -153,7 +153,7 @@ def write_series_svg(path, title, samples, tracker_rows, cpus, width=900):
         bands[-1][2] = t
     panels = [(ytitle, sorted(pts), color) for ytitle, pts, color in (
         ("CPU, cores", cpu, "#1f77b4"),
-        ("working set, MiB", mem, "#2ca02c"),
+        ("private memory, MiB", mem, "#2ca02c"),
         ("announces/s (all tracker hosts)", list(trk.items()), "#9467bd")) if pts]
     L, R, H, T, B, head = 70, 20, 200, 22, 30, 30
     xt = _nice(0, max([p[0] for _, pts, _ in panels for p in pts] or [1]))
@@ -269,8 +269,8 @@ def copy_raw(rows, out):
 
 def write_csv(path, rows):
     cols = ["client", "count", "rc", "run_seconds", "add_s", "add_per_s", "add_mode", "checks_done_after_add_s",
-            "first_start_ready_s", "payload_load_s", "mem_working_set_after_checks",
-            "steady_mem_working_set_median", "steady_mem_working_set_max", "steady_cpu_cores_mean",
+            "first_start_ready_s", "payload_load_s", "mem_private_after_checks", "steady_mem_private_median",
+            "steady_mem_file_median", "mem_working_set_after_checks", "steady_mem_working_set_median", "steady_mem_working_set_max", "steady_cpu_cores_mean",
             "steady_tracker_rate_per_s", "announce_needed_per_s", "graceful_stop_s", "graceful_ready_s",
             "kill_ready_s", "clean_seeding", "faulty_states", "log_violations", "client_version", "error"]
     with open(path, "w", encoding="utf-8", newline="") as fh:
@@ -298,7 +298,7 @@ TARGETS = (1000, 3000, 100000)
 MIN_POINTS = 3  # distinct torrent counts needed before a line is extended
 PROJECTIONS = (
     # file, title, unit, result key, scale, run cap the value can be held against
-    ("projected_memory", "steady working set", "MiB", "steady_mem_working_set_median", 1 / 2 ** 20, "mem"),
+    ("projected_memory", "steady private memory", "MiB", "steady_mem_private_median", 1 / 2 ** 20, "mem"),
     ("projected_cpu", "steady CPU", "cores", "steady_cpu_cores_mean", 1.0, "cpus"),
     ("projected_check", "add + hash checks", "seconds", "checks_done_after_add_s", 1.0, None),
 )
@@ -511,9 +511,11 @@ def main():
         ("scaling_add_and_checks", "Add and hash-check time vs torrents", "torrents", "seconds",
          [("add all (s)", "add_s"), ("add + checks done (s)", "checks_done_after_add_s"),
           ("graceful restart to ready (s)", "graceful_ready_s"), ("kill -9 restart to ready (s)", "kill_ready_s")]),
-        ("scaling_memory", "Working-set memory vs torrents", "torrents", "bytes (MiB)",
-         [("working set after checks (MiB)", "mem_working_set_after_checks", 1 / 2 ** 20),
-          ("steady working set median (MiB)", "steady_mem_working_set_median", 1 / 2 ** 20)]),
+        ("scaling_memory", "Private memory (anon + kernel + sock) vs torrents", "torrents", "MiB",
+         [("after checks (MiB)", "mem_private_after_checks", 1 / 2 ** 20),
+          ("steady median (MiB)", "steady_mem_private_median", 1 / 2 ** 20)]),
+        ("scaling_file_cache", "File cache charged to the container (not the client's memory)", "torrents", "MiB",
+         [("steady median (MiB)", "steady_mem_file_median", 1 / 2 ** 20)]),
         ("scaling_cpu", "CPU vs torrents, steady state", "torrents", "cores",
          [("steady CPU mean (cores)", "steady_cpu_cores_mean")]),
         ("scaling_tracker", "Announces vs torrents, steady state", "torrents", "announces/s",
@@ -540,7 +542,7 @@ def main():
         index.append("<h2>%s</h2>%s" % (html.escape(title), svg))
     # per torrent: flat means linear
     per = []
-    for label, key, scale in (("working set per torrent (KiB)", "mem_working_set_after_checks", 1 / 1024),
+    for label, key, scale in (("private memory per torrent (KiB)", "mem_private_after_checks", 1 / 1024),
                               ("steady CPU per 1000 torrents (cores)", "steady_cpu_cores_mean", 1000.0),
                               ("add + checks per torrent (ms)", "checks_done_after_add_s", 1000.0)):
         series = []
@@ -567,12 +569,12 @@ def main():
             with open(tp, encoding="utf-8") as fh:
                 trk = list(csv.DictReader(fh))
         name = "series_%s_%s.svg" % (r["client"], r["count"])
-        title = "%s, %s torrents: CPU, working set, announces" % (r["client"], r["count"])
+        title = "%s, %s torrents: CPU, private memory, announces" % (r["client"], r["count"])
         write_series_svg(os.path.join(charts, name), title, samples, trk, r["cpus"])
         index.append("<h3>%s</h3><img src='charts/%s' alt='%s'>" % (html.escape(title), name, html.escape(title)))
     # the table
-    cols = ["client", "count", "client_version", "add_s", "checks_done_after_add_s", "mem_working_set_after_checks",
-            "steady_mem_working_set_median", "steady_cpu_cores_mean", "steady_tracker_rate_per_s",
+    cols = ["client", "count", "client_version", "add_s", "checks_done_after_add_s", "mem_private_after_checks",
+            "steady_mem_private_median", "steady_mem_file_median", "steady_mem_working_set_median", "steady_cpu_cores_mean", "steady_tracker_rate_per_s",
             "graceful_ready_s", "kill_ready_s", "clean_seeding", "error"]
     index.append("<h2>All numbers</h2><table><tr>%s</tr>" % "".join("<th>%s</th>" % c for c in cols))
     for r in sorted(rows, key=lambda r: (r["client"], r["count"] or 0)):
