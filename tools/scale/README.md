@@ -32,7 +32,7 @@ Not measured:
 - **Transfer.** No real peer exists. Nothing is uploaded or downloaded, so peer-wire code, choking and disk reads for peers are not exercised. The tracker returns an empty peer list.
 - **Real tracker latency.** The trackers run on the same Docker network as Hydranos, so the delays are the ones nginx adds (the `default` profile adds 15-250 ms medians). Live trackers on the internet behave differently. **Do not put these numbers next to the main README's live-tracker table.**
 - **A tracker's own limits.** Torrust and opentracker answer in microseconds here. The caps and faults are nginx's, not the tracker software's.
-- **Tuning.** The other clients run with their own defaults, apart from what `clients/<name>/` sets (no DHT, PEX or local discovery, the save path, an API open to the harness). Nothing is tuned for scale.
+- **Tuning.** The other clients run with their own defaults, apart from what `clients/<name>/` sets (no DHT, PEX, local discovery or uTP, the save path, an API open to the harness); Hydranos gets the same four switched off in its first config. Nothing is tuned for scale.
 - **Admission is part of steady state.** Hydranos spreads a catalogue's first announces over one default interval (30 min, by design: `admit_quota` in `typhon-engine/src/hydra/announce/scheduler.rs`). A 30-minute steady phase therefore shows the climb toward `N / interval` announces/s, not a flat line.
 
 ## Machine envelope
@@ -55,7 +55,7 @@ docker build -t hydranos-bench:main-<sha> /tmp/src
 ```
 
 ```sh
-# 1. smoke test: 300 torrents, 60 s interval, about 8 minutes
+# 1. smoke test: 300 torrents, 300 s interval, about 10 minutes
 python tools/scale/run.py --work /path/outside/repo/scale-work --quick
 
 # 2. tier 1: 20,000 torrents, 30 min steady state, announce ramp (~75 min)
@@ -192,7 +192,7 @@ nginx writes one JSON line per request to `announces.jsonl`: time (ms), host, pa
 `WORK/results/<stamp>/`:
 
 - `summary.md` holds the headline table (median, min, max over runs), the states by kind and the tracker violations. `summary.json` holds the same data plus every run's full result. `meta.json` records the seed, the image reference and its repo digests, host and Docker/kernel versions, the cgroup version, the envelope, the arguments, the catalogue parameters, and a `config_hash` over the harness files, the arguments and the catalogue parameters. Two results are comparable when their `config_hash` and image digest match.
-- `run-N/samples.csv` is the time series every 2 s, with a `phase` column (`first_start`, `add`, `check`, `steady`, `ramp`, `graceful_stop`/`_start`, `kill_stop`/`_start`). Use `mem_working_set` and `cpu_cores`. `mem_current` and `mem_peak` include the page cache.
+- `run-N/samples.csv` is the time series every 2 s, with a `phase` column (`first_start`, `add`, `check`, `steady`, `ramp`, `graceful_stop`/`_start`, `kill_stop`/`_start`). Use `mem_private` (anon + kernel + sock) and `cpu_cores`; `mem_file` is the file cache. `mem_current` and `mem_peak` include the page cache.
 - `run-N/tracker.csv` gives per-host counts every 5 s (`announces_per_s` is that host's rate). `tracker-final.json` holds the final counts and the tracker's own stats.
 - `run-N/announces.jsonl` is the nginx log, `log-analysis.json`/`.md` what `analyse_log.py` found in it, `timeline.json` the run's events, `tracker-conf/` the nginx and Torrust configuration, `tracker-containers.log` their output.
 - `run-N/result.json` is everything for that run, with `tracker` naming the backend (also in `meta.json`). `hydranos.log` is the container log.
