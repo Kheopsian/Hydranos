@@ -13,6 +13,9 @@ Charts:
   scaling_*.svg     each metric against torrent count, one line per client, with a linear fit
   per_torrent_*.svg the same metrics divided by the count, flat if the growth is linear
   series_<client>_<count>.svg  CPU, working set and announce rate over the whole run
+Where several ladders ran the same client and count, the newest successful run
+wins; failed tiers are listed at the end of index.html. CPU figures above the
+run's cap are sampling errors and are left blank (the raw files keep them).
 """
 
 import argparse
@@ -80,8 +83,10 @@ def line_chart(title, xlabel, ylabel, series, fit=False, width=760, height=420):
     def py(y):
         return height - B - (y - y0) / ((y1 - y0) or 1) * (height - T - B)
 
+    # the legend sits under the plot, one line per series, so it covers nothing
+    drawn = sum(1 for _, _, s in series if any(x is not None and y is not None for x, y in s))
     out = ["<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' font-family='sans-serif' font-size='12'>"
-           % (width, height), "<rect width='100%' height='100%' fill='white'/>",
+           % (width, height + 18 * drawn), "<rect width='100%' height='100%' fill='white'/>",
            "<text x='%d' y='22' font-size='15' font-weight='bold'>%s</text>" % (L, html.escape(title))]
     for t in yt:
         out.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='#e5e5e5'/>" % (L, width - R, py(t), py(t)))
@@ -94,7 +99,7 @@ def line_chart(title, xlabel, ylabel, series, fit=False, width=760, height=420):
     out.append("<text x='%d' y='%d' text-anchor='middle'>%s</text>" % ((L + width - R) / 2, height - 12, html.escape(xlabel)))
     out.append("<text transform='translate(16,%d) rotate(-90)' text-anchor='middle'>%s</text>" % (
         (T + height - B) / 2, html.escape(ylabel)))
-    legend_y = T + 6
+    legend_y = height + 6
     for label, color, s in series:
         s = sorted((x, y) for x, y in s if x is not None and y is not None)
         if not s:
@@ -113,141 +118,129 @@ def line_chart(title, xlabel, ylabel, series, fit=False, width=760, height=420):
             fx0, fx1 = s[0][0], s[-1][0]
             out.append("<line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='%s' stroke-dasharray='5,4' opacity='0.6'/>" % (
                 px(fx0), py(a + b * fx0), px(fx1), py(a + b * fx1), color))
-        out.append("<rect x='%d' y='%d' width='12' height='12' fill='%s'/>" % (width - R - 170, legend_y - 9, color))
-        out.append("<text x='%d' y='%d'>%s</text>" % (width - R - 154, legend_y + 1, html.escape(label)))
+        out.append("<rect x='%d' y='%d' width='12' height='12' fill='%s'/>" % (L, legend_y - 9, color))
+        out.append("<text x='%d' y='%d'>%s</text>" % (L + 16, legend_y + 1, html.escape(label)))
         legend_y += 18
     out.append("</svg>")
     return "\n".join(out)
 
 
-def series_chart(title, client, tier, samples, tracker_rows, width=900):
-    """CPU, working set and announce rate over the whole run, phases shaded."""
-    h = 300
-    L, R = 70, 20
-    blocks = []
-
-    def panel(ytitle, pts, color, ymax=None):
-        s = sorted(pts)
-        if not s:
-            return ""
-        xs = [x for x, _ in s]
-        ys = [y for _, y in s]
-        xt = _nice(0, max(xs))
-        yt = _nice(0, max(ymax or max(ys), 1e-9))
-        x1, y1 = xt[-1] or 1, yt[-1] or 1
-        W, H, T, B = width, 200, 22, 30
-
-        def px(x):
-            return L + x / x1 * (W - L - R)
-
-        def py(y):
-            return H - B - y / y1 * (H - T - B)
-        g = ["<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' font-family='sans-serif' font-size='11'>" % (W, H),
-             "<rect width='100%' height='100%' fill='white'/>",
-             "<text x='%d' y='15' font-weight='bold'>%s</text>" % (L, html.escape(ytitle))]
-        for t in yt:
-            g.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='#e5e5e5'/>" % (L, W - R, py(t), py(t)))
-            g.append("<text x='%d' y='%.1f' text-anchor='end'>%g</text>" % (L - 5, py(t) + 4, t))
-        for t in xt:
-            g.append("<text x='%.1f' y='%d' text-anchor='middle'>%g</text>" % (px(t), H - 12, t))
-        g.append("<polyline points='%s' fill='none' stroke='%s' stroke-width='1.5'/>" % (
-            " ".join("%.1f,%.1f" % (px(x), py(y)) for x, y in s), color))
-        g.append("<line x1='%d' x2='%d' y1='%d' y2='%d' stroke='#333'/></svg>" % (L, L, T, H - B))
-        return "\n".join(g)
-
-    # phase bands from the samples' phase column
+def write_series_svg(path, title, samples, tracker_rows, cpus, width=900):
+    """CPU, working set and announce rate over the whole run, one SVG: three
+    panels on the same time axis, the run's phases shaded behind them."""
     rows = [r for r in samples if _num(r.get("elapsed_s")) is not None]
-    cpu = [(_num(r["elapsed_s"]), _num(r.get("cpu_cores"))) for r in rows if _num(r.get("cpu_cores")) is not None]
-    mem = [(_num(r["elapsed_s"]), (_num(r.get("mem_working_set")) or 0) / 2 ** 20)
+    cpu = [(_num(r["elapsed_s"]), v) for r in rows
+           for v in [possible_cpu(r.get("cpu_cores"), cpus)] if v is not None]
+    mem = [(_num(r["elapsed_s"]), _num(r["mem_working_set"]) / 2 ** 20)
            for r in rows if _num(r.get("mem_working_set")) is not None]
     trk = {}
     for r in tracker_rows:
-        t = _num(r.get("elapsed_s"))
-        v = _num(r.get("announces_per_s"))
-        if t is None or v is None:
-            continue
-        k = int(t // 5) * 5
-        trk[k] = trk.get(k, 0) + v
-    ann = sorted(trk.items())
-    bands = []
-    cur, start = None, None
+        t, v = _num(r.get("elapsed_s")), _num(r.get("announces_per_s"))
+        if t is not None and v is not None:
+            k = int(t // 5) * 5
+            trk[k] = trk.get(k, 0) + v
+    bands = []  # [phase, start, end]
     for r in rows:
-        ph = r.get("phase")
         t = _num(r["elapsed_s"])
-        if ph != cur:
-            if cur is not None:
-                bands.append((cur, start, t))
-            cur, start = ph, t
-    if cur is not None and rows:
-        bands.append((cur, start, _num(rows[-1]["elapsed_s"])))
-    xmax = max([x for x, _ in cpu] or [1])
-    body = []
-    for label, pts, color, ytitle in (
-        ("cpu", cpu, "#1f77b4", "CPU, cores"),
-        ("mem", mem, "#2ca02c", "working set, MiB"),
-        ("ann", ann, "#9467bd", "announces/s (all tracker hosts)"),
-    ):
-        p = panel(ytitle, pts, color)
-        if p:
-            body.append(p)
-    head = ["<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' font-family='sans-serif'>" % (width, 30),
-            "<text x='%d' y='20' font-size='15' font-weight='bold'>%s</text></svg>" % (L, html.escape(title))]
-    legend = []
-    for ph, a, b in bands:
-        legend.append(ph or "?")
-    return {"head": "".join(head), "panels": body, "bands": bands, "xmax": xmax}
+        if not bands or bands[-1][0] != r.get("phase"):
+            if bands:
+                bands[-1][2] = t
+            bands.append([r.get("phase"), t, t])
+        bands[-1][2] = t
+    panels = [(ytitle, sorted(pts), color) for ytitle, pts, color in (
+        ("CPU, cores", cpu, "#1f77b4"),
+        ("working set, MiB", mem, "#2ca02c"),
+        ("announces/s (all tracker hosts)", list(trk.items()), "#9467bd")) if pts]
+    L, R, H, T, B, head = 70, 20, 200, 22, 30, 30
+    xt = _nice(0, max([p[0] for _, pts, _ in panels for p in pts] or [1]))
+    x1 = xt[-1] or 1
 
+    def px(x):
+        return L + x / x1 * (width - L - R)
 
-def write_series_svg(path, title, client, tier, samples, tracker_rows):
-    """One SVG holding the three panels stacked, phases labelled on the CPU panel."""
-    sc = series_chart(title, client, tier, samples, tracker_rows)
-    parts = [sc["head"]] + sc["panels"]
-    total_h = 30 + 200 * len(sc["panels"])
-    lines = ["<svg xmlns='http://www.w3.org/2000/svg' width='900' height='%d' font-family='sans-serif'>" % total_h,
-             "<rect width='100%' height='100%' fill='white'/>",
-             "<text x='70' y='20' font-size='15' font-weight='bold'>%s</text>" % html.escape(title)]
-    for i, p in enumerate(sc["panels"]):
-        # a nested svg per panel, offset down the page
-        lines.append("<g transform='translate(0,%d)'>%s</g>" % (30 + 200 * i, p.replace(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='900' height='200' font-family='sans-serif' font-size='11'>", "<svg x='0' y='0' width='900' height='200' font-family='sans-serif' font-size='11'>", 1)))
-    lines.append("</svg>")
+    out = ["<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' font-family='sans-serif' font-size='11'>"
+           % (width, head + H * len(panels)), "<rect width='100%' height='100%' fill='white'/>",
+           "<text x='%d' y='20' font-size='15' font-weight='bold'>%s</text>" % (L, html.escape(title))]
+    for i, (ytitle, pts, color) in enumerate(panels):
+        top = head + H * i
+        yt = _nice(0, max(max(y for _, y in pts), 1e-9))
+        y1 = yt[-1] or 1
+
+        def py(y):
+            return top + H - B - y / y1 * (H - T - B)
+
+        for phase, start, end in bands:
+            out.append("<rect x='%.1f' y='%d' width='%.1f' height='%d' fill='%s'><title>%s</title></rect>" % (
+                px(start), top + T, max(0.0, px(end) - px(start)), H - T - B,
+                PHASE_FILL.get(phase, "#f4f4f4"), html.escape(phase or "?")))
+            # names on the first panel only, and only where they have room
+            if i == 0 and px(end) - px(start) > 6 * len(phase or ""):
+                out.append("<text x='%.1f' y='%d' fill='#555' font-size='10'>%s</text>" % (
+                    px(start) + 2, top + T + 11, html.escape(phase or "")))
+        out.append("<text x='%d' y='%d' font-weight='bold'>%s</text>" % (L, top + 15, html.escape(ytitle)))
+        for t in yt:
+            out.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='#ddd'/>" % (L, width - R, py(t), py(t)))
+            out.append("<text x='%d' y='%.1f' text-anchor='end'>%g</text>" % (L - 5, py(t) + 4, t))
+        for t in xt:
+            out.append("<text x='%.1f' y='%d' text-anchor='middle'>%g</text>" % (px(t), top + H - 12, t))
+        out.append("<polyline points='%s' fill='none' stroke='%s' stroke-width='1.5'/>" % (
+            " ".join("%.1f,%.1f" % (px(x), py(y)) for x, y in pts), color))
+        out.append("<line x1='%d' x2='%d' y1='%d' y2='%d' stroke='#333'/>" % (L, L, top + T, top + H - B))
+    out.append("</svg>")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
-    return sc["bands"]
+        fh.write("\n".join(out))
 
 
 # ---------------------------------------------------------------- data
 
 
+def possible_cpu(value, cpus):
+    """A CPU figure, or None when it is above the run's cap. Runs sampled
+    before sample.py read /proc/uptime report millions of cores on images
+    whose `date` has no %N (rTorrent); their other figures are sound."""
+    v = _num(value)
+    return v if v is not None and v <= cpus * 1.1 else None
+
+
 def collect(work, only=None):
-    """Every tier of every ladder, as flat rows plus the paths of its files.
-    `only`: folder names to take (default: all ladder folders under work)."""
-    rows = []
+    """One row per client and torrent count: the newest tier that succeeded
+    among the ladders. `only`: folder names to take (default: all ladder
+    folders under work). Returns (rows, the tiers left out and why)."""
+    newest, left_out = {}, []
     for ldir in sorted(glob.glob(os.path.join(work, "ladder-*"))):
-        if only and os.path.basename(ldir) not in only:
+        name = os.path.basename(ldir)
+        if only and name not in only:
             continue
         jpath = os.path.join(ldir, "ladder.json")
         if not os.path.exists(jpath):
+            left_out.append((name, None, "no ladder.json"))
             continue
         with open(jpath, encoding="utf-8") as fh:
             lad = json.load(fh)
         client = lad.get("client", "?")
+        cpus = _num((lad.get("args") or {}).get("cpus")) or 4.0
         for tier in lad.get("tiers", []):
-            rdir = tier.get("results")
-            if not rdir:
-                continue
-            run = os.path.join(rdir, "run-1")
+            count = tier.get("count")
+            run = os.path.join(tier.get("results") or "", "run-1")
             res_path = os.path.join(run, "result.json")
-            row = dict(tier.get("row") or {})
-            row.update({"client": client, "count": tier.get("count"), "rc": tier.get("rc"),
-                        "run_seconds": tier.get("seconds"), "run_dir": run})
-            if os.path.exists(res_path):
-                with open(res_path, encoding="utf-8") as fh:
-                    res = json.load(fh)
-                row.update(ladder.row(res))
-                row["count"] = tier.get("count")
-            rows.append(row)
-    return rows
+            if tier.get("rc") != 0 or not tier.get("results") or not os.path.exists(res_path):
+                left_out.append((name, count, "failed (exit %s)" % tier.get("rc")))
+                continue
+            with open(res_path, encoding="utf-8") as fh:
+                res = json.load(fh)
+            row = ladder.row(res)
+            row["steady_cpu_cores_mean"] = possible_cpu(row["steady_cpu_cores_mean"], cpus)
+            row.update({"client": client, "count": count, "rc": 0, "run_seconds": tier.get("seconds"),
+                        "run_dir": run, "cpus": cpus, "ladder": name})
+            # results folders are named by their start time
+            stamp = os.path.basename(tier["results"].replace("\\", "/"))
+            old = newest.get((client, count))
+            if old:
+                drop = old[1] if stamp > old[0] else row
+                left_out.append((drop["ladder"], count, "a newer run of this tier exists"))
+            if not old or stamp > old[0]:
+                newest[(client, count)] = (stamp, row)
+    return [row for _, row in newest.values()], left_out
 
 
 def copy_raw(rows, out):
@@ -301,9 +294,9 @@ def main():
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = os.path.join(work, "report-" + stamp)
     os.makedirs(os.path.join(out, "charts"), exist_ok=True)
-    rows = collect(work, set(a.ladder) if a.ladder else None)
+    rows, left_out = collect(work, set(a.ladder) if a.ladder else None)
     if not rows:
-        raise SystemExit("no ladder results under %s" % work)
+        raise SystemExit("no successful ladder tier under %s" % work)
     copy_raw(rows, out)
     write_csv(os.path.join(out, "data.csv"), rows)
     charts = os.path.join(out, "charts")
@@ -324,7 +317,8 @@ def main():
              "table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ccc;padding:3px 6px}"
              "svg{max-width:100%;height:auto}</style>",
              "<h1>Hydranos and the other clients: scale ladder</h1>",
-             "<p>Generated %s from <code>%s</code>. One row per client and torrent count. "
+             "<p>Generated %s from <code>%s</code>. One row per client and torrent count, the newest "
+             "successful run of each, so rows can come from different builds (see client_version). "
              "Charts draw a dashed least-squares line; a linear system has points on it.</p>" % (
                  time.strftime("%Y-%m-%d %H:%M"), html.escape(work))]
     for fname, title, xl, yl, cols in specs:
@@ -345,8 +339,7 @@ def main():
         series = []
         for client, pts in per_client(rows, key).items():
             series.append((client + " · " + label, COLORS.get(client, "#333"),
-                           [(x, (y * scale) / x) if key != "steady_cpu_cores_mean" else (x, y * scale / x)
-                            for x, y in pts if x]))
+                           [(x, y * scale / x) for x, y in pts if x]))
         svg = line_chart("Per torrent: " + label, "torrents", label, series)
         slug = "per_torrent_" + key
         with open(os.path.join(charts, slug + ".svg"), "w", encoding="utf-8") as fh:
@@ -367,10 +360,10 @@ def main():
                 trk = list(csv.DictReader(fh))
         name = "series_%s_%s.svg" % (r["client"], r["count"])
         title = "%s, %s torrents: CPU, working set, announces" % (r["client"], r["count"])
-        write_series_svg(os.path.join(charts, name), title, r["client"], r["count"], samples, trk)
+        write_series_svg(os.path.join(charts, name), title, samples, trk, r["cpus"])
         index.append("<h3>%s</h3><img src='charts/%s' alt='%s'>" % (html.escape(title), name, html.escape(title)))
     # the table
-    cols = ["client", "count", "add_s", "checks_done_after_add_s", "mem_working_set_after_checks",
+    cols = ["client", "count", "client_version", "add_s", "checks_done_after_add_s", "mem_working_set_after_checks",
             "steady_mem_working_set_median", "steady_cpu_cores_mean", "steady_tracker_rate_per_s",
             "graceful_ready_s", "kill_ready_s", "clean_seeding", "error"]
     index.append("<h2>All numbers</h2><table><tr>%s</tr>" % "".join("<th>%s</th>" % c for c in cols))
@@ -379,6 +372,10 @@ def main():
                                              for c in cols))
     index.append("</table><p>Raw files per tier are in <code>raw/&lt;client&gt;/&lt;count&gt;/</code>; "
                  "every number is in <code>data.csv</code>.</p>")
+    if left_out:
+        index.append("<h2>Left out</h2><ul>%s</ul>" % "".join(
+            "<li>%s</li>" % html.escape("%s, %s: %s" % (lad, "%s torrents" % n if n else "all", why))
+            for lad, n, why in left_out))
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(index))
     print("report: %s" % os.path.join(out, "index.html"))
