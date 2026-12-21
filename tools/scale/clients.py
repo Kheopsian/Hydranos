@@ -23,8 +23,10 @@ import xmlrpc.client
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAVE_PATH = "/data/payload"
 
-# Host ports the compose services publish (docker-compose.yml names the env vars).
+# Host ports the compose services publish. compose.yml reads the same variables,
+# so two runs side by side only need them set to different values.
 PORTS = {"qbittorrent": 28080, "transmission": 29091, "rtorrent": 25000}
+PORT_VARS = {"qbittorrent": "QBIT_PORT", "transmission": "TRANSMISSION_PORT", "rtorrent": "RTORRENT_PORT"}
 
 
 def _req(method, url, body=None, headers=None, timeout=60):
@@ -291,7 +293,7 @@ def progress(impl):
 
 
 def for_name(name, host="127.0.0.1", port=None):
-    port = port or PORTS[name]
+    port = port or int(os.environ.get(PORT_VARS[name]) or PORTS[name])
     if name == "qbittorrent":
         return QBittorrent("http://%s:%d" % (host, port))
     if name == "transmission":

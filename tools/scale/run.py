@@ -81,11 +81,13 @@ def log(msg):
 
 
 class Compose:
-    def __init__(self, env):
+    def __init__(self, env, project=None):
         self.env = dict(os.environ, **env)
+        self.project = project or PROJECT
+        self.files = [COMPOSE]
 
     def __call__(self, *args, check=True, capture=False, timeout=None):
-        cmd = ["docker", "compose", "-f", COMPOSE, "-p", PROJECT] + list(args)
+        cmd = ["docker", "compose"] + [x for f in self.files for x in ("-f", f)] + ["-p", self.project] + list(args)
         # Docker Desktop's API sometimes answers 500 for a moment under load
         # (seen on a stop in the 300-torrent smoke run). A run is hours long,
         # so retry those a few times instead of losing it. Anything else fails.
