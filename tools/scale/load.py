@@ -37,6 +37,7 @@ CHECK_CAP = 3600
 ANNOUNCE_CAP = 1800  # from the end of the add
 WINDOW = 330
 READY_CAP = 3600
+TRACKER_CAP = 0  # --tracker-cap: announces/s each tracker host accepts, 0 = no limit
 
 
 def announces(path):
@@ -50,6 +51,43 @@ def announces(path):
             if (x.get("path", "").endswith("/announce") and 200 <= x.get("st", 0) < 300
                     and x.get("fault") != "failure" and x.get("ev") != "stopped"):
                 yield x["ts"], x.get("ih")
+
+
+def pushback(path):
+    """Over the whole log: 429s received, announces that came before the
+    Retry-After of an earlier 429 (same host and info hash; and, looser, same
+    host from the same client address), accepted announces and their span."""
+    n429 = viol = viol_host = ok = 0
+    until, until_host = {}, {}
+    first = last = None
+    with open(path, "rb") as fh:
+        for line in fh:
+            try:
+                x = json.loads(line)
+            except ValueError:
+                continue
+            if not x.get("path", "").endswith("/announce") or x.get("ev") == "stopped":
+                continue
+            ts, h, ih, st = x["ts"], x.get("host"), x.get("ih"), x.get("st", 0)
+            if until.get((h, ih), 0) > ts:
+                viol += 1
+            if until_host.get((h, x.get("ip")), 0) > ts:
+                viol_host += 1
+            if st == 429:
+                n429 += 1
+                try:
+                    ra = float(x.get("ra") or 0)
+                except ValueError:
+                    ra = 0
+                until[(h, ih)] = ts + ra
+                until_host[(h, x.get("ip"))] = ts + ra
+            elif 200 <= st < 300 and x.get("fault") != "failure":
+                ok += 1
+                first = ts if first is None else first
+                last = ts
+    span = (last - first) if first is not None else 0
+    return {"http_429": n429, "violations": viol, "violations_host": viol_host, "accepted": ok,
+            "accepted_span_s": round(span, 1), "accepted_per_s": round(ok / span, 2) if span > 0 else None}
 
 
 def held(r):
@@ -143,6 +181,7 @@ def stages(a, r, n, res):
         if v:
             states[k] = v
     res["states"] = states
+    res.update({"tracker_" + k: v for k, v in pushback(r.trk.log_host).items()})
 
     res["stage"] = "stop"
     r.sampler.stop()
@@ -185,6 +224,8 @@ def one(a, client, out, manifest):
     work = os.path.join(out, client)
     ns = quick.namespace(a, client, work)
     ns.interval, ns.check_timeout = INTERVAL, CHECK_CAP
+    if TRACKER_CAP:
+        ns.tracker_config = json.dumps({h: {"rate_cap": TRACKER_CAP} for h in trackers.HOSTS})
     cls = run.Run if client == "hydranos" else run.ClientRun
     r = cls(ns, 1, os.path.join(work, "run"), manifest)
     r.dc.project = run.PROJECT + "-" + client
@@ -219,7 +260,10 @@ ROWS = [("version", "version"), ("add_s", "add, s"), ("add_check_s", "add + chec
         ("ram", "RAM after load, private MiB"), ("graceful_stop_s", "graceful stop, s"),
         ("restart_ready_s", "restart to API + all listed, s"), ("checking_after_restart", "rechecking after restart"),
         ("restart_checked_s", "restart until no check runs, s"),
-        ("error", "failure")]
+        ("tracker_http_429", "429s received"), ("tracker_violations", "announces before Retry-After (same torrent)"),
+        ("tracker_violations_host", "announces before Retry-After (same host, any torrent)"),
+        ("tracker_accepted_per_s", "accepted announces/s, whole run"),
+        ("wall_s", "wall time, s"), ("error", "failure")]
 
 
 def table(results, n):
@@ -229,7 +273,7 @@ def table(results, n):
             return "-" if v is None else "%.0f" % (v / 2 ** 20)
         v = r.get(k)
         return "-" if v is None else str(v)
-    out = ["# %d torrents, one client at a time (dev only)" % n, "",
+    out = ["# %d torrents, one client at a time%s (dev only, single run)" % (n, (", each tracker host capped at %g announces/s" % TRACKER_CAP) if TRACKER_CAP else ""), "",
            "| | " + " | ".join(r["client"] for r in results) + " |", "|---" * (len(results) + 1) + "|"]
     for k, label in ROWS:
         out.append("| %s | %s |" % (label, " | ".join(cell(r, k) for r in results)))
@@ -237,17 +281,22 @@ def table(results, n):
 
 
 def main():
+    global TRACKER_CAP, ANNOUNCE_CAP
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", required=True)
     ap.add_argument("--image", required=True, help="Hydranos image")
     ap.add_argument("--count", type=int, default=10000)
     ap.add_argument("--clients", default=",".join(quick.CLIENTS))
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--tracker-cap", type=float, default=0,
+                    help="announces/s each tracker host accepts (nginx limit_req, 429 + Retry-After); 0 = none")
+    ap.add_argument("--announce-cap", type=int, default=ANNOUNCE_CAP, help="seconds to wait for every first announce")
     ap.add_argument("--avg-kib", type=int, default=20)
     a = ap.parse_args()
+    TRACKER_CAP, ANNOUNCE_CAP = a.tracker_cap, a.announce_cap
     for var, port in quick.PORTS.items():
         os.environ.setdefault(var, str(port))
-    out = os.path.join(os.path.abspath(a.work), "load-%d-%s" % (a.count, time.strftime("%Y%m%d-%H%M%S")))
+    out = os.path.join(os.path.abspath(a.work), "load-%s%d-%s" % ("capped-" if a.tracker_cap else "", a.count, time.strftime("%Y%m%d-%H%M%S")))
     t0 = time.time()
     results = []
     for client in a.clients.split(","):
@@ -260,7 +309,8 @@ def main():
         run.log("== %s" % client)
         results.append(one(a, client, out, manifest))
         meta = {"count": a.count, "wall_s": round(time.time() - t0), "harness": run.harness_version(),
-                "interval_s": INTERVAL}
+                "interval_s": INTERVAL, "tracker_cap_per_host": a.tracker_cap,
+                "announce_cap_s": a.announce_cap}
         with open(os.path.join(out, "load.json"), "w", encoding="utf-8") as fh:
             json.dump({"meta": meta, "clients": results}, fh, indent=1)
         with open(os.path.join(out, "load.md"), "w", encoding="utf-8") as fh:
