@@ -111,6 +111,11 @@ def render_nginx(profile, backend, log_path, conf_dir, faults=True):
     w("  proxy_set_header Connection \"\";")
     w("  proxy_set_header Host $host;")
     w("  proxy_set_header X-Forwarded-For $remote_addr;")
+    # faults.js copies the backend's body and Content-Type only. A client's
+    # Accept-Encoding would reach the backend through the subrequest, Torrust
+    # would compress, and the client would get zstd or gzip bytes with no
+    # Content-Encoding: every successful reply unreadable.
+    w("  proxy_set_header Accept-Encoding \"\";")
     w("  proxy_connect_timeout 5s;")
     w("  proxy_read_timeout 30s;")
     for h in HOSTS:

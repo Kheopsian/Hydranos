@@ -573,6 +573,10 @@ class Run:
         if self.a.tracker == "homemade" or not os.path.exists(path):
             return
         t = time.time()
+        chk = analyse_log.announce_check(path, self.timeline, len(self.manifest["torrents"]), self.trk.interval[0])
+        self.r["announce_check"] = chk
+        if chk["ok"] is False:
+            log("run %d: !!! ANNOUNCE CHECK FAILED, do not use this run's figures: %s" % (self.n, chk["why"]))
         rep = analyse_log.analyse(path, {"events": self.timeline}, self.manifest, self.a.seed,
                                   *self.trk.interval)
         with open(os.path.join(self.dir, "log-analysis.json"), "w") as fh:
@@ -799,6 +803,10 @@ def write_md(path, meta, summ, results):
         meta["host"]["platform"], meta["docker"]["server_version"], meta["docker"]["kernel"],
         meta["envelope"]["cpus"], meta["envelope"]["mem"]), ""]
     last = results[-1]
+    bad = ["run %d: %s" % (r["run"], r["announce_check"]["why"]) for r in results
+           if (r.get("announce_check") or {}).get("ok") is False]
+    if bad:
+        lines[2:2] = ["", "**ANNOUNCE CHECK FAILED, these figures are not usable.** " + " / ".join(bad)]
     if last.get("by_kind"):
         lines += ["States after the add, by kind of torrent (last run):", "", "```",
                   json.dumps(last["by_kind"], indent=1), "```", ""]

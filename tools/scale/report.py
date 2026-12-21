@@ -233,6 +233,9 @@ def collect(work, only=None):
             with open(res_path, encoding="utf-8") as fh:
                 res = json.load(fh)
             row = ladder.row(res)
+            if row.get("announce_check") == "FAILED":
+                left_out.append((name, count, "announce check failed: " + str(res["announce_check"]["why"])))
+                continue
             row["steady_cpu_cores_mean"] = possible_cpu(row["steady_cpu_cores_mean"], cpus)
             row.update({"client": client, "count": count, "rc": 0, "run_seconds": tier.get("seconds"),
                         "run_dir": run, "cpus": cpus, "mem": (lad.get("args") or {}).get("mem"), "ladder": name})

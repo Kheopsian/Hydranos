@@ -65,6 +65,7 @@ def row(res):
         "clean_seeding": "%s of %s" % (seeding_clean, n_clean) if n_clean is not None else None,
         "faulty_states": faulty,
         "log_violations": dig(res, "log_analysis.violations_total"),
+        "announce_check": {True: "ok", False: "FAILED"}.get((res.get("announce_check") or {}).get("ok")),
         "client_version": res.get("client_version") or res.get("hydranos_version"),
         "error": res.get("error"),
     }
@@ -73,7 +74,7 @@ def row(res):
 def table(rows):
     cols = ["count", "add_s", "add_per_s", "checks_done_after_add_s", "mem_working_set_after_checks",
             "steady_mem_working_set_median", "steady_cpu_cores_mean", "steady_tracker_rate_per_s",
-            "graceful_stop_s", "graceful_ready_s", "kill_ready_s", "clean_seeding", "log_violations"]
+            "graceful_stop_s", "graceful_ready_s", "kill_ready_s", "clean_seeding", "announce_check", "log_violations"]
     out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in rows:
         out.append("| " + " | ".join("" if r.get(c) is None else str(r[c]) for c in cols) + " |")

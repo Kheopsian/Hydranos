@@ -156,6 +156,56 @@ def clock_offset(probes):
     return round(statistics.median(d), 3) if d else 0.0
 
 
+def announce_check(log_path, events, torrents, interval):
+    """Did the client read the tracker's replies during steady state? Over that
+    window every torrent should announce about once per interval, and none
+    should repeat `started` after an accepted one: a client repeats it only
+    when it could not use the reply. Returns {"ok": bool or None, ...}; None
+    when the window cannot tell."""
+    start = end = None
+    for e in events:
+        if e.get("kind") == "phase":
+            if e.get("name") == "steady":
+                start = e["t"]
+            elif start is not None and end is None:
+                end = e["t"]
+    if not torrents or start is None or end is None:
+        return {"ok": None, "why": "no torrents or no steady window"}
+    window = end - start
+    if window < interval:
+        return {"ok": None, "why": "steady window %.0fs shorter than the %ss interval" % (window, interval)}
+    ann = read_log(log_path)[0]
+    seen, repeated, started, accepted = set(), set(), set(), 0
+    for q in ann:
+        if not 200 <= (q.get("st") or 0) < 300 or q.get("fault"):
+            continue
+        ev = q.get("ev") or ""
+        key = (q["host"], q.get("ih"))
+        inside = start <= q["t"] < end
+        if inside and ev != "stopped":
+            seen.add(key)
+            accepted += 1
+            if ev == "started" and key in started:
+                repeated.add(key)
+        if ev == "started" and q["t"] < end:
+            started.add(key)
+        elif ev == "stopped":
+            started.discard(key)
+    expected = torrents * window / interval
+    slack = max(1, torrents // 10)
+    missing = max(0, torrents - len(seen))
+    why = []
+    if missing > slack:
+        why.append("%d of %d torrents had no successful announce" % (missing, torrents))
+    if len(repeated) > slack:
+        why.append("%d torrents sent started again after an accepted one" % len(repeated))
+    if accepted > 2 * expected + 2:
+        why.append("%d successful announces, %.0f expected" % (accepted, expected))
+    return {"ok": not why, "why": "; ".join(why) or None, "window_s": round(window), "interval_s": interval,
+            "successful": accepted, "expected": round(expected, 1), "torrents_without": missing,
+            "torrents_restarted": len(repeated)}
+
+
 def analyse(log_path, timeline=None, manifest=None, seed=None, interval=1800, min_interval=900):
     ann, scrapes, probes, bad = read_log(log_path)
     off = clock_offset(probes)
