@@ -109,6 +109,16 @@ What it cannot show:
 - **No large counts.** Do not extend the line to 100k from 1000: fixed costs, caches with a ceiling and allocator slack all bend it.
 - The sampler's own shell loop runs inside each container's cgroup, so absolute values are a little high; it is in both twins and cancels in the difference.
 
+### Load test: one client at a time
+
+```sh
+python tools/scale/load.py --work W --image hydranos-bench:main-<sha> --count 10000
+```
+
+Each client in turn, alone, on fresh volumes: add everything, wait for the checks (add + check time), wait for a successful announce of every torrent (cap 30 min), count announces over 330 s at a 300 s interval (observed against N/300 needed), read the private memory, stop gracefully, start again and time until the API answers **and** lists every torrent, then until no check runs. qBittorrent skips the check. A stage that fails or passes its cap is written down and the client stays in the table. Output: `W/load-<count>-<stamp>/load.{md,json}`.
+
+Single runs on Docker Desktop, with local trackers and a warm page cache at the restart (it is a container restart, not a machine boot). Time until all torrents announced includes Hydranos's own admission of first announces (100 per 10 s up to 18,000 torrents, `scheduler.rs`), which is a design choice, not a ceiling.
+
 The report also **projects** steady memory, steady CPU and check time to 1k, 3k and 100k torrents. Per client it fits a straight line on the measured counts from 1 to `--fit-max` (default 1000; count 0 is left out) and needs at least three of them. Projections are drawn dashed on their own log-log charts, listed with their basis in `projection.csv`, and compared with every measured tier above `--fit-max`. They are not measurements: to see how far the small counts alone can be trusted, run the report with `--fit-max 50` and read the error column.
 
 A ladder stops at the first tier that fails and keeps what finished. `report.py` takes every `ladder-*` folder in the work directory (or the ones named with `--ladder`) and keeps the newest successful run of each client and count; failed and replaced tiers are listed at the end of the page. It only draws tiers made with the current harness (client settings included), with the run parameters of the newest tier and one Hydranos image; `--all-versions` draws the rest too and says so on the page.
@@ -121,7 +131,7 @@ On Windows, give `--work` as a normal path (`C:\bench\scale-work`). The catalogu
 
 Useful options: `--client hydranos|qbittorrent|transmission|rtorrent`, `--tracker torrust|opentracker|homemade` (default `torrust`), `--count`, `--seed`, `--steady SECONDS`, `--interval` (advertised to clients, default 1800; Torrust only), `--tracker-profile default|clean`, `--tracker-config '{"t2": {"rate_cap": 5}}'` (JSON or a file, merged over the profile), `--outage-host/--outage-at/--outage-for/--outage-mode reset|503`, `--ramp-steps 180,90,60` (`--ramp` is Hydranos only), `--settle 60` (seconds after each restart, so the first announces after it reach the tracker), `--batch 500`, `--add-concurrency 4`, `--image REF` (another build). The Hydranos API is published on `127.0.0.1:18199`, nginx (the six tracker hosts) on `127.0.0.1:16969`, and Torrust's REST API or opentracker's `/stats` on `127.0.0.1:16970`. The ports are shifted from the usual ones so they do not collide with a real install.
 
-All images are pinned by digest in `compose.yml` (Torrust and opentracker with the same digests as `tools/interop/run.sh`). `run.py` pulls whatever is missing.
+All images are pinned by digest in `compose.yml` (rTorrent's base and sources in its Dockerfile) (Torrust and opentracker with the same digests as `tools/interop/run.sh`). `run.py` pulls whatever is missing.
 
 Each piece can also be used by hand:
 
@@ -231,7 +241,7 @@ Seen on quick runs (300 torrents) and the first ladders. Not yet explained, so c
 - **qBittorrent** takes about one second per torrent to finish its hash checks, and sends `event=stopped` for only a few torrents on a graceful stop.
 - **Transmission** has ended some clean torrents in `error` and some corrupted ones as `seeding`.
 - **rTorrent** sends `event=stopped` for almost none, and reports "Could not parse bencoded data" for tracker replies. Its earlier ladders failed at 300-500 torrents (timeouts after `kill -9`, empty SCGI replies).
-- **Client versions** are recorded for Hydranos and qBittorrent; Transmission and rTorrent show only `rpc` and `scgi`. The images are pinned by digest in `compose.yml` (rTorrent is built from Alpine's package).
+- **Client versions** are recorded for Hydranos and qBittorrent; Transmission and rTorrent show only `rpc` and `scgi`. The images are pinned by digest in `compose.yml` (rTorrent and libtorrent are built from the rakshasa release tarballs, pinned by checksum in `clients/rtorrent/Dockerfile`).
 - **Timing on Docker Desktop** is noisy; a container stop has taken from 2 s to several minutes for the same configuration.
 - **Short steady phases** (`--quick`, ladder tiers) say little about CPU. Repeat runs and compare the spread.
 
