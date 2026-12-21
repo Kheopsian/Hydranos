@@ -75,7 +75,10 @@ class CgroupStream:
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
-        script = ("while :; do echo now $(date +%%s%%N); %s; echo ---; sleep %s; done"
+        # The clock is /proc/uptime in ms, not `date +%N`: busybox date (Alpine,
+        # rTorrent) has no %N and gives whole seconds, which made the CPU
+        # delta divide by a nanosecond-sized step and report millions of cores.
+        script = ("while :; do echo uptime_ms $(awk '{printf \"%%.0f\", $1*1000}' /proc/uptime); %s; echo ---; sleep %s; done"
                   % (CGROUP_SH, self.every))
         while not self._stop.is_set():
             try:
@@ -169,7 +172,7 @@ class Sampler:
                        mem_file=cg.get("file"), mem_inactive_file=inact, mem_peak=cg.get("peak"))
             usage = cg.get("usage_usec")
             thr = cg.get("throttled_usec", 0)
-            when = cg.get("now", 0) / 1e9  # the container's clock, taken with the files
+            when = cg.get("uptime_ms", 0) / 1000.0  # the container's clock, read with the files (10 ms steps)
             if self._prev and usage is not None and usage >= self._prev[1] and when > self._prev[0]:
                 dt = when - self._prev[0]
                 row["cpu_cores"] = round((usage - self._prev[1]) / 1e6 / dt, 3)
