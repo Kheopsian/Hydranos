@@ -11,16 +11,21 @@ of cpu.stat usage_usec over the wall-clock delta.
 
     sample.py --container hydranos-scale-hydranos-1 --out samples.csv \
               [--api http://127.0.0.1:8199] [--tracker http://127.0.0.1:6969] \
-              [--every 2] [--duration 600]
+              [--every 2] [--duration 600] [--key API_KEY]
+
+/metrics needs the API key (Hydranos 4.14.0 and later).
 
 run.py imports Sampler and sets `phase` as the scenario moves on.
 """
 import argparse
 import csv
 import json
+import os
 import subprocess
+import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 FIELDS = [
@@ -154,6 +159,8 @@ class Sampler:
         self.tracker = tracker.rstrip("/") if isinstance(tracker, str) else tracker
         self.every = every
         self.phase = "start"
+        self.key = None  # Hydranos API key, set once setup has returned it
+        self._warned = False
         self.out = out
         self.rows = []
         self._stop = threading.Event()
@@ -186,9 +193,13 @@ class Sampler:
             row.update(ready=int(bool(st.get("ready"))), startup_phase=st.get("phase"),
                        restored=st.get("restored"), total=st.get("total"))
         try:
-            m = parse_metrics(get(self.api + "/metrics", timeout=10).decode("utf-8", "replace"))
-        except OSError:
+            m = parse_metrics(get(self.api + "/metrics", self.key, timeout=10).decode("utf-8", "replace"))
+        except OSError as e:
             m = None
+            # A refusal of the key would otherwise only show as empty columns.
+            if self.key and isinstance(e, urllib.error.HTTPError) and not self._warned:
+                self._warned = True
+                print("sample: /metrics answered %d, its columns stay empty" % e.code, file=sys.stderr)
         if m:
             row.update(
                 torrents=msum(m, "hydra_torrents"),
@@ -258,9 +269,11 @@ def main():
     ap.add_argument("--every", type=float, default=2.0)
     ap.add_argument("--duration", type=float, help="seconds (default: until Ctrl-C)")
     ap.add_argument("--phase", default="manual")
+    ap.add_argument("--key", default=os.environ.get("HYDRANOS_API_KEY"), help="default: $HYDRANOS_API_KEY")
     a = ap.parse_args()
     s = Sampler(a.container, a.out, a.api, a.tracker, a.every)
     s.phase = a.phase
+    s.key = a.key
     try:
         s.run(a.duration)
     except KeyboardInterrupt:

@@ -286,6 +286,7 @@ class Run:
         if st != 200 or not body.get("api_key"):
             raise SystemExit("setup failed: %s %s" % (st, body))
         self.key = body["api_key"]
+        self.sampler.key = self.key
         st, status = http("GET", self.api + "/api/status", self.key)
         self.limit = int((status or {}).get("upload_limit_bytes") or 64_000_000)
         self.r["hydranos_version"] = (status or {}).get("version")
