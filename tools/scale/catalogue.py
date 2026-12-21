@@ -212,7 +212,7 @@ def build_shape(count, seed, total_bytes, private_share, cross_share, faulty_sha
     n_cross = int(round(count * cross_share))
     n_orig = count - n_cross
     raw = [min(rng.lognormvariate(0.0, 2.0), 3000.0) for _ in range(n_orig)]
-    factor = total_bytes / sum(raw)
+    factor = total_bytes / sum(raw) if raw else 0  # count 0: the idle baseline
     sizes = [max(1024, min(max_size, int(r * factor))) for r in raw]
 
     payloads = []
@@ -420,7 +420,7 @@ def summarize(m):
         "faulty": {f: sum(1 for p in m["payloads"] if p["fault"] == f) for f in FAULTS},
         "per_host": {h: sum(1 for t in ts if t["host"] == h) for h in HOSTS},
         "piece_lengths": plens,
-        "largest_payload": max(p["length"] for p in by_pid.values()),
+        "largest_payload": max((p["length"] for p in by_pid.values()), default=0),
     }
 
 

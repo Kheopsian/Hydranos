@@ -337,6 +337,9 @@ class Run:
                 tally["refused"] += 1
                 refused.append({"status": st, "error": str(res)[:300]})
 
+        if not blobs:  # count 0: nothing to send, the run measures the idle daemon
+            self.no_torrents()
+            return
         t0 = time.time()
         st, res = send(blobs[:1])
         batched = st == 200 and isinstance(res, dict) and "results" in res
@@ -376,6 +379,12 @@ class Run:
         self.t_add = t0
         if tally["added"] + tally["present"] < len(ts):
             log("run %d: WARNING only %d of %d torrents went in" % (self.n, tally["added"] + tally["present"], len(ts)))
+
+    def no_torrents(self):
+        """The add phase of a count 0 run: no request, so no add rate."""
+        self.t_add = time.time()
+        self.r.update(add_s=0.0, add_per_s=None, add_mode="no torrents", add_requests=0,
+                      add_results={"added": 0, "present": 0, "refused": 0}, add_refused_examples=[])
 
     def check_phase(self):
         self.set_phase("check")
@@ -639,6 +648,9 @@ class ClientRun(Run):
         for t in self.manifest["torrents"]:
             with open(os.path.join(cat, t["file"]), "rb") as fh:
                 blobs.append((os.path.basename(t["file"]), fh.read()))
+        if not blobs:
+            self.no_torrents()
+            return
         t0 = time.time()
         tally = self.impl.add_all(blobs, self.a.batch)
         self.r["add_s"] = round(time.time() - t0, 2)

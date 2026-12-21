@@ -374,7 +374,7 @@ def main():
                  "every number is in <code>data.csv</code>.</p>")
     if left_out:
         index.append("<h2>Left out</h2><ul>%s</ul>" % "".join(
-            "<li>%s</li>" % html.escape("%s, %s: %s" % (lad, "%s torrents" % n if n else "all", why))
+            "<li>%s</li>" % html.escape("%s, %s: %s" % (lad, "%s torrents" % n if n is not None else "all", why))
             for lad, n, why in left_out))
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(index))
