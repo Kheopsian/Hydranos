@@ -177,6 +177,10 @@ class Transmission:
                 tally["present"] += 1
             else:
                 tally["added"] += 1
+        # Transmission takes files of the right size on trust (a corrupt piece
+        # in the middle stays "seeding"), while the others hash everything on
+        # add. Ask for the check, so that all of them do the same work.
+        self._rpc("torrent-verify", {})
         return tally
 
     def rows(self):
