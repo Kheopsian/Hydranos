@@ -13,10 +13,12 @@ comparison with other clients are in `tools/scale` (branch `perf/scale-bench`).
 Needs Docker and Python 3.10+. Standard library only.
 
 ```powershell
-python tools/e2e/e2e.py --image hydranos-bench:main-3580dd92 --work D:\hydranos-e2e
+python tools/e2e/e2e.py --image <image> --work /path/to/e2e-work
 python tools/e2e/e2e.py --list
-python tools/e2e/e2e.py --image <image> --work D:\hydranos-e2e --only upload_one_torrent pin_unpin
+python tools/e2e/e2e.py --image <image> --work /path/to/e2e-work --only pin_unpin
 ```
+
+`--only` also runs the setup and upload checks the chosen ones build on.
 
 `--work` holds the container's volumes and each run's report, outside the
 repository. `--keep` leaves the container running afterwards for inspection.
@@ -48,7 +50,7 @@ with no peers present. A change in those states fails the check on purpose.
 ## Budgets
 
 Each budget is a few times the time measured on a 16-core Windows host with
-Docker Desktop (the baseline run is in `tools/e2e/BASELINE.md` once committed).
+Docker Desktop (the latest baseline run is in [`BASELINE.md`](BASELINE.md)).
 A check over its budget is reported as `SLOW` and counts as a failure. Budgets
 for work that depends on the disk (hash checks, the restart) are wider than
 the ones for API calls.

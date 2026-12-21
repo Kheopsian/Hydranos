@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 """End-to-end behaviour checks for Hydranos, with a timing budget per check.
 
-Behaviour, not scale: every check starts from a fresh container (or the URL
-you give), drives the HTTP API the way the web UI does, and asserts what a
-user would see. Each check also has a time budget. A check that passes its
+Behaviour, not scale: the checks share one fresh container, in order. They
+drive the HTTP API the way the web UI does and assert what a user would see. Each check also has a time budget. A check that passes its
 behaviour but runs over its budget fails, so a slow regression is caught the
 same way a broken one is.
 
 Scale and cross-client numbers live in tools/scale (branch perf/scale-bench).
 This file shares nothing with it except the idea of a generated torrent.
 
-Standard library only. Needs Docker when it starts its own container.
+Standard library only. Needs Docker.
 
-    python tools/e2e/e2e.py --image hydranos-bench:main-3580dd92 --work D:\\hydranos-e2e
-    python tools/e2e/e2e.py --url http://127.0.0.1:8199 --key ...    # an existing install
+    python tools/e2e/e2e.py --image <image> --work /path/to/e2e-work
+    python tools/e2e/e2e.py --image <image> --work /path/to/e2e-work --only pause_resume_one
     python tools/e2e/e2e.py --list
-    python tools/e2e/e2e.py --only pause_resume
 """
 
 import argparse
@@ -211,12 +209,28 @@ class Ctx:
 TESTS = []
 
 
-def check(name, budget_s, needs_container=True, doc=""):
+def check(name, budget_s, doc=""):
     def deco(fn):
-        TESTS.append({"name": name, "budget_s": budget_s, "fn": fn, "doc": doc,
-                      "needs_container": needs_container})
+        TESTS.append({"name": name, "budget_s": budget_s, "fn": fn, "doc": doc})
         return fn
     return deco
+
+
+# What the other checks build on: a running Hydranos, an account, and the
+# clean torrents added and seeding.
+PREREQS = ("cold_start_ready", "setup_creates_owner", "upload_one_torrent", "batch_upload_50",
+           "checks_finish_clean_seeding")
+
+
+def select(only):
+    """The names --only runs: the ones asked for plus what they need."""
+    unknown = set(only) - {t["name"] for t in TESTS}
+    if unknown:
+        raise SystemExit("unknown check: %s (see --list)" % ", ".join(sorted(unknown)))
+    names = set(only) | set(PREREQS)
+    if "checks_flag_faults" in names:
+        names.add("batch_upload_faulty_mix")
+    return names
 
 
 def run_all(ctx_factory, only=None):
@@ -591,7 +605,7 @@ def main():
     ap.add_argument("--work", help="directory for the container's volumes and the run output (required with --image)")
     ap.add_argument("--port", type=int, default=18299, help="host port for the API (default 18299)")
     ap.add_argument("--keep", action="store_true", help="leave the container and volumes in place afterwards")
-    ap.add_argument("--only", nargs="*", help="run just these checks, in their order")
+    ap.add_argument("--only", nargs="*", help="run these checks and the setup they need, in order")
     ap.add_argument("--list", action="store_true", help="list the checks and their budgets, then exit")
     a = ap.parse_args()
     if a.list:
@@ -600,6 +614,7 @@ def main():
         return
     if not a.image or not a.work:
         raise SystemExit("give --image and --work (containers are the only target this suite starts)")
+    only = select(a.only) if a.only else None
     work = os.path.abspath(a.work)
     run_dir = os.path.join(work, "run-" + time.strftime("%Y%m%d-%H%M%S"))
     name = "hydranos-e2e-%d" % a.port
@@ -613,7 +628,7 @@ def main():
             "corpus": "%d clean, %d corrupt, %d missing, 1 garbage, 64 KiB each" % (
                 len(corpus.clean), len(corpus.corrupt), len(corpus.missing))}
     try:
-        results = run_all(lambda t: ctx, only=set(a.only) if a.only else None)
+        results = run_all(lambda t: ctx, only=only)
     finally:
         if not a.keep:
             cont.remove()
