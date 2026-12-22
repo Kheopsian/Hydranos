@@ -86,6 +86,7 @@ and `interop`).
 | 23 | Compact peer lists | Implemented |
 | 27 | Private torrents | Implemented, on what we send *and* on what we receive |
 | 31 | Tracker returns `retry in` | Implemented |
+| 33 | DHT scrape | Implemented: an estimate shown when no tracker gave a count. Display only, never for a private torrent |
 | 48 | Scrape | Only for torrents no tracker has answered an announce for (queued, stopped): counts only, at most 5000 per engine every 5 min |
 | 52 | BitTorrent v2 | Implemented for `.torrent` files: v2-only (SHA-256 merkle checks, truncated SHA-256 as the identity) and hybrid (checked through its v1 hashes). A magnet with only a v2 hash is refused by name |
 | 55 | Hole punching (`ut_holepunch`) | Implemented. Never for a private torrent |
@@ -268,16 +269,18 @@ on.
 
 ## Identity: peer id, key and User-Agent
 
-Hydranos presents **one identity**, the same to every tracker and every peer:
+Each torrent presents **one identity**, the same to its trackers and to every
+peer:
 
 - **Peer id** `-HY####-` followed by 12 random alphanumerics, drawn once per
-  process. The id a tracker lists is the id that connects to you. The four
+  torrent and kept across restarts and moves between engines. The id a tracker
+  lists is the id that connects to you. Two torrents have two ids. The four
   version characters are base 36, one per component (4.2.4 → `-HY4240-`), so a
   minor version past 9 still fits the field.
 - **User-Agent** `Hydranos/<version>`, on announces and on every other HTTP
   request the client makes.
-- **`key`**: 8 hex characters, stable for the life of the process, derived from
-  the peer id and a secret drawn at startup. It cannot be computed from the
+- **`key`**: 8 hex characters per torrent, stable for the life of the process,
+  derived from the peer id, the info hash and a secret drawn at startup. It cannot be computed from the
   peer id alone, which every peer reads in the handshake.
 
 **Client spoofing does not exist.** An earlier version could present another
@@ -414,7 +417,10 @@ interoperability suite, which needs Docker.
 
 | Rule | Spec | Test |
 |---|---|---|
-| Every listener and the announcer present the same peer id | BEP 20 | `every_caller_gets_the_same_peer_id` |
+| Each torrent has its own peer id, under the client's fingerprint | BEP 20 | `each_torrent_has_its_own_peer_id_under_the_clients_fingerprint`, `two_torrents_announce_two_peer_ids` |
+| Its trackers and its peers see the same one, on every binding | BEP 20 | `a_torrent_announces_the_id_it_presents_on_every_binding`, `a_torrent_presents_one_id_on_every_binding`, `the_handshake_answers_with_the_torrents_own_peer_id` |
+| It keeps that id across a restart | BEP 20 | `a_torrent_keeps_its_peer_id_across_a_restart`, `an_old_record_presents_its_own_id_from_its_first_use` |
+| Every listener and the announcer start from the same engine id | BEP 20 | `every_caller_gets_the_same_peer_id` |
 | Two engines in one process are two peers | BEP 20 | `two_engines_have_two_identities` |
 | The fingerprint, then twelve alphanumerics | BEP 20 | `the_peer_id_is_the_fingerprint_then_twelve_alphanumerics` |
 | The fingerprint carries the real version | BEP 20 | `the_fingerprint_carries_the_real_version` |
@@ -549,7 +555,7 @@ that failed was fixed, and the tests that caught them are the ones above.
 | Defect | Consequence for a tracker | Status |
 |---|---|---|
 | `uploaded`/`downloaded` were **lifetime totals**, persisted across restarts | Every restart sent `started` claiming the whole history, the anti-cheat signature; a tracker crediting a new peer's first report counted it twice | Fixed: session counters |
-| The tracker was told one peer id and every peer handshake carried another | The peer a tracker listed never matched the peer that connected | Fixed: one id per process |
+| The tracker was told one peer id and every peer handshake carried another | The peer a tracker listed never matched the peer that connected | Fixed: one id per process, then one per torrent since 4.14.0 |
 | Events were per torrent and spent on the first tracker | A fail-over tracker heard a periodic announce without `started`; other trackers never heard `completed` | Fixed: per-tracker book |
 | An event was consumed before it was sent | A tracker that was down lost the `completed`, and with it the snatch | Fixed: retried |
 | A stop overwrote an owed `completed` | Finished-then-stopped lost the snatch | Fixed |
