@@ -1674,10 +1674,10 @@ function _renderStatus(data) {
                     const ipColor = isLeak ? "#f85149" : "";
                     const barColor = isLeak ? "#f85149" : "";
                     return `<div class="tunnel-row">` +
-                        `<span class="tunnel-iface"${isLeak ? ' style="color:#f85149"' : ''}>${t.iface}</span>` +
-                        `<span class="tunnel-ip"${ipColor ? ` style="color:${ipColor}"` : ''}>${incoIP(t.ip)}</span>` +
-                        `<div class="tunnel-bar-wrap"><div class="tunnel-bar" style="width:${t.tx_pct}%${barColor ? ';background:'+barColor : ''}"></div></div>` +
-                        `<span class="tunnel-pct"${isLeak ? ' style="color:#f85149"' : ''}>${t.tx_pct}%</span>` +
+                        `<span class="tunnel-iface"${isLeak ? ' style="color:#f85149"' : ''}>${esc(t.iface)}</span>` +
+                        `<span class="tunnel-ip"${ipColor ? ` style="color:${ipColor}"` : ''}>${esc(incoIP(t.ip))}</span>` +
+                        `<div class="tunnel-bar-wrap"><div class="tunnel-bar" style="width:${Number(t.tx_pct) || 0}%${barColor ? ';background:'+barColor : ''}"></div></div>` +
+                        `<span class="tunnel-pct"${isLeak ? ' style="color:#f85149"' : ''}>${esc(t.tx_pct)}%</span>` +
                         `</div>`;
                 });
                 el.innerHTML = rows.join("");
@@ -2727,11 +2727,11 @@ function renderTimelinePeers(snapshot, t0) {
                 ? '<span style="color:#3fb950">100%</span>'
                 : `${(p.progress * 100).toFixed(0)}%`;
             return `<tr>
-                <td class="mono" style="font-size:10px">${incoIP(p.ip)}</td>
+                <td class="mono" style="font-size:10px">${esc(incoIP(p.ip))}</td>
                 <td style="font-size:10px">${esc(p.client || "?")}</td>
                 <td>${formatBytes(p.dl_speed || 0)}/s</td>
                 <td>${prog}</td>
-                <td style="color:#3fb950;font-size:10px">${p.flags || ""}</td>
+                <td style="color:#3fb950;font-size:10px">${esc(p.flags || "")}</td>
             </tr>`;
         }).join("");
     } catch(_) {
@@ -2764,7 +2764,7 @@ function renderTimelineEvents(events, t0) {
         return `<div class="tl-ev-row${isHl ? " hl" : ""}">
             <span class="tl-ev-t">${tPlus}</span>
             <span style="min-width:14px;text-align:center;font-size:10px">${icon}</span>
-            <span class="tl-ev-txt"><strong>${ev.event.replace(/_/g," ")}</strong> <span class="d">${detail}</span></span>
+            <span class="tl-ev-txt"><strong>${esc(ev.event.replace(/_/g," "))}</strong> <span class="d">${esc(detail)}</span></span>
         </div>`;
     }).join("");
 }
@@ -7426,7 +7426,7 @@ async function _openFsDropdown() {
         const data = await api(`/api/fs/browse?path=${encodeURIComponent(parent)}`);
         _renderFsDropdown(data.path, data.dirs, fragment);
     } catch (e) {
-        dropdown.innerHTML = `<div class="fs-dir-item fs-empty" style="color:var(--accent-red)">Error: ${e.message}</div>`;
+        dropdown.innerHTML = `<div class="fs-dir-item fs-empty" style="color:var(--accent-red)">Error: ${esc(e.message)}</div>`;
     }
 }
 
@@ -11805,7 +11805,7 @@ function renderPieceMap(piecesHave, piecesAvail, canvasId, infoId, cardId, piece
 // column must not widen every existing table on upgrade.
 function PEER_COLS() {
     return [
-        { id: "ip", label: "IP", sort: "ip", mobile: true, render: p => `<td title="${esc(incoIP(p.ip) + ":" + p.port)}">${esc(incoIP(p.ip))}:${p.port}</td>` },
+        { id: "ip", label: "IP", sort: "ip", mobile: true, render: p => `<td title="${esc(incoIP(p.ip) + ":" + p.port)}">${esc(incoIP(p.ip))}:${esc(p.port)}</td>` },
         { id: "client", label: "Client", sort: "client", render: p => `<td>${esc(p.client || "-")}</td>` },
         { id: "progress", label: "Progress", sort: "progress", mobile: true, render: p => `<td>${((p.progress || 0) * 100).toFixed(0)}%</td>` },
         { id: "dl", label: "Down", sort: "dl", mobile: true, render: p => `<td>${formatSpeed(peerRate(p, "dl"))}</td>` },
@@ -11845,7 +11845,7 @@ const TABLE_COLS = {
             return m ? `<div class="name-err${t.torrent_error ? '' : ' tracker'}" title="${esc(m)}">${esc(m)}</div>` : '';
         })()}</td>` },
         { id: "total_size", label: "Size", sort: "total_size", render: t => `<td>${t.total_size ? formatBytes(t.total_size) : "-"}</td>` },
-        { id: "state", label: "State", sort: "state", mobile: true, render: t => { const d = displayState(t); return `<td><span class="state-badge ${d.cls}" title="${esc(d.title)}">${d.label}</span></td>`; } },
+        { id: "state", label: "State", sort: "state", mobile: true, render: t => { const d = displayState(t); return `<td><span class="state-badge ${d.cls}" title="${esc(d.title)}">${esc(d.label)}</span></td>`; } },
         { id: "progress", label: "Progress", sort: "progress", mobile: true, render: t => { const pct = _pctText(_barProgress(t)); return `<td><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div><div class="progress-text">${pct}%</div></td>`; } },
         { id: "swarm_seeds", label: "Seeds", sort: "swarm_seeds", render: t => _swarmCell(t, "seeds") },
         { id: "swarm_leechers", label: "Leechers", sort: "swarm_leechers", render: t => _swarmCell(t, "leechers") },
@@ -11877,7 +11877,7 @@ const TABLE_COLS = {
     "detail-peers-table": PEER_COLS(),
     "h-detail-peers-table": PEER_COLS(),
     "race-table": [
-        { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.info_hash)}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn" title="Tracker error">!</span>' : ''}${t.injected_peers ? ` <span class="uploader-badge ${t.injection_hit ? 'injection-hit' : ''}" title="Uploader: ${t.uploader} - ${t.injected_peers} peers injected${t.injection_hit ? ' HIT' : ''}">${t.injection_hit ? '&#9889;&#10003;' : '&#9889;'}${t.injected_peers}</span>` : ''}</td>` },
+        { id: "name", label: "Name", sort: "name", mobile: true, render: t => `<td title="${esc(t.info_hash)}">${esc(incoName(t))}${t.tracker_error ? ' <span class="tracker-warn" title="Tracker error">!</span>' : ''}${t.injected_peers ? ` <span class="uploader-badge ${t.injection_hit ? 'injection-hit' : ''}" title="Uploader: ${esc(t.uploader)} - ${esc(t.injected_peers)} peers injected${t.injection_hit ? ' HIT' : ''}">${t.injection_hit ? '&#9889;&#10003;' : '&#9889;'}${esc(t.injected_peers)}</span>` : ''}</td>` },
         { id: "total_size", label: "Size", sort: "total_size", render: t => `<td>${t.total_size ? formatBytes(t.total_size) : "-"}</td>` },
         { id: "progress", label: "Progress", sort: "progress", mobile: true, render: t => { const pct = _pctText(_barProgress(t)); return `<td><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div><div class="progress-text">${pct}%</div></td>`; } },
         { id: "swarm_seeds", label: "Seeds", sort: "swarm_seeds", render: t => _swarmCell(t, "seeds") },
@@ -12238,7 +12238,7 @@ async function checkForUpdate() {
     try {
         const d = await api("/api/update-check");
         if (d && d.enabled && d.update_available) {
-            el.innerHTML = ` <a href="${d.url || '#'}" target="_blank" rel="noopener" class="update-badge" title="${t("A newer version ({v}) is available", { v: esc(d.latest) })}">${t("update {v}", { v: esc(d.latest) })}</a>`;
+            el.innerHTML = ` <a href="${esc(d.url || '#')}" target="_blank" rel="noopener" class="update-badge" title="${t("A newer version ({v}) is available", { v: esc(d.latest) })}">${t("update {v}", { v: esc(d.latest) })}</a>`;
         } else {
             el.innerHTML = "";
         }
@@ -13134,7 +13134,7 @@ async function loadJobs() {
     try {
         jobs = await api("/api/jobs?limit=200");
     } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="7">${t("Could not load jobs")}: ${String(err.message)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7">${t("Could not load jobs")}: ${esc(err.message)}</td></tr>`;
         return;
     }
     if (!Array.isArray(jobs)) jobs = [];

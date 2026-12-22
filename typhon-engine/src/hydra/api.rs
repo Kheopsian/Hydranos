@@ -4977,26 +4977,62 @@ fn enforce_error_class(
     }
 }
 
-/// Row fields the UI prints as numbers.
-const NUMERIC_ROW_FIELDS: &[&str] = &[
-    "swarm_seeds",
-    "swarm_leechers",
-    "dht_swarm_seeds",
-    "dht_swarm_leechers",
-    "progress",
-    "total_download",
-    "total_upload",
-    "ratio",
+/// The row fields that hold free text. The UI escapes each of them.
+const TEXT_ROW_FIELDS: &[&str] = &[
+    "agent",
+    "category",
+    "engine_save_path",
+    "info_hash",
+    "name",
+    "save_path",
+    "torrent_error_msg",
+    "tracker_error_class",
+    "tracker_error_msg",
+    "tracker_host",
+    "uploader",
 ];
 
-/// A row from another node is untrusted JSON: a numeric field that is not a
-/// number (or null) is dropped to null, so text cannot ride through to the page.
-fn numeric_fields_only(mut row: serde_json::Value) -> serde_json::Value {
+/// Every `state` a row can carry (`row::derive_state` over
+/// `dispatch::state_of`).
+const ROW_STATES: &[&str] = &[
+    "checking_files",
+    "downloading",
+    "error",
+    "queued",
+    "seed_only",
+    "seeding",
+    "stopped",
+    "unknown",
+];
+
+/// A row from another node is untrusted JSON, so each field is held to its
+/// type: text only where text is expected, a `state` only from the known ones
+/// (else "unknown"), `tags` a list of strings. Any other field, one this build
+/// does not know included, is a number, a boolean or null: a new field cannot
+/// carry text to the page until it is listed above.
+fn typed_row(mut row: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
     if let Some(o) = row.as_object_mut() {
-        for k in NUMERIC_ROW_FIELDS {
-            if let Some(v) = o.get_mut(*k) {
-                if !(v.is_number() || v.is_null()) {
-                    *v = serde_json::Value::Null;
+        for (key, v) in o.iter_mut() {
+            match key.as_str() {
+                "state" => {
+                    if !v.as_str().is_some_and(|s| ROW_STATES.contains(&s)) {
+                        *v = "unknown".into();
+                    }
+                }
+                "tags" => match v {
+                    Value::Array(tags) => tags.retain(Value::is_string),
+                    _ => *v = Value::Null,
+                },
+                k if TEXT_ROW_FIELDS.contains(&k) => {
+                    if !v.is_string() {
+                        *v = Value::Null;
+                    }
+                }
+                _ => {
+                    if !(v.is_number() || v.is_boolean()) {
+                        *v = Value::Null;
+                    }
                 }
             }
         }
@@ -5026,7 +5062,7 @@ fn merge_pages(
         filtered += p.get("filtered").and_then(|v| v.as_i64()).unwrap_or(0);
         facets.add(p.get("facets"));
         if let Some(rows) = p.get("rows").and_then(|v| v.as_array()) {
-            all.extend(rows.iter().cloned().map(numeric_fields_only));
+            all.extend(rows.iter().cloned().map(typed_row));
         }
     }
 
@@ -20721,11 +20757,64 @@ mod api_job_view_tests;
 #[path = "api_detail_panel_tests.rs"]
 mod api_detail_panel_tests;
 
-/// A node's numeric row fields are numbers or absent, never text the browser
-/// could be made to read as markup.
+/// A node's row fields keep their type: text only in the text fields.
 #[cfg(test)]
-mod fleet_row_numeric_fields {
-    use super::merge_pages;
+mod fleet_row_types {
+    use super::{merge_pages, typed_row, with_link_columns, ROW_STATES};
+    use serde_json::json;
+
+    const EVIL: &str = r#"<b class="x">"#;
+
+    #[test]
+    fn a_node_cannot_invent_a_state() {
+        let page = json!({"total": 1, "filtered": 1, "rows": [{"info_hash": "aa", "state": EVIL}]});
+        let merged = merge_pages(vec![page], "name", true, 0, 10);
+        assert_eq!(merged["rows"][0]["state"], "unknown");
+        for s in ROW_STATES {
+            assert_eq!(typed_row(json!({"state": s}))["state"], *s);
+        }
+    }
+
+    #[test]
+    fn text_travels_only_in_the_fields_that_hold_text() {
+        let row = typed_row(json!({
+            "name": EVIL, "injected_peers": EVIL, "a_field_of_tomorrow": EVIL,
+            "total_size": [EVIL], "save_path": {"x": EVIL}, "tags": ["ok", {"x": EVIL}, 3],
+        }));
+        assert_eq!(row["name"], EVIL, "a name is text, escaped by the page");
+        for k in [
+            "injected_peers",
+            "a_field_of_tomorrow",
+            "total_size",
+            "save_path",
+        ] {
+            assert!(row[k].is_null(), "{k} relayed as {}", row[k]);
+        }
+        assert_eq!(row["tags"], json!(["ok"]));
+        assert!(typed_row(json!({"tags": EVIL}))["tags"].is_null());
+    }
+
+    /// A row this build makes goes through untouched: a text field added to
+    /// `row::build` and not listed would otherwise vanish from merged lists.
+    #[test]
+    fn a_row_of_our_own_is_unchanged() {
+        let engine = json!({
+            "info_hash": "aa", "name": "n", "state": "seed_only", "save_path": "/d",
+            "error_msg": "e", "tracker_error": true, "tracker_error_msg": "m",
+            "tracker_error_class": "dead", "tracker_host": "t.example", "progress": 0.5,
+            "checking_progress": 0.25, "dht_swarm_seeds": 4, "dht_swarm_leechers": 5,
+            "dht_swarm_saturated": true, "swarm_counted": false,
+        });
+        let facts = crate::row::StoreFacts {
+            category: "c".into(),
+            tags: vec!["x".into()],
+            content_folder: Some(true),
+            ..Default::default()
+        };
+        let mut row = crate::row::build(&engine, &facts, "local-hoard");
+        with_link_columns(&mut row, None);
+        assert_eq!(typed_row(row.clone()), row);
+    }
 
     #[test]
     fn a_node_supplied_string_never_survives_in_a_numeric_row_field() {
