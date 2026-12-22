@@ -1,5 +1,12 @@
 # Hydranos
 
+[![CI](https://img.shields.io/github/actions/workflow/status/Kheopsian/Hydranos/ci.yml?branch=main&label=CI)](https://github.com/Kheopsian/Hydranos/actions/workflows/ci.yml?query=branch%3Amain)
+[![Line coverage enforced by CI](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FKheopsian%2FHydranos%2Fmain%2Ftyphon-engine%2F.coverage-floor&search=(%3Fm)%5E(%5Cd%2B)%5C.%5Cd%2B&replace=%E2%89%A5%20%241%25&label=line%20coverage&color=brightgreen)](typhon-engine/.coverage-floor)
+[![Weekly fuzzing](https://img.shields.io/github/actions/workflow/status/Kheopsian/Hydranos/fuzz.yml?branch=main&label=fuzzing)](https://github.com/Kheopsian/Hydranos/actions/workflows/fuzz.yml)
+[![Latest release](https://img.shields.io/github/v/release/Kheopsian/Hydranos)](https://github.com/Kheopsian/Hydranos/releases/latest)
+[![Docker pulls](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fgithub.com%2FKheopsian%2FHydranos%2Fpkgs%2Fcontainer%2Fhydranos&search=Total%20downloads%3C%2Fspan%3E%5Cs*%3Ch3%20title%3D%22%5Cd%2B%22%3E(%5B%5E%3C%5D%2B)&replace=%241&label=docker%20pulls&color=blue)](https://github.com/Kheopsian/Hydranos/pkgs/container/hydranos)
+[![License: AGPL-3.0](https://img.shields.io/github/license/Kheopsian/Hydranos)](LICENSE)
+
 **Seed over a million torrents from one box.** Hydranos is a self-hosted BitTorrent client for very large libraries, with a live web UI and its own REST API. It also speaks qBittorrent's API, so your `*arr` / autobrr / cross-seed setup keeps working unchanged.
 
 In production it seeds 1.05 million torrents with 6.6 GiB of memory, and announces faster than a library that size needs ([how we measured it, and what still runs late](docs/scale-1m.md)).
