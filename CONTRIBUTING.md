@@ -29,6 +29,10 @@ the direction before you write it.
 
 - If you touched `web/`: `node --test web/tests/*.test.js` from the root. The
   page allows no inline script, so use `data-on-click=` and not `onclick=`.
+- If a screen shown in the README changed: `node tools/screenshots/shoot.mjs`
+  retakes the screenshots over made-up data (Node 22 or later, and Chrome or
+  Edge). It fails on an API route [`mock.mjs`](tools/screenshots/mock.mjs) does
+  not answer yet: add it there.
 - No real IP address, passkey, API key or private tracker name in code, tests
   or screenshots. Use the documentation ranges, such as `192.0.2.0/24`.
 
