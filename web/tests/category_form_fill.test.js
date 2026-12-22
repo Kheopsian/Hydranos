@@ -43,6 +43,7 @@ function harness(seen) {
         function _catBytesToGb(b) { return b ? String(b / 1073741824) : ""; }
         async function _catTargetChoices() { return { choices: [], unreachable: [] }; }
         function _catRenderTargets() {}
+        function _closeFsDropdown() {}
         function _catPruneTargets(t) { return t; }
         ${code}
         return {
