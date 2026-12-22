@@ -1327,6 +1327,8 @@ function _activateTabNow(name) {
     const tab = document.querySelector(`.tab[data-tab="${name}"]`);
     const content = document.getElementById("tab-" + name);
     if (!tab || !content) return;
+    // It hangs off <body>, not off the tab, so hiding the tab does not hide it.
+    _closeFsDropdown();
     document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
     document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
     tab.classList.add("active");
@@ -7327,8 +7329,7 @@ function _catModeChanged() {
 
 function hideCategoryForm() {
     document.getElementById("category-form").style.display = "none";
-    const dd = document.getElementById("fs-dropdown");
-    if (dd) dd.style.display = "none";
+    _closeFsDropdown();
     _fsBrowsedPath = null;
     _editingCategory = null;
     _editingCategoryStored = null;
@@ -7407,9 +7408,13 @@ function _renderFsDropdown(browsedPath, dirs, fragment) {
 }
 
 let _fsBlurTimer = null;
+// Bumped by every open and close: a folder listing that arrives after either
+// is out of date, and drawing it would reopen a dropdown nothing closes again.
+let _fsStamp = 0;
 
 async function _openFsDropdown() {
     if (!_fsActiveInput) return;
+    const stamp = ++_fsStamp;
     const val = _fsActiveInput.value.trim();
     const { parent, fragment } = _parseFsPath(val || "/");
     const dropdown = document.getElementById("fs-dropdown");
@@ -7424,13 +7429,17 @@ async function _openFsDropdown() {
     dropdown.style.display = "block";
     try {
         const data = await api(`/api/fs/browse?path=${encodeURIComponent(parent)}`);
+        if (stamp !== _fsStamp) return;
         _renderFsDropdown(data.path, data.dirs, fragment);
     } catch (e) {
+        if (stamp !== _fsStamp) return;
         dropdown.innerHTML = `<div class="fs-dir-item fs-empty" style="color:var(--accent-red)">Error: ${esc(e.message)}</div>`;
     }
 }
 
 function _closeFsDropdown() {
+    clearTimeout(_fsBlurTimer);
+    _fsStamp++;
     const dd = document.getElementById("fs-dropdown");
     if (dd) dd.style.display = "none";
     _fsActiveInput = null;
@@ -7438,6 +7447,7 @@ function _closeFsDropdown() {
 
 function _attachFsDropdown(inputEl) {
     inputEl.addEventListener("focus", () => {
+        clearTimeout(_fsBlurTimer);
         _fsActiveInput = inputEl;
         _fsBrowsedPath = null;
         _openFsDropdown();
