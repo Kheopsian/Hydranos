@@ -3358,6 +3358,7 @@ pub(crate) fn add_torrent_bytes_flagged(
         false,
         seed_only,
         Default::default(),
+        &[],
     )
     .map(|p| (p.hash, p.name))?;
     // The "on add" workflows: after the engine holds it, so the facts they
@@ -3398,6 +3399,8 @@ pub(crate) fn born_seed_only(state: &AppState, category: &str, asked: bool) -> b
 /// the torrent is born barred from downloading; also true when the category
 /// says so, whatever the caller passes (OR, never an override). `dates`: the
 /// ones the torrent had in the client it comes from; empty for a new torrent.
+/// `file_prio`: one priority per file, 0 for one not to download; empty = all
+/// normal. With a file skipped the data is checked, never trusted whole.
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_torrent_bytes(
@@ -3412,6 +3415,7 @@ pub(crate) fn place_torrent_bytes(
     stop_if_isolated: bool,
     seed_only: bool,
     dates: typhon_engine::torrent::AddDates,
+    file_prio: &[u8],
 ) -> Result<Placed, String> {
     // Born seed-only: asked by this add or by the category it lands in. The
     // single funnel every add goes through, so no add path can miss it.
@@ -3419,7 +3423,9 @@ pub(crate) fn place_torrent_bytes(
     // ⚠ Seed-only wins over skip_checking: a torrent trusted complete without
     // a check would serve blocks that do not match the hashes (cross-seed over
     // wrong hardlinks), and peers ban for that. It is always verified.
-    let seed_mode = seed_mode && !seed_only;
+    let seed_mode = seed_mode
+        && !seed_only
+        && !file_prio.contains(&typhon_engine::torrent::piece_picker::PRIO_SKIP);
     let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(bytes)
         .map_err(|e| format!("torrent file did not parse: {e}"))?;
     let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
@@ -3544,16 +3550,10 @@ pub(crate) fn place_torrent_bytes(
     // between the two it would read as stopped, and a client verifying it
     // then checks a folder that is not in place.
     // Born seed-only: the engine sets the flag before it registers the torrent.
-    let added = if dates != Default::default() {
+    // The files not to download, the same way.
+    let added = if dates != Default::default() || !file_prio.is_empty() {
         engine.manager.add_torrent_bytes_imported(
-            bytes,
-            &save_path,
-            paused,
-            seed_mode,
-            claim.hold,
-            seed_only,
-            dates,
-            &[],
+            bytes, &save_path, paused, seed_mode, claim.hold, seed_only, dates, file_prio,
         )
     } else if seed_only {
         engine
@@ -17011,6 +17011,7 @@ fn import_add(state: &AppState) -> crate::importer::AddFn {
             true,
             false,
             r.dates,
+            &r.file_prio,
         )?;
         let note = placed.isolated_in.as_ref().map(|dir| {
             format!(
