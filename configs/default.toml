@@ -212,7 +212,7 @@ announce_sort = "default"
 listen_port = 16171
 # While a tracker answers "unregistered torrent" (the upload is not in yet),
 # re-announce every 5 seconds for this many minutes; then the tracker's own
-# interval. The same bound autobrr applies to qBittorrent.
+# interval.
 registration_retry_minutes = 6
 # Pin this engine's peer sockets to one host interface (optional), by NAME,
 # e.g. "wg0": resolved to its IP at start, so it survives VPN IP changes.

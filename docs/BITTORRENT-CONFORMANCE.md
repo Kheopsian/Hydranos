@@ -185,9 +185,8 @@ session (`TrackerSlot`), and derives every event from it:
   While a race still downloading gets only such refusals, it re-announces every
   5 seconds for 6 minutes at most (`[race] registration_retry_minutes`), and
   stops at the first tracker that registers it; from then on the tracker's own
-  interval applies. This is the cadence trackers already see from every racing
-  qBittorrent driven by autobrr. No `min interval` is crossed,
-  because a tracker that refuses a torrent has set none for it. A 429, a
+  interval applies. No `min interval` is crossed, because a tracker that
+  refuses a torrent has set none for it. A 429, a
   timeout or a tracker that does not answer at all is never retried this way.
 - **Tier order is respected** (BEP 12). Within a tier, the first tracker that
   answers ends the attempt. For a private torrent the next tier is only for
