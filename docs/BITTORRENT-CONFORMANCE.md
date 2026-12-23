@@ -561,7 +561,7 @@ that failed was fixed, and the tests that caught them are the ones above.
 | A stop overwrote an owed `completed` | Finished-then-stopped lost the snatch | Fixed |
 | A resume sent no `started` | The tracker had dropped us at `stopped` and saw a periodic announce from an unknown peer | Fixed |
 | `min interval` did not hold back races | A floor the tracker stated could be crossed on our own initiative | Fixed: enforced per tracker. A re-announce a person forces crosses it, as qBittorrent's does |
-| A race refused as "unregistered" was retried 30 minutes later, and five refusals opened the breaker | Races lost to clients running autobrr's 7-second reannounce | Fixed: retried every 5 s for 6 minutes (`registration_retry_minutes`, autobrr's window), and a refusal counts as the answer it is |
+| A race refused as "unregistered" was retried 30 minutes later, and five refusals opened the breaker | Races lost to clients running autobrr's 7-second reannounce | Fixed: retried every 5 s for 6 minutes (`registration_retry_minutes`), and a refusal counts as the answer it is |
 | `left` was `size − downloaded` | Data already on disk was reported as missing; a 90 % torrent announced as 0 % | Fixed: from the piece map |
 | `tracker id` was ignored | BEP 3 asks for it to be echoed back | Fixed |
 | BEP 31 `retry in` and HTTP `Retry-After` were ignored | A tracker asking for quiet was asked again on schedule | Fixed |

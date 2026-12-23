@@ -101,9 +101,8 @@ their state rather than ours. Both run on every push. In short:
 - **Your floors hold.** `min interval`, BEP 31 `retry in` and `Retry-After` are
   obeyed per tracker, races included. Only a re-announce a person forces
   crosses `min interval`, as qBittorrent's does. An unregistered race is
-  retried every 5 s for 6 minutes (`registration_retry_minutes`), the
-  window autobrr uses. BEP 12 tier order is
-  respected, and `tracker id` is echoed back.
+  retried every 5 s for 6 minutes (`registration_retry_minutes`). BEP 12
+  tier order is respected, and `tracker id` is echoed back.
 - **One identity per torrent.** Each torrent has its own peer id
   (`-HY####-` and 12 random characters), the same to its trackers and to every
   peer, kept across restarts. `User-Agent: Hydranos/<version>` and a secret
