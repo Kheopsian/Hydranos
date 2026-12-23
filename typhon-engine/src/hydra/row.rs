@@ -370,6 +370,10 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
     row.insert("torrent_error_msg".into(), s(engine, "error_msg").into());
     row.insert("total_download".into(), total_download.into());
     row.insert("total_size".into(), i(engine, "total_size").into());
+    // Bytes of the files not skipped: only on a torrent that lacks some it skips.
+    if let Some(v) = engine.get("wanted_size") {
+        row.insert("wanted_size".into(), v.clone());
+    }
     row.insert("total_upload".into(), total_upload.into());
     row.insert("tracker_error".into(), b(engine, "tracker_error").into());
     row.insert(

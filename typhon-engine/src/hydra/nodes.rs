@@ -1052,7 +1052,16 @@ pub async fn remote_progress(
             })
         });
         if let Some(row) = row {
-            let p = row.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let mut p = row.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            // With files skipped there, its progress is over the others: brought
+            // back to the whole torrent, since a move drops our copy at 1.
+            let size = |k: &str| row.get(k).and_then(|v| v.as_f64());
+            if let Some(wanted) = size("wanted_size") {
+                p = match size("total_size") {
+                    Some(total) if total > wanted => p * wanted / total,
+                    _ => 0.0,
+                };
+            }
             best = Some(best.map_or(p, |b: f64| b.max(p)));
         }
     }
@@ -2418,6 +2427,20 @@ mod relay_tests {
         assert_eq!(
             remote_progress(&node.url, "k", HASH, "").await,
             Ok(Some(0.75))
+        );
+    }
+
+    /// ⭐ A node that skips files holds a part, however done it reads: a move
+    /// deletes the local copy on a progress of 1.
+    #[tokio::test]
+    async fn a_node_that_skips_files_never_reads_as_whole() {
+        let mut r = row(HASH, 1.0);
+        r["total_size"] = 400.into();
+        r["wanted_size"] = 100.into();
+        let node = paged_node(vec![("race", Some(serde_json::json!({"rows": [r]})))]).await;
+        assert_eq!(
+            remote_progress(&node.url, "k", HASH, "race").await,
+            Ok(Some(0.25))
         );
     }
 

@@ -1839,9 +1839,7 @@ fn finish_interrupted_move(
 /// the record does not select (priority 0) can still sit in a piece had for
 /// the file next to it without a byte of its own ever being wanted, so for it
 /// only a piece lying wholly inside it counts: such a file smaller than a
-/// piece, or with no whole piece had, never stops the move. The engine never
-/// stores a priority 0 -- it fetches every file -- so today every file is
-/// selected; the second rule is for a record that says otherwise.
+/// piece, or with no whole piece had, never stops the move.
 ///
 /// A seed-mode record carries no bitfield: the engine trusts it complete, and
 /// so does this. A bitfield that is not hex says nothing, the way the engine

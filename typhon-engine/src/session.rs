@@ -419,7 +419,13 @@ pub async fn start(
                 let ih = t.info_hash;
                 let ul = t.total_uploaded.load(Ordering::Relaxed);
                 let dl = t.total_downloaded.load(Ordering::Relaxed);
-                let st = t.status.load(Ordering::Relaxed);
+                // As the listing words it: a torrent that lacks only its
+                // skipped files seeds.
+                let st = if t.is_partial_seed() {
+                    crate::torrent::meta::TorrentStatus::Seeding as u8
+                } else {
+                    t.status.load(Ordering::Relaxed)
+                };
                 let peers = t.peers_connected.load(Ordering::Relaxed);
                 let interested = t.peers_interested.load(Ordering::Relaxed);
                 // A check moves the figure the list shows: sent when it does,
@@ -460,9 +466,9 @@ pub async fn start(
                     {
                         1.0
                     } else if let Some(pk) = t.picker.get() {
-                        let np = t.meta.num_pieces();
-                        if np > 0 {
-                            pk.lock().unwrap().num_have() as f32 / np as f32
+                        let (held, all) = pk.lock().unwrap().wanted_progress();
+                        if all > 0 {
+                            held as f32 / all as f32
                         } else {
                             0.0
                         }

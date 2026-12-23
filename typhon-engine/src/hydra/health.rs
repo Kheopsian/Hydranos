@@ -258,6 +258,7 @@ pub fn scan_engine(
         let peers = t.peers_connected.load(Ordering::Relaxed);
         if status == TorrentStatus::Downloading as u8
             && !t.is_seed_only()
+            && !t.nothing_to_fetch()
             && peers == 0
             && !t.is_paused.load(Ordering::Relaxed)
         {

@@ -447,7 +447,7 @@ impl DownloadState {
         let p = picker.lock().unwrap();
         let have = p.num_have();
         let total = self.torrent.meta.num_pieces();
-        if have >= total {
+        if !p.wants_any() {
             return true;
         }
         if let Some((seen, at)) = self.interest_checked {
@@ -456,7 +456,11 @@ impl DownloadState {
             }
         }
         self.interest_checked = Some((have, now));
-        !(0..total).any(|i| piece_picker::peer_has_piece(&self.peer_bitfield, i) && !p.has_piece(i))
+        !(0..total).any(|i| {
+            piece_picker::peer_has_piece(&self.peer_bitfield, i)
+                && !p.has_piece(i)
+                && p.is_wanted(i)
+        })
     }
 
     /// Check if we should send Interested to this peer.
@@ -893,10 +897,12 @@ async fn commit(
             // A web seed lands pieces with no peer connected: this is the one
             // place such traffic enters the hot set the 1 Hz tick walks.
             torrent.mark_hot();
-            {
+            let selection_done = {
                 let mut p = picker.lock().unwrap();
+                let wanted = p.wants_any();
                 p.set_have(index);
-            }
+                wanted && p.selection_done()
+            };
             // Broadcast Have to all peers
             torrent.have_sender().send(index).ok();
 
@@ -940,6 +946,14 @@ async fn commit(
                 // restart inside that window lost the completion and
                 // re-downloaded the whole torrent.
                 torrent.notify_completed();
+            } else if selection_done {
+                info!(
+                    "[download] {} holds every file that is not skipped",
+                    &crate::torrent::hex_encode(&torrent.info_hash)[..8]
+                );
+                torrent.note_selection_done();
+                let t = torrent.clone();
+                tokio::task::spawn_blocking(move || t.note_data_vol_of_files());
             }
             // The disk answered. Whatever was wrong before is not wrong now.
             torrent.disk_write_failures.store(0, Ordering::Relaxed);
@@ -1543,6 +1557,49 @@ mod tests {
             vec![(0, 0, 16384)],
             "the idle fetcher is replaced"
         );
+    }
+
+    /// ⭐ With files skipped, a peer is asked for the others only, interest
+    /// ends once they are held, and it comes back when a file is wanted again.
+    #[test]
+    fn a_skipped_file_is_never_asked_for() {
+        use crate::torrent::piece_picker::{DownloadOrder, PickOrder};
+        let t = downloading(4, 16384);
+        let files: Vec<_> = (0..2)
+            .map(|i| crate::torrent::meta::FileEntry {
+                path: PathBuf::from(format!("f{i}")),
+                length: 32768,
+                offset: i * 32768,
+            })
+            .collect();
+        let order = |prio: &[u8]| {
+            let o = DownloadOrder {
+                file_prio: prio.to_vec(),
+                ..Default::default()
+            };
+            let built = PickOrder::build(&o, &files, 16384, 4);
+            t.picker.get().unwrap().lock().unwrap().set_order(built);
+        };
+        order(&[1, 0]);
+        let mut dl = state(t.clone());
+        ready(&mut dl);
+        let mut asked: Vec<u32> = dl.get_requests().iter().map(|r| r.0).collect();
+        for i in [0, 1] {
+            t.picker.get().unwrap().lock().unwrap().set_have(i);
+            asked.extend(dl.get_requests().iter().map(|r| r.0));
+        }
+        asked.sort();
+        asked.dedup();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|&i| i < 2),
+            "{asked:?}"
+        );
+        assert!(!dl.should_be_interested());
+        dl.am_interested = true;
+        assert!(dl.nothing_left_to_want(Instant::now()));
+        assert!(t.is_partial_seed() && t.bytes_left() == 32768);
+        order(&[1, 1]);
+        assert!(dl.should_be_interested(), "wanted again");
     }
 
     // -----------------------------------------------------------------------

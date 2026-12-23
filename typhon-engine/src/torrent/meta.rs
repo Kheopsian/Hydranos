@@ -1731,8 +1731,9 @@ impl TorrentState {
     /// an over-counted obligation is one deleted too early.
     pub fn fold_seed_time(&self, now: i64) {
         use std::sync::atomic::Ordering;
-        let seeding = self.status.load(Ordering::Relaxed)
+        let seeding = (self.status.load(Ordering::Relaxed)
             == crate::torrent::TorrentStatus::Seeding as u8
+            || self.is_partial_seed())
             && !self.is_paused.load(Ordering::Relaxed)
             && !self.is_removed.load(Ordering::Relaxed);
         let since = self.seed_since.load(Ordering::Relaxed);
@@ -2050,6 +2051,86 @@ impl TorrentState {
     /// Is this torrent barred from downloading? See `seed_only`.
     pub fn is_seed_only(&self) -> bool {
         self.seed_only.load(Ordering::Relaxed)
+    }
+
+    /// Files are skipped and every piece of the others is held: nothing left
+    /// to fetch, and yet not a whole copy. Says nothing of the status, so it
+    /// is true of a stopped torrent too.
+    pub fn selection_done(&self) -> bool {
+        self.picker
+            .get()
+            .is_some_and(|p| p.lock().unwrap_or_else(|e| e.into_inner()).selection_done())
+    }
+
+    /// Running with its selection done: it serves the pieces it holds and asks
+    /// for none (a BEP 21 partial seed). Its status stays `Downloading`, since
+    /// `Seeding` means every piece is held wherever the engine reads it: the
+    /// bitfield, HaveAll, `left`. What a user is shown is "seeding".
+    pub fn is_partial_seed(&self) -> bool {
+        self.status.load(Ordering::Relaxed) == TorrentStatus::Downloading as u8
+            && self.selection_done()
+    }
+
+    /// Does this torrent lack a piece it means to have?
+    pub fn wants_pieces(&self) -> bool {
+        self.status.load(Ordering::Relaxed) != TorrentStatus::Seeding as u8
+            && self
+                .picker
+                .get()
+                .is_some_and(|p| p.lock().unwrap_or_else(|e| e.into_inner()).wants_any())
+    }
+
+    /// Files are skipped and no other piece is lacking, whether there are
+    /// others or not: true of a finished selection, and of a torrent whose
+    /// files are all skipped.
+    pub fn nothing_to_fetch(&self) -> bool {
+        self.picker.get().is_some_and(|p| {
+            let p = p.lock().unwrap_or_else(|e| e.into_inner());
+            p.skips_pieces() && !p.wants_any()
+        })
+    }
+
+    /// Bytes still to be fetched: `bytes_left` without the skipped pieces.
+    /// `left` in an announce stays the whole of what is missing.
+    pub fn bytes_to_fetch(&self) -> u64 {
+        if self.status.load(Ordering::Relaxed) != TorrentStatus::Seeding as u8 {
+            if let Some(p) = self.picker.get() {
+                let p = p.lock().unwrap_or_else(|e| e.into_inner());
+                if p.skips_pieces() {
+                    return (0..self.meta.num_pieces())
+                        .filter(|&i| !p.has_piece(i) && p.is_wanted(i))
+                        .map(|i| self.meta.piece_size(i) as u64)
+                        .sum();
+                }
+            }
+        }
+        self.bytes_left()
+    }
+
+    /// Bytes of the files that are not skipped, `None` when none is.
+    pub fn wanted_size(&self) -> Option<u64> {
+        self.with_file_priorities(|prio| {
+            prio.contains(&super::piece_picker::PRIO_SKIP).then(|| {
+                self.meta
+                    .files
+                    .iter()
+                    .zip(prio)
+                    .filter(|(_, &p)| p != super::piece_picker::PRIO_SKIP)
+                    .map(|(f, _)| f.length)
+                    .sum()
+            })
+        })
+    }
+
+    /// The last wanted piece just came in, or the last file still lacking was
+    /// just skipped: note when, start counting seed time, and tell the
+    /// completion listener. No `completed` event for the trackers: that one
+    /// says a whole copy exists (BEP 3).
+    pub fn note_selection_done(&self) {
+        self.completed_time.store(now_secs(), Ordering::Relaxed);
+        self.fold_seed_time(now_secs());
+        self.note_status_changed();
+        self.notify_completed();
     }
 
     /// The PEX / IPv6 policy this torrent runs under.
@@ -3111,8 +3192,10 @@ impl TorrentState {
         if !self.apply_files_verdict(verdict) {
             return false;
         }
-        if restored && whole {
-            self.release_have_tx();
+        if restored {
+            if whole {
+                self.release_have_tx();
+            }
             self.fold_seed_time(now_secs());
         }
         true

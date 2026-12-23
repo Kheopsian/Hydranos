@@ -34,7 +34,8 @@ pub fn torrent_to_json_slim(t: &Arc<crate::torrent::meta::TorrentState>) -> Valu
 pub struct TorrentCore {
     pub state: &'static str,
     pub progress: f64,
-    /// Pieces the engine counts as held: the number `progress` divides.
+    /// Pieces the engine counts as held. `progress` is this over the pieces
+    /// in all, unless files are skipped: it then counts the wanted ones only.
     pub num_have: u32,
     pub total_done: u64,
     pub is_paused: bool,
@@ -84,6 +85,8 @@ pub fn state_of(
     rechecking: bool,
 ) -> &'static str {
     match state_str(status_u8, is_paused, rechecking) {
+        // Every file that is not skipped is held: it seeds what it holds.
+        "downloading" if t.selection_done() => "seeding",
         "downloading" if t.is_seed_only() => "seed_only",
         other => other,
     }
@@ -126,13 +129,17 @@ pub fn torrent_core(t: &Arc<crate::torrent::meta::TorrentState>) -> TorrentCore 
         (t.meta.num_pieces(), 1.0_f64)
     } else if let Some(picker) = t.picker.get() {
         let total = t.meta.num_pieces();
-        let (n, last) = {
+        let (n, last, (held, wanted)) = {
             let p = picker.lock().unwrap();
-            (p.num_have(), total > 0 && p.has_piece(total - 1))
+            (
+                p.num_have(),
+                total > 0 && p.has_piece(total - 1),
+                p.wanted_progress(),
+            )
         };
         last_held = last;
-        let p = if total > 0 {
-            n as f64 / total as f64
+        let p = if wanted > 0 {
+            held as f64 / wanted as f64
         } else {
             0.0
         };
@@ -147,7 +154,7 @@ pub fn torrent_core(t: &Arc<crate::torrent::meta::TorrentState>) -> TorrentCore 
     // Exact: every piece held is a full piece but the last, which is shorter.
     // It was counted full, so a torrent missing one piece in the middle could
     // read as holding all of its bytes.
-    let total_done: u64 = if progress >= 1.0 {
+    let total_done: u64 = if num_have >= t.meta.num_pieces() {
         t.meta.total_size
     } else {
         bytes_held(
@@ -298,7 +305,6 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
     // Shared with the slim projection so the two cannot disagree on what a
     // torrent's state or progress is.
     let core = torrent_core(t);
-    let status_u8 = core.status_u8;
     let is_paused = core.is_paused;
     let state = core.state;
     let progress = core.progress;
@@ -375,13 +381,19 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
         "is_paused": is_paused,
         "seed_only": t.is_seed_only(),
         "is_finished": progress >= 1.0,
-        "is_seeding": status_u8 == TorrentStatus::Seeding as u8,
+        "is_seeding": state == "seeding",
         "is_announced": announce_ok,
         "tracker_error": !tracker_error.is_empty(),
         "tracker_error_msg": tracker_error,
         "tracker_error_class": t.tracker_error_class(),
         "error_msg": error_msg,
     });
+    // Only while skipped files are lacking: what `progress` is a share of.
+    if core.num_have < t.meta.num_pieces() {
+        if let Some(wanted) = t.wanted_size() {
+            row["wanted_size"] = wanted.into();
+        }
+    }
     dht_swarm_into(&mut row, t, std::time::Instant::now());
     row
 }

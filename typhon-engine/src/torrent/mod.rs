@@ -476,7 +476,8 @@ impl TorrentManager {
     /// listens.
     ///
     /// ⚠️ Only the download path gets here (`notify_completed`, when the last
-    /// piece verifies). A recheck that finds the data whole, or an add with
+    /// piece verifies, or the last wanted one, or when the files still missing
+    /// are skipped). A recheck that finds the data whole, or an add with
     /// the data already on disk, never does: the torrent was complete before,
     /// nothing was downloaded, and neither a tracker nor a workflow is owed a
     /// completion for it.
@@ -1033,11 +1034,12 @@ impl TorrentManager {
                 continue;
             };
             // `picker` is None once a torrent seeds, so "no picker" means
-            // finished, not "unknown".
+            // finished, not "unknown". One whose skipped files are all it
+            // lacks is finished too.
             let finished = t.seed_mode
                 || t.picker
                     .get()
-                    .is_none_or(|p| p.lock().unwrap().is_complete());
+                    .is_none_or(|p| !p.lock().unwrap().wants_any());
             if finished {
                 stale.push(ih);
                 continue;
@@ -1399,6 +1401,7 @@ impl TorrentManager {
             false,
             false,
             AddDates::default(),
+            None,
         )
     }
 
@@ -1427,15 +1430,22 @@ impl TorrentManager {
             held,
             true,
             AddDates::default(),
+            None,
         )
     }
 
-    /// `add_torrent_bytes` for a torrent that comes from another client with
-    /// the dates it had there. `held` and `seed_only` as in
-    /// `add_torrent_bytes_held` and `add_torrent_bytes_seed_only`.
+    /// `add_torrent_bytes` for a torrent that comes from another client, with
+    /// the dates it had there and the file priorities it starts under (empty:
+    /// all normal). Skipped files are on the state and in the record before the
+    /// torrent is registered, so one is never asked for, even when the torrent
+    /// is added started. `held` and `seed_only` as in `add_torrent_bytes_held`
+    /// and `add_torrent_bytes_seed_only`.
+    ///
+    /// ⚠ Not trusted complete while files are skipped: `seed_mode` says every
+    /// piece is on disk.
     // Every argument is a distinct input of the one add path; a parameter struct would only move the list.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_torrent_bytes_dated(
+    pub fn add_torrent_bytes_imported(
         &self,
         bytes: &[u8],
         save_path: &str,
@@ -1444,16 +1454,23 @@ impl TorrentManager {
         held: bool,
         seed_only: bool,
         dates: AddDates,
+        file_prio: &[u8],
     ) -> Result<(InfoHash, String), String> {
+        let order = (!file_prio.is_empty()).then(|| piece_picker::DownloadOrder {
+            file_prio: file_prio.to_vec(),
+            ..Default::default()
+        });
+        let skips = order.as_ref().is_some_and(|o| o.skips_files());
         self.add_torrent_inner(
             bytes,
             save_path,
             stopped,
-            seed_mode,
+            seed_mode && !skips,
             &Default::default(),
             held,
             seed_only,
             dates,
+            order,
         )
     }
 
@@ -1477,6 +1494,7 @@ impl TorrentManager {
             true,
             false,
             AddDates::default(),
+            None,
         )
     }
 
@@ -1492,6 +1510,7 @@ impl TorrentManager {
         held: bool,
         seed_only: bool,
         dates: AddDates,
+        order: Option<piece_picker::DownloadOrder>,
     ) -> Result<(InfoHash, String), String> {
         // Seed-only never trusts the caller's word for the data: it is checked.
         let seed_mode = seed_mode && !seed_only;
@@ -1519,6 +1538,10 @@ impl TorrentManager {
         // Before `adopt` and the insert below: from the first moment anything
         // can see this torrent, it is barred from downloading.
         state.seed_only.store(seed_only, Ordering::SeqCst);
+        // So are the files it is not to fetch.
+        if let Some(order) = order {
+            state.set_download_order(order);
+        }
         if held {
             state.start_held();
         }
@@ -1567,7 +1590,7 @@ impl TorrentManager {
             seed_secs: 0,
             up_limit: 0,
             down_limit: 0,
-            download_order: None,
+            download_order: state.stored_download_order(),
             file_renames: state.meta.renamed_files(),
             data_lost: String::new(),
             seed_only,
@@ -3487,6 +3510,7 @@ impl TorrentManager {
         let before = t.download_order();
         let mut order = before.clone();
         edit(&mut order);
+        let wanted = t.wants_pieces();
         if t.set_download_order(order) {
             if let Err(e) = self.try_persist_live(info_hash) {
                 // Not kept: the engine must not go on following an order the
@@ -3494,8 +3518,30 @@ impl TorrentManager {
                 t.set_download_order(before);
                 return Err(e);
             }
+            self.selection_changed(&t, wanted);
         }
         Ok(t.download_order())
+    }
+
+    /// The download order changed on a torrent that lacked wanted pieces, or
+    /// did not (`wanted`): act on it if that is no longer so.
+    fn selection_changed(&self, t: &Arc<TorrentState>, wanted: bool) {
+        let wants = t.wants_pieces();
+        if wanted && t.is_partial_seed() {
+            // Skipping what was missing finishes the torrent.
+            t.note_selection_done();
+        } else if wants && !wanted {
+            // A file is wanted after all: back among the downloads.
+            t.fold_seed_time(crate::torrent::meta::now_secs());
+            t.note_status_changed();
+            self.incomplete.insert(t.info_hash);
+            self.track_in_dht(t.clone());
+        }
+        if wants != wanted {
+            // The peers connected are told of our interest now, not at their
+            // next message.
+            t.peers.for_each(|p| p.punch_wake.notify_one());
+        }
     }
 
     /// Bar a torrent from downloading (or lift the bar) and persist it at
@@ -5414,6 +5460,11 @@ impl TorrentManager {
             // piece it pulls, so the table stays loaded.
             t.status
                 .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+            if t.completed_time.load(Ordering::Relaxed) == 0 && t.selection_done() {
+                t.completed_time
+                    .store(crate::torrent::meta::now_secs(), Ordering::Relaxed);
+            }
+            t.fold_seed_time(crate::torrent::meta::now_secs());
         }
 
         // Persist the verified bitfield so a restart does not re-check from
@@ -6230,6 +6281,71 @@ mod lifecycle_tests {
         assert!(t.picker.get().unwrap().lock().unwrap().has_piece(0));
         let after = std::fs::read(root.join("data").join("whole")).unwrap();
         assert_eq!(after, data, "nothing was written");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// ⭐ Skipping the files still missing finishes a torrent, as fetching them
+    /// would have: it is timed, told of, leaves the download queue and counts
+    /// seed time, without a `completed` for the trackers. Wanted again, it is
+    /// back in the queue, and the last wanted piece finishes it once more.
+    #[tokio::test]
+    async fn a_torrent_is_done_once_its_wanted_files_are() {
+        use crate::torrent::meta::ANNOUNCE_EVENT_COMPLETED;
+        let (mgr, root) = manager("skip-done");
+        let mut told = mgr.take_completion_receiver().unwrap();
+        let data: Vec<u8> = (0..32768u32).map(|i| (i % 241) as u8).collect();
+        let mut bytes = b"d4:infod5:filesld6:lengthi16384e4:pathl1:aeed6:lengthi16384e4:pathl1:beee4:name4:pack12:piece lengthi16384e6:pieces40:".to_vec();
+        for chunk in data.chunks(16384) {
+            bytes.extend_from_slice(&Sha1::digest(chunk));
+        }
+        bytes.extend_from_slice(b"ee");
+        let blob = bytes.clone();
+        mgr.set_blob_source(Arc::new(move |_: &str| Some(blob.clone())));
+        let save = root.join("data").to_string_lossy().into_owned();
+        let (ih, _) = mgr.add_torrent_bytes(&bytes, &save, false, false).unwrap();
+        let t = mgr.get(&ih).unwrap();
+        let fetch = |i: usize| {
+            let piece = data[i * 16384..(i + 1) * 16384].to_vec();
+            crate::peer::download::commit_piece(&t, mgr.disk(), i as u32, piece)
+        };
+        assert!(fetch(0).await);
+        assert!(!t.is_partial_seed() && mgr.collect_incomplete(9, |_| true).len() == 1);
+
+        let skip = |on: bool| {
+            mgr.update_download_order(&ih, |o| o.set_file_priority(1, 2, u8::from(!on)))
+                .unwrap()
+        };
+        skip(true);
+        assert!(t.is_partial_seed());
+        assert!(t.completed_time.load(Ordering::Relaxed) > 0);
+        assert!(t.seed_since.load(Ordering::Relaxed) > 0, "seed time runs");
+        assert!(mgr.collect_incomplete(9, |_| true).is_empty());
+        assert_eq!(
+            t.pending_announce_event.load(Ordering::Relaxed) & ANNOUNCE_EVENT_COMPLETED,
+            0,
+            "no whole copy, no `completed`"
+        );
+        assert_eq!(told.try_recv(), Ok(ih));
+        // Stopped and started, it is what it was: not a whole seed.
+        mgr.stop_torrent(&ih).unwrap();
+        mgr.start_torrent(&ih).unwrap();
+        assert!(t.is_partial_seed());
+
+        skip(false);
+        assert!(!t.is_partial_seed());
+        assert_eq!(t.seed_since.load(Ordering::Relaxed), 0, "seed time stops");
+        assert_eq!(mgr.collect_incomplete(9, |_| true).len(), 1);
+        assert!(fetch(1).await);
+        assert_eq!(
+            t.status.load(Ordering::Relaxed),
+            TorrentStatus::Seeding as u8
+        );
+        assert_ne!(
+            t.pending_announce_event.load(Ordering::Relaxed) & ANNOUNCE_EVENT_COMPLETED,
+            0
+        );
+        assert_eq!(told.try_recv(), Ok(ih));
+        assert!(told.try_recv().is_err(), "told once each time");
         std::fs::remove_dir_all(&root).ok();
     }
 

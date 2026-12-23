@@ -342,11 +342,12 @@ fn enforce_queue(
         let checking = status == TorrentStatus::Checking as u8;
         // A check holds a download slot, as it always has here.
         // A seed-only torrent asks for nothing: it holds no download slot and
-        // is not a candidate to be started for one.
+        // is not a candidate to be started for one. Nor is one that lacks only
+        // the files it skips.
         if status != TorrentStatus::Seeding as u8
             && !t.is_seed_only()
             && t.total_downloaded.load(Ordering::Relaxed) < t.meta.total_size
-            && (checking || !holds_everything(&t))
+            && (checking || !(holds_everything(&t) || t.nothing_to_fetch()))
         {
             if manage_downloads {
                 let seeds_n = cache.swarm_seeds(&t.info_hash);
@@ -596,6 +597,10 @@ pub fn share_limits_pass(
         // moving into place or in error is not a seed yet.
         if status != TorrentStatus::Seeding as u8
             && !(status == TorrentStatus::Stopped as u8 && holds_everything(&t))
+            // Every file that is not skipped is held: it seeds those.
+            && !((status == TorrentStatus::Downloading as u8
+                || status == TorrentStatus::Stopped as u8)
+                && t.selection_done())
         {
             continue;
         }
@@ -1512,10 +1517,7 @@ pub fn drain_once(
     if unreachable {
         let giants: Vec<String> = planned
             .iter()
-            .filter(|(t, _, _, _)| {
-                let done = typhon_engine::rpc::dispatch::torrent_core(t).total_done;
-                t.meta.total_size.saturating_sub(done) as f64 > target
-            })
+            .filter(|(t, _, _, _)| t.bytes_to_fetch() as f64 > target)
             .map(|(t, _, _, _)| t.meta.name.clone())
             .collect();
         tracing::error!(

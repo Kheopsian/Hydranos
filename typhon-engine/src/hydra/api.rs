@@ -3545,8 +3545,15 @@ pub(crate) fn place_torrent_bytes(
     // then checks a folder that is not in place.
     // Born seed-only: the engine sets the flag before it registers the torrent.
     let added = if dates != Default::default() {
-        engine.manager.add_torrent_bytes_dated(
-            bytes, &save_path, paused, seed_mode, claim.hold, seed_only, dates,
+        engine.manager.add_torrent_bytes_imported(
+            bytes,
+            &save_path,
+            paused,
+            seed_mode,
+            claim.hold,
+            seed_only,
+            dates,
+            &[],
         )
     } else if seed_only {
         engine
@@ -11993,9 +12000,10 @@ fn file_done_bytes(
     torrent: &std::sync::Arc<typhon_engine::torrent::meta::TorrentState>,
 ) -> Vec<Option<u64>> {
     let meta = &torrent.meta;
-    // Complete by the same rule as the list's progress column (a seed, or a
-    // seed-mode add that carries no piece map): the two must never disagree.
-    if typhon_engine::rpc::dispatch::torrent_core(torrent).progress >= 1.0 {
+    // Every piece held, by the same rule as the list (a seed, or a seed-mode
+    // add that carries no piece map). Not its progress: that reads 100 % with
+    // files skipped.
+    if typhon_engine::rpc::dispatch::torrent_core(torrent).num_have >= meta.num_pieces() {
         return meta.files.iter().map(|f| Some(f.length)).collect();
     }
     let Some(picker) = torrent.picker.get() else {
@@ -13156,12 +13164,8 @@ async fn post_torrent_limits(
 
 // --- Download order: file priorities, sequential, first/last piece ----------
 //
-// The order pieces are fetched in, never the set: every file of a torrent is
-// downloaded whatever is set here. Hydranos is a seeding client, and a
-// torrent left incomplete by choice is one it could never seed.
-
-const FILE_PRIO_ZERO_REFUSAL: &str = "Hydranos always downloads the whole torrent: a file priority changes the order \
-     files are fetched in, never whether one is fetched (priority 0 is not supported; use 1, 6 or 7)";
+// The order pieces are fetched in, and with priority 0 the files that are not
+// fetched at all.
 
 /// Apply `edit` to the download order of each copy, through its engine, which
 /// persists it at once. A failure means the copy left between the lookup and
@@ -13250,8 +13254,8 @@ async fn get_torrent_download_order(
 }
 
 /// Set one torrent's download order: `sequential`, `first_last_piece`, and
-/// `file_ids` + `priority` (1 normal, 6 high, 7 maximal), each optional.
-/// Priority 0 is refused, 409. Every local copy unless `?engine=` names one;
+/// `file_ids` + `priority` (0 skip, 1 normal, 6 high, 7 maximal), each
+/// optional. Every local copy unless `?engine=` names one;
 /// live and persisted at once. Answers what the engine now holds.
 async fn post_torrent_download_order(
     State(state): State<AppState>,
@@ -13274,20 +13278,15 @@ async fn post_torrent_download_order(
     }
     let prio = match req.priority {
         None => None,
-        Some(0) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({"error": FILE_PRIO_ZERO_REFUSAL})),
-            )
-                .into_response()
-        }
         Some(p)
             if (0..=255).contains(&p)
                 && typhon_engine::torrent::piece_picker::is_valid_file_priority(p as u8) =>
         {
             Some(p as u8)
         }
-        Some(_) => return bad_request("priority must be 1 (normal), 6 (high) or 7 (maximal)"),
+        Some(_) => {
+            return bad_request("priority must be 0 (skip), 1 (normal), 6 (high) or 7 (maximal)")
+        }
     };
     let hash = {
         let store = state.store.read().unwrap_or_else(|p| p.into_inner());
