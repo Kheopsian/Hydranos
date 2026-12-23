@@ -1,18 +1,29 @@
 # Hydranos
 
-**Seed over a million torrents from one box.** Hydranos is a self-hosted BitTorrent client built for that scale on a single machine, with a live web UI, a native REST API and a qBittorrent-compatible API, so your `*arr` / autobrr / cross-seed setup keeps working unchanged.
+[![CI](https://img.shields.io/github/actions/workflow/status/Kheopsian/Hydranos/ci.yml?branch=main&label=CI)](https://github.com/Kheopsian/Hydranos/actions/workflows/ci.yml?query=branch%3Amain)
+[![Line coverage enforced by CI](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FKheopsian%2FHydranos%2Fmain%2Ftyphon-engine%2F.coverage-floor&search=(%3Fm)%5E(%5Cd%2B)%5C.%5Cd%2B&replace=%E2%89%A5%20%241%25&label=line%20coverage&color=brightgreen)](typhon-engine/.coverage-floor)
+[![Weekly fuzzing](https://img.shields.io/github/actions/workflow/status/Kheopsian/Hydranos/fuzz.yml?branch=main&label=fuzzing)](https://github.com/Kheopsian/Hydranos/actions/workflows/fuzz.yml)
+[![Latest release](https://img.shields.io/github/v/release/Kheopsian/Hydranos)](https://github.com/Kheopsian/Hydranos/releases/latest)
+[![Docker pulls](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fgithub.com%2FKheopsian%2FHydranos%2Fpkgs%2Fcontainer%2Fhydranos&search=Total%20downloads%3C%2Fspan%3E%5Cs*%3Ch3%20title%3D%22%5Cd%2B%22%3E(%5B%5E%3C%5D%2B)&replace=%241&label=docker%20pulls&color=blue)](https://github.com/Kheopsian/Hydranos/pkgs/container/hydranos)
+[![License: AGPL-3.0](https://img.shields.io/github/license/Kheopsian/Hydranos)](LICENSE)
 
-In production it seeds 1.05 million torrents from one process in 6.6 GiB of memory, announcing faster than the catalogue needs ([measured, with what is late and why](docs/scale-1m.md)).
+**Seed over a million torrents from one box.** Hydranos is a self-hosted BitTorrent client for very large libraries, with a live web UI and its own REST API. It also speaks qBittorrent's API, so your `*arr` / autobrr / cross-seed setup keeps working unchanged.
 
-Same machine, ~290,000 torrents, four clients ([method and caveats](docs/scale-290k.md): single runs, read them as orders of magnitude; Hydranos measured on 4.2):
+In production it seeds 1.05 million torrents with 6.6 GiB of memory, and announces faster than a library that size needs ([how we measured it, and what still runs late](docs/scale-1m.md)).
+
+Here is how four clients did on the same machine with about 290,000 torrents. Each was run once, so read these as rough figures ([method and caveats](docs/scale-290k.md)):
 
 | | Hydranos 4.2 | Transmission 4.1.3 | qBittorrent 5.2.3 | rtorrent 0.16.24 |
 |---|---|---|---|---|
-| Cold start to API | 95-125 s | 48 min | 91 min | 15 h 21 min |
-| RAM after load | 2.8 GiB | 12.3 GiB | 15.6-18.3 GiB | 31.3 GiB |
-| Announces/s | 146-155 | 13.6 default, 61 raised | ~15 default, 86 raised | ~4-12 |
+| Startup time | 95-125 s | 48 min | 91 min | 15 h 21 min |
+| Memory once loaded | 2.8 GiB | 12.3 GiB | 15.6-18.3 GiB | 31.3 GiB |
+| Announces per second | 146-155 | 13.6 default, 61 raised | ~15 default, 86 raised | ~4-12 |
 
-<!-- GIF: scrolling the 100k-row list -->
+It is built for libraries that outgrow other clients. For a few hundred torrents, qBittorrent or Transmission does the job with less to learn.
+
+![Overview of a million-torrent library, with made-up data](docs/img/hydra_01_overview.png)
+
+*Demo data*
 
 ## Quick start
 
@@ -25,48 +36,53 @@ docker run -d --name hydranos --restart unless-stopped --stop-timeout 150 \
 docker logs hydranos | grep 'setup code'
 ```
 
-Pin a release tag (`:v4.7.0`) instead if you want to choose when you upgrade, and back up `./config` before each upgrade (see [Upgrading and rolling back](#upgrading-and-rolling-back)).
+Prefer Compose? Start from [`docker-compose.yml`](docker-compose.yml). To choose when you upgrade, see [Upgrading and rolling back](#upgrading-and-rolling-back).
 
-- UI and API: <http://localhost:8199>. Open it, enter the one-time **setup code** from the log and create the admin account (the first-run screen only answers callers on this machine or a private network).
-- Config, resume data and the SQLite store: `./config` (mounted at `/config`, seeded on first start). Payload data: `./data`. BitTorrent ports 16171 (race) and 16172 (hoard) are published too.
-- First torrent: a fresh install has no category and no default folder yet, so set the destination folder to `/data` in the add dialog.
-- Scripts talk to the API with the key kept in `config/default.toml`, sent as `X-Api-Key` ([`docs/API.md`](docs/API.md)).
-- Bare metal: unpack the Linux tarball (amd64 or arm64) from the [releases](https://github.com/Kheopsian/Hydranos/releases) and run `sudo ./install.sh` (systemd, see [`packaging/install.sh`](packaging/install.sh)). Windows: the zip from the same page, see [`packaging/README-windows.md`](packaging/README-windows.md).
+- Open <http://localhost:8199>, enter the one-time **setup code** from the log and create the admin account. This first screen only opens from the same machine or a private network. On a remote server, set the password from its shell with `hydranos reset-password` ([Security and Access](https://github.com/Kheopsian/Hydranos/wiki/Security-and-Access)).
+- Settings and the database are in `./config`, downloads in `./data`. The BitTorrent ports are 16171 (race) and 16172 (hoard).
+- For your first torrent, set the destination folder to `/data` in the add dialog: a fresh install has no category or default folder yet.
+- For scripts, the API key is in `config/default.toml`; send it as `X-Api-Key` ([`docs/API.md`](docs/API.md)).
+- Without Docker: unpack the Linux tarball (amd64 or arm64) from the [releases](https://github.com/Kheopsian/Hydranos/releases) and run `sudo ./install.sh` (systemd, see [`packaging/install.sh`](packaging/install.sh)). Windows: the zip from the same page, see [`packaging/README-windows.md`](packaging/README-windows.md).
 - Full walkthrough: [Installation & First Run](https://github.com/Kheopsian/Hydranos/wiki/Installation-and-First-Run).
 
 ## What sets it apart
 
-- **Two engines, two jobs.** **Race** is for releases you race: torrents in a race-mode category (the default) live there for a while — aggressive (it re-announces every 5 s while the tracker has not registered the upload yet), with a detailed per-torrent timeline and metrics — and are usually removed once your tracker's rules allow it; the few you want to keep can **graduate** to hoard. **Hoard** is the long-term library engine, built to stay light at a million torrents (no piece-hash tables kept for seeds, about 10 KiB per torrent); categories in hoard mode (cross-seeds, long-term imports) send torrents straight there. Each engine has its own port and its own rules ([`docs/API.md`](docs/API.md)).
-- **Light at scale.** 2.8 GiB of RAM for ~293,000 torrents (about 10 KiB each) and a cold start of 95-125 s, in the table above ([`docs/scale-290k.md`](docs/scale-290k.md)).
-- **Your automation keeps working.** A qBittorrent v2 API shim (`/api/v2/*`) for Sonarr/Radarr, autobrr and cross-seed, and an importer for an existing qBittorrent library ([`docs/API.md`](docs/API.md)).
-- **Tracker conformance, documented and tested.** Every rule names the test that asserts it, and `tools/interop/run.sh` plays the client against opentracker, Torrust and qBittorrent/libtorrent in CI ([`docs/BITTORRENT-CONFORMANCE.md`](docs/BITTORRENT-CONFORMANCE.md)).
-- **Workflows.** Rules built from conditions and actions over the library, previewed with a dry run before they run ([`docs/API.md`](docs/API.md)).
+- **Two engines, two jobs.** Each has its own port and settings, and a torrent's category decides where it goes ([`docs/API.md`](docs/API.md)).
+  - **Race** (the default) is for fresh releases, where every second counts. If the tracker doesn't know the torrent yet, it tries again every 5 s, for up to 6 minutes. Afterwards you can see how each race went. Remove a torrent once your tracker's rules allow it, or let it **graduate** to hoard.
+  - **Hoard** is for everything you keep seeding: cross-seeds, imports and your long-term library.
+- **Light at scale.** With 1.05 million torrents, each one takes about 6.6 KiB of memory ([`docs/scale-1m.md`](docs/scale-1m.md)).
+- **Your automation keeps working.** Sonarr, Radarr, autobrr and cross-seed talk to it as if it were qBittorrent. You can also import your qBittorrent or Transmission library ([`docs/API.md`](docs/API.md)).
+- **It plays by the trackers' rules.** What it sends to trackers is documented and tested, including against real tracker software and qBittorrent ([`docs/BITTORRENT-CONFORMANCE.md`](docs/BITTORRENT-CONFORMANCE.md)).
+- **Workflows.** Write rules such as "once this has seeded for two days, stop it", and preview what they would do before turning them on ([`docs/API.md`](docs/API.md)).
 
 ## Upgrading and rolling back
 
-`:latest` follows each release. To upgrade only when you decide, pin a release tag (`ghcr.io/kheopsian/hydranos:v4.7.0`) and change it on purpose; with `:latest`, an image auto-updater upgrades you as soon as a release is out. Read the [`CHANGELOG.md`](CHANGELOG.md) first: a *major* number change means the upgrade needs more than replacing the binary.
+`:latest` follows each release, so an image auto-updater upgrades you as soon as one is out. To upgrade only when you decide, pin a tag from the [releases](https://github.com/Kheopsian/Hydranos/releases) (`ghcr.io/kheopsian/hydranos:vX.Y.Z`) and change it on purpose. Read the [`CHANGELOG.md`](CHANGELOG.md) first: a *major* number change means the upgrade needs more than replacing the binary.
 
-**Back up before you upgrade:** stop the container (`docker stop hydranos`, or `docker compose stop`; it flushes the resume data) and copy the whole `config/` folder (bare metal: `/etc/hydranos` and `/var/lib/hydranos`; Windows: the folder holding `hydranos.exe`). It holds `default.toml` (API key, password hash), `hydra.db` and `bench.db`. There is no automatic backup yet. To go back, stop, restore that copy and start the previous tag. Only the latest release gets fixes, and only the 10 most recent releases keep their images and archives ([`SECURITY.md`](SECURITY.md)); older ones are built from the tag. No downgrade procedure is documented: treat the backup as the way back.
+**Back up before you upgrade:** stop the container (`docker stop hydranos`, or `docker compose stop`; this saves the state of your torrents) and copy the whole `config/` folder (without Docker: `/etc/hydranos` and `/var/lib/hydranos`; Windows: the folder holding `hydranos.exe`). It holds `default.toml` (API key, password hash), `hydra.db` and `bench.db`. There is no automatic backup yet. To go back, stop, restore that copy and start the previous tag. Only the latest release gets fixes, and only the 10 most recent releases keep their images and archives ([`SECURITY.md`](SECURITY.md)); for an older one you have to build it from its tag. There is no documented way to downgrade in place, so that backup is your way back.
 
 ---
 
 ## Also in the box
 
-- **Networking per engine**: managed WireGuard (a tunnel per engine, with
-  port forwarding), gluetun, SOCKS5 or a PROXY-v2 relay, an interface pin,
-  and a kill switch that keeps an engine off the network when its way out
-  is down.
+- **VPN and proxy for each engine**: built-in WireGuard with port forwarding,
+  gluetun, SOCKS5, a relay on a VPS, or a network interface of your choice. A
+  kill switch keeps an engine offline when its VPN or proxy is down. I2P-only
+  engines are experimental ([`docs/I2P.md`](docs/I2P.md)).
+- **HTTPS for the web interface**, with your own certificate
+  (`[daemon] tls_cert` and `tls_key`).
 - **qBittorrent's day-to-day features**: the download queue (including
   "do not count slow torrents"), share limits, speed limits, RSS feeds with
   automatic download rules, file priorities, sequential download, magnets,
   UDP trackers and LSD.
-- **Several machines behind one UI**: engines on other machines enrol as
-  nodes, and torrents move between them.
-- **Existing data**: an add hash-checks what is already on disk instead of
-  downloading over it, and a qBittorrent library can be imported as is.
-- **Observability**: Prometheus `/metrics`, a benchmark tab with a line
-  speedtest and before/after comparison, and an MCP server for AI assistants.
-- **Linux (Docker or bare metal) and Windows.**
+- **Several machines in one UI**: connect Hydranos on other machines and move
+  torrents between them.
+- **Files you already have**: when you add a torrent whose files are on disk,
+  Hydranos checks them instead of downloading them again.
+- **Monitoring**: Prometheus metrics, and a benchmark tab with a connection
+  speed test and before/after comparison.
+- **An MCP server** for AI assistants.
+- **Linux (with or without Docker) and Windows.**
 
 ---
 
@@ -87,55 +103,52 @@ their state rather than ours. Both run on every push. In short:
 - **Your floors hold.** `min interval`, BEP 31 `retry in` and `Retry-After` are
   obeyed per tracker, races included. Only a re-announce a person forces
   crosses `min interval`, as qBittorrent's does. An unregistered race is
-  retried every 5 s for 6 minutes (`registration_retry_minutes`), the
-  window autobrr uses. BEP 12 tier order is
-  respected, and `tracker id` is echoed back.
-- **One identity.** Peer id `-HY####-`, the same to every tracker and every
-  peer, `User-Agent: Hydranos/<version>`, a stable secret `key`. No client
-  spoofing.
+  retried every 5 s for 6 minutes (`registration_retry_minutes`). BEP 12
+  tier order is respected, and `tracker id` is echoed back.
+- **One identity per torrent.** Each torrent has its own peer id
+  (`-HY####-` and 12 random characters), the same to its trackers and to every
+  peer, kept across restarts. `User-Agent: Hydranos/<version>` and a secret
+  `key`. No client spoofing.
 - **Private torrents stay private** (BEP 27): no DHT, PEX, hole punching or
   LSD, and peers named by other peers are ignored.
 - **Scrape only for what is not announced yet.** Swarm counts come from the
   announce response; a torrent no tracker has answered for (queued at boot,
-  stopped) is scraped (BEP 48 / BEP 15) for its counts and nothing else.
+  stopped) is scraped (BEP 48 / BEP 15) for its counts and nothing else. A
+  public torrent without a tracker count can show an estimate from the DHT
+  (BEP 33), marked as one.
 
 ---
 
 ## Screenshots
 
-All screenshots below are taken with **incognito mode on**: torrent names,
-categories, paths, IPs and tracker hostnames are replaced by stable fakes.
-
-**Overview** — live dashboard: global up/down, seeding/leeching counts,
-per-session throughput.
-
-![Overview](docs/img/hydra_01_overview.png)
+This is the real web UI with **made-up data**. The figures are samples, not
+measurements. The Overview is at the top of this page.
 
 **Race** — one finished race in detail: where it placed in the swarm, how
 the download went, which peers it came from, and what it has uploaded since.
 
 ![Race](docs/img/hydra_02_race_timeline.png)
 
-**Hoard** — the long-term seeding library, filtered by tracker, state and
-category.
+**Hoard** — the long-term seeding library, with filters by state, tracker,
+category and tag.
 
 ![Hoard](docs/img/hydra_03_hoard.png)
 
-**Trackers** — one row per tracker actually announced to: passkey override,
-announce IP family, seed obligation, and the errors seen in the last hour.
+**Trackers** — each tracker you use, with its passkey, IPv4/IPv6 choice,
+minimum seeding time and the errors of the last hour.
 
 ![Trackers](docs/img/hydra_06_trackers.png)
 
-**Benchmark** — traffic per engine, disk and cache health, and whether the
-announces keep up with the catalogue, from fifteen minutes to thirty days;
-plus a line speedtest and a before/after comparison around a change.
+**Benchmark** — traffic, disk and cache health, and whether announces keep up
+with your library, over fifteen minutes to thirty days. It also has a
+connection speed test and a before/after comparison for when you change
+something.
 
 ![Benchmark](docs/img/hydra_05_benchmark.png)
 
-**Workflows** — rules over the library, built from conditions and actions and
-previewed before they run. Here: tag every torrent in the media categories whose
-files have no hardlink outside Hydranos, i.e. that can be deleted without
-losing anything.
+**Workflows** — rules that run on your library, with a preview. This one tags
+videos and books whose files are used by nothing outside Hydranos (no other
+hardlink), so you can delete them without losing anything.
 
 ![Workflows](docs/img/hydra_07_workflows.png)
 
