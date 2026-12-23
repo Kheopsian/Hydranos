@@ -2347,6 +2347,7 @@ mod event_tests {
             true,
             false,
             Default::default(),
+            &[],
         )
         .expect("added");
         assert_eq!(waiting(&s), 0);
