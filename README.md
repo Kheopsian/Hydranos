@@ -23,6 +23,8 @@ It is built for libraries that outgrow other clients. For a few hundred torrents
 
 ![Overview of a million-torrent library, with made-up data](docs/img/hydra_01_overview.png)
 
+*Demo data*
+
 ## Quick start
 
 ```sh
