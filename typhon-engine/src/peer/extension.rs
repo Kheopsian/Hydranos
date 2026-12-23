@@ -265,6 +265,17 @@ pub fn build_extension_handshake_with(
     Bencode::Dict(root).to_vec()
 }
 
+/// The handshake of a private torrent that is a partial seed: BEP 21's
+/// `upload_only: 1` and nothing else. `m` is there because BEP 10 readers
+/// expect it (ours drops a handshake without one), and it is empty: no PEX, no
+/// metadata, no hole punch is offered.
+pub fn build_upload_only_handshake() -> Vec<u8> {
+    let mut root = BTreeMap::new();
+    root.insert(b"m".to_vec(), Bencode::Dict(BTreeMap::new()));
+    root.insert(b"upload_only".to_vec(), Bencode::Int(1));
+    Bencode::Dict(root).to_vec()
+}
+
 /// Parse a peer's extension handshake. Returns their ut_pex extended id if present.
 pub fn parse_extension_handshake(payload: &[u8]) -> Option<u8> {
     parse_extension_handshake_full(payload, &DEFAULT_POLICY)?.ut_pex_id
@@ -1084,6 +1095,21 @@ mod protocol_tests {
                 .unwrap()
                 .upload_only
         );
+    }
+
+    /// The bare handshake a private partial seed sends is read back as
+    /// upload-only and offers no extension.
+    #[test]
+    fn bep21_the_bare_handshake_offers_no_extension() {
+        let on = PeerPolicy::default();
+        let parsed = parse_extension_handshake_full(&build_upload_only_handshake(), &on)
+            .expect("our own handshake parses");
+        assert!(parsed.upload_only);
+        assert_eq!(parsed.ut_pex_id, None);
+        assert_eq!(parsed.ut_metadata_id, None);
+        assert_eq!(parsed.ut_holepunch_id, None);
+        assert_eq!(parsed.listen_port, None);
+        assert_eq!(parsed.metadata_size, None);
     }
 
     /// BEP 21 is read leniently: zero, a non-integer, or a missing key all mean

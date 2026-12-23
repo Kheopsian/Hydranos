@@ -83,6 +83,7 @@ and `interop`).
 | 47 | Padding files | Implemented: a pad file is alignment in the stream, never a file on disk |
 | 19 | WebSeed (`url-list`) | Implemented. Used by private torrents too unless `webseed_private = false`, see [Private torrents](#private-torrents) |
 | 20 | Peer id conventions | Implemented |
+| 21 | Partial seeds (`upload_only`) | A seed-only torrent that is incomplete says so in its extension handshake, public or private. What a peer says of itself is read and recorded |
 | 23 | Compact peer lists | Implemented |
 | 27 | Private torrents | Implemented, on what we send *and* on what we receive |
 | 31 | Tracker returns `retry in` | Implemented |
@@ -246,7 +247,10 @@ nowhere else.** For such a torrent:
 
 - no DHT registration or lookup;
 - no BEP 10 extension handshake, so no `ut_pex`, `ut_holepunch` or
-  `ut_metadata` is advertised;
+  `ut_metadata` is advertised. One exception, which advertises none of them
+  either: a seed-only torrent that is incomplete sends the 24 bytes
+  `d1:mde11:upload_onlyi1ee`, an empty extension list and BEP 21's
+  `upload_only`, so peers do not wait on it for pieces it will never have;
 - **and nothing a peer sends unasked is acted on.** A PEX message or a
   hole-punch `connect` naming a peer is ignored. Not advertising an extension
   does not stop a peer from sending its messages anyway, so the guard sits on
@@ -469,6 +473,8 @@ interoperability suite, which needs Docker.
 | A public torrent does allow it | BEP 27 | `bep27_a_public_torrent_allows_peer_discovery` |
 | A private torrent learns no peer from PEX, even unasked | BEP 27 | `bep27_a_private_torrent_learns_no_peer_from_pex_even_unasked` |
 | A private torrent dials no peer a hole punch names | BEP 27, 55 | `bep27_a_private_torrent_dials_no_peer_a_hole_punch_names` |
+| A private partial seed says `upload_only` and nothing else | BEP 21, 27 | `bep21_a_private_partial_seed_says_upload_only_and_nothing_else` |
+| Every other private torrent sends no extension handshake | BEP 27 | `bep21_a_private_seed_only_torrent_says_upload_only_and_nothing_else` |
 
 The two "unasked" tests each run a public control first. It proves the probe
 does see a learned or dialled peer, so the zero measured on the private torrent
