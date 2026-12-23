@@ -48,7 +48,7 @@ Prefer Compose? Start from [`docker-compose.yml`](docker-compose.yml). To choose
 ## What sets it apart
 
 - **Two engines, two jobs.** Each has its own port and settings, and a torrent's category decides where it goes ([`docs/API.md`](docs/API.md)).
-  - **Race** (the default) is for fresh releases, where every second counts. If the tracker doesn't know the torrent yet, it tries again every 5 s. Afterwards you can see how each race went. Remove a torrent once your tracker's rules allow it, or let it **graduate** to hoard.
+  - **Race** (the default) is for fresh releases, where every second counts. If the tracker doesn't know the torrent yet, it tries again every 5 s, for up to 6 minutes. Afterwards you can see how each race went. Remove a torrent once your tracker's rules allow it, or let it **graduate** to hoard.
   - **Hoard** is for everything you keep seeding: cross-seeds, imports and your long-term library.
 - **Light at scale.** With 1.05 million torrents, each one takes about 6.6 KiB of memory ([`docs/scale-1m.md`](docs/scale-1m.md)).
 - **Your automation keeps working.** Sonarr, Radarr, autobrr and cross-seed talk to it as if it were qBittorrent. You can also import your qBittorrent or Transmission library ([`docs/API.md`](docs/API.md)).
