@@ -83,7 +83,7 @@ and `interop`).
 | 47 | Padding files | Implemented: a pad file is alignment in the stream, never a file on disk |
 | 19 | WebSeed (`url-list`) | Implemented. Used by private torrents too unless `webseed_private = false`, see [Private torrents](#private-torrents) |
 | 20 | Peer id conventions | Implemented |
-| 21 | Partial seeds (`upload_only`) | A seed-only torrent that is incomplete says so in its extension handshake, public or private. What a peer says of itself is read and recorded |
+| 21 | Partial seeds (`upload_only`) | A torrent that is incomplete and fetches nothing more says so in its extension handshake: a seed-only one, public or private, and a public one whose missing files are skipped. Its bitfield and `left` state what it holds, and it sends no `completed`. What a peer says of itself is read and recorded |
 | 23 | Compact peer lists | Implemented |
 | 27 | Private torrents | Implemented, on what we send *and* on what we receive |
 | 31 | Tracker returns `retry in` | Implemented |
