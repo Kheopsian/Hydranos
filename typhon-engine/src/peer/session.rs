@@ -212,13 +212,26 @@ struct ServedDicts {
 
 /// Our BEP 10 extension handshake payload, or `None` when we send none
 /// (extensions off, a private torrent per BEP 27, or no listen port).
+///
+/// The one thing a private torrent says is BEP 21's `upload_only`, and only
+/// while it is an incomplete seed-only torrent: that handshake offers no
+/// extension and names no port, so it opens no way to learn a peer.
 fn our_ext_handshake(
     torrent: &TorrentState,
     lt_ext: bool,
     listen_port: u16,
     is_seeding: bool,
 ) -> Option<Vec<u8>> {
-    if !(lt_ext && torrent.meta.allows_peer_discovery() && listen_port != 0) {
+    if !lt_ext {
+        return None;
+    }
+    // BEP 21: a seed-only torrent that is not yet complete tells the swarm
+    // it will not fetch the rest.
+    let upload_only = torrent.is_seed_only() && !is_seeding;
+    if !torrent.meta.allows_peer_discovery() {
+        return upload_only.then(extension::build_upload_only_handshake);
+    }
+    if listen_port == 0 {
         return None;
     }
     // Advertise the info dict size so peers know they can fetch it from us.
@@ -227,10 +240,6 @@ fn our_ext_handshake(
     } else {
         None
     };
-    // BEP 21: a seed-only torrent that is not yet complete tells the swarm
-    // it will not fetch the rest. Public torrents only: private ones return
-    // above, so they never send a handshake at all.
-    let upload_only = torrent.is_seed_only() && !is_seeding;
     Some(extension::build_extension_handshake_with(
         listen_port,
         meta_size,
@@ -646,7 +655,9 @@ pub async fn run_noting_seed(
         return;
     }
 
-    // BEP 10 extension handshake (skip on private trackers — BEP 27).
+    // BEP 10 extension handshake. A private torrent (BEP 27) sends none, or the
+    // bare `upload_only` one; either way it keeps no extension state, so the
+    // ids the peer advertises are never used.
     let mut peer_ext =
         if let Some(payload) = our_ext_handshake(&torrent, lt_ext, listen_port, is_seeding) {
             let payload = Bytes::from(payload);
@@ -654,7 +665,7 @@ pub async fn run_noting_seed(
                 .send(Message::Extended { ext_id: 0, payload })
                 .await
                 .ok();
-            Some(PeerExt::new())
+            torrent.meta.allows_peer_discovery().then(PeerExt::new)
         } else {
             None
         };
@@ -1571,12 +1582,34 @@ mod metadata_serve_tests {
         public.seed_only.store(false, Ordering::Relaxed);
         let p = our_ext_handshake(&public, true, 6881, false).unwrap();
         assert!(!has_upload_only(&p), "not seed-only: not advertised");
+    }
 
+    /// ⭐ A private torrent says one thing over BEP 10, that it is a partial
+    /// seed, and says it with no extension, port or version beside it. In every
+    /// other state it sends no handshake at all.
+    #[test]
+    fn bep21_a_private_seed_only_torrent_says_upload_only_and_nothing_else() {
         let (private, _) = served("q.bin", true);
-        private.seed_only.store(true, Ordering::Relaxed);
         assert!(
             our_ext_handshake(&private, true, 6881, false).is_none(),
-            "private torrents send no extension handshake"
+            "a private torrent that downloads sends no handshake"
+        );
+        private.seed_only.store(true, Ordering::Relaxed);
+        assert_eq!(
+            our_ext_handshake(&private, true, 6881, false).as_deref(),
+            Some(&b"d1:mde11:upload_onlyi1ee"[..])
+        );
+        assert!(
+            our_ext_handshake(&private, true, 0, false).is_some(),
+            "it names no port, so it needs none"
+        );
+        assert!(
+            our_ext_handshake(&private, true, 6881, true).is_none(),
+            "complete: nothing to say"
+        );
+        assert!(
+            our_ext_handshake(&private, false, 6881, false).is_none(),
+            "the peer does not speak BEP 10"
         );
     }
 

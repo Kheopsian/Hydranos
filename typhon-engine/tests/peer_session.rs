@@ -289,6 +289,16 @@ fn private_seed(num_pieces: u32) -> Arc<TorrentState> {
     t
 }
 
+/// A private torrent set to seed only and still incomplete: the one private
+/// torrent that sends an extension handshake.
+fn private_partial_seed(num_pieces: u32) -> Arc<TorrentState> {
+    let mut m = meta(num_pieces);
+    m.private = true;
+    let t = Arc::new(TorrentState::new(m, PathBuf::from("/tmp"), false));
+    t.seed_only.store(true, Ordering::Relaxed);
+    t
+}
+
 /// Held by every test that dials or counts dials. The dial counters are the
 /// process's, and tests run side by side: a public torrent's PEX dial landing
 /// inside a private test's window would read as the private torrent dialling.
@@ -340,6 +350,11 @@ fn bep27_a_private_torrent_learns_no_peer_from_pex_even_unasked() {
             0,
             "a private torrent takes peers from its tracker only"
         );
+        assert_eq!(
+            pex_learned(private_partial_seed(8)).await,
+            0,
+            "nor does one that says it is a partial seed"
+        );
     });
 }
 
@@ -375,6 +390,11 @@ fn bep27_a_private_torrent_dials_no_peer_a_hole_punch_names() {
             punched(private_seed(8)).await,
             0,
             "a private torrent dials nobody a peer names"
+        );
+        assert_eq!(
+            punched(private_partial_seed(8)).await,
+            0,
+            "nor does one that says it is a partial seed"
         );
     });
 }
@@ -423,6 +443,11 @@ fn bep11_peers_learned_over_pex_are_dialled_within_a_budget() {
             pex_dialled(private_seed(8), 3).await,
             0,
             "a private torrent dials nobody PEX names"
+        );
+        assert_eq!(
+            pex_dialled(private_partial_seed(8), 3).await,
+            0,
+            "nor does one that says it is a partial seed"
         );
     });
 }
@@ -514,6 +539,11 @@ fn bep11_a_peer_that_speaks_pex_is_told_who_else_is_connected() {
             pex_told(private_seed(8)).await,
             None,
             "a private torrent sends no PEX"
+        );
+        assert_eq!(
+            pex_told(private_partial_seed(8)).await,
+            None,
+            "nor does one that says it is a partial seed"
         );
     });
 }
@@ -1004,4 +1034,22 @@ fn a_peer_blocked_during_its_handshake_is_not_kept() {
         assert_eq!(torrent.peers_connected.load(Ordering::Relaxed), 0);
     });
     assert_eq!(f::DROPPED.load(Ordering::Relaxed), dropped + 1);
+}
+
+/// ⭐ BEP 21 on a private torrent: a partial seed's handshake reaches the wire
+/// with `upload_only` in it and nothing else.
+#[test]
+fn bep21_a_private_partial_seed_says_upload_only_and_nothing_else() {
+    rt().block_on(async {
+        let (ours, theirs) = pair().await;
+        let mut peer = start_extended(private_partial_seed(8), ours, theirs);
+        let said = wait_for(&mut peer, "extension handshake", |m| {
+            matches!(m, Message::Extended { ext_id: 0, .. })
+        })
+        .await;
+        let Message::Extended { payload, .. } = said else {
+            unreachable!("waited for it")
+        };
+        assert_eq!(&payload[..], b"d1:mde11:upload_onlyi1ee");
+    });
 }
