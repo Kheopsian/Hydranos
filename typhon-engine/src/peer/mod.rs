@@ -395,6 +395,77 @@ pub struct UtpHandle {
     inner: Arc<std::sync::RwLock<Option<UtpLive>>>,
     /// The device the socket is pinned to; a replacement gets the same pin.
     device: Option<Arc<str>>,
+    /// The buffers each connection of the socket gets; a replacement keeps them.
+    memory: UtpMemory,
+}
+
+/// What each uTP connection of a socket holds, before it has moved a byte.
+///
+/// The library builds both whole when a connection opens: an out-of-order
+/// queue of one slot per segment of the receive window (1 MiB, about 750
+/// slots), and an initial send buffer of 32 KiB. Measured, a connection costs
+/// 94 KiB at each end with them, 34 KiB with the lean figures below, where a
+/// TCP connection costs 15 KiB. An engine that holds tens of thousands of
+/// peers, a third of them on uTP, spent most of its heap there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UtpMemory {
+    /// Receive window, bytes. `None` = the library's 1 MiB. It bounds what a
+    /// peer may send us at once, so a download from one uTP peer is held to
+    /// `window / round-trip time` (about 20 Mbit/s at 100 ms with 256 KiB);
+    /// a seeding connection, which receives requests and acknowledgements,
+    /// never gets near it.
+    pub rx_window: Option<usize>,
+    /// Initial send buffer, bytes. `None` = the library's 32 KiB. It grows as
+    /// the connection sends, up to the library's maximum.
+    pub tx_initial: Option<usize>,
+}
+
+/// Connections from which an engine is sized for how many peers it holds, not
+/// for the speed of each one.
+const LEAN_UTP_FROM_CONNECTIONS: usize = 8000;
+
+impl UtpMemory {
+    /// The buffers a connection starts with: the library's own.
+    pub const LIBRARY: Self = Self {
+        rx_window: None,
+        tx_initial: None,
+    };
+    /// Buffers for an engine with many connections.
+    pub const LEAN: Self = Self {
+        rx_window: Some(256 * 1024),
+        tx_initial: Some(8 * 1024),
+    };
+
+    /// The profile for an engine that allows `max_connections` peers at once
+    /// (0 = no ceiling): lean from 8000 up, which is a seedbox's hoard, and
+    /// the library's own below, which is a race engine that downloads fast
+    /// from few peers. `TYPHON_UTP_RX_WINDOW_KIB` and `TYPHON_UTP_TX_INITIAL_KIB`
+    /// set either figure outright, for every engine of the process, 0 meaning
+    /// the library's.
+    pub fn for_connections(max_connections: usize) -> Self {
+        let base = if max_connections == 0 || max_connections >= LEAN_UTP_FROM_CONNECTIONS {
+            Self::LEAN
+        } else {
+            Self::LIBRARY
+        };
+        Self::with_overrides(base, |k| std::env::var(k).ok())
+    }
+
+    fn with_overrides(base: Self, env: impl Fn(&str) -> Option<String>) -> Self {
+        // A figure that is not a number, or too large to be bytes, is not a
+        // setting: it leaves the profile as it was.
+        let kib = |key: &str, was: Option<usize>| match env(key)
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.checked_mul(1024).map(|b| (b != 0).then_some(b)))
+        {
+            Some(Some(set)) => set,
+            _ => was,
+        };
+        Self {
+            rx_window: kib("TYPHON_UTP_RX_WINDOW_KIB", base.rx_window),
+            tx_initial: kib("TYPHON_UTP_TX_INITIAL_KIB", base.tx_initial),
+        }
+    }
 }
 
 struct UtpLive {
@@ -411,10 +482,20 @@ impl UtpHandle {
 
     /// Open the engine's uTP socket on `port`, pinned to `device`.
     pub async fn bind(port: u16, device: Option<&str>) -> Result<Self, String> {
-        let live = bind_utp(port, device).await?;
+        Self::bind_with(port, device, UtpMemory::LIBRARY).await
+    }
+
+    /// `bind`, with the buffers each connection of the socket starts with.
+    pub async fn bind_with(
+        port: u16,
+        device: Option<&str>,
+        memory: UtpMemory,
+    ) -> Result<Self, String> {
+        let live = bind_utp(port, device, memory).await?;
         Ok(Self {
             inner: Arc::new(std::sync::RwLock::new(Some(live))),
             device: device.map(Arc::from),
+            memory,
         })
     }
 
@@ -433,7 +514,9 @@ impl UtpHandle {
         if self.get().is_none() {
             return Ok(None);
         }
-        bind_utp(port, self.device.as_deref()).await.map(Some)
+        bind_utp(port, self.device.as_deref(), self.memory)
+            .await
+            .map(Some)
     }
 
     /// Shut the socket down for good: the handle lets go of it, its
@@ -459,7 +542,7 @@ impl UtpHandle {
     }
 }
 
-async fn bind_utp(port: u16, device: Option<&str>) -> Result<UtpLive, String> {
+async fn bind_utp(port: u16, device: Option<&str>, memory: UtpMemory) -> Result<UtpLive, String> {
     let bind = SocketAddr::from(([0, 0, 0, 0], port));
     // max_live_vsocks default is 128 which saturates immediately on a seedbox
     // with thousands of peers — new uTP dials get rejected with
@@ -467,6 +550,8 @@ async fn bind_utp(port: u16, device: Option<&str>) -> Result<UtpLive, String> {
     // of uTP fails were "error"=saturated).
     let opts = librqbit_utp::SocketOpts {
         max_live_vsocks: std::num::NonZeroUsize::new(4096),
+        vsock_rx_bufsize_bytes: memory.rx_window.and_then(std::num::NonZeroUsize::new),
+        vsock_tx_bufsize_bytes_initial: memory.tx_initial.and_then(std::num::NonZeroUsize::new),
         ..Default::default()
     };
     let cancel = opts.cancellation_token.clone();
@@ -1359,9 +1444,7 @@ pub(crate) async fn handle_incoming(
     listen_port: u16,
 ) {
     use crate::crypto::stream::CryptoStream;
-    use crate::wire::codec::BtCodec;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio_util::codec::Framed;
 
     let i2p_transport = matches!(&stream, PeerTransport::I2p(_));
     // Before anything costs: no handshake, no MSE, no log line per attempt
@@ -1625,7 +1708,7 @@ pub(crate) async fn handle_incoming(
 
     drop(slot);
     let _established = EstablishedSlot::take_for(addr.ip(), i2p_transport);
-    let framed = Framed::new(crypto_stream, BtCodec::new());
+    let framed = crate::wire::codec::peer_framed(crypto_stream);
     // What the peer is told to call back on (BEP 10 `p`): read now, so it is
     // the public port behind a translating NAT and the new one after a rebind.
     let advertised = torrent_mgr.announced_port(listen_port);
@@ -3727,10 +3810,16 @@ mod listener_pin_tests {
     /// an unpinned socket. Control: `lo` and no device both bind.
     #[tokio::test]
     async fn a_utp_socket_on_a_missing_device_is_not_bound() {
-        assert!(bind_utp(0, Some("hy-nodev0")).await.is_err());
-        let live = bind_utp(0, Some("lo")).await.expect("control: lo binds");
+        assert!(bind_utp(0, Some("hy-nodev0"), UtpMemory::LIBRARY)
+            .await
+            .is_err());
+        let live = bind_utp(0, Some("lo"), UtpMemory::LIBRARY)
+            .await
+            .expect("control: lo binds");
         live.cancel.cancel();
-        let live = bind_utp(0, None).await.expect("control: no device binds");
+        let live = bind_utp(0, None, UtpMemory::LIBRARY)
+            .await
+            .expect("control: no device binds");
         live.cancel.cancel();
     }
 }
@@ -4060,5 +4149,90 @@ mod i2p_source_tests {
         assert!(!super::source_at_cap(ip, 64, false));
         drop(held);
         assert!(super::source_is_shared("127.0.0.1".parse().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod utp_memory_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn with_no_variable_set_the_profile_is_the_base() {
+        assert_eq!(
+            UtpMemory::with_overrides(UtpMemory::LEAN, env(&[])),
+            UtpMemory::LEAN
+        );
+        assert_eq!(
+            UtpMemory::with_overrides(UtpMemory::LIBRARY, env(&[])),
+            UtpMemory::LIBRARY
+        );
+    }
+
+    #[test]
+    fn a_variable_sets_its_figure_in_kib() {
+        let m = UtpMemory::with_overrides(
+            UtpMemory::LIBRARY,
+            env(&[
+                ("TYPHON_UTP_RX_WINDOW_KIB", "512"),
+                ("TYPHON_UTP_TX_INITIAL_KIB", " 16 "),
+            ]),
+        );
+        assert_eq!(m.rx_window, Some(512 * 1024));
+        assert_eq!(m.tx_initial, Some(16 * 1024), "spaces around it are fine");
+    }
+
+    #[test]
+    fn zero_means_the_library_figure_even_on_a_lean_engine() {
+        let m = UtpMemory::with_overrides(
+            UtpMemory::LEAN,
+            env(&[
+                ("TYPHON_UTP_RX_WINDOW_KIB", "0"),
+                ("TYPHON_UTP_TX_INITIAL_KIB", "0"),
+            ]),
+        );
+        assert_eq!(m, UtpMemory::LIBRARY);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_is_ignored_not_trusted() {
+        for bad in ["", "abc", "-5", "1.5", "12k", "99999999999999999999999"] {
+            let m = UtpMemory::with_overrides(
+                UtpMemory::LEAN,
+                env(&[("TYPHON_UTP_RX_WINDOW_KIB", bad)]),
+            );
+            assert_eq!(m, UtpMemory::LEAN, "{bad:?} changed the profile");
+        }
+    }
+
+    /// A figure that parses but is absurd must not overflow the multiplication
+    /// into kibibytes: it is ignored like any other value that is not usable.
+    #[test]
+    fn a_figure_too_large_for_the_arithmetic_is_ignored() {
+        let huge = usize::MAX.to_string();
+        let m = UtpMemory::with_overrides(
+            UtpMemory::LEAN,
+            env(&[
+                ("TYPHON_UTP_RX_WINDOW_KIB", huge.as_str()),
+                ("TYPHON_UTP_TX_INITIAL_KIB", huge.as_str()),
+            ]),
+        );
+        assert_eq!(m, UtpMemory::LEAN);
+    }
+
+    #[test]
+    fn each_variable_moves_only_its_own_figure() {
+        let m =
+            UtpMemory::with_overrides(UtpMemory::LEAN, env(&[("TYPHON_UTP_TX_INITIAL_KIB", "64")]));
+        assert_eq!(m.rx_window, UtpMemory::LEAN.rx_window);
+        assert_eq!(m.tx_initial, Some(64 * 1024));
     }
 }

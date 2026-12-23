@@ -367,14 +367,149 @@ const MAX_BAN_ADDRS: usize = 4096;
 /// How long a ban, or a strike, is held against an address.
 const BAN_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
+/// How many connected peers hold each piece: two bytes a piece, for as long
+/// as any peer holds anything.
+///
+/// A torrent nobody is connected to (paused, or idle) has no peers to count,
+/// and a catalogue of them held 2 B a piece for nothing. The counts exist from
+/// the first increment and are let go the moment the last one returns to
+/// zero, so "not held" and "all zero" are the same thing and no caller can
+/// tell them apart: reading a piece gives 0, and taking one back from a
+/// piece at 0 changes nothing, as with a vector. `nonzero` is what says when
+/// the last count is gone; it is kept by `add` and `remove`, the only writers.
+struct Availability {
+    counts: Option<Box<[u16]>>,
+    nonzero: u32,
+    len: usize,
+}
+
+impl Availability {
+    fn new(len: usize) -> Self {
+        Self {
+            counts: None,
+            nonzero: 0,
+            len,
+        }
+    }
+
+    fn get(&self, i: usize) -> u16 {
+        self.counts.as_ref().map_or(0, |c| c[i])
+    }
+
+    #[cfg(test)]
+    fn is_held(&self) -> bool {
+        self.counts.is_some()
+    }
+
+    /// One more peer holds `i`; stops at `u16::MAX`. Out of range is ignored.
+    fn add(&mut self, i: usize) {
+        if i >= self.len {
+            return;
+        }
+        let len = self.len;
+        let c = self
+            .counts
+            .get_or_insert_with(|| vec![0u16; len].into_boxed_slice());
+        if c[i] == 0 {
+            self.nonzero += 1;
+        }
+        c[i] = c[i].saturating_add(1);
+    }
+
+    /// One peer fewer holds `i`; stops at 0, and lets the counts go when none
+    /// is left. Out of range is ignored.
+    fn remove(&mut self, i: usize) {
+        let Some(c) = self.counts.as_mut() else {
+            return;
+        };
+        if i >= self.len || c[i] == 0 {
+            return;
+        }
+        c[i] -= 1;
+        if c[i] == 0 {
+            self.nonzero -= 1;
+            if self.nonzero == 0 {
+                self.counts = None;
+            }
+        }
+    }
+}
+
+/// The pieces we hold, one bit each. It was a `Vec<bool>`, a byte per piece
+/// on every incomplete torrent in the catalogue, paused or not.
+///
+/// Indexed like the slice it replaced: out of range is a panic, `get` is the
+/// one that answers false.
+struct HaveBits {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl HaveBits {
+    fn new(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(64)],
+            len,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn get(&self, i: usize) -> bool {
+        i < self.len && self.words[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// Set a bit; true when it was clear (and in range).
+    fn set(&mut self, i: usize) -> bool {
+        if i >= self.len || self.get(i) {
+            return false;
+        }
+        self.words[i / 64] |= 1 << (i % 64);
+        true
+    }
+
+    /// Clear a bit; true when it was set.
+    fn unset(&mut self, i: usize) -> bool {
+        if !self.get(i) {
+            return false;
+        }
+        self.words[i / 64] &= !(1 << (i % 64));
+        true
+    }
+
+    fn clear_all(&mut self) {
+        self.words.fill(0);
+    }
+
+    fn all(&self) -> bool {
+        let full = self.len / 64;
+        self.words[..full].iter().all(|&w| w == u64::MAX)
+            && (self.len.is_multiple_of(64) || self.words[full] == (1u64 << (self.len % 64)) - 1)
+    }
+}
+
+impl std::ops::Index<usize> for HaveBits {
+    type Output = bool;
+    fn index(&self, i: usize) -> &bool {
+        assert!(i < self.len, "piece {} of {}", i, self.len);
+        if self.get(i) {
+            &true
+        } else {
+            &false
+        }
+    }
+}
+
 /// Rarest-first piece picker for download mode.
 pub struct PiecePicker {
     num_pieces: u32,
-    have: Vec<bool>, // pieces we have
+    have: HaveBits, // pieces we have
     /// How many `have` bits are set, kept by every writer of `have`, so the
     /// endgame test and `num_have` cost nothing instead of a walk.
     have_count: u32,
-    availability: Vec<u16>, // how many peers have each piece (u16: le swarm ne depasse jamais 65535 copies)
+    availability: Availability,          // how many peers have each piece
     pending: HashMap<u32, PendingPiece>, // piece index -> in-flight reservation and the blocks received
     /// Pieces taken complete and not yet written: neither held nor in flight,
     /// and not to be fetched again until `write_ended`.
@@ -514,9 +649,9 @@ impl PiecePicker {
     pub fn new(num_pieces: u32) -> Self {
         Self {
             num_pieces,
-            have: vec![false; num_pieces as usize],
+            have: HaveBits::new(num_pieces as usize),
             have_count: 0,
-            availability: vec![0; num_pieces as usize],
+            availability: Availability::new(num_pieces as usize),
             pending: HashMap::new(),
             writing: std::collections::HashSet::new(),
             held_bytes: 0,
@@ -610,9 +745,7 @@ impl PiecePicker {
     /// a piece that has since become corrupt/missing.
     pub fn reset_have(&mut self) {
         self.epoch += 1;
-        for h in self.have.iter_mut() {
-            *h = false;
-        }
+        self.have.clear_all();
         self.have_count = 0;
     }
 
@@ -620,8 +753,7 @@ impl PiecePicker {
     pub fn set_have(&mut self, index: u32) {
         self.epoch += 1;
         if (index as usize) < self.have.len() {
-            if !self.have[index as usize] {
-                self.have[index as usize] = true;
+            if self.have.set(index as usize) {
                 self.have_count += 1;
             }
             self.drop_pending(index);
@@ -632,11 +764,8 @@ impl PiecePicker {
     /// Stop counting a piece as held: its bytes are not known to be on disk.
     pub fn clear_have(&mut self, index: u32) {
         self.epoch += 1;
-        if let Some(h) = self.have.get_mut(index as usize) {
-            if *h {
-                self.have_count -= 1;
-            }
-            *h = false;
+        if self.have.unset(index as usize) {
+            self.have_count -= 1;
         }
     }
 
@@ -646,17 +775,14 @@ impl PiecePicker {
             let byte_idx = piece as usize / 8;
             let bit_idx = 7 - (piece % 8);
             if byte_idx < bitfield.len() && (bitfield[byte_idx] >> bit_idx) & 1 == 1 {
-                self.availability[piece as usize] =
-                    self.availability[piece as usize].saturating_add(1);
+                self.availability.add(piece as usize);
             }
         }
     }
 
     /// Update availability for a single HAVE message.
     pub fn add_have(&mut self, piece: u32) {
-        if (piece as usize) < self.availability.len() {
-            self.availability[piece as usize] = self.availability[piece as usize].saturating_add(1);
-        }
+        self.availability.add(piece as usize);
     }
 
     /// Remove peer's contribution to availability.
@@ -665,8 +791,7 @@ impl PiecePicker {
             let byte_idx = piece as usize / 8;
             let bit_idx = 7 - (piece % 8);
             if byte_idx < bitfield.len() && (bitfield[byte_idx] >> bit_idx) & 1 == 1 {
-                self.availability[piece as usize] =
-                    self.availability[piece as usize].saturating_sub(1);
+                self.availability.remove(piece as usize);
             }
         }
     }
@@ -806,7 +931,7 @@ impl PiecePicker {
                 }
                 continue;
             }
-            let avail = self.availability[piece as usize] as u32;
+            let avail = self.availability.get(piece as usize) as u32;
             if rank > best_rank || avail < best_avail {
                 best_rank = rank;
                 best_avail = avail;
@@ -856,7 +981,7 @@ impl PiecePicker {
             let avail = if sequential {
                 0
             } else {
-                self.availability[piece as usize] as u32
+                self.availability.get(piece as usize) as u32
             };
             let better = match best {
                 None => true,
@@ -924,8 +1049,8 @@ impl PiecePicker {
         let num = self.num_pieces as usize;
         let byte_len = num.div_ceil(8);
         let mut bf = vec![0u8; byte_len];
-        for (i, &h) in self.have.iter().enumerate() {
-            if h {
+        for i in 0..self.have.len() {
+            if self.have[i] {
                 bf[i / 8] |= 1 << (7 - (i % 8));
             }
         }
@@ -936,11 +1061,13 @@ impl PiecePicker {
     pub fn import_bitfield(&mut self, bitfield: &[u8]) {
         self.epoch += 1;
         let num = self.num_pieces as usize;
-        for (i, have) in self.have.iter_mut().enumerate().take(num) {
+        for i in 0..self.have.len().min(num) {
             let byte_idx = i / 8;
             let bit_idx = 7 - (i % 8);
-            if byte_idx < bitfield.len() && (bitfield[byte_idx] >> bit_idx) & 1 == 1 && !*have {
-                *have = true;
+            if byte_idx < bitfield.len()
+                && (bitfield[byte_idx] >> bit_idx) & 1 == 1
+                && self.have.set(i)
+            {
                 self.have_count += 1;
             }
         }
@@ -1400,14 +1527,14 @@ impl PiecePicker {
     /// the torrent cannot be completed until a seeder shows up. Pieces we
     /// already hold count as one copy: we are one of the holders.
     pub fn availability_stats(&self) -> (u32, u32, u64) {
-        if self.availability.is_empty() {
+        if self.num_pieces == 0 {
             return (0, 0, 0);
         }
         let mut min = u32::MAX;
         let mut max = 0u32;
         let mut sum = 0u64;
-        for (i, &peers) in self.availability.iter().enumerate() {
-            let peers = peers as u32;
+        for i in 0..self.num_pieces as usize {
+            let peers = self.availability.get(i) as u32;
             let a = peers + if self.have[i] { 1 } else { 0 };
             min = min.min(a);
             max = max.max(a);
@@ -1422,7 +1549,7 @@ impl PiecePicker {
 
     /// Are we complete?
     pub fn is_complete(&self) -> bool {
-        self.have.iter().all(|&h| h)
+        self.have.all()
     }
 
     /// Lowest-indexed piece we neither hold nor have reserved.
@@ -1449,7 +1576,7 @@ impl PiecePicker {
 
     /// Do we have this specific piece?
     pub fn has_piece(&self, index: u32) -> bool {
-        self.have.get(index as usize).copied().unwrap_or(false)
+        self.have.get(index as usize)
     }
 }
 
@@ -2440,5 +2567,311 @@ mod ceiling_tests {
         );
         assert_eq!(memory_ceiling_at(&root), Some(3 * GIB));
         done(&root);
+    }
+}
+
+#[cfg(test)]
+mod have_map_tests {
+    use super::*;
+
+    /// Lengths either side of the 64-bit word the bits are packed in.
+    const LENGTHS: [u32; 7] = [1, 7, 8, 63, 64, 65, 130];
+
+    #[test]
+    fn a_piece_is_held_once_set_and_not_before() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            for i in 0..n {
+                assert!(!p.has_piece(i));
+            }
+            p.set_have(n - 1);
+            assert!(p.has_piece(n - 1), "n={n}");
+            assert_eq!(p.num_have(), 1);
+            p.set_have(n - 1);
+            assert_eq!(p.num_have(), 1, "setting twice counts once (n={n})");
+            assert!(n == 1 || !p.has_piece(0));
+        }
+    }
+
+    #[test]
+    fn a_piece_out_of_range_is_ignored_and_not_held() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            p.set_have(n);
+            p.set_have(n + 63);
+            p.clear_have(n);
+            assert_eq!(p.num_have(), 0, "n={n}");
+            assert!(!p.has_piece(n));
+            assert!(!p.has_piece(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn clearing_a_piece_takes_it_back_once() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            p.set_have(0);
+            p.clear_have(0);
+            p.clear_have(0);
+            assert_eq!(p.num_have(), 0, "n={n}");
+            assert!(!p.has_piece(0));
+        }
+    }
+
+    #[test]
+    fn complete_means_every_piece_and_no_padding_bit_counts() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            assert!(!p.is_complete(), "n={n}");
+            for i in 0..n - 1 {
+                p.set_have(i);
+            }
+            assert!(!p.is_complete(), "one short (n={n})");
+            p.set_have(n - 1);
+            assert!(p.is_complete(), "n={n}");
+            assert_eq!(p.num_have(), n);
+            p.clear_have(n / 2);
+            assert!(!p.is_complete(), "a piece taken back (n={n})");
+        }
+    }
+
+    #[test]
+    fn a_bitfield_goes_in_and_comes_out_the_same() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            let bytes = (n as usize).div_ceil(8);
+            let mut bf = vec![0u8; bytes];
+            for i in (0..n as usize).step_by(3) {
+                bf[i / 8] |= 1 << (7 - i % 8);
+            }
+            p.import_bitfield(&bf);
+            assert_eq!(p.export_bitfield(), bf, "n={n}");
+            assert_eq!(p.num_have() as usize, (0..n as usize).step_by(3).count());
+            p.import_bitfield(&bf);
+            assert_eq!(
+                p.num_have() as usize,
+                (0..n as usize).step_by(3).count(),
+                "twice"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bitfield_longer_than_the_torrent_sets_nothing_past_it() {
+        let mut p = PiecePicker::new(10);
+        p.import_bitfield(&[0xFF, 0xFF, 0xFF]);
+        assert_eq!(p.num_have(), 10);
+        assert!(p.is_complete());
+        assert_eq!(p.export_bitfield(), vec![0xFF, 0b1100_0000]);
+    }
+
+    #[test]
+    fn a_reset_forgets_everything() {
+        for n in LENGTHS {
+            let mut p = PiecePicker::new(n);
+            for i in 0..n {
+                p.set_have(i);
+            }
+            p.reset_have();
+            assert_eq!(p.num_have(), 0, "n={n}");
+            assert!(!p.has_piece(0));
+            assert!(!p.is_complete());
+        }
+    }
+}
+
+#[cfg(test)]
+impl PiecePicker {
+    /// How many peers have this piece, as `pick_piece` sees it.
+    fn availability_of(&self, i: usize) -> u16 {
+        self.availability.get(i)
+    }
+
+    /// Whether the per-piece counters are held in memory right now.
+    fn availability_allocated(&self) -> bool {
+        self.availability.is_held()
+    }
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    /// A small deterministic generator: the sequences are the same on every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n.max(1)
+        }
+    }
+
+    fn bits(rng: &mut Rng, n: u32) -> Vec<u8> {
+        // Sometimes shorter or longer than the torrent: peers send both.
+        let len = (n as usize).div_ceil(8);
+        let len = match rng.below(4) {
+            0 => len.saturating_sub(1),
+            1 => len + 1,
+            _ => len,
+        };
+        let density = rng.below(4);
+        (0..len)
+            .map(|_| match density {
+                0 => 0,
+                1 => 0xFF,
+                _ => rng.next() as u8,
+            })
+            .collect()
+    }
+
+    /// Every piece's count and the folded stats, against a plain vector that
+    /// is what the picker used to be.
+    fn agree(p: &PiecePicker, model: &[u16], n: u32, step: usize) {
+        for (i, &m) in model.iter().enumerate().take(n as usize) {
+            assert_eq!(p.availability_of(i), m, "piece {i} at step {step}");
+        }
+        let (mut min, mut max, mut sum) = (u32::MAX, 0u32, 0u64);
+        for (i, &m) in model.iter().enumerate().take(n as usize) {
+            let a = m as u32 + p.has_piece(i as u32) as u32;
+            min = min.min(a);
+            max = max.max(a);
+            sum += a as u64;
+        }
+        let want = if n == 0 { (0, 0, 0) } else { (min, max, sum) };
+        assert_eq!(p.availability_stats(), want, "stats at step {step}");
+    }
+
+    #[test]
+    fn counts_follow_a_plain_vector_through_any_sequence_of_operations() {
+        for seed in 1..=60u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let n = [0u32, 1, 7, 8, 63, 64, 65, 130, 257][rng.below(9) as usize];
+            let mut p = PiecePicker::new(n);
+            let mut model = vec![0u16; n as usize];
+            // The bitfields currently "connected", so removals are mostly
+            // balanced, as a session's are; some are not.
+            let mut live: Vec<Vec<u8>> = Vec::new();
+            for step in 0..400 {
+                match rng.below(9) {
+                    0 | 1 => {
+                        let bf = bits(&mut rng, n);
+                        p.add_bitfield(&bf);
+                        apply(&mut model, &bf, n, 1);
+                        live.push(bf);
+                    }
+                    2 | 3 if !live.is_empty() => {
+                        let k = rng.below(live.len() as u64) as usize;
+                        let bf = live.swap_remove(k);
+                        p.remove_bitfield(&bf);
+                        apply(&mut model, &bf, n, -1);
+                    }
+                    4 => {
+                        // A removal nobody added: counts stop at zero.
+                        let bf = bits(&mut rng, n);
+                        p.remove_bitfield(&bf);
+                        apply(&mut model, &bf, n, -1);
+                    }
+                    5 => {
+                        let piece = rng.below(n as u64 + 3) as u32;
+                        p.add_have(piece);
+                        if (piece as usize) < model.len() {
+                            model[piece as usize] = model[piece as usize].saturating_add(1);
+                        }
+                    }
+                    6 => p.set_have(rng.below(n as u64 + 1) as u32),
+                    7 => p.clear_have(rng.below(n as u64 + 1) as u32),
+                    _ => {
+                        if rng.below(8) == 0 {
+                            p.reset_have();
+                        }
+                    }
+                }
+                agree(&p, &model, n, step);
+            }
+            // Everyone leaves: nothing may be left over.
+            for bf in live.drain(..) {
+                p.remove_bitfield(&bf);
+                apply(&mut model, &bf, n, -1);
+            }
+            agree(&p, &model, n, 9999);
+        }
+    }
+
+    fn apply(model: &mut [u16], bf: &[u8], n: u32, by: i32) {
+        for (i, m) in model.iter_mut().enumerate().take(n as usize) {
+            if i / 8 < bf.len() && (bf[i / 8] >> (7 - i % 8)) & 1 == 1 {
+                *m = if by > 0 {
+                    m.saturating_add(1)
+                } else {
+                    m.saturating_sub(1)
+                };
+            }
+        }
+    }
+
+    #[test]
+    fn a_count_stops_at_the_top_and_comes_back_down_one_at_a_time() {
+        let mut p = PiecePicker::new(3);
+        for _ in 0..70_000 {
+            p.add_have(1);
+        }
+        assert_eq!(p.availability_of(1), u16::MAX);
+        p.remove_bitfield(&[0b0100_0000]);
+        assert_eq!(p.availability_of(1), u16::MAX - 1);
+    }
+
+    #[test]
+    fn a_removal_nobody_added_changes_nothing() {
+        let mut p = PiecePicker::new(10);
+        p.remove_bitfield(&[0xFF, 0xFF]);
+        for i in 0..10 {
+            assert_eq!(p.availability_of(i), 0);
+        }
+        p.add_have(4);
+        assert_eq!(p.availability_of(4), 1);
+    }
+
+    #[test]
+    fn a_peer_that_sent_have_none_then_have_is_counted_and_taken_back() {
+        // No bitfield was ever added for it: its Haves are what it holds.
+        let mut p = PiecePicker::new(16);
+        p.add_have(3);
+        p.add_have(9);
+        assert_eq!(p.availability_of(3), 1);
+        p.remove_bitfield(&[0b0001_0000, 0b0100_0000]);
+        assert_eq!(p.availability_of(3), 0);
+        assert_eq!(p.availability_of(9), 0);
+        p.add_have(3);
+        assert_eq!(p.availability_of(3), 1, "counts again after being emptied");
+    }
+
+    #[test]
+    fn the_counters_are_held_only_while_a_peer_holds_something() {
+        let mut p = PiecePicker::new(1_000);
+        assert!(!p.availability_allocated(), "idle: nothing held");
+        p.add_bitfield(&[0xFF; 125]);
+        assert!(p.availability_allocated());
+        p.remove_bitfield(&[0xFF; 125]);
+        assert!(!p.availability_allocated(), "the last peer left: released");
+        p.add_have(0);
+        assert!(p.availability_allocated());
+        p.remove_bitfield(&[0b1000_0000]);
+        assert!(!p.availability_allocated());
+    }
+
+    #[test]
+    fn a_second_peer_keeps_the_counters_when_the_first_leaves() {
+        let mut p = PiecePicker::new(16);
+        p.add_bitfield(&[0xFF, 0xFF]);
+        p.add_bitfield(&[0x0F, 0x00]);
+        p.remove_bitfield(&[0xFF, 0xFF]);
+        assert!(p.availability_allocated());
+        assert_eq!(p.availability_of(7), 1);
+        assert_eq!(p.availability_of(0), 0);
     }
 }

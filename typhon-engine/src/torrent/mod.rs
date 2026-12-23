@@ -158,6 +158,9 @@ struct RateTick {
     uploading: usize,
     moved: (u64, u64),
     by_status: [usize; STATUS_SLOTS],
+    /// Torrents running as `Downloading` only because they are seed-only and
+    /// incomplete: they never ask for a piece, so they are not downloads.
+    seed_only_incomplete: usize,
     uploaders: Vec<InfoHash>,
     /// Cold torrents to take out of the hot set once the walk is done.
     leaving: Vec<Arc<TorrentState>>,
@@ -239,6 +242,8 @@ pub struct TorrentManager {
     /// and the anomaly report read a count instead of scanning a million
     /// torrents per request.
     pub cached_status_counts: [std::sync::atomic::AtomicUsize; STATUS_SLOTS],
+    /// Of the torrents counted as `Downloading` there, how many are seed-only.
+    pub cached_seed_only_incomplete: std::sync::atomic::AtomicUsize,
     /// Resume records this engine has to restore at startup, and how many it
     /// has gone through. The startup screen reads them while the load runs.
     pub restore_total: std::sync::atomic::AtomicUsize,
@@ -793,6 +798,7 @@ impl TorrentManager {
             during_hot_exit: std::sync::Mutex::new(None),
             active_view: Default::default(),
             cached_status_counts: Default::default(),
+            cached_seed_only_incomplete: Default::default(),
             restore_total: std::sync::atomic::AtomicUsize::new(0),
             restore_done: std::sync::atomic::AtomicUsize::new(0),
             cached_total_uploaded: std::sync::atomic::AtomicU64::new(0),
@@ -2870,6 +2876,8 @@ impl TorrentManager {
             for (slot, n) in self.cached_status_counts.iter().zip(tick.by_status) {
                 slot.store(n, Ordering::Relaxed);
             }
+            self.cached_seed_only_incomplete
+                .store(tick.seed_only_incomplete, Ordering::Relaxed);
         } else {
             // The lifetime totals grew by exactly what the hot torrents
             // moved; a torrent that came or went made the tick a sweep.
@@ -2897,6 +2905,9 @@ impl TorrentManager {
         if sweep {
             let s = t.status.load(Ordering::Relaxed) as usize;
             tick.by_status[s.min(STATUS_PAUSED - 1)] += 1;
+            if s == TorrentStatus::Downloading as usize && t.is_seed_only() {
+                tick.seed_only_incomplete += 1;
+            }
             if t.is_paused.load(Ordering::Relaxed) {
                 tick.by_status[STATUS_PAUSED] += 1;
             }
@@ -3006,6 +3017,11 @@ impl TorrentManager {
             *o = slot.load(Ordering::Relaxed);
         }
         out
+    }
+
+    /// Of the `downloading` count, the torrents that are seed-only.
+    pub fn seed_only_incomplete(&self) -> usize {
+        self.cached_seed_only_incomplete.load(Ordering::Relaxed)
     }
 
     /// (gone through, to go through) of the startup restore.
@@ -8226,6 +8242,32 @@ mod lifecycle_tests {
         assert_eq!(hot_len(&mgr), 1);
         mgr.update_rates_at(at(6));
         assert_eq!(visited(&mgr), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ An incomplete seed-only torrent runs as `Downloading` but never asks
+    /// for a piece: the manager counts it apart, so the downloads shown are the
+    /// ones that download.
+    #[test]
+    fn a_seed_only_torrent_is_counted_apart_from_the_downloads() {
+        let (mgr, root) = manager("seed-only-count");
+        let hashes: Vec<InfoHash> = (0..5)
+            .map(|i| add(&mgr, &root, &format!("so{i:02}")))
+            .collect();
+        for (i, ih) in hashes.iter().enumerate() {
+            let t = mgr.get(ih).unwrap();
+            t.status
+                .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+            t.seed_only.store(i < 3, Ordering::Relaxed);
+        }
+        // A seed-only torrent that is complete is `Seeding`, not counted here.
+        mgr.get(&hashes[0])
+            .unwrap()
+            .status
+            .store(TorrentStatus::Seeding as u8, Ordering::Relaxed);
+        mgr.update_rates_at(std::time::Instant::now());
+        assert_eq!(mgr.seed_only_incomplete(), 2);
+        assert_eq!(mgr.status_counts()[TorrentStatus::Downloading as usize], 4);
         let _ = std::fs::remove_dir_all(root);
     }
 

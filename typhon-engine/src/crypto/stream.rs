@@ -10,6 +10,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use super::rc4::Rc4;
 use crate::peer::transport::PeerTransport;
 
+/// The largest allocation an empty `pending_write` keeps after a flush: enough
+/// for the small messages of an idle connection, not for a block.
+const PENDING_WRITE_KEEP: usize = 1024;
+
 /// A peer transport (TCP or uTP) wrapped with optional RC4 encryption/decryption.
 ///
 /// Write-side note: RC4 is a stream cipher — both peers' keystreams must
@@ -171,6 +175,11 @@ impl AsyncWrite for CryptoStream {
             if !this.pending_write.is_empty() {
                 return Poll::Pending;
             }
+        }
+        // Empty, and draining a `Vec` keeps its allocation: a queue that took
+        // a block would hold its 16 KiB for as long as the connection idled.
+        if this.pending_write.capacity() > PENDING_WRITE_KEEP {
+            this.pending_write = Vec::new();
         }
         Pin::new(&mut this.inner).poll_flush(cx)
     }
