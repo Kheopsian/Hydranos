@@ -292,6 +292,28 @@ impl DownloadState {
         true
     }
 
+    /// BEP 54: the peer lost a piece it had announced. It is asked for no more
+    /// of it, and what was asked goes back to the picker for somebody else.
+    /// Returns true iff we counted the piece as the peer's.
+    pub fn on_dont_have(&mut self, piece: u32) -> bool {
+        if !piece_picker::peer_has_piece(&self.peer_bitfield, piece) {
+            return false;
+        }
+        self.peer_bitfield[piece as usize / 8] &= !(1u8 << (7 - (piece % 8)));
+        // It may have held nothing else we lack: look again, though no sooner
+        // than the walk is allowed (`nothing_left_to_want`).
+        if let Some((seen, _)) = self.interest_checked.as_mut() {
+            *seen = u32::MAX;
+        }
+        if let Some(picker) = self.torrent.picker.get() {
+            picker.lock().unwrap().remove_have(piece);
+        }
+        if self.started.contains_key(&piece) {
+            self.release(&[piece]);
+        }
+        true
+    }
+
     /// Copy what this session knows about the peer's side of the conversation
     /// onto the stats the peer table reads: does it choke us, do we want its
     /// pieces, how many of our requests wait for an answer.
@@ -893,12 +915,14 @@ async fn commit(
             // A web seed lands pieces with no peer connected: this is the one
             // place such traffic enters the hot set the 1 Hz tick walks.
             torrent.mark_hot();
-            {
-                let mut p = picker.lock().unwrap();
-                p.set_have(index);
-            }
+            let was_lost = picker.lock().unwrap().set_have(index);
             // Broadcast Have to all peers
             torrent.have_sender().send(index).ok();
+            if was_lost {
+                // Sessions opened while we were a seed do not listen to the
+                // broadcast, and told their peer this piece was gone.
+                torrent.wake_sessions();
+            }
 
             let is_complete = {
                 let p = picker.lock().unwrap();
@@ -1314,6 +1338,36 @@ mod tests {
             !dl.get_requests().is_empty(),
             "after an unchoke the pipeline opens again"
         );
+    }
+
+    /// BEP 54: a piece the peer says it lost is not asked of it again, its
+    /// requests are dropped and another peer can fetch it.
+    #[test]
+    fn a_piece_the_peer_lost_goes_back_to_the_picker() {
+        let t = downloading(2, 2 * 1024 * 1024);
+        let mut dl = state(t.clone());
+        ready(&mut dl);
+        let asked = dl.get_requests();
+        let piece = asked.first().expect("requests went out").0;
+        assert!(dl.has_started());
+
+        assert!(dl.on_dont_have(piece));
+        assert!(!dl.on_dont_have(piece), "said twice, counted once");
+        assert!(!dl.on_dont_have(99), "no such piece");
+        assert!(
+            !t.picker
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .holds(piece, dl.owner),
+            "free for another peer"
+        );
+        let next = dl.get_requests();
+        assert!(!next.is_empty(), "the other piece is still wanted");
+        assert!(next.iter().all(|r| r.0 != piece));
+
+        assert!(dl.on_have(piece), "and it may come back");
     }
 
     /// Interest is withdrawn once we hold all this peer does, and not merely

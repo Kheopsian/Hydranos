@@ -25,6 +25,20 @@ pub const OUR_UT_PEX_ID: u8 = 1;
 /// Our advertised extended message id for ut_metadata (BEP 9).
 pub const OUR_UT_METADATA_ID: u8 = 2;
 
+/// Our advertised extended message id for lt_donthave (BEP 54). 3 is
+/// `ut_holepunch` (`holepunch::OUR_UT_HOLEPUNCH_ID`).
+pub const OUR_LT_DONTHAVE_ID: u8 = 4;
+
+/// BEP 54: the payload is the piece index, big-endian, and nothing else.
+pub fn build_dont_have(piece: u32) -> Vec<u8> {
+    piece.to_be_bytes().to_vec()
+}
+
+/// The piece a peer's `lt_donthave` names, or `None` for a payload that is not one.
+pub fn parse_dont_have(payload: &[u8]) -> Option<u32> {
+    payload.try_into().ok().map(u32::from_be_bytes)
+}
+
 /// BEP 9 splits the info dict into fixed 16 KiB blocks; only the last is short.
 pub const METADATA_BLOCK: usize = 16384;
 
@@ -46,6 +60,8 @@ pub struct PeerExt {
     pub ut_metadata_id: Option<u8>,
     /// ... and for ut_holepunch (BEP 55), if they carry that.
     pub ut_holepunch_id: Option<u8>,
+    /// ... and for lt_donthave (BEP 54).
+    pub lt_donthave_id: Option<u8>,
     /// Info dict size they advertised, if any.
     pub metadata_size: Option<usize>,
     /// Last time we sent a PEX message to this peer.
@@ -60,6 +76,7 @@ impl PeerExt {
             ut_pex_id: None,
             ut_metadata_id: None,
             ut_holepunch_id: None,
+            lt_donthave_id: None,
             metadata_size: None,
             last_pex_sent: None,
             sent_peers: HashSet::new(),
@@ -234,6 +251,12 @@ pub fn build_extension_handshake_with(
         b"ut_metadata".to_vec(),
         Bencode::Int(OUR_UT_METADATA_ID as i64),
     );
+    // BEP 54. Says something about our own pieces, not about other peers, so
+    // it does not follow the PEX switch.
+    m.insert(
+        b"lt_donthave".to_vec(),
+        Bencode::Int(OUR_LT_DONTHAVE_ID as i64),
+    );
     // BEP 55. Advertised on the same condition as PEX: both are ways of
     // learning about peers outside the tracker, and a private torrent uses
     // neither.
@@ -288,6 +311,8 @@ pub struct ExtHandshake {
     /// Their id for `ut_holepunch` (BEP 55). An extended message must be sent
     /// with the id the RECEIVER advertised, never with ours.
     pub ut_holepunch_id: Option<u8>,
+    /// Their id for `lt_donthave` (BEP 54).
+    pub lt_donthave_id: Option<u8>,
     /// Total size of their info dict, from the top-level `metadata_size` key.
     pub metadata_size: Option<usize>,
     /// The port they listen on (BEP 10 `p`). For a peer that dialled us, the
@@ -328,6 +353,7 @@ pub fn parse_extension_handshake_full(payload: &[u8], policy: &PeerPolicy) -> Op
         } else {
             None
         },
+        lt_donthave_id: id_of(b"lt_donthave"),
         metadata_size,
         listen_port: bv
             .dict_get(b"p")
@@ -1074,6 +1100,34 @@ mod protocol_tests {
             !hs.windows(6).any(|w| w == b"ut_pex"),
             "PEX off means the key is absent, not advertised and ignored"
         );
+    }
+
+    /// BEP 54: four bytes, big-endian, and a payload of any other length names
+    /// no piece.
+    #[test]
+    fn bep54_a_dont_have_is_the_piece_index_big_endian() {
+        assert_eq!(build_dont_have(0x0102_0304), [1, 2, 3, 4]);
+        assert_eq!(parse_dont_have(&[0, 0, 1, 0]), Some(256));
+        assert_eq!(parse_dont_have(&[0, 0, 1]), None);
+        assert_eq!(parse_dont_have(&[0, 0, 1, 0, 0]), None);
+    }
+
+    /// BEP 54 is offered whatever the PEX switch says, and its id is no other
+    /// extension's.
+    #[test]
+    fn bep54_the_handshake_offers_lt_donthave() {
+        let on = PeerPolicy::default();
+        let parsed =
+            parse_extension_handshake_full(&build_extension_handshake(6881, None, &on), &on)
+                .unwrap();
+        assert_eq!(parsed.lt_donthave_id, Some(OUR_LT_DONTHAVE_ID));
+        for other in [
+            parsed.ut_pex_id,
+            parsed.ut_metadata_id,
+            parsed.ut_holepunch_id,
+        ] {
+            assert_ne!(other, Some(OUR_LT_DONTHAVE_ID));
+        }
     }
 
     /// BEP 21: a partial seed says so with `upload_only: 1`, and a peer that

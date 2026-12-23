@@ -1610,6 +1610,10 @@ impl DiskManager {
                     .cloned()
                     .collect()
             };
+            if !undone.is_empty() {
+                // The other pieces of the file are gone with its link.
+                torrent.wake_sessions();
+            }
             for (rel, offset, len) in &undone {
                 torrent.unguard_file(rel);
                 let from = (offset / SLICE) * SLICE;
@@ -1816,6 +1820,13 @@ fn give_up_free_link(
                 rel.display()
             ));
         }
+    }
+    if let Some(picker) = picker {
+        // The caller wakes the sessions once the write is over.
+        picker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_lost(&cleared);
     }
     verdicts.lock().files.remove(rel);
     free.linked.remove(rel);
