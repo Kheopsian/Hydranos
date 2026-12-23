@@ -173,6 +173,14 @@ struct TrackerHostsCache {
     counts: std::collections::HashMap<String, i64>,
 }
 
+/// When a torrent was added and completed in the client it comes from, as Unix
+/// seconds. `None`: now, as for any new torrent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AddDates {
+    pub added: Option<i64>,
+    pub completed: Option<i64>,
+}
+
 // A one-off shape; naming it would add an alias that nothing else uses.
 #[allow(clippy::type_complexity)]
 pub struct TorrentManager {
@@ -1382,7 +1390,16 @@ impl TorrentManager {
         seed_mode: bool,
         renames: &std::collections::BTreeMap<usize, String>,
     ) -> Result<(InfoHash, String), String> {
-        self.add_torrent_inner(bytes, save_path, stopped, seed_mode, renames, false, false)
+        self.add_torrent_inner(
+            bytes,
+            save_path,
+            stopped,
+            seed_mode,
+            renames,
+            false,
+            false,
+            AddDates::default(),
+        )
     }
 
     /// `add_torrent_bytes` for a torrent that is BORN seed-only: the flag is
@@ -1409,6 +1426,34 @@ impl TorrentManager {
             &Default::default(),
             held,
             true,
+            AddDates::default(),
+        )
+    }
+
+    /// `add_torrent_bytes` for a torrent that comes from another client with
+    /// the dates it had there. `held` and `seed_only` as in
+    /// `add_torrent_bytes_held` and `add_torrent_bytes_seed_only`.
+    // Every argument is a distinct input of the one add path; a parameter struct would only move the list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_torrent_bytes_dated(
+        &self,
+        bytes: &[u8],
+        save_path: &str,
+        stopped: bool,
+        seed_mode: bool,
+        held: bool,
+        seed_only: bool,
+        dates: AddDates,
+    ) -> Result<(InfoHash, String), String> {
+        self.add_torrent_inner(
+            bytes,
+            save_path,
+            stopped,
+            seed_mode,
+            &Default::default(),
+            held,
+            seed_only,
+            dates,
         )
     }
 
@@ -1431,6 +1476,7 @@ impl TorrentManager {
             &Default::default(),
             true,
             false,
+            AddDates::default(),
         )
     }
 
@@ -1445,6 +1491,7 @@ impl TorrentManager {
         renames: &std::collections::BTreeMap<usize, String>,
         held: bool,
         seed_only: bool,
+        dates: AddDates,
     ) -> Result<(InfoHash, String), String> {
         // Seed-only never trusts the caller's word for the data: it is checked.
         let seed_mode = seed_mode && !seed_only;
@@ -1459,7 +1506,16 @@ impl TorrentManager {
             return Err("torrent already added".into());
         }
 
-        let state = TorrentState::new(meta, save_path.into(), seed_mode);
+        // A completion date is only true of data trusted complete here: a
+        // torrent that still has to be checked gets its own when it is.
+        let state = TorrentState::new_with_times(
+            meta,
+            save_path.into(),
+            seed_mode,
+            dates.added,
+            dates.completed.filter(|_| seed_mode),
+            !seed_mode,
+        );
         // Before `adopt` and the insert below: from the first moment anything
         // can see this torrent, it is barred from downloading.
         state.seed_only.store(seed_only, Ordering::SeqCst);

@@ -3357,6 +3357,7 @@ pub(crate) fn add_torrent_bytes_flagged(
         engine_override,
         false,
         seed_only,
+        Default::default(),
     )
     .map(|p| (p.hash, p.name))?;
     // The "on add" workflows: after the engine holds it, so the facts they
@@ -3395,7 +3396,8 @@ pub(crate) fn born_seed_only(state: &AppState, category: &str, asked: bool) -> b
 /// its proof is done, whatever `paused` asked: the import's, where a torrent the source called complete
 /// must not start downloading again in a folder nobody chose. `seed_only`:
 /// the torrent is born barred from downloading; also true when the category
-/// says so, whatever the caller passes (OR, never an override).
+/// says so, whatever the caller passes (OR, never an override). `dates`: the
+/// ones the torrent had in the client it comes from; empty for a new torrent.
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_torrent_bytes(
@@ -3409,6 +3411,7 @@ pub(crate) fn place_torrent_bytes(
     engine_override: &str,
     stop_if_isolated: bool,
     seed_only: bool,
+    dates: typhon_engine::torrent::AddDates,
 ) -> Result<Placed, String> {
     // Born seed-only: asked by this add or by the category it lands in. The
     // single funnel every add goes through, so no add path can miss it.
@@ -3496,10 +3499,13 @@ pub(crate) fn place_torrent_bytes(
     // order is not cosmetic: the engine reads its piece hashes from the store,
     // and adding a torrent triggers a recheck. Told first, it would verify
     // against a row that does not exist yet and refuse every piece.
-    let added_time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let added_time = match dates.added {
+        Some(at) => at as f64,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0),
+    };
     // Whether THIS call created the row, which decides whether this call may
     // delete it again further down. See the cleanup on the engine's refusal.
     let row_is_ours = {
@@ -3538,7 +3544,11 @@ pub(crate) fn place_torrent_bytes(
     // between the two it would read as stopped, and a client verifying it
     // then checks a folder that is not in place.
     // Born seed-only: the engine sets the flag before it registers the torrent.
-    let added = if seed_only {
+    let added = if dates != Default::default() {
+        engine.manager.add_torrent_bytes_dated(
+            bytes, &save_path, paused, seed_mode, claim.hold, seed_only, dates,
+        )
+    } else if seed_only {
         engine
             .manager
             .add_torrent_bytes_seed_only(bytes, &save_path, paused, seed_mode, claim.hold)
@@ -17001,6 +17011,7 @@ fn import_add(state: &AppState) -> crate::importer::AddFn {
             &engine_id,
             true,
             false,
+            r.dates,
         )?;
         let note = placed.isolated_in.as_ref().map(|dir| {
             format!(

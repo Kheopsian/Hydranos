@@ -1101,6 +1101,78 @@ fn torrent_over(name: &str, files: &[(&str, &[u8])], piece_len: usize) -> Vec<u8
     v
 }
 
+/// #96: an imported torrent keeps the day the source client got it, in the store
+/// (what workflows and the list read) and in the engine (what its record keeps
+/// across a restart). The completion date comes only with data trusted
+/// complete: one that is checked first has not completed here yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_torrent_keeps_its_dates() {
+    use crate::importer::{AddPlan, AddRequest, Added};
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = st("imp-dates");
+    let dir = s.dir.join("films");
+    std::fs::create_dir_all(dir.join("Held")).unwrap();
+    let data: Vec<u8> = (0..40_000u32).map(|i| (i % 241) as u8).collect();
+    std::fs::write(dir.join("Held").join("a.mkv"), &data).unwrap();
+
+    let dates = typhon_engine::torrent::AddDates {
+        added: Some(1_500_000_000),
+        completed: Some(1_500_000_600),
+    };
+    let add = super::import_add(&s.state);
+    let import = |name: &str, seed_mode: bool| {
+        let bytes = torrent_over(name, &[("a.mkv", &data)], 16384);
+        let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+        let outcome = add(AddRequest {
+            bytes,
+            category: String::new(),
+            tags: String::new(),
+            plan: AddPlan {
+                save_path: dir.to_string_lossy().into_owned(),
+                paused: true,
+                seed_mode,
+            },
+            uploaded: 0,
+            downloaded: 0,
+            note: None,
+            settings: Default::default(),
+            dates,
+        });
+        let engine = super::import_engine(&s.state);
+        let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
+        let stored: f64 = s
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .workflow_facts_of(&engine, &hash)
+            .unwrap()
+            .expect("a row")
+            .added_time;
+        let t = s
+            .state
+            .engines
+            .get(&engine)
+            .unwrap()
+            .manager
+            .get(&meta.info_hash)
+            .expect("added");
+        (outcome, stored, t)
+    };
+
+    let (outcome, stored, t) = import("Held", true);
+    assert_eq!(outcome, Ok(Added::Seeded));
+    assert_eq!(stored, 1_500_000_000.0);
+    assert_eq!(t.added_time, 1_500_000_000);
+    assert_eq!(t.completed_time.load(Relaxed), 1_500_000_600);
+
+    let (outcome, stored, t) = import("Missing", false);
+    assert_eq!(outcome, Ok(Added::Resumed));
+    assert_eq!(stored, 1_500_000_000.0);
+    assert_eq!(t.added_time, 1_500_000_000);
+    assert_eq!(t.completed_time.load(Relaxed), 0, "nothing completed here");
+}
+
 /// #99: two torrents qBittorrent kept at one path under one name, both
 /// complete there, the second a repack (other size, other bytes). The import
 /// asks to trust both and start them. The first is seeded; the second is
@@ -1133,6 +1205,7 @@ async fn an_imported_cross_seed_with_other_bytes_is_isolated_stopped_and_said_so
         downloaded: 0,
         note: None,
         settings: Default::default(),
+        dates: Default::default(),
     };
     assert_eq!(
         add(req(torrent_over("Pack", &[("E01.mkv", &first)], 16384))),

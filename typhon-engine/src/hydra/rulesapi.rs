@@ -2305,6 +2305,7 @@ mod event_tests {
             "hoard",
             true,
             false,
+            Default::default(),
         )
         .expect("added");
         assert_eq!(waiting(&s), 0);
