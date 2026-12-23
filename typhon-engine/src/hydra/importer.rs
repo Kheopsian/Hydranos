@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use typhon_engine::torrent::AddDates;
 
 /// Where to reach the client we are taking over from.
 ///
@@ -82,6 +83,11 @@ pub struct QbitTorrent {
     /// Comma-separated, as qBit sends it.
     #[serde(default)]
     pub tags: String,
+    /// Unix seconds. `completion_on` is 0 or negative until it completes.
+    #[serde(default)]
+    pub added_on: i64,
+    #[serde(default)]
+    pub completion_on: i64,
     /// Bytes of every file in the torrent, wanted or not.
     #[serde(default)]
     pub total_size: u64,
@@ -128,6 +134,8 @@ impl Default for QbitTorrent {
             uploaded: 0,
             downloaded: 0,
             tags: String::new(),
+            added_on: 0,
+            completion_on: 0,
             total_size: 0,
             ratio_limit: follow_ratio(),
             seeding_time_limit: follow(),
@@ -1005,6 +1013,26 @@ pub struct Candidate {
     pub size: u64,
     /// What the source client set on this torrent besides where it is.
     pub settings: Settings,
+    /// When the source client got and completed it.
+    pub dates: AddDates,
+}
+
+/// The dates a source client gives, or none where it gives nothing usable: an
+/// unset date is 0 or negative (or `u32::MAX`, from old qBittorrent versions),
+/// and one in the future would make every age negative.
+fn source_dates(added: i64, completed: i64, now: i64) -> AddDates {
+    let usable = |t: i64| Some(t).filter(|t| (1..=now).contains(t));
+    AddDates {
+        added: usable(added),
+        completed: usable(completed),
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// The per-torrent settings an import carries over, and the ones it counts
@@ -1102,6 +1130,7 @@ impl Candidate {
             source: Source::Qbit(t.hash.clone()),
             size: t.total_size,
             settings: Settings::from_qbit(t),
+            dates: source_dates(t.added_on, t.completion_on, unix_now()),
         }
     }
 }
@@ -1768,6 +1797,7 @@ pub struct AddRequest {
     pub note: Option<String>,
     /// Share limits, speed caps and download order, set once it is added.
     pub settings: Settings,
+    pub dates: AddDates,
 }
 
 pub type AddFn = Arc<dyn Fn(AddRequest) -> Result<Added, String> + Send + Sync>;
@@ -1913,6 +1943,7 @@ pub async fn run_job_listed(
                         downloaded: c.downloaded,
                         note,
                         settings: c.settings.clone(),
+                        dates: c.dates,
                     });
                     (added, held)
                 })
@@ -2098,6 +2129,7 @@ mod tests {
             source: Source::Qbit("aa".into()),
             size: 0,
             settings: Default::default(),
+            dates: Default::default(),
         }
     }
 
@@ -2248,6 +2280,34 @@ mod tests {
 
     fn qrow_json(json: &str) -> QbitTorrent {
         serde_json::from_str(json).unwrap()
+    }
+
+    /// #96: the dates qBittorrent gives come along, and a value that is not a
+    /// date (unset, or qBittorrent 4's `u32::MAX`, or a day to come) does not.
+    #[test]
+    fn from_qbit_carries_the_dates_that_are_dates() {
+        let dates = |added: i64, done: i64| {
+            Candidate::from_qbit(&qrow_json(&format!(
+                r#"{{"hash":"ab","added_on":{added},"completion_on":{done}}}"#
+            )))
+            .dates
+        };
+        assert_eq!(
+            dates(1_500_000_000, 1_500_000_600),
+            AddDates {
+                added: Some(1_500_000_000),
+                completed: Some(1_500_000_600),
+            }
+        );
+        assert_eq!(dates(1_500_000_000, -1).completed, None, "not complete");
+        assert_eq!(dates(1_500_000_000, 0).completed, None, "not complete");
+        let max = i64::from(u32::MAX);
+        assert_eq!(dates(max, max), AddDates::default(), "unset, or to come");
+        assert_eq!(
+            Candidate::from_qbit(&qrow_json(r#"{"hash":"ab"}"#)).dates,
+            AddDates::default(),
+            "a listing without them"
+        );
     }
 
     #[test]
@@ -2651,6 +2711,9 @@ pub struct ResumeFacts {
     pub paused: bool,
     pub labels: Vec<String>,
     pub complete: bool,
+    /// Unix seconds; 0 when the file does not say.
+    pub added: i64,
+    pub done: i64,
 }
 
 /// Read a Transmission `.resume` file (bencode).
@@ -2683,6 +2746,8 @@ pub fn resume_facts(data: &[u8], num_pieces: u32) -> Option<ResumeFacts> {
             })
             .unwrap_or_default(),
         complete: false,
+        added: int("added-date"),
+        done: int("done-date"),
     };
     if let Some(progress) = dict.get("progress").and_then(|v| v.as_dict()) {
         let says_all = ["have", "blocks", "pieces"]
@@ -2799,6 +2864,7 @@ pub fn scan_transmission(
             source: Source::File(path),
             size: meta.total_size,
             settings: Default::default(),
+            dates: source_dates(f.added, f.done, unix_now()),
         });
     }
     Ok(out)
@@ -2974,6 +3040,7 @@ mod transmission_tests {
             (10, 20, true, true)
         );
         assert_eq!(f.labels, vec!["a", "b"]);
+        assert_eq!((f.added, f.done), (0, 0), "it gives no date");
         // A pieces bitfield: 4 pieces, all set (0xF0) is complete; 0xE0 is not.
         let bits = |b: u8| {
             let mut v = b"d11:destination1:/8:progressd6:pieces1:".to_vec();
@@ -3013,12 +3080,19 @@ mod transmission_tests {
         std::fs::write(dir.join("torrents/C.c3.torrent"), b"junk").unwrap();
         std::fs::write(
             dir.join("resume/A.a1.resume"),
-            b"d11:destination11:/data/films6:labelsl1:xe8:progressd4:have3:alle8:uploadedi9ee",
+            b"d10:added-datei1500000000e11:destination11:/data/films9:done-datei1500000600e6:labelsl1:xe8:progressd4:have3:alle8:uploadedi9ee",
         )
         .unwrap();
         let s = scan_transmission(&dir, true, true).unwrap();
         assert_eq!(s.cands.len(), 1);
         let a = &s.cands[0];
+        assert_eq!(
+            a.dates,
+            AddDates {
+                added: Some(1_500_000_000),
+                completed: Some(1_500_000_600),
+            }
+        );
         assert_eq!(
             (a.name.as_str(), a.category.as_str(), a.save_path.as_str()),
             ("Alpha", "films", "/data/films")
@@ -3998,6 +4072,7 @@ mod qbit_session_tests {
             source: Source::File(path),
             size: 0,
             settings: Default::default(),
+            dates: Default::default(),
         }
     }
 
