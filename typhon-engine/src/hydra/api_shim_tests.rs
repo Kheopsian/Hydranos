@@ -185,10 +185,9 @@ async fn sync_maindata_answers_the_full_state_with_a_moving_rid() {
     assert_eq!(n, "1");
 }
 
-/// `filePrio`: the order, never the set. "Skip" is refused with the reason;
-/// 1/6/7 land on the file and come back in `torrents/files`.
+/// `filePrio`: 0/1/6/7 land on the file and come back in `torrents/files`.
 #[tokio::test]
-async fn file_priority_zero_is_refused_and_normal_is_accepted() {
+async fn file_priorities_are_stored_and_listed() {
     let s = st("shim-fileprio", "");
     let t = multi("prio-multi");
     let (code, _) = add(&s, &t, &[("savepath", &data(&s))]).await;
@@ -201,13 +200,15 @@ async fn file_priority_zero_is_refused_and_normal_is_accepted() {
         &format!("hash={h}&id=0&priority=0"),
     )
     .await;
-    assert_eq!(code, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("whole torrent"), "{body}");
+    assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(
-        held(&s, &h).unwrap().stored_download_order(),
-        None,
-        "a refused 0 stores nothing"
+        held(&s, &h).unwrap().download_order().file_prio,
+        vec![0, 1],
+        "0 is kept"
     );
+    let (_, body) = call(&s, "POST", "/api/v2/torrents/files", &format!("hash={h}")).await;
+    let files: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(files[0]["priority"], 0);
     let (code, _) = call(
         &s,
         "POST",
@@ -363,7 +364,7 @@ async fn add_applies_sequential_and_first_last() {
     );
 }
 
-/// The native route: the three settings, 0 refused, every file shown with
+/// The native route: the three settings, 0 included, every file shown with
 /// its priority. A complete torrent takes and shows them, and has nothing to
 /// fetch for them to act on.
 #[tokio::test]
@@ -377,7 +378,11 @@ async fn native_download_order_route() {
         async move { call(s, "POST", &format!("/api/torrents/{h}/download-order"), b).await }
     };
     let (code, body) = post(r#"{"file_ids":[0],"priority":0}"#).await;
-    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["copies"][0]["file_priorities"], serde_json::json!([0, 1]));
+    let (code, _) = post(r#"{"file_ids":[0],"priority":1}"#).await;
+    assert_eq!(code, StatusCode::OK);
     let (code, _) = post(r#"{"file_ids":[0],"priority":3}"#).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
     let (code, _) = post(r#"{"file_ids":[5],"priority":6}"#).await;
