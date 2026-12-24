@@ -6,11 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use super::meta::FileEntry;
 
-/// qBittorrent's file priorities, the only ones Hydranos accepts.
-///
-/// There is deliberately no 0 ("do not download"): Hydranos is a seeding
-/// client and fetches every byte of a torrent. A priority changes the ORDER
-/// pieces are fetched in, never the set.
+/// qBittorrent's file priorities, the only ones Hydranos accepts: 0 is "do
+/// not download", the others change the ORDER pieces are fetched in.
+pub const PRIO_SKIP: u8 = 0;
 pub const PRIO_NORMAL: u8 = 1;
 pub const PRIO_HIGH: u8 = 6;
 pub const PRIO_MAX: u8 = 7;
@@ -20,7 +18,7 @@ pub const PRIO_MAX: u8 = 7;
 const RANK_FIRST_LAST: u8 = PRIO_MAX + 1;
 
 pub fn is_valid_file_priority(p: u8) -> bool {
-    matches!(p, PRIO_NORMAL | PRIO_HIGH | PRIO_MAX)
+    matches!(p, PRIO_SKIP | PRIO_NORMAL | PRIO_HIGH | PRIO_MAX)
 }
 
 /// The operator's download-order settings for one torrent.
@@ -51,9 +49,13 @@ impl DownloadOrder {
         self.file_prio.get(index).copied().unwrap_or(PRIO_NORMAL)
     }
 
-    /// Set one file's priority. Anything but 1/6/7 is ignored: the callers
-    /// refuse it before getting here, and a 0 that slipped through must not
-    /// become a file that is never fetched.
+    /// Is any file set not to be downloaded?
+    pub fn skips_files(&self) -> bool {
+        self.file_prio.contains(&PRIO_SKIP)
+    }
+
+    /// Set one file's priority. Anything but 0/1/6/7 is ignored: the callers
+    /// refuse it before getting here.
     pub fn set_file_priority(&mut self, index: usize, num_files: usize, prio: u8) {
         if index >= num_files || !is_valid_file_priority(prio) {
             return;
@@ -76,6 +78,9 @@ pub struct PickOrder {
     /// Higher is picked first. `None` when every piece ranks the same
     /// (sequential alone), so a sequential torrent pays no per-piece byte.
     rank: Option<Vec<u8>>,
+    /// Some file is set not to be downloaded: a piece of rank 0, one that
+    /// lies in such files only, is not fetched.
+    skips: bool,
 }
 
 impl PickOrder {
@@ -103,11 +108,12 @@ impl PickOrder {
                 let last = ((f.offset + f.length - 1) / pl).min(last_piece) as usize;
                 // A piece straddling two files takes the higher of the two:
                 // putting it off would hold back the file that asked first.
+                // And one shared with a skipped file is fetched all the same.
                 let p = order.file_priority(i);
                 for r in &mut rank[first..=last] {
                     *r = (*r).max(p);
                 }
-                if order.first_last {
+                if order.first_last && p != PRIO_SKIP {
                     rank[first] = RANK_FIRST_LAST;
                     rank[last] = RANK_FIRST_LAST;
                 }
@@ -119,7 +125,17 @@ impl PickOrder {
         Some(Box::new(PickOrder {
             sequential: order.sequential,
             rank,
+            skips: order.skips_files(),
         }))
+    }
+
+    /// Does this piece lie in skipped files only?
+    fn skips(&self, piece: u32) -> bool {
+        self.skips
+            && self
+                .rank
+                .as_ref()
+                .is_some_and(|r| r.get(piece as usize) == Some(&PRIO_SKIP))
     }
 }
 
@@ -605,6 +621,48 @@ impl PiecePicker {
         self.order.is_some()
     }
 
+    /// Is this piece one the torrent means to have? Every piece is, but those
+    /// that lie in skipped files only.
+    pub fn is_wanted(&self, piece: u32) -> bool {
+        !self.order.as_ref().is_some_and(|o| o.skips(piece))
+    }
+
+    /// Are some pieces not wanted?
+    pub fn skips_pieces(&self) -> bool {
+        self.order.as_ref().is_some_and(|o| o.skips)
+    }
+
+    /// Is there a wanted piece we do not hold? O(1) unless files are skipped.
+    pub fn wants_any(&self) -> bool {
+        if !self.skips_pieces() {
+            return self.have_count < self.num_pieces;
+        }
+        (0..self.num_pieces).any(|i| !self.have[i as usize] && self.is_wanted(i))
+    }
+
+    /// Wanted pieces held, and wanted pieces in all.
+    pub fn wanted_progress(&self) -> (u32, u32) {
+        if !self.skips_pieces() {
+            return (self.have_count, self.num_pieces);
+        }
+        (0..self.num_pieces)
+            .filter(|&i| self.is_wanted(i))
+            .fold((0, 0), |(held, all), i| {
+                (held + u32::from(self.have[i as usize]), all + 1)
+            })
+    }
+
+    /// Files are skipped, and every piece of the others is held while the
+    /// torrent as a whole is not. With every file skipped nothing was wanted,
+    /// and nothing is done.
+    pub fn selection_done(&self) -> bool {
+        if !self.skips_pieces() || self.have_count >= self.num_pieces {
+            return false;
+        }
+        let (held, all) = self.wanted_progress();
+        all > 0 && held == all
+    }
+
     /// Clear all have bits. Used before a recheck re-derives ownership
     /// from disk: without it set_have could only add pieces, never detect
     /// a piece that has since become corrupt/missing.
@@ -734,10 +792,10 @@ impl PiecePicker {
         })
     }
 
-    /// Is any piece neither held nor reserved? Every piece we lack is wanted
-    /// (Hydranos has no "do not download": priorities only reorder), so this
-    /// is the torrent-wide "not in the endgame yet".
+    /// Is any wanted piece neither held nor reserved? This is the torrent-wide
+    /// "not in the endgame yet".
     ///
+    /// With files skipped it walks the pieces. Without, it is
     /// O(1) while pieces remain that are neither held nor in flight: the
     /// pieces we lack outnumber ALL the reservations. Only at the very end,
     /// when they are about equal, does it walk `pending` (bounded by the
@@ -745,6 +803,9 @@ impl PiecePicker {
     /// only after `pick_free` found nothing for the peer, never on the hot
     /// path of a download with plenty to fetch.
     fn has_free_piece(&self) -> bool {
+        if self.skips_pieces() {
+            return self.first_missing().is_some();
+        }
         let lacking = (self.num_pieces - self.have_count) as usize;
         if lacking > self.pending.len() + self.writing.len() {
             return true;
@@ -788,7 +849,7 @@ impl PiecePicker {
             if self.have[piece as usize] || self.held_back_from_pick(piece, owner) {
                 continue;
             }
-            if !peer_has_piece(peer_has, piece) {
+            if !peer_has_piece(peer_has, piece) || order.is_some_and(|o| o.skips(piece)) {
                 continue;
             }
             let rank = order
@@ -847,6 +908,9 @@ impl PiecePicker {
                 || self.parole.contains(&piece)
                 || owner.is_some_and(|o| pp.owners.contains(&o))
                 || !peer_has_piece(peer_has, piece)
+                // In flight when its file was skipped: let it finish, but do
+                // not ask a second peer for it.
+                || order.is_some_and(|o| o.skips(piece))
             {
                 continue;
             }
@@ -1425,7 +1489,7 @@ impl PiecePicker {
         self.have.iter().all(|&h| h)
     }
 
-    /// Lowest-indexed piece we neither hold nor have reserved.
+    /// Lowest-indexed wanted piece we neither hold nor have reserved.
     ///
     /// For a source that has everything, rarest-first is meaningless: every
     /// piece has availability 0, so `pick_piece` picks at random among all of
@@ -1434,7 +1498,8 @@ impl PiecePicker {
     /// only be extended forwards, so starting in the middle truncates it.
     /// Walking from the front keeps every run as long as the torrent allows.
     pub fn first_missing(&self) -> Option<u32> {
-        (0..self.num_pieces).find(|&i| !self.have[i as usize] && !self.is_pending(i))
+        (0..self.num_pieces)
+            .find(|&i| !self.have[i as usize] && !self.is_pending(i) && self.is_wanted(i))
     }
 
     /// Is this piece already reserved by someone?
@@ -2282,6 +2347,42 @@ mod order_tests {
         assert_eq!(p.pick_piece(&all(4)), Some(1));
     }
 
+    /// Pieces of a skipped file are never handed out, in the free pass or the
+    /// endgame; the piece it shares with a wanted file is.
+    #[test]
+    fn pieces_of_a_skipped_file_are_never_picked() {
+        // Piece 1 is shared, 2 and 3 are file 1's alone.
+        let files = [file(0, 24), file(24, 40)];
+        let mut p = PiecePicker::new(4);
+        let mut o = DownloadOrder {
+            first_last: true,
+            ..Default::default()
+        };
+        o.set_file_priority(1, 2, PRIO_SKIP);
+        ordered(&mut p, &o, &files, 16);
+        // Piece 2 was in flight already when the file was skipped.
+        p.begin_piece_for_test(2, 16, 16);
+        let mut got = Vec::new();
+        while let Some(i) = p.pick_piece(&all(4)) {
+            got.push(i);
+            p.set_have(i);
+        }
+        got.sort();
+        assert_eq!(got, vec![0, 1]);
+        assert!(p.selection_done() && !p.wants_any() && !p.is_complete());
+        assert_eq!(p.first_missing(), None, "nothing for a mirror either");
+        assert_eq!(p.wanted_progress(), (2, 2));
+        // Wanted again: the rest is fetched.
+        ordered(&mut p, &DownloadOrder::default(), &files, 16);
+        assert!(p.wants_any() && !p.selection_done());
+        assert_eq!(p.pick_piece(&all(4)), Some(3));
+        // Everything skipped is not a finished selection.
+        let mut q = PiecePicker::new(4);
+        o.set_file_priority(0, 2, PRIO_SKIP);
+        ordered(&mut q, &o, &files, 16);
+        assert!(!q.selection_done() && !q.wants_any());
+    }
+
     #[test]
     fn first_and_last_piece_of_each_file_come_first() {
         let files = [file(0, 10 * 16), file(160, 10 * 16)];
@@ -2327,12 +2428,14 @@ mod order_tests {
         assert_eq!(seq, vec![0, 9, 10, 19, 1, 2]);
     }
 
-    /// Priority 0 does not exist here: nothing can make a file be skipped.
     #[test]
-    fn priority_zero_is_never_stored() {
+    fn only_known_priorities_are_stored() {
         let mut o = DownloadOrder::default();
-        o.set_file_priority(0, 2, 0);
+        o.set_file_priority(0, 2, 3);
         assert!(o.is_default());
+        o.set_file_priority(0, 2, PRIO_SKIP);
+        assert!(!o.is_default() && o.skips_files());
+        o.set_file_priority(0, 2, PRIO_NORMAL);
         o.set_file_priority(1, 2, PRIO_HIGH);
         o.set_file_priority(1, 2, PRIO_NORMAL);
         assert!(

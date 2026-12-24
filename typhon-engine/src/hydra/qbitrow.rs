@@ -123,6 +123,12 @@ pub fn build(native: &Value, engine_name: &str, now: i64) -> Value {
     };
 
     let total_size = i(native, "total_size");
+    // qBittorrent's `size`, `completed` and `amount_left` leave out the files
+    // that are not downloaded, as `progress` does; `total_size` does not.
+    let size = native
+        .get("wanted_size")
+        .and_then(Value::as_i64)
+        .unwrap_or(total_size);
     // The real lifetime figures. 3.x read "total_downloaded" / "total_uploaded"
     // off a native row that carries "total_download" / "total_upload", so
     // every qBittorrent client saw uploaded = 0 and ratio = 0 for the whole
@@ -139,20 +145,20 @@ pub fn build(native: &Value, engine_name: &str, now: i64) -> Value {
     // recheck) not at all. A torrent missing one piece it had re-downloaded
     // read one piece OVER its size, with a negative amount left.
     let (completed, amount_left) = if progress >= 1.0 {
-        (total_size, 0)
+        (size, 0)
     } else {
         // `max(0)`: `clamp` panics on a range upside down, and this is the
         // row every *arr polls.
-        let held = ((progress.max(0.0) * total_size as f64) as i64).clamp(0, total_size.max(0));
+        let held = ((progress.max(0.0) * size as f64) as i64).clamp(0, size.max(0));
         // Never 0 left on a torrent that is not complete: a client reads that
         // as done.
-        (held, (total_size - held).max(i64::from(total_size > 0)))
+        (held, (size - held).max(i64::from(size > 0)))
     };
     // A finished torrent reports zero bytes downloaded, because the engine only
     // counts this session. Left alone, *arr sees a complete torrent that never
     // downloaded anything and refuses to import it.
     if progress >= 1.0 && downloaded == 0 {
-        downloaded = total_size;
+        downloaded = size;
     }
 
     let ratio = if downloaded > 0 {
@@ -212,7 +218,7 @@ pub fn build(native: &Value, engine_name: &str, now: i64) -> Value {
         "name": name,
         "state": state,
         "progress": crate::row::num_json(progress),
-        "size": total_size,
+        "size": size,
         "total_size": total_size,
         "dlspeed": download_rate,
         "upspeed": upload_rate,

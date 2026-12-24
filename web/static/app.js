@@ -2336,17 +2336,16 @@ async function loadTorrentContent(infoHash, bodyId, summaryId, agent, mode, quie
         summary.textContent = line;
     }
     body.innerHTML = `<div class="tc-scroll"><table class="tc-table">
-        <thead><tr><th>${t("Path")}</th><th class="tc-num">${t("Size")}</th><th class="tc-num">${t("Downloaded")}</th><th class="tc-num">${t("Progress")}</th><th></th><th title="${esc(t("The order files are downloaded in. Every file is always downloaded."))}">${t("Priority")}</th><th></th></tr></thead>
+        <thead><tr><th>${t("Path")}</th><th class="tc-num">${t("Size")}</th><th class="tc-num">${t("Downloaded")}</th><th class="tc-num">${t("Progress")}</th><th></th><th title="${esc(t("Which files are downloaded, and in what order."))}">${t("Priority")}</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
     </table></div>`;
 }
 
-// Normal / High / Maximum: qBittorrent's 1, 6, 7. There is no "do not
-// download": Hydranos fetches every file, a priority only changes the order.
-const _FILE_PRIOS = [[1, "Normal"], [6, "High"], [7, "Maximum"]];
+// Do not download / Normal / High / Maximum: qBittorrent's 0, 1, 6, 7.
+const _FILE_PRIOS = [[0, "Do not download"], [1, "Normal"], [6, "High"], [7, "Maximum"]];
 
 function _filePrioSelect(infoHash, f, remote) {
-    const cur = f.priority || 1;
+    const cur = f.priority ?? 1;
     if (remote || f.index == null) {
         const p = _FILE_PRIOS.find(([v]) => v === cur);
         return esc(t(p ? p[1] : "Normal"));

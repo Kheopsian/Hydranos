@@ -91,6 +91,10 @@ pub struct QbitTorrent {
     /// Bytes of every file in the torrent, wanted or not.
     #[serde(default)]
     pub total_size: u64,
+    /// Bytes of the files it downloads: under `total_size` when some are set
+    /// to "do not download". `None` for a row without the field.
+    #[serde(default)]
+    pub size: Option<u64>,
     /// -2 follows the global limit, -1 none, else the ratio.
     #[serde(default = "follow_ratio")]
     pub ratio_limit: f64,
@@ -137,6 +141,7 @@ impl Default for QbitTorrent {
             added_on: 0,
             completion_on: 0,
             total_size: 0,
+            size: None,
             ratio_limit: follow_ratio(),
             seeding_time_limit: follow(),
             inactive_seeding_time_limit: follow(),
@@ -876,6 +881,21 @@ impl Qbit {
     /// each of those as a torrent that could not be imported. A session that
     /// expired mid-import is renewed rather than failing everything after it.
     pub async fn export(&self, hash: &str) -> Result<Vec<u8>, ExportError> {
+        self.fetch("export", hash).await
+    }
+
+    /// The torrent's files with their priorities, retried like the export.
+    pub async fn files(&self, hash: &str) -> Result<Vec<QbitFile>, ExportError> {
+        let body = self.fetch("files", hash).await?;
+        serde_json::from_slice(&body).map_err(|e| ExportError {
+            message: format!("files {hash}: {e}"),
+            network: false,
+            login_refused: false,
+        })
+    }
+
+    /// `/api/v2/torrents/<what>` for one hash, retried.
+    async fn fetch(&self, what: &str, hash: &str) -> Result<Vec<u8>, ExportError> {
         let mut last = ExportError {
             message: String::new(),
             network: false,
@@ -883,7 +903,7 @@ impl Qbit {
         };
         let mut wait = self.backoff;
         for attempt in 1..=EXPORT_ATTEMPTS {
-            let (err, retry) = match self.export_once(hash).await {
+            let (err, retry) = match self.fetch_once(what, hash).await {
                 Ok(bytes) => return Ok(bytes),
                 Err(x) => x,
             };
@@ -921,11 +941,11 @@ impl Qbit {
         Err(last)
     }
 
-    async fn export_once(&self, hash: &str) -> Result<Vec<u8>, (ExportError, Retry)> {
-        let lost = |what: &str, e: reqwest::Error| {
+    async fn fetch_once(&self, what: &str, hash: &str) -> Result<Vec<u8>, (ExportError, Retry)> {
+        let lost = |part: &str, e: reqwest::Error| {
             (
                 ExportError {
-                    message: format!("export {hash}{what}: {}", error_chain(&e)),
+                    message: format!("{what} {hash}{part}: {}", error_chain(&e)),
                     network: true,
                     login_refused: false,
                 },
@@ -934,7 +954,7 @@ impl Qbit {
         };
         let resp = self
             .get(&format!(
-                "/api/v2/torrents/export?hash={}",
+                "/api/v2/torrents/{what}?hash={}",
                 urlencoding(hash)
             ))
             .send()
@@ -955,7 +975,7 @@ impl Qbit {
             };
             return Err((
                 ExportError {
-                    message: format!("export {hash}: http {status}{why}"),
+                    message: format!("{what} {hash}: http {status}{why}"),
                     network: false,
                     login_refused: false,
                 },
@@ -969,7 +989,7 @@ impl Qbit {
                 // Asking again gets the same file.
                 too_large => (
                     ExportError {
-                        message: format!("export {hash} body: {too_large}"),
+                        message: format!("{what} {hash} body: {too_large}"),
                         network: false,
                         login_refused: false,
                     },
@@ -1011,6 +1031,9 @@ pub struct Candidate {
     pub source: Source,
     /// The torrent's total size in bytes; 0 when the source did not say.
     pub size: u64,
+    /// The source does not download some of its files: which ones is asked
+    /// when it is added. `complete` then speaks of the others only.
+    pub skips_files: bool,
     /// What the source client set on this torrent besides where it is.
     pub settings: Settings,
     /// When the source client got and completed it.
@@ -1033,6 +1056,41 @@ fn unix_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// One file of a torrent as qBittorrent lists it (`/api/v2/torrents/files`),
+/// in the order of the .torrent, padding files left out.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct QbitFile {
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default = "follow_priority")]
+    pub priority: i64,
+}
+
+fn follow_priority() -> i64 {
+    i64::from(typhon_engine::torrent::piece_picker::PRIO_NORMAL)
+}
+
+/// The priority of each of the torrent's files (`sizes`, in its own order)
+/// from qBittorrent's list. `None` when the two lists are not of the same
+/// files: a skip put on the wrong file would fetch what the user refused.
+fn file_priorities(listed: &[QbitFile], sizes: &[u64]) -> Option<Vec<u8>> {
+    use typhon_engine::torrent::piece_picker::{is_valid_file_priority, PRIO_NORMAL};
+    if listed.len() != sizes.len() || listed.iter().zip(sizes).any(|(f, s)| f.size != *s) {
+        return None;
+    }
+    Some(
+        listed
+            .iter()
+            .map(|f| {
+                u8::try_from(f.priority)
+                    .ok()
+                    .filter(|p| is_valid_file_priority(*p))
+                    .unwrap_or(PRIO_NORMAL)
+            })
+            .collect(),
+    )
 }
 
 /// The per-torrent settings an import carries over, and the ones it counts
@@ -1129,6 +1187,7 @@ impl Candidate {
                 .collect(),
             source: Source::Qbit(t.hash.clone()),
             size: t.total_size,
+            skips_files: t.size.is_some_and(|s| s < t.total_size),
             settings: Settings::from_qbit(t),
             dates: source_dates(t.added_on, t.completion_on, unix_now()),
         }
@@ -1731,11 +1790,14 @@ pub struct AddPlan {
 /// is where we will look". Complete in qBit but not found here means a mapping
 /// is wrong; trusting it would announce a torrent as a seed that cannot serve
 /// one byte. Without trust it is added for a check, which finds what is there.
+///
+/// Never with files skipped: they are not there, or there full of zeros where
+/// the source client pre-allocates.
 pub fn plan(c: &Candidate, choices: &Choices, data_present: bool) -> AddPlan {
     AddPlan {
         save_path: map_path(&c.save_path, &choices.path_map),
         paused: choices.start_stopped || c.stopped,
-        seed_mode: c.complete && data_present,
+        seed_mode: c.complete && data_present && !c.skips_files,
     }
 }
 
@@ -1798,6 +1860,8 @@ pub struct AddRequest {
     /// Share limits, speed caps and download order, set once it is added.
     pub settings: Settings,
     pub dates: AddDates,
+    /// One priority per file, 0 for one not to download. Empty: all normal.
+    pub file_prio: Vec<u8>,
 }
 
 pub type AddFn = Arc<dyn Fn(AddRequest) -> Result<Added, String> + Send + Sync>;
@@ -1883,6 +1947,25 @@ pub async fn run_job_listed(
                     .unwrap_or_else(|e| Err(e.to_string()))
             }
         };
+        // Which files it leaves out. Failing that the torrent fails, and can be
+        // retried: added without them, it would download what was refused.
+        let mut listed = None;
+        let bytes = match (&c.source, &qbit, bytes) {
+            (Source::Qbit(hash), Some(q), Ok(bytes)) if c.skips_files => {
+                match q.files(hash).await {
+                    Ok(files) => {
+                        listed = Some(files);
+                        Ok(bytes)
+                    }
+                    Err(e) => {
+                        network_failure = e.network;
+                        login_refused = e.login_refused;
+                        Err(e.message)
+                    }
+                }
+            }
+            (_, _, bytes) => bytes,
+        };
         if login_refused {
             refused_at = retry_copy.name.clone();
         }
@@ -1914,11 +1997,21 @@ pub async fn run_job_listed(
                 tokio::task::spawn_blocking(move || {
                     // The torrent's own name and layout, not the source's
                     // display name. Unreadable: the add refuses it anyway.
-                    let (plan, note) =
+                    let mut file_prio = Vec::new();
+                    let mut unmatched = false;
+                    let (mut plan, mut note) =
                         match typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes) {
                             Ok(meta) => {
                                 let lone = (meta.multi_file && meta.files.len() == 1)
                                     .then(|| meta.disk_rel(0).to_string_lossy().into_owned());
+                                if let Some(listed) = &listed {
+                                    let sizes: Vec<u64> =
+                                        meta.files.iter().map(|f| f.length).collect();
+                                    match file_priorities(listed, &sizes) {
+                                        Some(p) => file_prio = p,
+                                        None => unmatched = true,
+                                    }
+                                }
                                 plan_placed(
                                     &c,
                                     &choices,
@@ -1933,6 +2026,15 @@ pub async fn run_job_listed(
                                 (plan(&c, &choices, Path::new(&content).exists()), None)
                             }
                         };
+                    if unmatched {
+                        plan.paused = true;
+                        note.get_or_insert_with(|| {
+                            "imported stopped: qBittorrent does not download some of its files, \
+                             and the list it gave does not match the torrent. Set the files to \
+                             skip, then start it"
+                                .to_string()
+                        });
+                    }
                     let held = note.is_some();
                     let added = add(AddRequest {
                         bytes,
@@ -1944,6 +2046,7 @@ pub async fn run_job_listed(
                         note,
                         settings: c.settings.clone(),
                         dates: c.dates,
+                        file_prio,
                     });
                     (added, held)
                 })
@@ -2128,6 +2231,7 @@ mod tests {
             tags: vec![],
             source: Source::Qbit("aa".into()),
             size: 0,
+            skips_files: false,
             settings: Default::default(),
             dates: Default::default(),
         }
@@ -2863,6 +2967,9 @@ pub fn scan_transmission(
             },
             source: Source::File(path),
             size: meta.total_size,
+            // Its own "do not download" marks are not read: such a torrent is
+            // incomplete here, and is checked.
+            skips_files: false,
             settings: Default::default(),
             dates: source_dates(f.added, f.done, unix_now()),
         });
@@ -3385,6 +3492,14 @@ mod qbit_session_tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         let ok = (StatusCode::OK, b"d4:infode".to_vec()).into_response();
+        if ["partial", "other", "unlisted"].contains(&hash.as_str()) {
+            let t = format!(
+                "d4:infod5:filesld6:lengthi3e4:pathl1:aeed6:lengthi5e4:pathl1:beee\
+                 4:name1:P12:piece lengthi16384e6:pieces20:{}ee",
+                "h".repeat(20)
+            );
+            return (StatusCode::OK, t.into_bytes()).into_response();
+        }
         match hash.as_str() {
             "flaky" if n <= 2 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             "expired" if cookie == "SID=1" => StatusCode::FORBIDDEN.into_response(),
@@ -3406,6 +3521,18 @@ mod qbit_session_tests {
         }
     }
 
+    /// `partial` is one file of 3 bytes downloaded and one of 5 left out.
+    async fn files(Query(q): Query<HashMap<String, String>>) -> axum::response::Response {
+        match q.get("hash").map(String::as_str) {
+            Some("partial") => {
+                r#"[{"index":0,"name":"P/a","size":3,"priority":6},{"index":1,"name":"P/b","size":5,"priority":0}]"#
+                    .into_response()
+            }
+            Some("other") => r#"[{"index":0,"size":9,"priority":0}]"#.into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
     async fn login(State(f): State<Arc<Fake>>) -> axum::response::Response {
         let n = f.logins.fetch_add(1, Ordering::Relaxed) + 1;
         if f.hang_logins.load(Ordering::Relaxed) {
@@ -3417,11 +3544,76 @@ mod qbit_session_tests {
         ([("set-cookie", format!("SID={n}; HttpOnly"))], "Ok.").into_response()
     }
 
+    /// ⭐ A torrent with files left out: qBittorrent calls it complete, and it
+    /// went in trusted whole, into error over the files that are not there.
+    /// It is added for a check instead, with the priorities; stopped when they
+    /// cannot be matched; not at all when they cannot be read.
+    #[tokio::test]
+    async fn skipped_files_are_carried_and_never_trusted() {
+        let dir = std::env::temp_dir().join(format!("imp-skip-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("P")).unwrap();
+        let cand = |hash: &str| {
+            Candidate::from_qbit(&QbitTorrent {
+                hash: hash.into(),
+                name: "P".into(),
+                save_path: dir.to_string_lossy().into_owned(),
+                progress: 1.0,
+                total_size: 8,
+                size: Some(3),
+                ..Default::default()
+            })
+        };
+        assert!(
+            !Candidate::from_qbit(&QbitTorrent {
+                total_size: 8,
+                size: Some(8),
+                ..Default::default()
+            })
+            .skips_files
+        );
+        let (_f, q) = fake().await;
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = got.clone();
+        let add: AddFn = Arc::new(move |r| {
+            let mut g = seen.lock().unwrap();
+            g.push((r.plan, r.file_prio, r.note.is_some()));
+            Ok(Added::Resumed)
+        });
+        let progress = Arc::new(Progress::default());
+        let choices = Choices {
+            start_stopped: false,
+            ..Default::default()
+        };
+        run_job(
+            vec![cand("partial"), cand("other"), cand("unlisted")],
+            Some(q),
+            choices,
+            progress.clone(),
+            Arc::new(|_| {}),
+            add,
+        )
+        .await;
+        let got = got.lock().unwrap().clone();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(!got[0].0.seed_mode && !got[0].0.paused && !got[0].2);
+        assert_eq!(got[0].1, vec![6, 0]);
+        assert!(
+            !got[1].0.seed_mode && got[1].0.paused && got[1].2,
+            "{got:?}"
+        );
+        assert!(got[1].1.is_empty());
+        let failures = progress.failures.lock().unwrap().clone();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].error.contains("files unlisted"), "{failures:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     async fn fake() -> (Arc<Fake>, Qbit) {
         let f = Arc::new(Fake::default());
         let app = axum::Router::new()
             .route("/api/v2/auth/login", axum::routing::post(login))
             .route("/api/v2/torrents/export", axum::routing::get(export))
+            .route("/api/v2/torrents/files", axum::routing::get(files))
             .with_state(f.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3588,7 +3780,7 @@ mod qbit_session_tests {
         let q = Qbit::login_with_timeout(&creds, std::time::Duration::from_millis(150))
             .await
             .unwrap();
-        let err = q.export_once("slow").await.unwrap_err().0;
+        let err = q.fetch_once("export", "slow").await.unwrap_err().0;
         assert!(err.network);
         assert!(
             err.message.to_lowercase().contains("timed out"),
@@ -4071,6 +4263,7 @@ mod qbit_session_tests {
             tags: Vec::new(),
             source: Source::File(path),
             size: 0,
+            skips_files: false,
             settings: Default::default(),
             dates: Default::default(),
         }

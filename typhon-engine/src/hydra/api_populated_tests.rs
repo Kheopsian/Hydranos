@@ -1137,6 +1137,7 @@ async fn an_imported_torrent_keeps_its_dates() {
             note: None,
             settings: Default::default(),
             dates,
+            file_prio: Vec::new(),
         });
         let engine = super::import_engine(&s.state);
         let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
@@ -1206,6 +1207,7 @@ async fn an_imported_cross_seed_with_other_bytes_is_isolated_stopped_and_said_so
         note: None,
         settings: Default::default(),
         dates: Default::default(),
+        file_prio: Vec::new(),
     };
     assert_eq!(
         add(req(torrent_over("Pack", &[("E01.mkv", &first)], 16384))),
@@ -1250,6 +1252,116 @@ async fn an_imported_cross_seed_with_other_bytes_is_isolated_stopped_and_said_so
         !own.join("Pack").join("E01.mkv").exists(),
         "a file of another size was linked in"
     );
+}
+
+/// ⭐ #95: a torrent qBittorrent called complete with one file left out. It
+/// used to go in trusted whole and end in error over the file that is not
+/// there. It is checked, seeds what it holds, reads as done to the clients
+/// that poll it, and claims nothing it lacks; the file wanted again, it is a
+/// download again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_torrent_with_a_skipped_file_seeds_what_it_holds() {
+    use crate::importer::{AddPlan, AddRequest, Added};
+    use std::sync::atomic::Ordering::Relaxed;
+    use typhon_engine::torrent::meta::TorrentStatus;
+    let s = st("imp-skip");
+    let dir = s.dir.join("tv");
+    std::fs::create_dir_all(dir.join("Pack")).unwrap();
+    // Piece 0 and 1 are E01's, 2 and 3 are E02's alone.
+    let one: Vec<u8> = (0..32_768u32).map(|i| (i % 241) as u8).collect();
+    let two: Vec<u8> = (0..32_768u32).map(|i| (i % 239) as u8).collect();
+    std::fs::write(dir.join("Pack/E01.mkv"), &one).unwrap();
+    // Pre-allocated by the source client: full length, all zeros.
+    std::fs::write(dir.join("Pack/E02.mkv"), vec![0u8; two.len()]).unwrap();
+    let bytes = torrent_over("Pack", &[("E01.mkv", &one), ("E02.mkv", &two)], 16384);
+    let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).unwrap();
+    let hash = typhon_engine::torrent::hex_encode(&meta.info_hash);
+    let engine = s
+        .state
+        .engines
+        .get(&super::import_engine(&s.state))
+        .unwrap();
+    let blob = bytes.clone();
+    engine
+        .manager
+        .set_blob_source(std::sync::Arc::new(move |_: &str| Some(blob.clone())));
+    let added = super::import_add(&s.state)(AddRequest {
+        bytes,
+        category: String::new(),
+        tags: String::new(),
+        plan: AddPlan {
+            save_path: dir.to_string_lossy().into_owned(),
+            paused: false,
+            // Refused even when asked: a file is skipped.
+            seed_mode: true,
+        },
+        uploaded: 0,
+        downloaded: 0,
+        note: None,
+        settings: Default::default(),
+        dates: typhon_engine::torrent::AddDates {
+            added: Some(1_500_000_000),
+            completed: Some(1_500_000_600),
+        },
+        file_prio: vec![1, 0],
+    });
+    assert_eq!(added, Ok(Added::Resumed));
+    let t = engine.manager.get(&meta.info_hash).expect("added");
+    for _ in 0..400 {
+        if !t.rechecking.load(Relaxed) && t.selection_done() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        t.is_partial_seed(),
+        "checked, and holds what it wants: {}",
+        typhon_engine::rpc::dispatch::torrent_to_json(&t)
+    );
+    // Its added date came along; it is done as of the check, not of a date
+    // the check did not confirm.
+    assert_eq!(t.added_time, 1_500_000_000);
+    assert!(t.completed_time.load(Relaxed) > 1_500_000_600);
+    // Nothing is claimed that is not held.
+    assert_eq!(t.status.load(Relaxed), TorrentStatus::Downloading as u8);
+    assert_eq!(t.have_bitfield()[0], 0b1100_0000);
+    assert_eq!((t.bytes_left(), t.bytes_to_fetch()), (32_768, 0));
+    assert_eq!(super::file_done_bytes(&t), vec![Some(32_768), Some(0)]);
+    // What the clients read: done, on the files wanted.
+    let native = typhon_engine::rpc::dispatch::torrent_to_json(&t);
+    assert_eq!(native["state"], "seeding", "{native}");
+    assert_eq!(native["progress"], 1.0);
+    let row = crate::row::build(&native, &Default::default(), "local");
+    let q = crate::qbitrow::build(&row, "hoard", 0);
+    assert_eq!(q["state"], "stalledUP", "{q}");
+    assert_eq!(
+        (&q["size"], &q["total_size"], &q["amount_left"]),
+        (&32_768.into(), &65_536.into(), &0.into())
+    );
+    // It is what a restart reads back.
+    let saved = engine.manager.export_state(&meta.info_hash).unwrap();
+    assert_eq!(saved.download_order.unwrap().file_prio, vec![1, 0]);
+
+    // Wanted after all, by the shim's own route.
+    let app = super::router(s.state.clone());
+    use tower::ServiceExt;
+    let resp = app
+        .oneshot(
+            axum::http::Request::post(format!(
+                "/api/v2/torrents/filePrio?hash={hash}&id=1&priority=1"
+            ))
+            .header("X-API-Key", KEY)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!t.is_partial_seed() && t.wants_pieces());
+    assert_eq!(t.bytes_to_fetch(), 32_768);
+    let native = typhon_engine::rpc::dispatch::torrent_to_json(&t);
+    assert_eq!(native["state"], "downloading", "{native}");
+    assert_eq!(native["progress"], 0.5);
 }
 
 /// The Performance cards need the daemon's read cache and whether the host has

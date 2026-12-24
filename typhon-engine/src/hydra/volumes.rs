@@ -590,7 +590,8 @@ struct Tally {
 impl Tally {
     fn add(&mut self, t: &Arc<typhon_engine::torrent::meta::TorrentState>) {
         let core = typhon_engine::rpc::dispatch::torrent_core(t);
-        self.add_sizes(t.meta.total_size, core.total_done);
+        // Held and still to come: a skipped file is no promise of disk space.
+        self.add_sizes(core.total_done + t.bytes_to_fetch(), core.total_done);
     }
 
     fn add_sizes(&mut self, total_size: u64, total_done: u64) {

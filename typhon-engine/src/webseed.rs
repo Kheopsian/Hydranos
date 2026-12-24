@@ -760,7 +760,7 @@ fn wants_webseed(t: &TorrentState) -> bool {
         return false;
     }
     match t.picker.get() {
-        Some(p) => !p.lock().unwrap().is_complete(),
+        Some(p) => p.lock().unwrap().wants_any(),
         None => false,
     }
 }
@@ -823,7 +823,7 @@ fn reserve_run(
         && next < meta.num_pieces()
         && files_in_span(meta, first, next) <= SPAN_MAX_FILES
     {
-        if p.has_piece(next) || p.is_pending(next) {
+        if p.has_piece(next) || p.is_pending(next) || !p.is_wanted(next) {
             break;
         }
         let sz = meta.piece_size(next);
