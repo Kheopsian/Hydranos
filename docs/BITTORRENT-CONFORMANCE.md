@@ -90,7 +90,7 @@ and `interop`).
 | 33 | DHT scrape | Implemented: an estimate shown when no tracker gave a count. Display only, never for a private torrent |
 | 48 | Scrape | Only for torrents no tracker has answered an announce for (queued, stopped): counts only, at most 5000 per engine every 5 min |
 | 52 | BitTorrent v2 | Implemented for `.torrent` files: v2-only (SHA-256 merkle checks, truncated SHA-256 as the identity) and hybrid (checked through its v1 hashes). A magnet with only a v2 hash is refused by name |
-| 54 | Lost pieces (`lt_donthave`) | Implemented, sent and read. Never for a private torrent, which offers no extension |
+| 54 | Lost pieces (`lt_donthave`) | Implemented, sent and read. One session is heard for as many losses as the torrent has pieces, and the rest are ignored. Never for a private torrent, which offers no extension |
 | 55 | Hole punching (`ut_holepunch`) | Implemented. Never for a private torrent |
 | — | MSE/PE encrypted connections | Implemented, both directions |
 
@@ -457,6 +457,7 @@ interoperability suite, which needs Docker.
 | …and with a full bitfield when it is off | BEP 3 | `the_same_seed_opens_with_a_bitfield_when_fast_is_off` |
 | An extended message is id 20 then the sub id | BEP 10 | `bep10_an_extended_message_is_id_twenty_then_the_sub_id` |
 | A lost piece is told to the peers that speak `lt_donthave`, and a Have follows once it is back | BEP 54 | `bep54_a_seed_that_loses_a_piece_tells_its_peer_and_says_when_it_is_back` |
+| A peer cannot repeat a loss forever | BEP 54 | `bep54_a_peer_cannot_repeat_a_loss_forever` |
 | `lt_donthave` carries the piece index, big-endian | BEP 54 | `bep54_a_dont_have_is_the_piece_index_big_endian` |
 | A 4-byte big-endian length prefix | BEP 3 | `bep3_the_length_prefix_is_four_bytes_big_endian` |
 | A keepalive is a length of zero | BEP 3 | `bep3_a_keepalive_is_a_length_of_zero_and_no_payload` |
