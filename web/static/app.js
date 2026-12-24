@@ -10765,8 +10765,8 @@ function _renderTrackerAlerts(badges) {
                 };
                 tab.appendChild(badgesEl);
             }
-            const html = (red ? `<button type="button" data-alert="red" class="tab-badge red" title="${esc(actionHint + " " + hint)}">${esc(action)}</button>` : "")
-                + (amber ? `<button type="button" data-alert="amber" class="tab-badge amber" title="${esc(connectionHint + " " + hint)}">${esc(connection)}</button>` : "");
+            const html = (red ? `<button type="button" data-alert="red" class="tab-badge red" aria-label="${esc(action)}" title="${esc(action + ". " + actionHint + " " + hint)}">${esc(red)}</button>` : "")
+                + (amber ? `<button type="button" data-alert="amber" class="tab-badge amber" aria-label="${esc(connection)}" title="${esc(connection + ". " + connectionHint + " " + hint)}">${esc(amber)}</button>` : "");
             if (badgesEl.innerHTML !== html) badgesEl.innerHTML = html;
         }
     }

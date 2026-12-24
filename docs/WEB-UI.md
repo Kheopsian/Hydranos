@@ -26,8 +26,9 @@ With it enabled, a search like `films favourites mkv` can match a category, a ta
 and a file name on the same torrent. Click a filter heading to fold it.
 A dot marks a group with active filters. The browser remembers each fold.
 
-Click **Action needed** or **Connection** beside Trackers to show only the
-affected hosts. A host in both groups counts once under **Action needed**.
+Click the red count (**Action needed**) or the amber count (**Connection**)
+beside Trackers to show only the affected hosts. Hover over a count for details.
+A host in both groups counts once under **Action needed**.
 Click **All trackers** to reset. Open an error breakdown and select **Show
 the torrents** to filter Hoard by engine, tracker and current error classes.
 An error from the last hour may have cleared, and a failed address check

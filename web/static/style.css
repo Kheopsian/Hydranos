@@ -2070,6 +2070,12 @@ footer {
     .race-filter-bar input[type="text"] { max-width: 100%; }
     .hoard-filter-bar,
     .race-filter-bar { flex-wrap: wrap; }
+    /* Keep the file option and selection controls together, ahead of the
+       variable-width result count. Give the search field its own line. */
+    .hoard-filter-bar { gap: 8px; }
+    .hoard-filter-bar input[type="text"] { flex-basis: 100%; order: -1; }
+    .hoard-filter-bar .search-files,
+    .hoard-filter-bar .btn-select-all { order: -1; }
     /* A phone has no room for one line: the chips get their own and wrap. */
     .hoard-chips-state { flex: 1 1 100%; flex-wrap: wrap; }
 
@@ -4897,7 +4903,7 @@ button.exit-ip-stat { font: inherit; color: inherit; background: transparent; te
 }
 
 /* Tracker warnings retain their meaning without relying on colour or hover. */
-.tracker-alert-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
+.tracker-alert-badges { display: inline-flex; gap: 4px; margin-left: 6px; }
 .tracker-alert-badges .tab-badge { margin-left: 0; white-space: nowrap; }
 #tracker-alert-summary { line-height: 1.6; margin-bottom: 12px; }
 .search-files { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; cursor: pointer; }

@@ -17,9 +17,15 @@ const document = {
 const t = (s, v={}) => s.replace('{n}',v.n);
 const render = new Function('document','t','esc',grab('_renderTrackerAlerts')+';return _renderTrackerAlerts;')(document,t,String);
 render({trackers_red:1,trackers_amber:9});
-assert(badge.innerHTML.includes('Action needed: 1'));
-assert(badge.innerHTML.includes('Connection: 9'));
-assert(!badge.innerHTML.includes('>10<'));
+function checkBadge(color, label, count) {
+    const button = badge.innerHTML.split('</button>').find(s => s.includes('data-alert="' + color + '"'));
+    assert(button && button.startsWith('<button '));
+    assert(button.includes('aria-label="' + label + '"'));
+    assert(button.includes('title="' + label + '. '));
+    assert.equal(button.slice(button.indexOf('>') + 1), String(count));
+}
+checkBadge('red', 'Action needed: 1', 1);
+checkBadge('amber', 'Connection: 9', 9);
 assert(summary.textContent.includes('Distinct trackers'));
 assert(summary.textContent.includes('last hour'));
 assert(summary.textContent.includes('Hidden and muted'));
@@ -42,7 +48,8 @@ const french = (s, v={}) => (fr[s] || s).replace('{n}', v.n);
 assert.equal(french('Action'), 'Action');
 const renderFrench = new Function('document','t','esc',grab('_renderTrackerAlerts')+';return _renderTrackerAlerts;')(document,french,String);
 renderFrench({trackers_red:1,trackers_amber:9});
-assert(badge.innerHTML.includes('À corriger : 1'));
+checkBadge('red', 'À corriger : 1', 1);
+checkBadge('amber', french('Connection: {n}', {n:9}), 9);
 assert(summary.textContent.includes('À corriger:'));
 assert(!summary.textContent.includes('Action:'));
 

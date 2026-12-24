@@ -162,8 +162,8 @@ the **[Wiki](https://github.com/Kheopsian/Hydranos/wiki)**:
 - [Troubleshooting](https://github.com/Kheopsian/Hydranos/wiki/Troubleshooting) · [Known Limitations](https://github.com/Kheopsian/Hydranos/wiki/Known-Limitations)
 
 RSS feed types, Torznab URLs and where the API key goes:
-[`docs/RSS-FEEDS.md`](docs/RSS-FEEDS.md). Adding torrents from the browser and reading
-the exit-IP panel: [`docs/WEB-UI.md`](docs/WEB-UI.md). API reference:
+[`docs/RSS-FEEDS.md`](docs/RSS-FEEDS.md). Adding torrents, filtering trackers by the red and amber
+counts, and reading the exit-IP panel: [`docs/WEB-UI.md`](docs/WEB-UI.md). API reference:
 [`docs/API.md`](docs/API.md). Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md). Companion VPS relay:
 [hydra-relay](https://github.com/Kheopsian/hydra-relay).
 
