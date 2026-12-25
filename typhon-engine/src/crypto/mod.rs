@@ -6,5 +6,5 @@
 mod dh768;
 pub mod mse;
 pub mod rc4;
-mod resync;
+pub(crate) mod resync;
 pub mod stream;

@@ -74,7 +74,7 @@ pub(crate) fn keypair_from(key: PrivateKey) -> (PrivateKey, PublicKey) {
 
 /// Whether a peer's public key lies in `2..=p-2`. With 0, 1, p-1 or anything
 /// from p up, the shared secret is a constant anyone can work out.
-fn check_public_key(their_pubkey: &PublicKey) -> Result<(), String> {
+pub(crate) fn check_public_key(their_pubkey: &PublicKey) -> Result<(), String> {
     if dh768::is_degenerate(their_pubkey) {
         return Err("degenerate Diffie-Hellman public key".into());
     }

@@ -17,6 +17,7 @@ bytes = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 tokio = { version = "1", features = ["rt", "io-util"] }
 serde_json = "1"
+num-bigint = "0.4"
 typhon-engine = { path = "../typhon-engine" }
 
 # The same patches as typhon-engine/Cargo.toml: a [patch] only counts in the
@@ -129,6 +130,20 @@ bench = false
 [[bin]]
 name = "mse_handshake"
 path = "fuzz_targets/mse_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mse_dh"
+path = "fuzz_targets/mse_dh.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mse_resync"
+path = "fuzz_targets/mse_resync.rs"
 test = false
 doc = false
 bench = false

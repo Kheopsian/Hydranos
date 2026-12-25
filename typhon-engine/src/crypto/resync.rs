@@ -17,7 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 /// asks for more than what must still come, so at most `after` bytes are read
 /// past the mark: the rest of the handshake uses them up, and the peer's first
 /// messages stay in the stream.
-pub(super) async fn read_past<S: AsyncRead + Unpin>(
+pub(crate) async fn read_past<S: AsyncRead + Unpin>(
     stream: &mut S,
     mark: &[u8],
     max: usize,

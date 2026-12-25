@@ -16,6 +16,8 @@ own `Cargo.lock`, so `libfuzzer-sys` never enters typhon-engine's lockfile, and
 | `http_announce`, `http_scrape` | HTTP tracker reply bodies |
 | `udp_tracker` | BEP 15 connect / announce / scrape replies |
 | `mse_handshake` | the MSE / PE handshake (BEP 8), both sides, with fixed keys so the input reaches the stages behind the key exchange |
+| `mse_dh` | the arithmetic of the MSE key exchange, every result compared with `num-bigint` |
+| `mse_resync` | the search for the end of the MSE padding, compared with a byte-by-byte one, reads of any size |
 | `lsd_announce` | BEP 14 `BT-SEARCH` datagrams |
 | `proxy_protocol` | the PROXY protocol v2 header in front of an inbound handshake |
 | `magnet_uri` | `magnet:?` links (`typhon_engine::magnet_uri`) |

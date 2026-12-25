@@ -47,6 +47,8 @@ jobs:
           - http_scrape
           - udp_tracker
           - mse_handshake
+          - mse_dh
+          - mse_resync
           - lsd_announce
           - proxy_protocol
           - magnet_uri

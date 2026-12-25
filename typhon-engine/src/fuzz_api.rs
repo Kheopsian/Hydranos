@@ -43,6 +43,22 @@ pub fn mse_secret(their_public: &[u8], seed: &[u8; 20]) -> Vec<u8> {
     crate::crypto::mse::compute_secret(their_public, seed).to_vec()
 }
 
+/// Whether a peer that sends this 96-byte public key is dropped.
+pub fn mse_refuses(their_public: &[u8]) -> bool {
+    let their_public = their_public.try_into().expect("a 96-byte public key");
+    crate::crypto::mse::check_public_key(their_public).is_err()
+}
+
+/// The search for the end of the padding.
+pub async fn mse_read_past<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+    mark: &[u8],
+    max: usize,
+    after: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    crate::crypto::resync::read_past(stream, mark, max, after).await
+}
+
 /// An RC4 stream keyed as the handshake keys it, 1024 bytes discarded:
 /// `prefix` is `keyA` or `keyB`.
 pub fn mse_rc4(prefix: &[u8], secret: &[u8], skey: &[u8]) -> crate::crypto::rc4::Rc4 {
