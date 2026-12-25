@@ -1975,7 +1975,9 @@ pub async fn serve_block_sendfile(
                     sock.as_raw_fd(),
                     header[hoff..].as_ptr() as *const libc::c_void,
                     header.len() - hoff,
-                    libc::MSG_NOSIGNAL,
+                    // The body follows at once: without MSG_MORE, TCP_NODELAY
+                    // sends these 13 bytes as a packet of their own.
+                    libc::MSG_NOSIGNAL | libc::MSG_MORE,
                 )
             };
             if n < 0 {
