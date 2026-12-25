@@ -20,6 +20,7 @@ use sha1::{Digest, Sha1};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::rc4::Rc4;
+use super::resync::{read_past, PutBack};
 use crate::peer::transport::PeerTransport;
 
 /// How many inbound handshakes may be inside a Diffie-Hellman modpow at once:
@@ -48,6 +49,12 @@ const VC: [u8; 8] = [0u8; 8];
 const CRYPTO_RC4: u32 = 0x02;
 /// The longest PadC the spec allows.
 const MAX_PAD_C: usize = 512;
+/// What always follows HASH('req1') before the initiator waits for us:
+/// HASH('req2') ^ HASH('req3'), VC, crypto_provide, len(PadC), len(IA).
+const AFTER_REQ1: usize = 20 + 8 + 4 + 2 + 2;
+/// What always follows ENCRYPT(VC) before the receiver waits for us:
+/// crypto_select, len(PadD), the BitTorrent handshake.
+const AFTER_VC: usize = 4 + 2 + 68;
 /// The longest initial payload read from an incoming peer. It carries the
 /// 68-byte BitTorrent handshake.
 const MAX_IA: usize = 512;
@@ -283,7 +290,7 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     //
     // VC is eight zero bytes, so its ciphertext is exactly the first eight bytes
     // of our decrypt keystream. Derive that pattern from a throwaway key with
-    // the same inputs, then slide a window over the raw stream until it matches.
+    // the same inputs, then look for it in the raw stream.
     // `dec` is left untouched until the sync point is found, so its keystream
     // stays aligned with the real ciphertext.
     const MAX_PAD_B: usize = 512;
@@ -293,28 +300,13 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         probe.process(&mut buf);
         buf
     };
-    let mut window = [0u8; 8];
-    stream
-        .read_exact(&mut window)
+    // The spec caps PadB at 512; past that the peer is not speaking MSE at us
+    // and reading further would hang on a hostile or desynced stream.
+    let past = read_past(stream, &expected_vc, MAX_PAD_B + VC.len(), AFTER_VC)
         .await
-        .map_err(|e| format!("step5 VC sync init: {}", e))?;
-    let mut slid = 0usize;
-    while window != expected_vc {
-        if slid >= MAX_PAD_B {
-            // Spec caps PadB at 512; past that the peer is not speaking MSE at
-            // us and reading further would hang on a hostile or desynced stream.
-            return Err(format!(
-                "VC not found after sliding {} bytes (PadB overrun)",
-                slid
-            ));
-        }
-        window.rotate_left(1);
-        stream
-            .read_exact(&mut window[7..8])
-            .await
-            .map_err(|e| format!("step5 VC slide: {}", e))?;
-        slid += 1;
-    }
+        .map_err(|e| format!("step5 VC sync: {}", e))?
+        .ok_or_else(|| format!("VC not found within {} bytes (PadB overrun)", MAX_PAD_B))?;
+    let stream = &mut PutBack::new(past, stream);
     // Synced. VC itself consumed eight bytes of keystream — burn them on the
     // real key so the reads below decrypt at the right offset.
     let mut vc_consume = VC;
@@ -360,6 +352,8 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|e| format!("step6 read BT handshake: {}", e))?;
     dec.process(&mut hs_buf);
+    // The caller goes on with the stream itself.
+    debug_assert!(stream.is_drained());
 
     // Parse BT handshake
     if hs_buf[0] != 19 || &hs_buf[1..20] != b"BitTorrent protocol" {
@@ -540,39 +534,14 @@ async fn handshake_incoming_keyed_gated<S: AsyncRead + AsyncWrite + Unpin>(
             .map_err(|e| format!("spawn_blocking(compute_secret): {}", e))?
     };
 
-    // Read HASH('req1', S) - 20 bytes
-    // May need to skip PadA first — but we don't know its length.
-    // Read bytes until we find req1 hash match.
-    // Strategy: read 20 bytes at a time, check if it matches HASH('req1', S).
-    // PadA is 0-512 bytes. We'll buffer and scan.
+    // HASH('req1', S) marks the end of PadA, whose length is never sent. What
+    // is read past it is put back in front for the reads below.
     let expected_req1 = sha1_combine(b"req1", &s);
-
-    let mut scan_buf = Vec::with_capacity(512 + 20);
-    // We may have already consumed Ya (96 bytes). PadA follows.
-    // Read in chunks looking for req1 hash
-    let mut found_req1 = false;
-    let mut attempts = 0;
-    while attempts < 600 {
-        let mut byte = [0u8; 1];
-        stream
-            .read_exact(&mut byte)
-            .await
-            .map_err(|e| e.to_string())?;
-        scan_buf.push(byte[0]);
-        attempts += 1;
-
-        if scan_buf.len() >= 20 {
-            let tail = &scan_buf[scan_buf.len() - 20..];
-            if tail == expected_req1 {
-                found_req1 = true;
-                break;
-            }
-        }
-    }
-
-    if !found_req1 {
-        return Err("could not find req1 hash in MSE handshake".into());
-    }
+    let past = read_past(stream, &expected_req1, 600, AFTER_REQ1)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("could not find req1 hash in MSE handshake")?;
+    let stream = &mut PutBack::new(past, stream);
 
     // Read HASH('req2', SKEY) XOR HASH('req3', S) — 20 bytes
     let mut req2_xor_buf = [0u8; 20];
@@ -692,6 +661,8 @@ async fn handshake_incoming_keyed_gated<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| e.to_string())?;
 
     let theirs = their_handshake(stream, ia, Some(&mut dec), &skey).await?;
+    // The caller goes on with the stream itself.
+    debug_assert!(stream.is_drained());
 
     Ok((enc, dec, theirs))
 }

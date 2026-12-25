@@ -5,4 +5,5 @@
 
 pub mod mse;
 pub mod rc4;
+mod resync;
 pub mod stream;
