@@ -2177,18 +2177,22 @@ async fn read_range(
                 msg: format!("open {:?}: {}", full_path, e),
             })?;
 
-            let mut buf = vec![0u8; op.length as usize];
+            // Read straight into `result`. A `vec![0; n]` per read was copied
+            // here afterwards, and jemalloc zeroes a recycled block that size
+            // with madvise: page faults and a TLB flush for every slice.
+            let at = result.len();
+            result.resize(at + op.length as usize, 0);
 
-            serve_read(&file, &full_path, &mut buf, op.file_offset).map_err(|e| ReadFailure {
-                missing: false,
-                unreadable: true,
-                msg: match classify_io(e) {
-                    PieceRead::Unreadable(why) => format!("pread {:?}: {}", full_path, why),
-                    _ => format!("pread {:?}: the file ends early", full_path),
-                },
+            serve_read(&file, &full_path, &mut result[at..], op.file_offset).map_err(|e| {
+                ReadFailure {
+                    missing: false,
+                    unreadable: true,
+                    msg: match classify_io(e) {
+                        PieceRead::Unreadable(why) => format!("pread {:?}: {}", full_path, why),
+                        _ => format!("pread {:?}: the file ends early", full_path),
+                    },
+                }
             })?;
-
-            result.extend_from_slice(&buf);
         }
 
         Ok::<Bytes, ReadFailure>(Bytes::from(result))
