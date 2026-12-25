@@ -985,24 +985,22 @@ pub(super) fn qbit_value_cmp(a: &serde_json::Value, b: &serde_json::Value) -> st
 /// and hash filters applied *before* each row is built.
 ///
 /// Filtering here rather than over the finished list is the whole point.
-/// Building a row serialises a torrent to JSON, so an unfiltered build is the
-/// entire library every time -- and the *arr stack, cross-seed and autobrr each
-/// poll this endpoint several times a minute. The category a row is filtered on
-/// is the one it will be reported under, engine-name fallback included, so a
-/// client that asks for what it sees gets it back.
+/// An unfiltered build is the entire library every time -- and the *arr stack,
+/// cross-seed and autobrr each poll this endpoint several times a minute. The
+/// category a row is filtered on is the one it will be reported under,
+/// engine-name fallback included, so a client that asks for what it sees gets
+/// it back.
 pub(crate) fn engine_qbit_rows(
     state: &AppState,
     engine_id: &str,
     now: i64,
     category: Option<&str>,
     hashes: Option<&std::collections::HashSet<String>>,
-) -> Vec<serde_json::Value> {
+) -> Vec<crate::qbitrow::Row> {
     let Some(engine) = state.engines.get(engine_id) else {
         return Vec::new();
     };
 
-    let agent = local_agent(engine_id);
-    let empty = crate::row::StoreFacts::default();
     let mut rows = Vec::new();
     // Torrents a job is moving the data of, queued or running, are reported
     // `moving`, as qBittorrent does: Sonarr and Radarr read it as still
@@ -1025,6 +1023,27 @@ pub(crate) fn engine_qbit_rows(
     let share_own = crate::sharelimits::overrides(state);
     let share_follow = crate::sharelimits::TorrentShareLimits::default();
 
+    let listed = |torrent: &std::sync::Arc<typhon_engine::torrent::meta::TorrentState>,
+                  hash: String,
+                  stored: crate::row::StoreFacts| {
+        let own = share_own.get(&hash).unwrap_or(&share_follow);
+        let is_moving = moving.contains(&hash);
+        let facts = crate::qbitrow::Facts::from_torrent(torrent, hash, stored, now);
+        let mut row = crate::qbitrow::Row::new(facts, engine_id, now);
+        if is_moving {
+            row.state = "moving";
+        }
+        if let Some(url) = torrent.live_trackers.read().iter().flatten().next() {
+            row.tracker = url.clone();
+        }
+        let (up_cap, down_cap) = torrent.rate_limits();
+        row.up_limit = qbit_limit_field(up_cap);
+        row.dl_limit = qbit_limit_field(down_cap);
+        (row.seq_dl, row.f_l_piece_prio) = torrent.download_order_flags();
+        row.set_share_limits(own, &share_engine);
+        row
+    };
+
     // *arr asks by category and nothing else, over and over. Walking the whole
     // catalogue to keep one category cost 1.5 s per poll on a 300k library:
     // 300k StoreFacts built, 1972 kept.
@@ -1040,13 +1059,13 @@ pub(crate) fn engine_qbit_rows(
                 .facts_in_category(engine_id, wanted)
                 .unwrap_or_default()
         };
-        for (hash, torrent_facts) in facts.iter() {
+        for (hash, stored) in facts {
             if let Some(only) = hashes {
-                if !only.contains(hash) {
+                if !only.contains(&hash) {
                     continue;
                 }
             }
-            let Ok(key) = typhon_engine::torrent::hex_decode(hash) else {
+            let Ok(key) = typhon_engine::torrent::hex_decode(&hash) else {
                 continue;
             };
             // The store can name a torrent the engine no longer holds. It is
@@ -1055,30 +1074,7 @@ pub(crate) fn engine_qbit_rows(
             let Some(torrent) = engine.manager.get(&key) else {
                 continue;
             };
-            let raw = typhon_engine::rpc::dispatch::torrent_to_json(&torrent);
-            let native = crate::row::build(&raw, torrent_facts, &agent);
-            let mut row = crate::qbitrow::build(&native, engine_id, now);
-            if moving.contains(hash) {
-                row["state"] = "moving".into();
-            }
-            // The tracker qBittorrent reports: the first one announced to. 4.3
-            // left it empty, so cross-seed and the *arrs could not tell which
-            // tracker a torrent belonged to.
-            if let Some(url) = torrent.live_trackers.read().iter().flatten().next() {
-                row["tracker"] = serde_json::Value::String(url.clone());
-            }
-            let (up_cap, down_cap) = torrent.rate_limits();
-            row["up_limit"] = qbit_limit_field(up_cap).into();
-            row["dl_limit"] = qbit_limit_field(down_cap).into();
-            let (seq_dl, f_l_piece_prio) = torrent.download_order_flags();
-            row["seq_dl"] = seq_dl.into();
-            row["f_l_piece_prio"] = f_l_piece_prio.into();
-            crate::sharelimits::fill_qbit_row(
-                &mut row,
-                share_own.get(hash.as_str()).unwrap_or(&share_follow),
-                &share_engine,
-            );
-            rows.push(row);
+            rows.push(listed(&torrent, hash, stored));
         }
         return rows;
     }
@@ -1087,7 +1083,7 @@ pub(crate) fn engine_qbit_rows(
     // there are a few of them (a client polling its own queue by hash), the
     // whole session otherwise. The bound keeps the query inside SQLite's limit
     // on bound variables; past it the whole session is the cheaper read.
-    let facts = {
+    let mut facts = {
         let store = state.store.read().unwrap();
         match hashes {
             Some(wanted) if wanted.len() <= NAMED_HASHES_QUERY_MAX => {
@@ -1100,48 +1096,62 @@ pub(crate) fn engine_qbit_rows(
         }
     };
 
-    for torrent in engine.manager.all().iter() {
+    let torrents = engine.manager.all();
+    // The whole library is asked for: one allocation, not a list of megabytes
+    // that is copied each time it doubles.
+    if category.is_none() && hashes.is_none() {
+        rows.reserve_exact(torrents.len());
+    }
+    for torrent in &torrents {
         let hash = typhon_engine::torrent::hex_encode(&torrent.info_hash);
         if let Some(wanted) = hashes {
             if !wanted.contains(&hash) {
                 continue;
             }
         }
-        let torrent_facts = facts.get(&hash).unwrap_or(&empty);
+        let stored = facts.remove(&hash).unwrap_or_default();
         if let Some(wanted) = category {
-            let effective = if torrent_facts.category.is_empty() {
+            let effective = if stored.category.is_empty() {
                 engine_id
             } else {
-                torrent_facts.category.as_str()
+                stored.category.as_str()
             };
             if effective != wanted {
                 continue;
             }
         }
-        let raw = typhon_engine::rpc::dispatch::torrent_to_json(torrent);
-        let native = crate::row::build(&raw, torrent_facts, &agent);
-        let mut row = crate::qbitrow::build(&native, engine_id, now);
-        if moving.contains(&hash) {
-            row["state"] = "moving".into();
+        rows.push(listed(torrent, hash, stored));
+    }
+    rows
+}
+
+/// Every engine's rows, not only race and hoard's, and each torrent once: a
+/// torrent held by two engines was listed twice, which a client reads as two
+/// torrents with one hash. The first engine holding it answers.
+fn qbit_listed_rows(
+    state: &AppState,
+    now: i64,
+    category: Option<&str>,
+    hashes: Option<&std::collections::HashSet<String>>,
+) -> Vec<crate::qbitrow::Row> {
+    let mut rows = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<String> = state
+        .engines
+        .engines()
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    for engine in &ids {
+        let mut held = engine_qbit_rows(state, engine, now, category, hashes);
+        held.retain(|row| seen.insert(row.hash.clone()));
+        // One engine often holds nearly everything: its list is kept, not
+        // copied row by row into another.
+        if rows.is_empty() {
+            rows = held;
+        } else {
+            rows.append(&mut held);
         }
-        // The tracker qBittorrent reports: the first one announced to. 4.3
-        // left it empty, so cross-seed and the *arrs could not tell which
-        // tracker a torrent belonged to.
-        if let Some(url) = torrent.live_trackers.read().iter().flatten().next() {
-            row["tracker"] = serde_json::Value::String(url.clone());
-        }
-        let (up_cap, down_cap) = torrent.rate_limits();
-        row["up_limit"] = qbit_limit_field(up_cap).into();
-        row["dl_limit"] = qbit_limit_field(down_cap).into();
-        let (seq_dl, f_l_piece_prio) = torrent.download_order_flags();
-        row["seq_dl"] = seq_dl.into();
-        row["f_l_piece_prio"] = f_l_piece_prio.into();
-        crate::sharelimits::fill_qbit_row(
-            &mut row,
-            share_own.get(hash.as_str()).unwrap_or(&share_follow),
-            &share_engine,
-        );
-        rows.push(row);
     }
     rows
 }
@@ -1194,75 +1204,39 @@ pub(super) async fn qbit_torrents_info(
     // null. Clients dereference the array directly -- cross-seed calls
     // torrents.find(...) straight on the parsed body -- so a null throws there
     // instead of reading as "no torrents".
-    // Every engine, not only race and hoard, and each torrent once: a torrent
-    // held by two engines was listed twice, which a client reads as two
-    // torrents with one hash. The first engine holding it answers.
-    let mut rows: Vec<serde_json::Value> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let ids: Vec<String> = state
-        .engines
-        .engines()
-        .iter()
-        .map(|e| e.id.clone())
-        .collect();
-    for engine in &ids {
-        for row in engine_qbit_rows(&state, engine, now, category.as_deref(), hashes.as_ref()) {
-            let h = row
-                .get("hash")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if seen.insert(h) {
-                rows.push(row);
-            }
-        }
-    }
+    let mut rows = qbit_listed_rows(&state, now, category.as_deref(), hashes.as_ref());
 
     if filter != "all" {
-        rows.retain(|row| {
-            let state = row
-                .get("state")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            qbit_filter_matches(state, &filter)
-        });
+        rows.retain(|row| qbit_filter_matches(row.state, &filter));
     }
 
     if let Some(wanted) = tag.as_deref() {
-        rows.retain(|row| {
-            row.get("tags")
-                .and_then(serde_json::Value::as_str)
-                .map(|tags| tags.split(',').any(|t| t.trim() == wanted))
-                .unwrap_or(false)
-        });
+        rows.retain(|row| row.tags.split(',').any(|t| t.trim() == wanted));
     }
 
-    let null = serde_json::Value::Null;
-    rows.sort_by(|a, b| {
-        let ordering = qbit_value_cmp(
-            a.get(&sort_field).unwrap_or(&null),
-            b.get(&sort_field).unwrap_or(&null),
-        );
+    // Only the page is written out. The sort key is read once per row, not at
+    // every comparison.
+    let mut order: Vec<(serde_json::Value, &crate::qbitrow::Row)> = rows
+        .iter()
+        .map(|row| (row.field(&sort_field), row))
+        .collect();
+    order.sort_by(|(a, _), (b, _)| {
+        let ordering = qbit_value_cmp(a, b);
         if reverse {
             ordering.reverse()
         } else {
             ordering
         }
     });
+    // Past the end is an empty page, not the whole list again.
+    let page: Vec<&crate::qbitrow::Row> = order
+        .into_iter()
+        .map(|(_, row)| row)
+        .skip(offset)
+        .take(if limit > 0 { limit } else { usize::MAX })
+        .collect();
 
-    if offset > 0 {
-        rows = if offset < rows.len() {
-            rows.split_off(offset)
-        } else {
-            // Past the end is an empty page, not the whole list again.
-            Vec::new()
-        };
-    }
-    if limit > 0 && limit < rows.len() {
-        rows.truncate(limit);
-    }
-
-    Json(rows).into_response()
+    Json(page).into_response()
 }
 
 /// `POST /api/v2/torrents/renameFile` (`hash`, `oldPath`, `newPath`): the same
@@ -1508,9 +1482,7 @@ pub(super) async fn qbit_torrent_properties(
     // The averages, computed as in the detail panel: upload over the time
     // since added, download over the time until completion.
     let dl_end = crate::row::download_end(added, int("completed_time"), now);
-    let avg = |bytes: &serde_json::Value, end: i64| {
-        crate::row::average_rate(bytes.as_i64().unwrap_or(0), added, end)
-    };
+    let avg = |bytes: i64, end: i64| crate::row::average_rate(bytes, added, end);
     // Connected peers are one count in this engine (seeds and leechers are not
     // told apart once connected): all of them are `peers`, and `seeds` -- the
     // connected seeds -- is not measured. The swarm totals are the tracker's.
@@ -1536,28 +1508,28 @@ pub(super) async fn qbit_torrent_properties(
         "creation_date": created.unwrap_or(-1),
         "dl_limit": qbit_limit_field(torrent.rate_limits().1),
         "dl_speed": native.get("download_rate").and_then(|v| v.as_i64()).unwrap_or(0),
-        "dl_speed_avg": avg(&listed["downloaded"], dl_end),
-        "eta": listed["eta"].clone(),
+        "dl_speed_avg": avg(listed.downloaded, dl_end),
+        "eta": listed.eta,
         "last_seen": last_seen,
         "nb_connections": connected,
         "peers": connected,
         "peers_total": int("swarm_leechers"),
         "piece_size": torrent.meta.piece_length,
         "save_path": save_path,
-        "seeding_time": listed["seeding_time"].clone(),
+        "seeding_time": listed.seeding_time,
         "seeds": 0,
         "seeds_total": int("swarm_seeds"),
-        "share_ratio": listed["ratio"].clone(),
+        "share_ratio": listed.ratio,
         "time_elapsed": now - added,
-        "total_downloaded": listed["downloaded"].clone(),
+        "total_downloaded": listed.downloaded,
         "total_downloaded_session": torrent.session_downloaded(),
         "total_size": native.get("total_size").and_then(|v| v.as_i64()).unwrap_or(0),
-        "total_uploaded": listed["uploaded"].clone(),
+        "total_uploaded": listed.uploaded,
         "total_uploaded_session": torrent.session_uploaded(),
         "total_wasted": 0,
         "up_limit": qbit_limit_field(torrent.rate_limits().0),
         "up_speed": native.get("upload_rate").and_then(|v| v.as_i64()).unwrap_or(0),
-        "up_speed_avg": avg(&listed["uploaded"], now),
+        "up_speed_avg": avg(listed.uploaded, now),
     });
     if let (Some(obj), serde_json::Value::Object(fields)) = (props.as_object_mut(), share) {
         obj.extend(fields);
@@ -3042,33 +3014,13 @@ pub(super) async fn qbit_torrents_count(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    (StatusCode::OK, qbit_all_rows(&state).len().to_string()).into_response()
-}
-
-/// Every torrent once, as `torrents/info` lists it unfiltered.
-pub(super) fn qbit_all_rows(state: &AppState) -> Vec<serde_json::Value> {
-    let now = now_secs();
-    let mut rows = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let ids: Vec<String> = state
-        .engines
-        .engines()
-        .iter()
-        .map(|e| e.id.clone())
-        .collect();
-    for engine in &ids {
-        for row in engine_qbit_rows(state, engine, now, None, None) {
-            let h = row
-                .get("hash")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if seen.insert(h) {
-                rows.push(row);
-            }
-        }
-    }
-    rows
+    (
+        StatusCode::OK,
+        qbit_listed_rows(&state, now_secs(), None, None)
+            .len()
+            .to_string(),
+    )
+        .into_response()
 }
 
 /// `sync/maindata`: the whole state, every time (`full_update: true`).
@@ -3087,12 +3039,9 @@ pub(super) async fn qbit_sync_maindata(
     guard!(state, headers, query);
     let rid = QBIT_SYNC_RID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let mut torrents = serde_json::Map::new();
-    for mut row in qbit_all_rows(&state) {
-        let hash = row
-            .get("hash")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    for row in qbit_listed_rows(&state, now_secs(), None, None) {
+        let hash = row.hash.clone();
+        let mut row = serde_json::json!(row);
         if let Some(o) = row.as_object_mut() {
             o.remove("hash");
         }

@@ -3517,7 +3517,7 @@ mod one_number_tests {
         // And the qBittorrent API, since 4.4: it answered 0 for every torrent
         // until then (the 3.x key spelling it reproduced, see qbitrow.rs).
         // *arr acts on this number, so it is the same one as everywhere else.
-        let qbit = serde_json::Value::Array(crate::api::engine_qbit_rows(
+        let qbit = serde_json::json!(crate::api::engine_qbit_rows(
             &s.state, "hoard", 0, None, None,
         ));
         let qbit = by_hash(&qbit, "hash");
