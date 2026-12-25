@@ -23,18 +23,6 @@ use super::rc4::Rc4;
 use super::resync::{read_past, PutBack};
 use crate::peer::transport::PeerTransport;
 
-/// How many inbound handshakes may be inside a Diffie-Hellman modpow at once:
-/// twice the cores. Past that they wait their turn, inside the handshake's
-/// own deadline, instead of all competing for the blocking pool; none is
-/// refused for it.
-fn dh_gate() -> &'static tokio::sync::Semaphore {
-    static GATE: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
-    GATE.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        tokio::sync::Semaphore::new((2 * cores).max(2))
-    })
-}
-
 /// The 768-bit MSE/PE prime, the same value libtorrent ships as its dh_prime.
 /// NOT RFC 2409 / Oakley group 1: the two share a long prefix and differ only in
 /// the last 24 hex digits, and *both* are valid 768-bit primes -- so swapping one
@@ -174,12 +162,7 @@ pub async fn handshake_outgoing_with(
     peer_id: &[u8; 20],
     rc4_only: bool,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
-    // DH modpow is ~1-3 ms of CPU. If run directly on a tokio worker thread,
-    // it blocks the reactor — with N concurrent dials we serialize those ms
-    // across workers and starve all other async tasks on those cores.
-    let (xa, ya_bytes) = tokio::task::spawn_blocking(gen_keypair)
-        .await
-        .map_err(|e| format!("spawn_blocking(gen_keypair): {}", e))?;
+    let (xa, ya_bytes) = gen_keypair();
     handshake_outgoing_keyed(stream, info_hash, peer_id, rc4_only, xa, ya_bytes).await
 }
 
@@ -221,14 +204,10 @@ pub(crate) async fn handshake_outgoing_keyed<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| format!("step2 read Yb: {}", e))?;
     check_public_key(&yb_bytes)?;
 
-    // Step 3: Compute shared secret — offload modpow to blocking pool.
-    let s = {
-        let yb_vec = yb_bytes.to_vec();
-        let xa_clone = xa.clone();
-        tokio::task::spawn_blocking(move || compute_secret(&yb_vec, &xa_clone))
-            .await
-            .map_err(|e| format!("spawn_blocking(compute_secret): {}", e))?
-    };
+    // Step 3: Compute shared secret. Here and in the other three places, on the
+    // worker itself: about 0.1 ms, less than handing it to a blocking thread
+    // and being woken again.
+    let s = compute_secret(&yb_bytes, &xa);
     let skey = info_hash;
 
     // Step 4: Send HASH('req1', S)
@@ -417,39 +396,8 @@ pub async fn handshake_incoming_with(
     info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
     rc4_only: bool,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
-    handshake_incoming_gated(
-        dh_gate(),
-        stream,
-        first_byte,
-        remaining_ya,
-        our_peer_id,
-        info_hash_lookup,
-        rc4_only,
-    )
-    .await
-}
-
-/// `handshake_incoming_with`, its two modpows taking a permit of `gate`.
-async fn handshake_incoming_gated(
-    gate: &tokio::sync::Semaphore,
-    stream: &mut PeerTransport,
-    first_byte: u8,
-    remaining_ya: &[u8],
-    our_peer_id: &(dyn Fn(&[u8; 20]) -> [u8; 20] + Sync),
-    info_hash_lookup: impl Fn(&[u8; 20]) -> Option<[u8; 20]>,
-    rc4_only: bool,
-) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
-    let (xb, yb_bytes) = {
-        let _permit = gate
-            .acquire()
-            .await
-            .map_err(|e| format!("dh gate: {}", e))?;
-        tokio::task::spawn_blocking(gen_keypair)
-            .await
-            .map_err(|e| format!("spawn_blocking(gen_keypair): {}", e))?
-    };
-    handshake_incoming_keyed_gated(
-        gate,
+    let (xb, yb_bytes) = gen_keypair();
+    handshake_incoming_ids(
         stream,
         first_byte,
         remaining_ya,
@@ -477,8 +425,7 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     yb_bytes: Vec<u8>,
 ) -> Result<(Rc4, Rc4, MseHandshakeResult), String> {
     let ours = *our_peer_id;
-    handshake_incoming_keyed_gated(
-        dh_gate(),
+    handshake_incoming_ids(
         stream,
         first_byte,
         remaining_ya,
@@ -491,9 +438,10 @@ pub(crate) async fn handshake_incoming_keyed<S: AsyncRead + AsyncWrite + Unpin>(
     .await
 }
 
+/// `handshake_incoming_keyed`, answering with the id `our_peer_id` gives for
+/// the torrent the exchange names.
 #[allow(clippy::too_many_arguments)]
-async fn handshake_incoming_keyed_gated<S: AsyncRead + AsyncWrite + Unpin>(
-    gate: &tokio::sync::Semaphore,
+async fn handshake_incoming_ids<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     first_byte: u8,
     remaining_ya: &[u8],
@@ -521,18 +469,7 @@ async fn handshake_incoming_keyed_gated<S: AsyncRead + AsyncWrite + Unpin>(
     first.extend_from_slice(&random_pad());
     stream.write_all(&first).await.map_err(|e| e.to_string())?;
 
-    // Compute shared secret (offload modpow to blocking pool).
-    let s = {
-        let _permit = gate
-            .acquire()
-            .await
-            .map_err(|e| format!("dh gate: {}", e))?;
-        let ya_vec: Vec<u8> = ya_bytes[..96].to_vec();
-        let xb_clone = xb.clone();
-        tokio::task::spawn_blocking(move || compute_secret(&ya_vec, &xb_clone))
-            .await
-            .map_err(|e| format!("spawn_blocking(compute_secret): {}", e))?
-    };
+    let s = compute_secret(&ya_bytes[..96], &xb);
 
     // HASH('req1', S) marks the end of PadA, whose length is never sent. What
     // is read past it is put back in front for the reads below.
@@ -1250,62 +1187,5 @@ mod crypto_method_tests {
         assert!(e.contains("RC4 required"), "{e}");
         offering(CRYPTO_RC4).await.expect("RC4 offered, taken");
         offering(0x03).await.expect("RC4 among others, taken");
-    }
-}
-
-#[cfg(test)]
-mod n4_dh_gate_tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// With no permit free, an inbound handshake waits instead of computing;
-    /// once one is free it goes through (and is refused only by the usual
-    /// unknown-skey rule, not for having waited).
-    #[tokio::test]
-    async fn n4_inbound_dh_waits_for_a_permit_and_is_not_refused() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = l.local_addr().unwrap();
-        let dial = tokio::spawn(async move {
-            let s = tokio::net::TcpStream::connect(at).await.unwrap();
-            let mut t = PeerTransport::Tcp(s);
-            let _ = handshake_outgoing(&mut t, &[0x11; 20], &[7u8; 20]).await;
-        });
-        let (s, _) = l.accept().await.unwrap();
-        let mut t = PeerTransport::Tcp(s);
-        let mut ya = [0u8; 96];
-        t.read_exact(&mut ya).await.unwrap();
-        let gate = tokio::sync::Semaphore::new(0);
-        let waiting = tokio::time::timeout(
-            Duration::from_millis(300),
-            handshake_incoming_gated(
-                &gate,
-                &mut t,
-                ya[0],
-                &ya[1..],
-                &|_: &[u8; 20]| [2u8; 20],
-                |_| None,
-                false,
-            ),
-        )
-        .await;
-        assert!(waiting.is_err(), "no permit free: the handshake must wait");
-        gate.add_permits(1);
-        let done = tokio::time::timeout(
-            Duration::from_secs(20),
-            handshake_incoming_gated(
-                &gate,
-                &mut t,
-                ya[0],
-                &ya[1..],
-                &|_: &[u8; 20]| [2u8; 20],
-                |_| None,
-                false,
-            ),
-        )
-        .await
-        .expect("a permit is free: the handshake proceeds");
-        let err = done.err().expect("unknown skey is refused");
-        assert!(err.contains("info_hash"), "refused for the skey: {err}");
-        dial.abort();
     }
 }
