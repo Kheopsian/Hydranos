@@ -185,6 +185,68 @@ fn record_ext_handshake(stats: &PeerStats, parsed: &extension::ExtHandshake) {
         .store(parsed.upload_only, Ordering::Relaxed);
 }
 
+/// What one session has told its peer about pieces we lost (BEP 54).
+#[derive(Default)]
+struct ToldLost {
+    /// The last loss this session has dealt with (`PiecePicker::lost_seq`).
+    seen: u64,
+    /// Pieces the peer was told we no longer hold.
+    missing: std::collections::HashSet<u32>,
+}
+
+impl ToldLost {
+    /// Taken BEFORE the bitfield is read: a loss in between is then told twice
+    /// (in the bitfield and by message) rather than never.
+    fn now(torrent: &TorrentState) -> Self {
+        Self {
+            seen: torrent
+                .picker
+                .get()
+                .map_or(0, |p| p.lock().unwrap().lost_seq()),
+            missing: Default::default(),
+        }
+    }
+
+    /// What the peer has to hear now: the pieces lost since the last look, and
+    /// those it was told were lost that we hold again.
+    fn news(&mut self, torrent: &TorrentState) -> (Vec<u32>, Vec<u32>) {
+        let Some(picker) = torrent.picker.get() else {
+            return Default::default();
+        };
+        let p = picker.lock().unwrap();
+        let lost = p.lost_since(self.seen);
+        self.seen = p.lost_seq();
+        let back: Vec<u32> = self
+            .missing
+            .iter()
+            .copied()
+            .filter(|&i| p.has_piece(i))
+            .collect();
+        drop(p);
+        for i in &back {
+            self.missing.remove(i);
+        }
+        self.missing.extend(&lost);
+        (lost, back)
+    }
+
+    /// Whether a Have from the torrent's broadcast is out of date: the piece
+    /// was lost after it was sent, and the peer already knows.
+    fn overtaken(&mut self, torrent: &TorrentState, piece: u32) -> bool {
+        if !self.missing.contains(&piece) {
+            return false;
+        }
+        let held = torrent
+            .picker
+            .get()
+            .is_none_or(|p| p.lock().unwrap().has_piece(piece));
+        if held {
+            self.missing.remove(&piece);
+        }
+        !held
+    }
+}
+
 /// Whether a session that has sent `served` metadata blocks may be sent one more.
 ///
 /// A peer resolving a magnet asks for each block once; a few retries are
@@ -631,6 +693,8 @@ pub async fn run_noting_seed(
     // What we are about to say we hold must be backed by the files.
     torrent.verify_files_once().await;
 
+    let mut told_lost = ToldLost::now(&torrent);
+    let mut look_for_lost = false;
     let is_seeding = torrent.status.load(Ordering::Relaxed) == TorrentStatus::Seeding as u8;
     let num_pieces = torrent.meta.num_pieces();
 
@@ -791,6 +855,34 @@ pub async fn run_noting_seed(
             if framed.send(msg).await.is_err() {
                 tracing::debug!("[peer-debug] {} BREAK send-choke-msg failed", addr);
                 break;
+            }
+        }
+
+        // BEP 54: tell a peer that speaks it which of our pieces are gone, and
+        // which came back. Looked at when woken for it, not on every turn: a
+        // look takes the torrent's picker lock.
+        if look_for_lost {
+            if let Some(ext_id) = peer_ext.as_ref().and_then(|e| e.lt_donthave_id) {
+                look_for_lost = false;
+                let (lost, back) = told_lost.news(&torrent);
+                let mut broken = false;
+                for piece in &lost {
+                    let payload = Bytes::from(extension::build_dont_have(*piece));
+                    broken |= framed
+                        .feed(Message::Extended { ext_id, payload })
+                        .await
+                        .is_err();
+                }
+                for piece in &back {
+                    broken |= framed.feed(Message::Have { piece: *piece }).await.is_err();
+                }
+                if !(lost.is_empty() && back.is_empty()) {
+                    broken |= framed.flush().await.is_err();
+                }
+                if broken {
+                    tracing::debug!("[peer-debug] {} BREAK send-donthave failed", addr);
+                    break;
+                }
             }
         }
 
@@ -1005,6 +1097,7 @@ pub async fn run_noting_seed(
             // than polled: an idle seeding session registers no timer, and a
             // hole left unmentioned for a minute has closed long before.
             _ = stats.punch_wake.notified() => {
+                look_for_lost = true;
                 let waiting: Vec<std::net::SocketAddr> = match stats.punch_outbox.lock() {
                     Ok(mut q) => std::mem::take(&mut *q),
                     Err(_) => Vec::new(),
@@ -1204,8 +1297,28 @@ pub async fn run_noting_seed(
                                             ext.ut_pex_id = parsed.ut_pex_id;
                                             ext.ut_metadata_id = parsed.ut_metadata_id;
                                             ext.ut_holepunch_id = parsed.ut_holepunch_id;
+                                            ext.lt_donthave_id = parsed.lt_donthave_id;
+                                            // A piece may have gone before the
+                                            // peer said it speaks this.
+                                            look_for_lost = true;
                                             ext.metadata_size = parsed.metadata_size;
                                         }
+                                    }
+                                } else if ext_id == extension::OUR_LT_DONTHAVE_ID
+                                    && peer_ext.is_some()
+                                {
+                                    // BEP 54. Only where we offered it, which a
+                                    // private torrent never does.
+                                    let gone = extension::parse_dont_have(&payload)
+                                        .is_some_and(|piece| dl.on_dont_have(piece));
+                                    if gone {
+                                        stats
+                                            .num_pieces_have
+                                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                                                n.checked_sub(1)
+                                            })
+                                            .ok();
+                                        stats.is_seed.store(false, Ordering::Relaxed);
                                     }
                                 } else if ext_id == extension::OUR_UT_METADATA_ID {
                                     // BEP 9 request from a peer resolving a
@@ -1362,7 +1475,9 @@ pub async fn run_noting_seed(
             } => {
                 match piece {
                     Some(Ok(piece)) => {
-                        framed.send(Message::Have { piece }).await.ok();
+                        if !told_lost.overtaken(&torrent, piece) {
+                            framed.send(Message::Have { piece }).await.ok();
+                        }
                         // Endgame: the piece may be asked of this peer too.
                         // It is in; withdraw what is still on the wire for it.
                         let cancels = dl.on_piece_complete(piece);

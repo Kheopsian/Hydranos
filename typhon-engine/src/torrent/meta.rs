@@ -603,7 +603,8 @@ pub struct PeerStats {
     /// A queue and not a direct send, because the socket belongs to this
     /// session's task and nothing else may write to it.
     pub punch_outbox: std::sync::Mutex<Vec<std::net::SocketAddr>>,
-    /// Wakes this session when its outbox is filled.
+    /// Wakes this session when its outbox is filled, or when pieces the peer
+    /// was offered are lost or found again (`TorrentState::wake_sessions`).
     ///
     /// Needed rather than merely polite: an idle seeding session registers no
     /// timer at all, so without a wake it would drain the queue at its next
@@ -2914,20 +2915,42 @@ impl TorrentState {
             }
             self.apply_download_order();
         }
-        let mut cleared = 0;
+        let mut cleared = Vec::new();
         {
             let mut p = picker.lock().unwrap();
             for piece in pieces {
                 if p.has_piece(*piece) {
                     p.clear_have(*piece);
-                    cleared += 1;
+                    cleared.push(*piece);
                 }
             }
         }
-        if cleared > 0 {
+        if !cleared.is_empty() {
             self.mark_data_lost(msg);
+            self.report_lost(&cleared);
         }
-        cleared
+        cleared.len()
+    }
+
+    /// Have the connected peers told that we no longer hold `pieces` (BEP 54).
+    ///
+    /// ⚠ Called once the bitfield AND the status say so: a seed's bitfield is
+    /// read off its status, so a peer that connects before the status changes
+    /// is still offered everything, and must find the loss after what it saw.
+    pub fn report_lost(&self, pieces: &[u32]) {
+        let noted = self
+            .picker
+            .get()
+            .is_some_and(|p| p.lock().unwrap().note_lost(pieces));
+        if noted {
+            self.wake_sessions();
+        }
+    }
+
+    /// Wake every session of this torrent, to look at what changed for its
+    /// peer. An idle seeding session has no timer to do it on.
+    pub fn wake_sessions(&self) {
+        self.peers.for_each(|p| p.punch_wake.notify_one());
     }
 
     /// Pieces we counted as held are not on the disk any more, or never

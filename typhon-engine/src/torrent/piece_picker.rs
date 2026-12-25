@@ -367,6 +367,16 @@ const MAX_BAN_ADDRS: usize = 4096;
 /// How long a ban, or a strike, is held against an address.
 const BAN_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
+/// The pieces lost since they were offered, each with the number of its loss:
+/// a session remembers the last number it has seen and asks for what came
+/// after. Bounded by the torrent's pieces: one entry each, gone once the piece
+/// is held again.
+#[derive(Default)]
+struct LostPieces {
+    seq: u64,
+    at: HashMap<u32, u64>,
+}
+
 /// Rarest-first piece picker for download mode.
 pub struct PiecePicker {
     num_pieces: u32,
@@ -409,6 +419,9 @@ pub struct PiecePicker {
     sessions: HashMap<Owner, Option<std::net::IpAddr>>,
     /// Sessions proven to have sent a bad block. They end themselves.
     convicted: std::collections::HashSet<Owner>,
+    /// Pieces we told peers we hold and no longer do, until they are held again
+    /// (BEP 54, see `note_lost`). `None`, one pointer, until a first loss.
+    lost: Option<Box<LostPieces>>,
     /// Bumped by every change that can alter what `pick_piece` answers for a
     /// given peer: pieces held, in flight or on parole, and the download
     /// order. Not by availability, which only orders the candidates. A
@@ -529,6 +542,7 @@ impl PiecePicker {
             failed: HashMap::new(),
             sessions: HashMap::new(),
             convicted: std::collections::HashSet::new(),
+            lost: None,
             epoch: 0,
             #[cfg(test)]
             scans: AtomicU64::new(0),
@@ -616,8 +630,9 @@ impl PiecePicker {
         self.have_count = 0;
     }
 
-    /// Mark a piece as completed.
-    pub fn set_have(&mut self, index: u32) {
+    /// Mark a piece as completed. True when it was on the list of lost pieces
+    /// (`note_lost`): peers told it was gone are owed a Have.
+    pub fn set_have(&mut self, index: u32) -> bool {
         self.epoch += 1;
         if (index as usize) < self.have.len() {
             if !self.have[index as usize] {
@@ -627,6 +642,51 @@ impl PiecePicker {
             self.drop_pending(index);
             self.writing.remove(&index);
         }
+        self.lost
+            .as_mut()
+            .is_some_and(|l| l.at.remove(&index).is_some())
+    }
+
+    /// Put `pieces` on the list of lost ones: peers may have been told we hold
+    /// them. One held again meanwhile is left out. Returns whether any went on.
+    pub fn note_lost(&mut self, pieces: &[u32]) -> bool {
+        let gone: Vec<u32> = pieces
+            .iter()
+            .copied()
+            .filter(|&i| i < self.num_pieces && !self.has_piece(i))
+            .collect();
+        if gone.is_empty() {
+            return false;
+        }
+        let lost = self.lost.get_or_insert_with(Box::default);
+        lost.seq += 1;
+        lost.at.extend(gone.into_iter().map(|i| (i, lost.seq)));
+        true
+    }
+
+    /// The number of the last loss: what a session about to say what we hold
+    /// remembers, to hear only of later ones.
+    pub fn lost_seq(&self) -> u64 {
+        self.lost.as_ref().map_or(0, |l| l.seq)
+    }
+
+    /// The pieces lost after loss `seen` and still not held, in index order.
+    pub fn lost_since(&self, seen: u64) -> Vec<u32> {
+        let Some(l) = self.lost.as_ref().filter(|l| l.seq > seen) else {
+            return Vec::new();
+        };
+        let mut out: Vec<u32> =
+            l.at.iter()
+                .filter(|(_, &seq)| seq > seen)
+                .map(|(&i, _)| i)
+                .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Which pieces are held, one flag each.
+    pub fn held(&self) -> Vec<bool> {
+        self.have.clone()
     }
 
     /// Stop counting a piece as held: its bytes are not known to be on disk.
@@ -656,6 +716,13 @@ impl PiecePicker {
     pub fn add_have(&mut self, piece: u32) {
         if (piece as usize) < self.availability.len() {
             self.availability[piece as usize] = self.availability[piece as usize].saturating_add(1);
+        }
+    }
+
+    /// A peer no longer has this piece (BEP 54).
+    pub fn remove_have(&mut self, piece: u32) {
+        if let Some(n) = self.availability.get_mut(piece as usize) {
+            *n = n.saturating_sub(1);
         }
     }
 
@@ -1613,6 +1680,32 @@ mod receive_block_tests {
             p.holds(0, other) && !p.holds(0, idle),
             "one fetcher, the new one"
         );
+    }
+
+    /// BEP 54: a session hears of the losses after the last it saw, and of none
+    /// that has been made good since.
+    #[test]
+    fn lost_pieces_are_told_once_and_forgotten_when_held_again() {
+        let mut p = PiecePicker::new(4);
+        assert!(!p.set_have(0), "never lost: nobody is owed anything");
+        p.set_have(1);
+        p.set_have(2);
+        assert_eq!(p.lost_seq(), 0);
+
+        p.clear_have(1);
+        p.clear_have(2);
+        assert!(p.note_lost(&[2, 1]));
+        assert_eq!(p.lost_since(0), [1, 2]);
+        let seen = p.lost_seq();
+        assert!(p.lost_since(seen).is_empty(), "told already");
+
+        assert!(!p.note_lost(&[0, 9]), "held, and not a piece");
+        p.clear_have(0);
+        assert!(p.note_lost(&[0]));
+        assert_eq!(p.lost_since(seen), [0], "only the later loss");
+
+        assert!(p.set_have(1), "peers were told it was gone");
+        assert_eq!(p.lost_since(0), [0, 2]);
     }
 
     /// A fetcher that has delivered a block keeps its parole piece.

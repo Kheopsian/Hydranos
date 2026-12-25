@@ -1053,3 +1053,132 @@ fn bep21_a_private_partial_seed_says_upload_only_and_nothing_else() {
         assert_eq!(&payload[..], b"d1:mde11:upload_onlyi1ee");
     });
 }
+
+/// A BEP 10 handshake that offers `lt_donthave` under 9.
+fn speaks_donthave() -> Message {
+    Message::Extended {
+        ext_id: 0,
+        payload: bytes::Bytes::from_static(b"d1:md11:lt_donthavei9eee"),
+    }
+}
+
+/// Every message up to and including the one that matches.
+async fn read_until<F: Fn(&Message) -> bool>(
+    peer: &mut Framed<CryptoStream, BtCodec>,
+    pred: F,
+) -> Vec<Message> {
+    let mut seen = Vec::new();
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(5), peer.next())
+            .await
+            .expect("in time")
+            .expect("still open")
+            .expect("readable");
+        let done = pred(&m);
+        seen.push(m);
+        if done {
+            return seen;
+        }
+    }
+}
+
+fn dont_haves(seen: &[Message]) -> Vec<u32> {
+    seen.iter()
+        .filter_map(|m| match m {
+            Message::Extended { ext_id: 9, payload } => {
+                typhon_engine::peer::extension::parse_dont_have(payload)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// ⭐ BEP 54: a seed that loses pieces says so to the peer it had offered them
+/// to, under the id that peer gave, and says Have again once they are back.
+/// The session is idle: nothing but the loss wakes it.
+#[test]
+fn bep54_a_seed_that_loses_a_piece_tells_its_peer_and_says_when_it_is_back() {
+    rt().block_on(async {
+        let torrent = seeding(8);
+        let (ours, theirs) = pair().await;
+        let mut peer = start_extended(torrent.clone(), ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(speaks_donthave()).await.expect("sent");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(torrent.retract_pieces(&[2, 5], "gone"), 2);
+        let seen = read_until(&mut peer, |m| {
+            matches!(m, Message::Extended { ext_id: 9, payload } if payload[..] == [0, 0, 0, 5])
+        })
+        .await;
+        assert_eq!(dont_haves(&seen), [2, 5]);
+
+        let was_lost = torrent.picker.get().unwrap().lock().unwrap().set_have(2);
+        assert!(was_lost);
+        torrent.wake_sessions();
+        let seen = read_until(&mut peer, |m| matches!(m, Message::Have { .. })).await;
+        assert!(matches!(seen.last(), Some(Message::Have { piece: 2 })));
+        assert!(dont_haves(&seen).is_empty(), "each loss is told once");
+    });
+}
+
+/// BEP 54: a loss that comes before the peer's own handshake is told once the
+/// peer has said it speaks the extension.
+#[test]
+fn bep54_a_loss_before_the_peers_handshake_is_told_after_it() {
+    rt().block_on(async {
+        let torrent = seeding(8);
+        let (ours, theirs) = pair().await;
+        let mut peer = start_extended(torrent.clone(), ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        torrent.retract_pieces(&[3], "gone");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        peer.send(speaks_donthave()).await.expect("sent");
+        let seen = read_until(&mut peer, |m| {
+            matches!(m, Message::Extended { ext_id: 9, .. })
+        })
+        .await;
+        assert_eq!(dont_haves(&seen), [3]);
+    });
+}
+
+/// BEP 54 / BEP 27: a private torrent offers no extension, so it says nothing
+/// of a loss, and a peer's unasked `lt_donthave` changes nothing.
+#[test]
+fn bep54_a_private_torrent_neither_says_nor_hears_a_lost_piece() {
+    async fn pieces_left(torrent: Arc<TorrentState>) -> (u32, Vec<u32>) {
+        let (ours, theirs) = pair().await;
+        let mut peer = start_extended(torrent.clone(), ours, theirs);
+        wait_for(&mut peer, "unchoke", |m| matches!(m, Message::Unchoke)).await;
+        peer.send(speaks_donthave()).await.expect("sent");
+        for piece in [1, 4] {
+            peer.send(Message::Have { piece }).await.expect("sent");
+        }
+        peer.send(Message::Extended {
+            ext_id: typhon_engine::peer::extension::OUR_LT_DONTHAVE_ID,
+            payload: bytes::Bytes::from(typhon_engine::peer::extension::build_dont_have(4)),
+        })
+        .await
+        .expect("sent");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        torrent.retract_pieces(&[2], "gone");
+        let mut seen = Vec::new();
+        while let Ok(Some(Ok(m))) =
+            tokio::time::timeout(Duration::from_millis(400), peer.next()).await
+        {
+            seen.push(m);
+        }
+        let held = torrent.peers.snapshot()[0]
+            .num_pieces_have
+            .load(Ordering::Relaxed);
+        (held, dont_haves(&seen))
+    }
+    rt().block_on(async {
+        assert_eq!(
+            pieces_left(seeding(8)).await,
+            (1, vec![2]),
+            "control: a public torrent does both"
+        );
+        assert_eq!(pieces_left(private_seed(8)).await, (2, vec![]));
+    });
+}

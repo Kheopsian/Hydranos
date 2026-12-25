@@ -5360,10 +5360,18 @@ impl TorrentManager {
                 ));
             }
         }
-        let have = {
+        // `lost`: held before and not any more, for the peers that were offered
+        // them. `found`: a piece they had been told was gone.
+        let (have, lost, found) = {
             let fresh = t.picker.get().is_none();
             let picker = self.picker_for_verdict(&t);
             let mut p = picker.lock().unwrap();
+            // A seed with no piece map was offering every piece.
+            let before = if fresh {
+                vec![true; num_pieces as usize]
+            } else {
+                p.held()
+            };
             match &scope {
                 None => p.reset_have(),
                 Some(s) => {
@@ -5379,10 +5387,14 @@ impl TorrentManager {
                     }
                 }
             }
+            let mut found = false;
             for piece in &verified {
-                p.set_have(*piece);
+                found |= p.set_have(*piece);
             }
-            p.num_have()
+            let lost: Vec<u32> = (0..num_pieces)
+                .filter(|&i| before[i as usize] && !p.has_piece(i))
+                .collect();
+            (p.num_have(), lost, found)
         };
 
         // Pieces found where they were looked for: the filesystem they are
@@ -5414,6 +5426,11 @@ impl TorrentManager {
             // piece it pulls, so the table stays loaded.
             t.status
                 .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+        }
+
+        t.report_lost(&lost);
+        if found {
+            t.wake_sessions();
         }
 
         // Persist the verified bitfield so a restart does not re-check from
