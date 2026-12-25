@@ -123,9 +123,9 @@ impl AsyncWrite for CryptoStream {
         // the desync bug). Then drain the queue through the inner socket.
         {
             let mut enc = this.encrypt.as_ref().unwrap().lock().unwrap();
-            let mut tmp = buf.to_vec();
-            enc.process(&mut tmp);
-            this.pending_write.extend_from_slice(&tmp);
+            let at = this.pending_write.len();
+            this.pending_write.extend_from_slice(buf);
+            enc.process(&mut this.pending_write[at..]);
         }
 
         // Try to push the queue out. Partial inner writes are fine — what's
