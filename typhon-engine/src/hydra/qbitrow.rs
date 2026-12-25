@@ -328,6 +328,22 @@ impl Serialize for Row {
     }
 }
 
+/// Rows as `sync/maindata` lists them: keyed by hash, which the row itself
+/// then does not repeat.
+pub struct ByHash<'a>(pub &'a [Row]);
+
+impl Serialize for ByHash<'_> {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        struct Keyed<'a>(&'a Row);
+        impl Serialize for Keyed<'_> {
+            fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+                self.0.write(out, false)
+            }
+        }
+        out.collect_map(self.0.iter().map(|row| (&row.hash, Keyed(row))))
+    }
+}
+
 /// Convert one native row into the qBittorrent shape: `Row::new`, for a caller
 /// that has the row and wants a few fields of the answer.
 pub fn build(native: &Value, engine_name: &str, now: i64) -> Row {

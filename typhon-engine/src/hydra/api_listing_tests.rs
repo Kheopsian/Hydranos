@@ -494,3 +494,39 @@ async fn the_listing_sorts_by_any_column() {
     assert_eq!(got, by_hash);
     assert_eq!(names(s, "sort=nothing").await.len(), 4);
 }
+
+/// ⭐ `sync/maindata` lists the rows of `torrents/info`, each under its hash
+/// and without repeating it, in the sorted order it has always been written.
+#[tokio::test]
+async fn sync_maindata_lists_the_rows_of_torrents_info_by_hash() {
+    let l = library("list-maindata", true);
+    let s = &l.s;
+    for hash in &l.hashes {
+        let t = find_torrent(&s.state, hash).unwrap().1;
+        t.seed_since.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    let req = axum::http::Request::builder()
+        .uri("/api/v2/sync/maindata?rid=1")
+        .header("X-API-Key", KEY)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = router(s.state.clone()).oneshot(req).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let mut main: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text, main.to_string(), "every key in sorted order");
+
+    let torrents = main["torrents"].as_object_mut().unwrap();
+    assert_eq!(torrents.len(), 4);
+    for mut row in listing(s, "").await {
+        let hash = row.as_object_mut().unwrap().remove("hash").unwrap();
+        let keyed = &mut torrents[hash.as_str().unwrap()];
+        assert!(keyed.get("hash").is_none());
+        // The one clock left running between the two calls.
+        row["time_active"] = 0.into();
+        keyed["time_active"] = 0.into();
+        assert_eq!(row, *keyed);
+    }
+}

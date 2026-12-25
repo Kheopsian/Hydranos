@@ -3038,15 +3038,8 @@ pub(super) async fn qbit_sync_maindata(
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
     let rid = QBIT_SYNC_RID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let mut torrents = serde_json::Map::new();
-    for row in qbit_listed_rows(&state, now_secs(), None, None) {
-        let hash = row.hash.clone();
-        let mut row = serde_json::json!(row);
-        if let Some(o) = row.as_object_mut() {
-            o.remove("hash");
-        }
-        torrents.insert(hash, row);
-    }
+    let mut rows = qbit_listed_rows(&state, now_secs(), None, None);
+    rows.sort_unstable_by(|a, b| a.hash.cmp(&b.hash));
     let mut categories = serde_json::Map::new();
     for (name, c) in categories_map(&state) {
         categories.insert(
@@ -3069,14 +3062,11 @@ pub(super) async fn qbit_sync_maindata(
         )
     });
     let rates = state.engines.client_rates();
-    Json(serde_json::json!({
-        "rid": rid,
-        "full_update": true,
-        "torrents": torrents,
-        "categories": categories,
-        "tags": tags,
-        "trackers": {},
-        "server_state": {
+    Json(QbitMaindata {
+        categories,
+        full_update: true,
+        rid,
+        server_state: serde_json::json!({
             "connection_status": "connected",
             "dht_nodes": state.engines.dht_nodes(),
             "dl_info_data": down,
@@ -3088,9 +3078,26 @@ pub(super) async fn qbit_sync_maindata(
             "queueing": state.cfg().race.queueing.unwrap_or(false),
             "use_alt_speed_limits": false,
             "refresh_interval": 1500,
-        },
-    }))
+        }),
+        tags,
+        torrents: crate::qbitrow::ByHash(&rows),
+        trackers: serde_json::Map::new(),
+    })
     .into_response()
+}
+
+/// What `sync/maindata` answers, its keys in the order they are written. The
+/// rows go straight to the wire, not into one JSON value of the whole catalogue
+/// first.
+#[derive(serde::Serialize)]
+struct QbitMaindata<'a> {
+    categories: serde_json::Map<String, serde_json::Value>,
+    full_update: bool,
+    rid: u64,
+    server_state: serde_json::Value,
+    tags: Vec<String>,
+    torrents: crate::qbitrow::ByHash<'a>,
+    trackers: serde_json::Map<String, serde_json::Value>,
 }
 
 /// qBittorrent's `lsd` preference: whether the engine the preferences page
