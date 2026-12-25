@@ -1136,19 +1136,27 @@ pub fn tracker_error_class(
 ) -> &'static str {
     let recent = now - added_time < REGISTRATION_WINDOW_MAX_SECS;
     let mut worst = 0u8;
+    let class_of_slot = |s: &TrackerSlot| {
+        let registering = !s.started && s.refusals > 0 && recent;
+        if s.disabled || registering {
+            0
+        } else {
+            s.last_class
+        }
+    };
     for url in listed {
-        let key = tracker_key(url);
-        let code = match book.iter().find(|s| s.key == key) {
-            Some(s) => {
-                let registering = !s.started && s.refusals > 0 && recent;
-                if s.disabled || registering {
-                    0
-                } else {
-                    s.last_class
-                }
-            }
-            None => 0,
-        };
+        // A tracker one family reaches is not in error: a v4-only host has no
+        // v6 to answer from, and that is normal.
+        let families = [
+            tracker_family_key(url, crate::tracker::http::Family::V4),
+            tracker_family_key(url, crate::tracker::http::Family::V6),
+        ];
+        let code = book
+            .iter()
+            .filter(|s| families.contains(&s.key))
+            .map(class_of_slot)
+            .min()
+            .unwrap_or(0);
         if code == 0 {
             return "";
         }
@@ -1206,6 +1214,18 @@ struct WriteState {
     free: Option<Arc<parking_lot::Mutex<FreeLinks>>>,
 }
 
+/// The key one family of a dual-stack announce to `url` is filed under. The
+/// v4 slot keeps the URL's own key, so a single-family book is unchanged; the
+/// v6 slot is the same key with a fixed tag, a family of its own: the tracker
+/// paces, registers and throttles the two families as two peers.
+pub fn tracker_family_key(url: &str, family: crate::tracker::http::Family) -> u64 {
+    const V6_SLOT_TAG: u64 = 0x5f36_5f36_5f36_5f36;
+    match family {
+        crate::tracker::http::Family::V4 => tracker_key(url),
+        crate::tracker::http::Family::V6 => tracker_key(url) ^ V6_SLOT_TAG,
+    }
+}
+
 /// The key a tracker URL is filed under in the announce book.
 pub fn tracker_key(url: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1243,7 +1263,7 @@ struct CheckSeen {
 
 /// A tracker an edit dropped while it held our session: its URL and the
 /// `trackerid` it gave.
-pub type LeavingTracker = (String, Option<String>);
+pub type LeavingTracker = (String, crate::tracker::http::Family, Option<String>);
 
 /// What a torrent can tell the manager that holds it, without holding the
 /// manager: one `Arc` per engine, handed to each torrent when it is inserted.
@@ -1778,7 +1798,12 @@ impl TorrentState {
     /// A tracker an edit of the tier list dropped held our session: it is
     /// owed `stopped`, which the list the announcer walks no longer reaches.
     /// False for a torrent no manager holds.
-    pub fn file_leaving(&self, url: String, tracker_id: Option<String>) -> bool {
+    pub fn file_leaving(
+        &self,
+        url: String,
+        family: crate::tracker::http::Family,
+        tracker_id: Option<String>,
+    ) -> bool {
         let Some(link) = self.live_trackers.link() else {
             return false;
         };
@@ -1786,7 +1811,7 @@ impl TorrentState {
             .lock()
             .entry(self.info_hash)
             .or_default()
-            .push((url, tracker_id));
+            .push((url, family, tracker_id));
         link.leaving_n.fetch_add(1, Ordering::Release);
         true
     }
@@ -4487,6 +4512,29 @@ mod announce_session_tests {
     /// The class of a torrent added 30 days ago, long past any registration.
     fn class_of(listed: &[&str], book: &[TrackerSlot]) -> &'static str {
         class_aged(listed, book, 30 * 86400)
+    }
+
+    #[test]
+    fn a_tracker_one_family_answers_is_not_in_error() {
+        use crate::tracker::http::Family;
+        let v6_unreachable = TrackerSlot {
+            key: tracker_family_key(A, Family::V6),
+            last_class: class_code("unreachable"),
+            ..Default::default()
+        };
+        assert_eq!(class_of(&[A], &[said(A, ""), v6_unreachable.clone()]), "");
+        let v4_unreachable = TrackerSlot {
+            key: tracker_family_key(A, Family::V4),
+            last_class: class_code("unreachable"),
+            ..Default::default()
+        };
+        assert_eq!(
+            class_of(&[A], &[v4_unreachable, v6_unreachable]),
+            "unreachable",
+            "both families in error is an error"
+        );
+        assert_eq!(tracker_family_key(A, Family::V4), tracker_key(A));
+        assert_ne!(tracker_family_key(A, Family::V6), tracker_key(A));
     }
 
     /// The slot is one per tracker per torrent, a node holds a million

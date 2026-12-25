@@ -14,9 +14,9 @@
 use std::time::Duration;
 
 use typhon_engine::torrent::meta::{
-    class_code, tracker_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
+    class_code, tracker_family_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
 };
-use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, RetryHint};
+use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, Family, RetryHint};
 
 /// The interval of a tracker that states none: the runner's default wait.
 const DEFAULT_PACE: u32 = 30 * 60;
@@ -41,9 +41,20 @@ pub enum Why {
     Quiet,
 }
 
-/// The slot for a tracker URL, created on first contact.
+/// The v4 slot for a tracker URL, created on first contact.
+#[cfg(test)]
 pub fn slot_mut<'a>(book: &'a mut Vec<TrackerSlot>, url: &str) -> &'a mut TrackerSlot {
-    let key = tracker_key(url);
+    slot_mut_family(book, url, Family::V4)
+}
+
+/// The slot of one address family for a tracker URL, created on first
+/// contact. Each family keeps its own events, floors and tracker id.
+pub fn slot_mut_family<'a>(
+    book: &'a mut Vec<TrackerSlot>,
+    url: &str,
+    family: Family,
+) -> &'a mut TrackerSlot {
+    let key = tracker_family_key(url, family);
     if let Some(i) = book.iter().position(|s| s.key == key) {
         return &mut book[i];
     }
@@ -112,6 +123,14 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
         return Step::Send("started");
     }
     Step::Send("")
+}
+
+/// Hold a family that failed until the family of the same tracker that has us
+/// is due again. It keeps the failed one from being sent on every pass another
+/// tracker brings forward. A re-announce a person forces still crosses it.
+pub fn hold_like(failed: &mut TrackerSlot, registered: &TrackerSlot) {
+    let due = (registered.last_ok + i64::from(registered.pace)).max(registered.not_before);
+    failed.not_before = failed.not_before.max(due);
 }
 
 /// Record what one announce to this tracker achieved.
@@ -337,6 +356,17 @@ pub fn due_in(slot: &TrackerSlot, now: i64) -> Option<Duration> {
     (until > now).then(|| Duration::from_secs((until - now) as u64))
 }
 
+/// How long before the first tracker that has us, and whose own interval is
+/// still running, is due again. A tracker that refused or throttled an
+/// announce still expects the next one at the time its last accepted answer
+/// set, not after a default it never asked for.
+pub fn earliest_due(book: &[TrackerSlot], now: i64) -> Option<Duration> {
+    book.iter()
+        .filter(|s| !s.disabled && s.started && s.last_ok + i64::from(s.pace) > now)
+        .filter_map(|s| due_in(s, now))
+        .min()
+}
+
 /// The earliest moment any live tracker of this torrent will accept an
 /// announce, as a delay from `now`. Zero when one already does.
 pub fn earliest_open(book: &[TrackerSlot], now: i64) -> Duration {
@@ -388,6 +418,29 @@ mod tests {
             last_ok: 1,
             ..Default::default()
         }
+    }
+
+    /// The next pass follows the soonest tracker still inside its interval,
+    /// and leaves out one that is not ours, retired, or already due.
+    #[test]
+    fn the_earliest_due_is_the_soonest_running_interval() {
+        let slot = |pace: u16| TrackerSlot {
+            started: true,
+            last_ok: 1_000,
+            pace,
+            ..Default::default()
+        };
+        let not_ours = TrackerSlot {
+            started: false,
+            ..slot(700)
+        };
+        let retired = TrackerSlot {
+            disabled: true,
+            ..slot(700)
+        };
+        let book = [slot(3_600), slot(900), slot(100), not_ours, retired];
+        assert_eq!(earliest_due(&book, 1_200), Some(Duration::from_secs(700)));
+        assert_eq!(earliest_due(&book[2..], 1_200), None);
     }
 
     // --- the sequence of one session ---------------------------------------

@@ -3701,16 +3701,21 @@ impl TorrentManager {
             .collect();
         let mut leaving = Vec::new();
         {
+            use crate::tracker::http::Family;
             let mut book = t.announce_book.lock().unwrap_or_else(|e| e.into_inner());
             for url in before.iter().flatten() {
-                let key = crate::torrent::meta::tracker_key(url);
-                if kept.contains(&key) {
+                if kept.contains(&crate::torrent::meta::tracker_key(url)) {
                     continue;
                 }
-                if let Some(slot) = book.iter_mut().find(|s| s.key == key) {
+                // Each family that heard `started` is a session of its own.
+                for family in [Family::V4, Family::V6] {
+                    let key = crate::torrent::meta::tracker_family_key(url, family);
+                    let Some(slot) = book.iter_mut().find(|s| s.key == key) else {
+                        continue;
+                    };
                     if slot.started && !slot.disabled {
                         let id = slot.tracker_id.as_deref().map(String::from);
-                        leaving.push((url.clone(), id));
+                        leaving.push((url.clone(), family, id));
                     }
                     // The session is no longer ours to keep: a URL put back
                     // later opens a new one.
@@ -3722,8 +3727,8 @@ impl TorrentManager {
             }
         }
         let mut filed = false;
-        for (url, id) in leaving {
-            filed |= t.file_leaving(url, id);
+        for (url, family, id) in leaving {
+            filed |= t.file_leaving(url, family, id);
         }
         if filed {
             self.announce_soon(info_hash);

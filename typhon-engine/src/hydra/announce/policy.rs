@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use super::overrides::{longest_override_key, override_host};
 use super::url::{self, Announce};
+use typhon_engine::tracker::http::Family;
 
 impl Policy {
     /// An empty proxy normally allows direct traffic or an environment proxy.
@@ -389,6 +390,21 @@ pub fn announced_peer_id(policy: &Policy, _trackers: &[Vec<String>]) -> [u8; 20]
     out
 }
 
+/// The address families an announce to this tracker goes out over, one
+/// request and one book slot each. One through a proxy: the tracker sees the
+/// proxy's exit whatever family reaches it.
+pub fn families(policy: &Policy, tracker_url: &str) -> &'static [Family] {
+    use typhon_engine::tracker::http::IpMode;
+    if typhon_engine::tracker::http::announces_proxied(&policy.proxy) || policy.no_ipv6 {
+        return &[Family::V4];
+    }
+    match ip_mode_for(policy, tracker_url) {
+        IpMode::V4 => &[Family::V4],
+        IpMode::V6 => &[Family::V6],
+        IpMode::Auto => &[Family::V4, Family::V6],
+    }
+}
+
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 // The runner announces as each torrent's own id (`prepare_as`); this form,
 // as the policy's id, is what the tests of the URL and its transports use.
@@ -405,6 +421,7 @@ pub fn prepare(
     event: &str,
     numwant_override: Option<u32>,
     tracker_id: Option<&str>,
+    family: Family,
 ) -> Option<Request> {
     prepare_as(
         policy,
@@ -418,6 +435,7 @@ pub fn prepare(
         event,
         numwant_override,
         tracker_id,
+        family,
     )
 }
 
@@ -436,8 +454,16 @@ pub fn prepare_as(
     event: &str,
     numwant_override: Option<u32>,
     tracker_id: Option<&str>,
+    family: Family,
 ) -> Option<Request> {
     if !policy.tracker_route_available() || refusal(policy, tracker_url).is_some() {
+        return None;
+    }
+    // A family the engine does not announce over now -- IPv6 turned off, a
+    // proxy added, the tracker pinned to the other family -- is never sent,
+    // whatever slot still remembers it: a direct v6 request would leak the
+    // host's own address.
+    if !families(policy, tracker_url).contains(&family) {
         return None;
     }
     if policy.cleartext_passkey == CleartextPasskey::Warn
@@ -474,10 +500,10 @@ pub fn prepare_as(
         None
     };
 
-    let mut ip_mode = ip_mode_for(policy, tracker_url);
-    if policy.no_ipv6 {
-        ip_mode = typhon_engine::tracker::http::IpMode::V4;
-    }
+    let ip_mode = match family {
+        Family::V4 => typhon_engine::tracker::http::IpMode::V4,
+        Family::V6 => typhon_engine::tracker::http::IpMode::V6,
+    };
     Some(Request {
         url: primary,
         user_agent,
@@ -581,29 +607,99 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .expect("request");
         assert_eq!(r.ip_mode, typhon_engine::tracker::http::IpMode::V4);
         assert_eq!(r.device, "wg1");
-        let r = prepare(
-            &policy(),
-            "https://other.example/announce",
-            &ih,
-            6881,
-            0,
-            0,
-            0,
-            "",
-            None,
-            None,
-        )
-        .expect("request");
         assert_eq!(
-            r.ip_mode,
-            typhon_engine::tracker::http::IpMode::Auto,
+            families(&p, "https://tracker.example/announce"),
+            &[Family::V4]
+        );
+        assert_eq!(
+            families(&policy(), "https://other.example/announce"),
+            &[Family::V4, Family::V6],
             "a default policy keeps both families"
         );
-        assert_eq!(r.device, "");
+    }
+
+    /// Each family is its own request, sent over that family, with the same
+    /// peer id and key: a tracker reads one peer at two addresses (BEP 7), as
+    /// libtorrent announces.
+    #[test]
+    fn both_families_carry_one_peer_id_and_key() {
+        let p = policy();
+        let ih = "ab".repeat(20);
+        let request = |family| {
+            prepare(
+                &p,
+                "https://tracker.example/announce",
+                &ih,
+                6881,
+                0,
+                0,
+                0,
+                "",
+                None,
+                None,
+                family,
+            )
+            .expect("request")
+        };
+        let v4 = request(Family::V4);
+        let v6 = request(Family::V6);
+        assert_eq!(v4.ip_mode, typhon_engine::tracker::http::IpMode::V4);
+        assert_eq!(v6.ip_mode, typhon_engine::tracker::http::IpMode::V6);
+        let param = |url: &str, name: &str| {
+            url.split(&format!("&{name}="))
+                .nth(1)
+                .and_then(|rest| rest.split('&').next())
+                .map(String::from)
+                .expect(name)
+        };
+        assert_eq!(param(&v4.url, "peer_id"), param(&v6.url, "peer_id"));
+        assert_eq!(
+            param(&v4.url, "key"),
+            param(&v6.url, "key"),
+            "BEP 7: one key per infohash"
+        );
+    }
+
+    /// A family the policy does not announce over is never prepared, even for
+    /// a slot that heard `started` before IPv6 was turned off.
+    #[test]
+    fn a_family_the_policy_does_not_announce_over_is_never_prepared() {
+        let mut p = policy();
+        p.no_ipv6 = true;
+        let ih = "ab".repeat(20);
+        let request = |family| {
+            prepare(
+                &p,
+                "https://tracker.example/announce",
+                &ih,
+                6881,
+                0,
+                0,
+                0,
+                "stopped",
+                None,
+                None,
+                family,
+            )
+        };
+        assert!(request(Family::V6).is_none());
+        assert!(request(Family::V4).is_some());
+    }
+
+    /// A proxied engine sends one request: the tracker sees the proxy's exit.
+    #[test]
+    fn a_proxied_engine_announces_one_family() {
+        let mut p = policy();
+        p.proxy = "socks5h://127.0.0.1:1080".into();
+        assert_eq!(
+            families(&p, "https://tracker.example/announce"),
+            &[Family::V4]
+        );
     }
 
     /// Two torrents announced with the same peer id do not share a `key`:
@@ -628,6 +724,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         let b = prepare(
@@ -641,6 +738,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert_ne!(key_of(&a.url), key_of(&b.url), "HTTP key");
@@ -656,6 +754,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert_eq!(key_of(&a.url), key_of(&again.url), "stable for one torrent");
@@ -689,6 +788,7 @@ mod tests {
             "completed",
             None,
             None,
+            Family::V4,
         )
         .expect("prepared");
         let u = r.udp.expect("a UDP request for a udp:// tracker");
@@ -724,6 +824,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert!(http.udp.is_none(), "an HTTP tracker gets no UDP request");
@@ -750,6 +851,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .expect("announces");
         let expected = format!(
@@ -765,13 +867,13 @@ mod tests {
     fn only_refuse_refuses_a_cleartext_passkey() {
         let u = "http://clear-default.example/announce/0123456789abcdef0123456789abcdef";
         let mut p = policy();
-        let default =
-            prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None).expect("default announces");
+        let default = prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None, Family::V4)
+            .expect("default announces");
         for mode in [CleartextPasskey::Warn, CleartextPasskey::Allow] {
             p.cleartext_passkey = mode;
             assert!(!refused_for_cleartext(&p, u));
             assert_eq!(
-                prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None)
+                prepare(&p, u, IH40, 6881, 0, 0, 0, "", None, None, Family::V4)
                     .expect("announces")
                     .url,
                 default.url
@@ -807,7 +909,8 @@ mod tests {
         p.passkeys
             .insert("configured.example".into(), "NEWKEY".into());
         p.cleartext_passkey = CleartextPasskey::Refuse;
-        let refused = |u: &str| prepare(&p, u, IH40, 1, 0, 0, 0, "", None, None).is_none();
+        let refused =
+            |u: &str| prepare(&p, u, IH40, 1, 0, 0, 0, "", None, None, Family::V4).is_none();
         assert!(
             refused("http://t.example/announce/0123456789abcdef0123456789abcdef"),
             "key after announce"
@@ -908,6 +1011,7 @@ mod tests {
             "",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert!(r.url.contains("peer_id=-TY0001-abcdefghijkl"), "{}", r.url);
@@ -931,6 +1035,7 @@ mod tests {
             "started",
             None,
             None,
+            Family::V4,
         )
         .unwrap();
         assert!(
@@ -1087,6 +1192,7 @@ mod tests {
             "started",
             None,
             None,
+            Family::V4,
         )
         .expect("prepared");
         assert!(r.url.contains(&format!("passkey={K2}")), "{}", r.url);
@@ -1129,7 +1235,9 @@ mod tests {
         on.refuse_internal =
             crate::announce::policy_from_config(&cfg, String::new(), String::new()).refuse_internal;
         assert!(on.refuse_internal, "read from the config");
-        let sends = |p: &Policy, u: &str| prepare(p, u, IH40, 1, 0, 0, 0, "", None, None).is_some();
+        let sends = |p: &Policy, u: &str| {
+            prepare(p, u, IH40, 1, 0, 0, 0, "", None, None, Family::V4).is_some()
+        };
         for u in internal {
             assert!(sends(&off, u), "{u}: default announces");
             assert!(!sends(&on, u), "{u}: refused");

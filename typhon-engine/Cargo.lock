@@ -3015,6 +3015,7 @@ dependencies = [
  "dashmap",
  "flate2",
  "futures",
+ "httpdate",
  "hyper",
  "hyper-util",
  "libc",
