@@ -3600,6 +3600,120 @@ mod announce_one_tests {
         }
     }
 
+    /// A peer that serves `dict` over BEP 9 and notes the peer ids it was
+    /// dialled with.
+    async fn metadata_peer(
+        dict: Vec<u8>,
+        info_hash: [u8; 20],
+    ) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use typhon_engine::peer::extension as ext;
+        fn extended(id: u8, payload: &[u8]) -> Vec<u8> {
+            let mut m = (payload.len() as u32 + 2).to_be_bytes().to_vec();
+            m.extend_from_slice(&[20, id]);
+            m.extend_from_slice(payload);
+            m
+        }
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let mut hs = [0u8; 68];
+                if c.read_exact(&mut hs).await.is_err() {
+                    continue;
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&hs[48..]).into_owned());
+                let mut out = typhon_engine::peer::handshake::build_handshake(
+                    &info_hash,
+                    b"-XX0001-abcdefghijkl",
+                )
+                .to_vec();
+                let offer =
+                    ext::build_extension_handshake(6881, Some(dict.len()), &ext::DEFAULT_POLICY);
+                out.extend(extended(0, &offer));
+                let block = ext::build_metadata_data(0, dict.len(), &dict);
+                let _ = c.write_all(&out).await;
+                // The data only once it is asked for: the client's extension
+                // handshake, then its request.
+                for _ in 0..2 {
+                    let mut len = [0u8; 4];
+                    if c.read_exact(&mut len).await.is_err() {
+                        break;
+                    }
+                    let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+                    let _ = c.read_exact(&mut body).await;
+                }
+                let _ = c
+                    .write_all(&extended(ext::OUR_UT_METADATA_ID, &block))
+                    .await;
+                let mut rest = Vec::new();
+                let _ = c.read_to_end(&mut rest).await;
+            }
+        });
+        (addr, seen)
+    }
+
+    /// ⭐ A magnet and the torrent it becomes are one client to the tracker:
+    /// the resolution's `started` and `stopped`, then the torrent's `started`,
+    /// carry one peer id and one key, and so does the metadata handshake.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_magnet_and_its_torrent_announce_one_peer_id_and_key() {
+        use typhon_engine::magnet::JobState;
+        let t = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("pid-magnet");
+        let bytes = torrent_bytes("pidmagnet", &t.url);
+        let ih = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes)
+            .unwrap()
+            .info_hash;
+        let at = bytes.windows(6).position(|w| w == b"4:info").unwrap() + 6;
+        let dict = bytes[at..bytes.len() - 1].to_vec();
+        let (peer, dialled) = metadata_peer(dict.clone(), ih).await;
+        // The tracker is on loopback.
+        let cfg: typhon_engine::config::EngineConfig =
+            toml::from_str("tracker_refuse_internal = false").unwrap();
+        let engine_id = cfg.resolved_bindings()[0].peer_id;
+
+        let jobs = mgr.magnet();
+        assert!(jobs.start(ih, vec![t.url.clone()], vec![peer], &cfg, None, None));
+        let mut got = None;
+        for _ in 0..200 {
+            match jobs.state_of(&ih) {
+                Some(JobState::Done(d)) => {
+                    got = Some(d);
+                    break;
+                }
+                Some(JobState::Failed(e)) => panic!("not resolved: {e}"),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        assert_eq!(got.expect("resolved"), dict);
+        jobs.forget(&ih);
+
+        let hash = add(&mgr, "pidmagnet", &t.url);
+        assert_eq!(hash, typhon_engine::torrent::hex_encode(&ih));
+        let (mut policy, breaker, cache) = parts();
+        policy.peer_id = String::from_utf8_lossy(&engine_id).into_owned();
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+
+        let events = heard(&t);
+        let own = events[0].1.clone();
+        assert_eq!(
+            events,
+            ["started", "stopped", "started"].map(|e| (Some(e.to_string()), own.clone())),
+            "one client from the magnet to the torrent"
+        );
+        assert_ne!(own, policy.peer_id, "not the engine's id");
+        let keys: Vec<_> = t.queries().iter().map(|q| param(q, "key")).collect();
+        assert!(keys[0].is_some());
+        assert!(keys.iter().all(|k| *k == keys[0]), "one key: {keys:?}");
+        assert_eq!(*dialled.lock().unwrap(), vec![own], "the peer sees it too");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Two torrents, two peer ids, both under the engine's fingerprint, and
     /// each tracker is told the id of the torrent it is announced for.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

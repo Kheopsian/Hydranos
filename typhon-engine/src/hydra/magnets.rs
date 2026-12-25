@@ -458,7 +458,7 @@ pub fn forget(state: &AppState, info_hash: &str) -> bool {
         .and_then(|s| s.magnet(info_hash).ok().flatten());
     if let (Some(row), Some(ih)) = (&row, crate::store::hex20(info_hash)) {
         if let Some(engine) = state.engines.get(&row.engine) {
-            engine.manager.magnet().forget(&ih);
+            engine.manager.magnet().discard(&ih);
         }
     }
     state
