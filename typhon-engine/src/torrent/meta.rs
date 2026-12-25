@@ -266,6 +266,17 @@ impl TorrentMeta {
         self.original_rel(i)
     }
 
+    /// Search original and renamed paths without cloning the rename map.
+    pub fn any_file_path(&self, matches: impl Fn(&std::path::Path) -> bool) -> bool {
+        self.files.iter().any(|file| matches(&file.path))
+            || self
+                .renames
+                .0
+                .read()
+                .as_deref()
+                .is_some_and(|map| map.values().any(|path| matches(path)))
+    }
+
     /// `disk_rel` of every file, in order.
     pub fn disk_rels(&self) -> Vec<PathBuf> {
         (0..self.files.len()).map(|i| self.disk_rel(i)).collect()

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hydranos - Torrent Daemon</title>
     <link rel="icon" type="image/png" href="/static/hydra-logo.png">
-    <link rel="stylesheet" href="/static/style.css?v=1.6.9-benchmark-mobile">
+    <link rel="stylesheet" href="/static/style.css?v=1.6.11-compact-alerts">
     <!-- Before the stylesheet paints anything. app.js loads at the end of the
          body, so choosing the theme there means a dark flash on a light theme
          and a navy one on every other. A file of its own, since the page
@@ -124,7 +124,7 @@
         <button class="tab" data-tab="nodes">Nodes</button>
         <button class="tab" data-tab="workflows">Workflows</button>
         <button class="tab" data-tab="rss">RSS</button>
-        <button class="tab" data-tab="trackers">Trackers</button>
+        <span class="tracker-nav"><button class="tab" data-tab="trackers">Trackers</button></span>
         <button class="tab" data-tab="config">Config</button>
         <button class="tab" data-tab="benchmark">Benchmark</button>
         <button class="tab" data-tab="changelog">Changelog</button>
@@ -278,6 +278,7 @@
                         <th data-col="swarm_leechers" data-on-click="sortRace(this)">Leechers</th>
                         <th data-col="download_rate" data-on-click="sortRace(this)">Down</th>
                         <th data-col="upload_rate" data-on-click="sortRace(this)">Up</th>
+                        <th data-col="total_upload" data-on-click="sortRace(this)">Uploaded</th>
                         <th data-col="ratio" data-on-click="sortRace(this)">Ratio</th>
                         <th data-col="tracker_host" data-on-click="sortRace(this)">Tracker</th>
                         <th data-col="added_time" data-on-click="sortRace(this)">Added</th>
@@ -482,7 +483,8 @@
                  "945 with peers" are sub-pixel slivers: the bar read as full and
                  said nothing the summary line above does not say in numbers. -->
             <div class="hoard-filter-bar">
-                <input type="text" id="hoard-search" placeholder="Search…" data-on-input="scheduleHoardPage(250)">
+                <input type="text" id="hoard-search" placeholder="Name, tag, category, tracker…" aria-label="Name, tag, category, tracker…" data-on-input="scheduleHoardPage(250)">
+                <label class="search-files"><input type="checkbox" id="hoard-search-files" autocomplete="off" data-on-change="scheduleHoardPage(0)"><span>Include files</span></label>
                 <span id="hoard-filter-count"></span>
                 <!-- Ctrl+A for a phone: everything the filters match, not the
                      rows on screen; clears the selection once there is one. -->
@@ -532,19 +534,19 @@
             <!-- Tracker errors, grouped by what they ask you to DO. Hidden
                  until something is actually in error. -->
             <div class="facet-group" id="facet-errors" style="display:none">
-                <span class="facet-label">Tracker errors</span>
+                <button type="button" class="facet-label" aria-expanded="true" aria-controls="hoard-err-chips">Tracker errors</button>
                 <div class="hoard-chips-row hoard-chips-errors" id="hoard-err-chips"></div>
             </div>
             <div class="facet-group" id="facet-trackers">
-                <span class="facet-label">Trackers</span>
+                <button type="button" class="facet-label" aria-expanded="true" aria-controls="hoard-tracker-chips">Trackers</button>
                 <div class="hoard-chips-row hoard-chips-trackers" id="hoard-tracker-chips"></div>
             </div>
             <div class="facet-group" id="facet-cats">
-                <span class="facet-label">Categories</span>
+                <button type="button" class="facet-label" aria-expanded="true" aria-controls="hoard-cat-chips">Categories</button>
                 <div class="hoard-chips-row hoard-chips-cats" id="hoard-cat-chips"></div>
             </div>
             <div class="facet-group" id="facet-tags">
-                <span class="facet-label">Tags</span>
+                <button type="button" class="facet-label" aria-expanded="true" aria-controls="hoard-tag-chips">Tags</button>
                 <div class="hoard-chips-row hoard-chips-tags" id="hoard-tag-chips"></div>
             </div>
             </div><!-- /#hoard-facets -->
@@ -559,6 +561,7 @@
                         <th data-col="swarm_leechers" data-on-click="sortHoard(this)">Leechers</th>
                         <th data-col="download_rate" data-on-click="sortHoard(this)">Down</th>
                         <th data-col="upload_rate" data-on-click="sortHoard(this)">Up</th>
+                        <th data-col="total_upload" data-on-click="sortHoard(this)">Uploaded</th>
                         <th data-col="ratio" data-on-click="sortHoard(this)">Ratio</th>
                         <th data-col="tracker_host" data-on-click="sortHoard(this)">Tracker</th>
                         <th data-col="category" data-on-click="sortHoard(this)">Category</th>
@@ -1214,6 +1217,11 @@
                     </div>
                 </div>
             </div>
+            <div id="tracker-alert-filter" hidden>
+                <span></span>
+                <button type="button" class="btn-small" data-on-click="clearTrackerAlert()">All trackers</button>
+            </div>
+            <p id="tracker-alert-summary" class="sr-desc" role="status" aria-live="polite"></p>
             <!-- Listing trackers from the catalogue turned 15 rows into 91 on a
                  300k library: every public tracker baked into a stray .torrent
                  gets one. Hiding is a view choice, kept apart from Mute. -->
@@ -1943,7 +1951,7 @@
 
     <script src="/static/inline-handlers.js?v=1.0.0"></script>
     <script src="/static/i18n.js?v=1.0.1"></script>
-    <script src="/static/app.js?v=1.6.144-benchmark-groups"></script>
+    <script src="/static/app.js?v=1.6.146-compact-alerts"></script>
 <div id="torrent-drop-overlay" aria-hidden="true"><span>Drop .torrent files to choose their destination</span></div>
 </body>
 </html>

@@ -44,6 +44,7 @@ use crate::api::AppState;
 pub const FILTER_KEYS: &[&str] = &[
     "local_engine",
     "search",
+    "search_files",
     "category",
     "category_not",
     "tag",
@@ -1664,6 +1665,23 @@ mod tests {
             resolve(&s.state, &no_expect).await.unwrap_err().status,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_search_resolves_only_the_matching_torrent() {
+        let (s, hashes) = library("sel-file-search");
+        let engine = s.state.engines.get("hoard").unwrap();
+        let torrents = engine.manager.all();
+        let torrent = torrents.iter().find(|t| t.meta.name == "m2").unwrap();
+        torrent.meta.set_disk_rel(0, "episode.mkv".into());
+
+        let filter = "search=episode&search_files=1";
+        assert_eq!(check_filter(filter).unwrap(), filter);
+        let selection = sel(json!({"filter": filter, "expect": 1}));
+        let targets = resolve(&s.state, &selection).await.unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].hash, hashes[1]);
+        assert_eq!(targets[0].agent, "local-hoard");
     }
 
     #[tokio::test]

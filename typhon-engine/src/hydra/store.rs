@@ -466,6 +466,8 @@ pub const TAG_OVERFLOW_BIT: u32 = 63;
 pub struct SlimFacts {
     pub by_hash: InfoHashMap<SlimFact>,
     pub categories: Vec<String>,
+    // Keep exact search terms only for tags that share the overflow bit.
+    pub overflow_tags: InfoHashMap<Vec<String>>,
     pub tags: Vec<String>,
     cat_ids: std::collections::HashMap<String, u16>,
     tag_ids: std::collections::HashMap<String, u16>,
@@ -482,9 +484,15 @@ impl SlimFacts {
     }
 
     /// One row of the torrents table as the list pass sees it.
-    fn fact_of(&mut self, category: String, tags_raw: &str, paused: i64) -> SlimFact {
+    fn fact_of(
+        &mut self,
+        key: [u8; 20],
+        category: String,
+        tags_raw: &str,
+        paused: i64,
+    ) -> SlimFact {
         let category_id = self.intern_category(category);
-        let tag_bits = self.tag_bits_of(split_tags(tags_raw));
+        let tag_bits = self.tag_bits_of(key, split_tags(tags_raw));
         SlimFact {
             category_id,
             tag_bits,
@@ -505,7 +513,8 @@ impl SlimFacts {
         }
     }
 
-    fn tag_bits_of(&mut self, tags: Vec<String>) -> u64 {
+    fn tag_bits_of(&mut self, key: [u8; 20], tags: Vec<String>) -> u64 {
+        self.overflow_tags.remove(&key);
         let mut tag_bits: u64 = 0;
         for tag in tags {
             let id = if let Some(id) = self.tag_ids.get(&tag) {
@@ -516,6 +525,7 @@ impl SlimFacts {
                 // ceiling therefore never reads as untagged, and an exclusion
                 // can still reach it (cf `tag_bit_exclude`).
                 if self.tags.len() >= TAG_OVERFLOW_BIT as usize {
+                    self.overflow_tags.entry(key).or_default().push(tag);
                     tag_bits |= 1u64 << TAG_OVERFLOW_BIT;
                     continue;
                 }
@@ -3098,7 +3108,7 @@ impl Store {
                             fact.category_id = facts.intern_category(c.to_string())
                         }
                         BulkEdit::Tags { .. } => match tags_by_target.get(&i) {
-                            Some(list) => fact.tag_bits = facts.tag_bits_of(list.clone()),
+                            Some(list) => fact.tag_bits = facts.tag_bits_of(key, list.clone()),
                             None => continue,
                         },
                     }
@@ -4011,7 +4021,7 @@ impl Store {
             let category: String = row.get(1)?;
             let tags_raw: String = row.get(2)?;
             let paused: i64 = row.get(3)?;
-            let fact = out.fact_of(category, &tags_raw, paused);
+            let fact = out.fact_of(key, category, &tags_raw, paused);
             out.by_hash.insert(key, fact);
         }
         Ok(out)
@@ -4079,11 +4089,12 @@ impl Store {
                     })?;
                 match row {
                     Some((category, tags_raw, paused)) => {
-                        let fact = facts.fact_of(category, &tags_raw, paused);
+                        let fact = facts.fact_of(key, category, &tags_raw, paused);
                         facts.by_hash.insert(key, fact);
                     }
                     None => {
                         facts.by_hash.remove(&key);
+                        facts.overflow_tags.remove(&key);
                     }
                 }
             }
@@ -9228,9 +9239,9 @@ mod tag_overflow_tests {
     fn a_tag_past_the_ceiling_is_still_excluded_and_never_reads_as_untagged() {
         let mut f = SlimFacts::empty();
         for i in 0..70 {
-            f.tag_bits_of(vec![format!("t{i}")]);
+            f.tag_bits_of([0; 20], vec![format!("t{i}")]);
         }
-        let keep = f.tag_bits_of(vec!["keep".to_string()]);
+        let keep = f.tag_bits_of([0; 20], vec!["keep".to_string()]);
         assert_ne!(
             keep, 0,
             "a torrent with an overflow tag must not read as untagged"
@@ -9238,10 +9249,10 @@ mod tag_overflow_tests {
         let mask = f.tag_bit_exclude("keep");
         assert_ne!(keep & mask, 0, "tag_not=keep must exclude it");
         assert_ne!(
-            f.tag_bits_of(vec!["t68".to_string()]) & f.tag_bit_exclude("t68"),
+            f.tag_bits_of([0; 20], vec!["t68".to_string()]) & f.tag_bit_exclude("t68"),
             0
         );
-        let t0 = f.tag_bits_of(vec!["t0".to_string()]);
+        let t0 = f.tag_bits_of([0; 20], vec!["t0".to_string()]);
         assert_ne!(t0 & f.tag_bit_exclude("t0"), 0);
         assert_eq!(keep & f.tag_bit_exclude("t0"), 0);
     }
