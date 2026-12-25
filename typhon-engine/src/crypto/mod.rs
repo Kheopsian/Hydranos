@@ -3,6 +3,7 @@
 //! Implements the BitTorrent MSE handshake with RC4 encryption.
 //! Reference: https://wiki.vuze.com/w/Message_Stream_Encryption
 
+mod dh768;
 pub mod mse;
 pub mod rc4;
 mod resync;
