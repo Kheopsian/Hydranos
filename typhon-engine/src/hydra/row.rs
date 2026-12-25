@@ -39,6 +39,50 @@ pub struct StoreFacts {
     pub content_folder: Option<bool>,
 }
 
+impl StoreFacts {
+    /// The store's date, or the engine's when the store has none.
+    pub fn added_time_or(&self, engine: i64) -> i64 {
+        if self.added_time > 0 {
+            self.added_time
+        } else {
+            engine
+        }
+    }
+
+    pub fn completed_time_or(&self, engine: i64) -> i64 {
+        if self.completed_time > 0 {
+            self.completed_time
+        } else {
+            engine
+        }
+    }
+
+    /// The engine's live counter wins over the store's copy. The store is
+    /// written once an hour -- enough for a rule that asks about 48 hours, far
+    /// too coarse for a panel a person is looking at, which would sit on a
+    /// stale number for up to an hour and show 0 for the first one.
+    ///
+    /// The store value is the fallback, for a torrent the engines no longer
+    /// hold: there the last synced figure is all there is.
+    pub fn seeding_time_under(&self, live: i64) -> i64 {
+        if live > 0 {
+            live
+        } else {
+            self.seeding_time
+        }
+    }
+}
+
+/// A seeding torrent is complete by definition; the engine's own progress can
+/// sit a hair under 1.0 and the UI would render 99% forever.
+pub fn shown_progress(raw_state: &str, progress: f64) -> f64 {
+    if raw_state == "seeding" {
+        1.0
+    } else {
+        progress
+    }
+}
+
 /// Lifetime bytes over the seconds from `from` to `to`, so a restart does not
 /// reset it to the session's. 0 before a full second has passed.
 pub fn average_rate(bytes: i64, from: i64, to: i64) -> i64 {
@@ -226,13 +270,7 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
     let raw_state = s(engine, "state");
     let state = derive_state(&raw_state, facts.user_paused);
 
-    // A seeding torrent is complete by definition; the engine's own progress
-    // can sit a hair under 1.0 and the UI would render 99% forever.
-    let progress = if raw_state == "seeding" {
-        1.0
-    } else {
-        f(engine, "progress")
-    };
+    let progress = shown_progress(&raw_state, f(engine, "progress"));
 
     let total_download = i(engine, "total_download");
     let total_upload = i(engine, "total_upload");
@@ -252,16 +290,8 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
         facts.save_path.clone()
     };
 
-    let added_time = if facts.added_time > 0 {
-        facts.added_time
-    } else {
-        i(engine, "added_time")
-    };
-    let completed_time = if facts.completed_time > 0 {
-        facts.completed_time
-    } else {
-        i(engine, "completed_time")
-    };
+    let added_time = facts.added_time_or(i(engine, "added_time"));
+    let completed_time = facts.completed_time_or(i(engine, "completed_time"));
 
     let mut row = serde_json::Map::new();
     row.insert("added_time".into(), added_time.into());
@@ -320,21 +350,9 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
     // Barred from downloading by the user: serves what it holds, asks for
     // nothing. Its `state` says so too.
     row.insert("seed_only".into(), b(engine, "seed_only").into());
-    // The engine's live counter wins over the store's copy. The store is
-    // written once an hour -- enough for a rule that asks about 48 hours, far
-    // too coarse for a panel a person is looking at, which would sit on a
-    // stale number for up to an hour and show 0 for the first one.
-    //
-    // The store value is the fallback, for a torrent the engines no longer
-    // hold: there the last synced figure is all there is.
-    let live_seed = i(engine, "seeding_time");
     row.insert(
         "seeding_time".into(),
-        if live_seed > 0 {
-            live_seed.into()
-        } else {
-            facts.seeding_time.into()
-        },
+        facts.seeding_time_under(i(engine, "seeding_time")).into(),
     );
     row.insert("state".into(), state.into());
     row.insert("swarm_leechers".into(), i(engine, "list_peers").into());

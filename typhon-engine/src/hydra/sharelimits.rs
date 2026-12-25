@@ -299,19 +299,6 @@ pub fn qbit_fields(own: &TorrentShareLimits, engine: &EngineShareLimits) -> serd
     })
 }
 
-/// Lay `qbit_fields` over a shim row.
-pub fn fill_qbit_row(
-    row: &mut serde_json::Value,
-    own: &TorrentShareLimits,
-    engine: &EngineShareLimits,
-) {
-    if let (Some(obj), serde_json::Value::Object(fields)) =
-        (row.as_object_mut(), qbit_fields(own, engine))
-    {
-        obj.extend(fields);
-    }
-}
-
 /// The native view of one torrent's limits on one engine.
 pub fn native_json(
     engine_id: &str,

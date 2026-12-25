@@ -8,7 +8,16 @@
 //!
 //! Ported from hydraToQbitTorrent + hydraStateToQbit.
 
+use std::borrow::Cow;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::Value;
+use typhon_engine::torrent::meta::TorrentState;
+
+use crate::row::StoreFacts;
+use crate::sharelimits::{EngineShareLimits, TorrentShareLimits};
 
 /// qBittorrent's "infinite" ETA.
 const ETA_INFINITE: i64 = 8_640_000;
@@ -99,160 +108,402 @@ pub fn state_to_qbit(
     }
 }
 
-/// Convert one native row into the qBittorrent shape.
+/// The facts a listing row is made from, whoever supplies them.
 ///
-/// `engine_name` is the fallback category: a torrent with no category of its
-/// own is reported under its engine, because *arr refuses to import a torrent
-/// whose category it does not recognise.
-pub fn build(native: &Value, engine_name: &str, now: i64) -> Value {
-    let progress = f(native, "progress");
-    let download_rate = i(native, "download_rate");
-    let upload_rate = i(native, "upload_rate");
-    let state = match state_to_qbit(
-        &s(native, "state"),
-        progress,
-        upload_rate,
-        download_rate,
-        b(native, "user_paused"),
-    ) {
-        // Parked because its disk is not mounted: what qBittorrent reports
-        // for the same case, and what the *arrs show as missing files rather
-        // than a failure.
-        "error" if b(native, "files_absent") => "missingFiles",
-        other => other,
-    };
+/// `torrents/info` fills it straight from the engine (`from_torrent`), the
+/// panel from the native row it already has (`from_native`). It used to go
+/// through that row for both: two JSON maps of forty keys built, read back by
+/// name and dropped for every torrent of every poll, which was most of what
+/// the listing cost.
+#[derive(Debug, Default)]
+pub struct Facts {
+    pub hash: String,
+    pub name: String,
+    pub state: Cow<'static, str>,
+    pub user_paused: bool,
+    pub files_absent: bool,
+    pub progress: f64,
+    pub total_size: i64,
+    pub total_download: i64,
+    pub total_upload: i64,
+    pub download_rate: i64,
+    pub upload_rate: i64,
+    pub num_peers: i64,
+    pub swarm_seeds: i64,
+    pub swarm_leechers: i64,
+    pub added_time: i64,
+    pub completed_time: i64,
+    pub seeding_time: i64,
+    pub category: String,
+    pub save_path: String,
+    pub tags: String,
+}
 
-    let total_size = i(native, "total_size");
-    // The real lifetime figures. 3.x read "total_downloaded" / "total_uploaded"
-    // off a native row that carries "total_download" / "total_upload", so
-    // every qBittorrent client saw uploaded = 0 and ratio = 0 for the whole
-    // library (measured on 486 torrents whose true ratio was 4.2). 4.x kept
-    // the zeros on purpose so an upgrade would change no client's behaviour;
-    // 4.4 publishes the truth, on the maintainer's call and with a changelog
-    // note, because *arr seeding goals and autobrr's ratio rules act on it.
-    let mut downloaded = i(native, "total_download");
-    let uploaded = i(native, "total_upload");
+/// A counter as the JSON rows read it back: one past `i64` reads as 0.
+fn int(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(0)
+}
 
-    // What the torrent holds, as qBittorrent means `completed`, and what it
-    // still lacks. Not the bytes downloaded: those count a piece fetched again
-    // after it failed its hash twice, and data held from before (an import, a
-    // recheck) not at all. A torrent missing one piece it had re-downloaded
-    // read one piece OVER its size, with a negative amount left.
-    let (completed, amount_left) = if progress >= 1.0 {
-        (total_size, 0)
-    } else {
-        // `max(0)`: `clamp` panics on a range upside down, and this is the
-        // row every *arr polls.
-        let held = ((progress.max(0.0) * total_size as f64) as i64).clamp(0, total_size.max(0));
-        // Never 0 left on a torrent that is not complete: a client reads that
-        // as done.
-        (held, (total_size - held).max(i64::from(total_size > 0)))
-    };
-    // A finished torrent reports zero bytes downloaded, because the engine only
-    // counts this session. Left alone, *arr sees a complete torrent that never
-    // downloaded anything and refuses to import it.
-    if progress >= 1.0 && downloaded == 0 {
-        downloaded = total_size;
+impl Facts {
+    /// From the engine and the store, with the same choices as `row::build`
+    /// (the shared ones are its own functions); a test holds the two together.
+    pub fn from_torrent(t: &Arc<TorrentState>, hash: String, stored: StoreFacts, now: i64) -> Self {
+        let core = typhon_engine::rpc::dispatch::torrent_core(t);
+        // The engine's directory first: see `save_path` in `Row::new`.
+        let engine_save_path = t.save_path.read().to_string_lossy().into_owned();
+        Facts {
+            hash,
+            name: t.meta.content_name(),
+            state: crate::row::derive_state_static(core.state, stored.user_paused).into(),
+            user_paused: stored.user_paused,
+            files_absent: t.files_absent.load(Relaxed),
+            progress: crate::row::shown_progress(core.state, core.progress),
+            total_size: int(t.meta.total_size),
+            total_download: int(t.total_downloaded.load(Relaxed)),
+            total_upload: int(t.total_uploaded.load(Relaxed)),
+            download_rate: int(t.download_rate.get()),
+            upload_rate: int(t.upload_rate.get()),
+            num_peers: int(t.peers_connected.load(Relaxed) as u64),
+            swarm_seeds: t.scrape_seeders.load(Relaxed).into(),
+            swarm_leechers: t.scrape_leechers.load(Relaxed).into(),
+            added_time: stored.added_time_or(t.added_time),
+            completed_time: stored.completed_time_or(t.completed_time.load(Relaxed)),
+            seeding_time: stored.seeding_time_under(t.seed_time_now(now)),
+            category: stored.category,
+            save_path: if engine_save_path.is_empty() {
+                stored.save_path
+            } else {
+                engine_save_path
+            },
+            tags: stored.tags.join(","),
+        }
     }
 
-    let ratio = if downloaded > 0 {
-        ((uploaded as f64 / downloaded as f64) * 100.0).round() / 100.0
-    } else {
-        0.0
-    };
-
-    let eta = if download_rate > 0 && total_size > 0 {
-        if amount_left > 0 {
-            amount_left / download_rate
-        } else {
-            0
+    pub fn from_native(native: &Value) -> Self {
+        Facts {
+            hash: s(native, "info_hash"),
+            name: s(native, "name"),
+            state: s(native, "state").into(),
+            user_paused: b(native, "user_paused"),
+            files_absent: b(native, "files_absent"),
+            progress: f(native, "progress"),
+            total_size: i(native, "total_size"),
+            total_download: i(native, "total_download"),
+            total_upload: i(native, "total_upload"),
+            download_rate: i(native, "download_rate"),
+            upload_rate: i(native, "upload_rate"),
+            num_peers: i(native, "num_peers"),
+            swarm_seeds: i(native, "num_seeds"),
+            swarm_leechers: i(native, "swarm_leechers"),
+            added_time: i(native, "added_time"),
+            completed_time: i(native, "completed_time"),
+            seeding_time: i(native, "seeding_time"),
+            category: s(native, "category"),
+            save_path: match s(native, "engine_save_path") {
+                p if p.is_empty() => s(native, "save_path"),
+                p => p,
+            },
+            tags: native
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default(),
         }
-    } else {
-        ETA_INFINITE
-    };
+    }
+}
 
-    let added_on = match i(native, "added_time") {
-        0 => now,
-        value => value,
-    };
+/// A float published the way `row::num_json` does: no decimal point on a whole
+/// number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Num(pub f64);
 
-    let category = match s(native, "category") {
-        c if c.is_empty() => engine_name.to_string(),
-        c => c,
-    };
+impl Serialize for Num {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        crate::row::num_json(self.0).serialize(out)
+    }
+}
 
-    // save_path is the ENGINE's directory and name is the torrent's own, so
-    // that content_path is the two joined. Deriving the name from the save path
-    // instead yields the parent folder for a single-file torrent, and every
-    // cross-seed link built from the listing then points at the wrong place.
-    let name = s(native, "name");
-    let save_path = match s(native, "engine_save_path") {
-        p if p.is_empty() => s(native, "save_path"),
-        p => p,
-    };
-    let content_path = if save_path.is_empty() {
-        name.clone()
-    } else {
-        format!("{}/{}", save_path.trim_end_matches('/'), name)
-    };
+/// Declares the row with its three views, so a field cannot be in one and not
+/// in another: what is written, what is written under a key that already is
+/// the hash, and the value `sort=` names.
+macro_rules! listing_row {
+    ($($(#[$doc:meta])* $name:ident: $ty:ty,)*) => {
+        /// One torrent as `torrents/info` lists it. The fields are in
+        /// alphabetical order, which is the order they are written in: this
+        /// was a JSON map, and those are sorted.
+        #[derive(Debug)]
+        pub struct Row {
+            $($(#[$doc])* pub $name: $ty,)*
+        }
 
-    let tags = native
-        .get("tags")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .unwrap_or_default();
+        impl Row {
+            #[cfg(test)]
+            const FIELDS: &'static [&'static str] = &[$(stringify!($name)),*];
 
-    serde_json::json!({
-        "hash": s(native, "info_hash"),
-        "name": name,
-        "state": state,
-        "progress": crate::row::num_json(progress),
-        "size": total_size,
-        "total_size": total_size,
-        "dlspeed": download_rate,
-        "upspeed": upload_rate,
-        "num_seeds": i(native, "num_seeds"),
-        "num_leechs": i(native, "num_peers"),
-        "num_complete": i(native, "num_seeds"),
-        // The tracker's leechers, as num_complete is its seeders: qBittorrent's
-        // swarm totals. Was the connected peers, which made a swarm of 7
-        // leechers read 0 on any torrent with no connection open.
-        "num_incomplete": i(native, "swarm_leechers"),
-        "ratio": crate::row::num_json(ratio),
-        "seeding_time": i(native, "seeding_time"),
-        // This torrent's own caps, bytes/s, -1 = none (qBittorrent's
-        // spelling). The listing fills them from the engine; a row built
-        // without one reports none.
-        "up_limit": -1,
-        "dl_limit": -1,
-        "eta": eta,
-        "added_on": added_on,
-        "completion_on": i(native, "completed_time"),
-        "category": category,
-        "tags": tags,
-        "save_path": save_path,
-        "content_path": content_path,
-        "downloaded": downloaded,
-        "uploaded": uploaded,
-        "amount_left": amount_left,
-        "completed": completed,
-        "seen_complete": 0,
-        "priority": 0,
-        "seq_dl": false,
-        "f_l_piece_prio": false,
-        "auto_tmm": false,
-        "super_seeding": false,
-        "force_start": false,
-        "magnet_uri": "",
-        "time_active": now - added_on,
-        "tracker": s(native, "tracker"),
-        "availability": crate::row::num_json(f(native, "availability")),
-    })
+            fn write<S: Serializer>(&self, out: S, with_hash: bool) -> Result<S::Ok, S::Error> {
+                let mut map = out.serialize_map(None)?;
+                $(if with_hash || stringify!($name) != "hash" {
+                    map.serialize_entry(stringify!($name), &self.$name)?;
+                })*
+                map.end()
+            }
+
+            /// The value listed under `name`, null when there is no such
+            /// field, as the row's JSON would give it.
+            pub fn field(&self, name: &str) -> Value {
+                match name {
+                    $(stringify!($name) => serde_json::json!(self.$name),)*
+                    _ => Value::Null,
+                }
+            }
+        }
+    };
+}
+
+listing_row! {
+    added_on: i64,
+    amount_left: i64,
+    auto_tmm: bool,
+    /// Not measured: always 0.
+    availability: i64,
+    category: String,
+    completed: i64,
+    completion_on: i64,
+    content_path: String,
+    /// This torrent's own caps, bytes/s, -1 = none (qBittorrent's spelling).
+    /// The listing fills them from the engine; a row built without one
+    /// reports none. `up_limit` likewise.
+    dl_limit: i64,
+    dlspeed: i64,
+    downloaded: i64,
+    eta: i64,
+    f_l_piece_prio: bool,
+    force_start: bool,
+    hash: String,
+    inactive_seeding_time_limit: i64,
+    magnet_uri: &'static str,
+    max_inactive_seeding_time: i64,
+    max_ratio: Num,
+    max_seeding_time: i64,
+    name: String,
+    num_complete: i64,
+    /// The tracker's leechers, as `num_complete` is its seeders:
+    /// qBittorrent's swarm totals. Was the connected peers, which made a
+    /// swarm of 7 leechers read 0 on any torrent with no connection open.
+    num_incomplete: i64,
+    num_leechs: i64,
+    num_seeds: i64,
+    priority: i64,
+    progress: Num,
+    ratio: Num,
+    ratio_limit: Num,
+    save_path: String,
+    seeding_time: i64,
+    seeding_time_limit: i64,
+    seen_complete: i64,
+    seq_dl: bool,
+    size: i64,
+    state: &'static str,
+    super_seeding: bool,
+    tags: String,
+    time_active: i64,
+    total_size: i64,
+    /// The tracker qBittorrent reports: the first one announced to. 4.3 left
+    /// it empty, so cross-seed and the *arrs could not tell which tracker a
+    /// torrent belonged to.
+    tracker: String,
+    up_limit: i64,
+    uploaded: i64,
+    upspeed: i64,
+}
+
+impl Serialize for Row {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        self.write(out, true)
+    }
+}
+
+/// Rows as `sync/maindata` lists them: keyed by hash, which the row itself
+/// then does not repeat.
+pub struct ByHash<'a>(pub &'a [Row]);
+
+impl Serialize for ByHash<'_> {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        struct Keyed<'a>(&'a Row);
+        impl Serialize for Keyed<'_> {
+            fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+                self.0.write(out, false)
+            }
+        }
+        out.collect_map(self.0.iter().map(|row| (&row.hash, Keyed(row))))
+    }
+}
+
+/// Convert one native row into the qBittorrent shape: `Row::new`, for a caller
+/// that has the row and wants a few fields of the answer.
+pub fn build(native: &Value, engine_name: &str, now: i64) -> Row {
+    Row::new(Facts::from_native(native), engine_name, now)
+}
+
+impl Row {
+    /// `engine_name` is the fallback category: a torrent with no category of
+    /// its own is reported under its engine, because *arr refuses to import a
+    /// torrent whose category it does not recognise.
+    pub fn new(facts: Facts, engine_name: &str, now: i64) -> Row {
+        let progress = facts.progress;
+        let download_rate = facts.download_rate;
+        let upload_rate = facts.upload_rate;
+        let state = match state_to_qbit(
+            &facts.state,
+            progress,
+            upload_rate,
+            download_rate,
+            facts.user_paused,
+        ) {
+            // Parked because its disk is not mounted: what qBittorrent reports
+            // for the same case, and what the *arrs show as missing files rather
+            // than a failure.
+            "error" if facts.files_absent => "missingFiles",
+            other => other,
+        };
+
+        let total_size = facts.total_size;
+        // The real lifetime figures. 3.x read "total_downloaded" / "total_uploaded"
+        // off a native row that carries "total_download" / "total_upload", so
+        // every qBittorrent client saw uploaded = 0 and ratio = 0 for the whole
+        // library (measured on 486 torrents whose true ratio was 4.2). 4.x kept
+        // the zeros on purpose so an upgrade would change no client's behaviour;
+        // 4.4 publishes the truth, on the maintainer's call and with a changelog
+        // note, because *arr seeding goals and autobrr's ratio rules act on it.
+        let mut downloaded = facts.total_download;
+        let uploaded = facts.total_upload;
+
+        // What the torrent holds, as qBittorrent means `completed`, and what it
+        // still lacks. Not the bytes downloaded: those count a piece fetched again
+        // after it failed its hash twice, and data held from before (an import, a
+        // recheck) not at all. A torrent missing one piece it had re-downloaded
+        // read one piece OVER its size, with a negative amount left.
+        let (completed, amount_left) = if progress >= 1.0 {
+            (total_size, 0)
+        } else {
+            // `max(0)`: `clamp` panics on a range upside down, and this is the
+            // row every *arr polls.
+            let held = ((progress.max(0.0) * total_size as f64) as i64).clamp(0, total_size.max(0));
+            // Never 0 left on a torrent that is not complete: a client reads that
+            // as done.
+            (held, (total_size - held).max(i64::from(total_size > 0)))
+        };
+        // A finished torrent reports zero bytes downloaded, because the engine only
+        // counts this session. Left alone, *arr sees a complete torrent that never
+        // downloaded anything and refuses to import it.
+        if progress >= 1.0 && downloaded == 0 {
+            downloaded = total_size;
+        }
+
+        let ratio = if downloaded > 0 {
+            ((uploaded as f64 / downloaded as f64) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+
+        let eta = if download_rate > 0 && total_size > 0 {
+            if amount_left > 0 {
+                amount_left / download_rate
+            } else {
+                0
+            }
+        } else {
+            ETA_INFINITE
+        };
+
+        let added_on = match facts.added_time {
+            0 => now,
+            value => value,
+        };
+
+        let category = if facts.category.is_empty() {
+            engine_name.to_string()
+        } else {
+            facts.category
+        };
+
+        // save_path is the ENGINE's directory and name is the torrent's own, so
+        // that content_path is the two joined. Deriving the name from the save path
+        // instead yields the parent folder for a single-file torrent, and every
+        // cross-seed link built from the listing then points at the wrong place.
+        let name = facts.name;
+        let save_path = facts.save_path;
+        let content_path = if save_path.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", save_path.trim_end_matches('/'), name)
+        };
+
+        let own = TorrentShareLimits::default();
+        Row {
+            added_on,
+            amount_left,
+            auto_tmm: false,
+            availability: 0,
+            category,
+            completed,
+            completion_on: facts.completed_time,
+            content_path,
+            dl_limit: -1,
+            dlspeed: download_rate,
+            downloaded,
+            eta,
+            f_l_piece_prio: false,
+            force_start: false,
+            hash: facts.hash,
+            inactive_seeding_time_limit: own.inactive_minutes,
+            magnet_uri: "",
+            max_inactive_seeding_time: -1,
+            max_ratio: Num(-1.0),
+            max_seeding_time: -1,
+            name,
+            num_complete: facts.swarm_seeds,
+            num_incomplete: facts.swarm_leechers,
+            num_leechs: facts.num_peers,
+            num_seeds: facts.swarm_seeds,
+            priority: 0,
+            progress: Num(progress),
+            ratio: Num(ratio),
+            ratio_limit: Num(own.ratio),
+            save_path,
+            seeding_time: facts.seeding_time,
+            seeding_time_limit: own.seeding_minutes,
+            seen_complete: 0,
+            seq_dl: false,
+            size: total_size,
+            state,
+            super_seeding: false,
+            tags: facts.tags,
+            time_active: now - added_on,
+            total_size,
+            tracker: String::new(),
+            up_limit: -1,
+            uploaded,
+            upspeed: upload_rate,
+        }
+    }
+
+    /// Lay the torrent's share limits over the row, the fields of
+    /// `sharelimits::qbit_fields`.
+    pub fn set_share_limits(&mut self, own: &TorrentShareLimits, engine: &EngineShareLimits) {
+        let eff = crate::sharelimits::effective(own, engine);
+        self.ratio_limit = Num(own.ratio);
+        self.seeding_time_limit = own.seeding_minutes;
+        self.inactive_seeding_time_limit = own.inactive_minutes;
+        self.max_ratio = Num(eff.ratio);
+        self.max_seeding_time = eff.seeding_minutes;
+        self.max_inactive_seeding_time = eff.inactive_minutes;
+    }
 }
 
 /// The three facts `torrents/properties` reads off the .torrent itself:
@@ -288,6 +539,29 @@ pub fn metainfo_extras(blob: &[u8]) -> (Option<i64>, String, String) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The row as a client reads it.
+    fn build(native: &Value, engine_name: &str, now: i64) -> Value {
+        json!(super::build(native, engine_name, now))
+    }
+
+    /// The three views of a row agree, and the keys come out sorted: a client
+    /// may not care, but the answer is the one it has always had.
+    #[test]
+    fn a_row_writes_sorts_and_names_the_same_fields() {
+        let native = json!({"info_hash": "ab", "name": "x", "progress": 0.25,
+            "total_size": 1000, "tags": ["a", "b"], "total_upload": 7});
+        let row = super::build(&native, "hoard", 50);
+        let text = serde_json::to_string(&row).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(text, value.to_string(), "sorted, as the map it was");
+        assert_eq!(value.as_object().unwrap().len(), Row::FIELDS.len());
+        for name in Row::FIELDS {
+            assert_eq!(row.field(name), value[*name], "{name}");
+        }
+        assert_eq!(row.field("no_such_field"), Value::Null);
+        assert_eq!(value["tags"], "a,b");
+    }
 
     #[test]
     fn the_metainfo_extras_come_from_the_file_and_absent_ones_stay_absent() {

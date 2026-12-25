@@ -368,3 +368,165 @@ async fn a_torrent_being_moved_reads_as_moving_until_its_job_ends() {
     assert_eq!(state_of(listing(s, &format!("hashes={la}")).await), before);
     assert!(names(s, "filter=moving").await.is_empty());
 }
+
+/// The listing's rows as they were made up to 4.14: the engine's JSON, the
+/// native row over it, the qBittorrent row over that.
+fn rows_through_the_native_row(s: &TestState, engine: &str, now: i64) -> Vec<serde_json::Value> {
+    let store = s.state.store.read().unwrap();
+    let stored = store.facts_by_session(engine).unwrap();
+    let own = store.share_limits_all().unwrap();
+    let limits = crate::sharelimits::engine_limits(&s.state, engine);
+    s.state
+        .engines
+        .get(engine)
+        .unwrap()
+        .manager
+        .all()
+        .iter()
+        .map(|t| {
+            let hash = typhon_engine::torrent::hex_encode(&t.info_hash);
+            let facts = stored.get(&hash).cloned().unwrap_or_default();
+            let raw = typhon_engine::rpc::dispatch::torrent_to_json(t);
+            let native = crate::row::build(&raw, &facts, "");
+            let mut row = serde_json::json!(crate::qbitrow::build(&native, engine, now));
+            row["tracker"] = serde_json::json!(t.live_trackers.read()[0][0]);
+            let (up, down) = t.rate_limits();
+            row["up_limit"] = qbit_limit_field(up).into();
+            row["dl_limit"] = qbit_limit_field(down).into();
+            let (seq, ends) = t.download_order_flags();
+            row["seq_dl"] = seq.into();
+            row["f_l_piece_prio"] = ends.into();
+            let own = own.get(&hash).copied().unwrap_or_default();
+            let share = crate::sharelimits::qbit_fields(&own, &limits);
+            row.as_object_mut()
+                .unwrap()
+                .extend(share.as_object().unwrap().clone());
+            row
+        })
+        .collect()
+}
+
+/// ⭐ The listing reads the engine directly, and says of every torrent what
+/// the native row says: same state, same dates, same paths, same figures.
+#[tokio::test]
+async fn a_row_read_off_the_engine_is_the_one_the_native_row_gives() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use typhon_engine::torrent::meta::TorrentStatus;
+    let l = library("list-parity", true);
+    let s = &l.s;
+    let find = |hash: &str| find_torrent(&s.state, hash).unwrap().1;
+
+    // Uploading, with figures of its own, limits of its own and a clock that
+    // stands still (a running one may tick between the two readings).
+    let la = find(&l.hashes[0]);
+    la.total_uploaded.store(123_456, Relaxed);
+    la.total_downloaded.store(SIZE / 3, Relaxed);
+    la.scrape_seeders.store(42, Relaxed);
+    la.scrape_leechers.store(7, Relaxed);
+    la.peers_connected.store(3, Relaxed);
+    la.set_rate_limits(Some(1000), Some(2000));
+    crate::sharelimits::set_torrent_limits(&s.state, &l.hashes[..1], Some(1.5), Some(60), Some(-1))
+        .unwrap();
+    // Past what a JSON integer is read back as.
+    find(&l.hashes[1]).total_uploaded.store(u64::MAX, Relaxed);
+    // Parked, its disk not mounted.
+    let lc = find(&l.hashes[2]);
+    lc.status.store(TorrentStatus::Error as u8, Relaxed);
+    lc.files_absent.store(true, Relaxed);
+    // Under a check.
+    find(&l.hashes[3]).rechecking.store(true, Relaxed);
+    for hash in &l.hashes {
+        let t = find(hash);
+        t.seed_since.store(0, Relaxed);
+        t.seed_secs.store(90, Relaxed);
+    }
+
+    let now = now_secs();
+    let mut states = Vec::new();
+    for engine in ["race", "hoard"] {
+        let rows = serde_json::json!(engine_qbit_rows(&s.state, engine, now, None, None));
+        let want = rows_through_the_native_row(s, engine, now);
+        assert_eq!(want.len(), 2);
+        assert_eq!(rows, serde_json::json!(want));
+        for (row, want) in rows.as_array().unwrap().iter().zip(&want) {
+            assert_eq!(row.to_string(), want.to_string());
+            states.push(row["state"].as_str().unwrap().to_string());
+        }
+    }
+    states.sort();
+    assert_eq!(
+        states,
+        ["checkingUP", "missingFiles", "stalledUP", "stoppedUP"],
+        "four torrents that differ"
+    );
+
+    // The category shortcut and the walk give the same row.
+    let walked = listing(s, &format!("hashes={}", l.hashes[0])).await;
+    assert_eq!(listing(s, "category=tv&sort=name").await[0], walked[0]);
+    assert_eq!(walked[0]["ratio_limit"], 1.5);
+    assert_eq!(walked[0]["max_seeding_time"], 60);
+    assert_eq!(walked[0]["up_limit"], 1000);
+}
+
+/// Any column sorts, text or number, both ways; one that does not exist
+/// leaves the list whole.
+#[tokio::test]
+async fn the_listing_sorts_by_any_column() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let l = library("list-sort", true);
+    let s = &l.s;
+    for (hash, up) in l.hashes.iter().zip([10u64, 2, 300, 40]) {
+        let t = find_torrent(&s.state, hash).unwrap().1;
+        t.total_uploaded.store(up, Relaxed);
+    }
+    assert_eq!(names(s, "sort=uploaded").await, ["lb", "la", "ld", "lc"]);
+    assert_eq!(
+        names(s, "sort=uploaded&reverse=true&limit=2&offset=1").await,
+        ["ld", "la"]
+    );
+    let mut by_hash = l.hashes.clone();
+    by_hash.sort();
+    let got: Vec<String> = listing(s, "sort=hash")
+        .await
+        .iter()
+        .map(|r| r["hash"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got, by_hash);
+    assert_eq!(names(s, "sort=nothing").await.len(), 4);
+}
+
+/// ⭐ `sync/maindata` lists the rows of `torrents/info`, each under its hash
+/// and without repeating it, in the sorted order it has always been written.
+#[tokio::test]
+async fn sync_maindata_lists_the_rows_of_torrents_info_by_hash() {
+    let l = library("list-maindata", true);
+    let s = &l.s;
+    for hash in &l.hashes {
+        let t = find_torrent(&s.state, hash).unwrap().1;
+        t.seed_since.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    let req = axum::http::Request::builder()
+        .uri("/api/v2/sync/maindata?rid=1")
+        .header("X-API-Key", KEY)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = router(s.state.clone()).oneshot(req).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let mut main: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text, main.to_string(), "every key in sorted order");
+
+    let torrents = main["torrents"].as_object_mut().unwrap();
+    assert_eq!(torrents.len(), 4);
+    for mut row in listing(s, "").await {
+        let hash = row.as_object_mut().unwrap().remove("hash").unwrap();
+        let keyed = &mut torrents[hash.as_str().unwrap()];
+        assert!(keyed.get("hash").is_none());
+        // The one clock left running between the two calls.
+        row["time_active"] = 0.into();
+        keyed["time_active"] = 0.into();
+        assert_eq!(row, *keyed);
+    }
+}
