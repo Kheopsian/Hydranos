@@ -144,6 +144,25 @@ put("mse_handshake", "out-plain", mse(1, b"", vc + struct.pack(">IH", 1, 0) + bt
 put("mse_handshake", "out-rc4-only-plain-selected", mse(3, b"", vc + struct.pack(">IH", 1, 0) + bt_hs))
 put("mse_handshake", "raw-garbage", mse(4, b"", b"\x00" * 120))
 
+# ---- MSE arithmetic: private key, the peer's public key ----------------------------
+P = int("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22"
+        "514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6"
+        "F44C42E9A63A36210000000000090563", 16)
+for name, y in (("zero", 0), ("two", 2), ("p-minus-1", P - 1), ("p", P), ("top", 2**768 - 1),
+                ("one-limb", (2**64 - 1) << 320)):
+    put("mse_dh", name, b"\xff" * 20 + y.to_bytes(96, "big"))
+put("mse_dh", "small-key", b"\x00" * 19 + b"\x01" + pow(2, 0x1234567, P).to_bytes(96, "big"))
+
+# ---- MSE padding: mark length, read size, bytes behind the mark, bound, mark, stream -----
+def resync(mark, step, after, pad):
+    return bytes([len(mark) - 1, step - 1, after]) + struct.pack(">H", 512) + mark + pad + mark + b"\x05" * after
+
+
+put("mse_resync", "no-pad", resync(b"\x07" * 8, 200, 74, b""))
+put("mse_resync", "byte-by-byte", resync(b"\x07" * 20, 1, 36, b"\x01" * 40))
+put("mse_resync", "imitated", resync(b"\x00\x00\x01\x00\x00\x01\x01", 9, 10, b"\x00\x00\x01\x00\x00\x01\x00" * 4))
+put("mse_resync", "overrun", resync(b"\x07" * 8, 200, 74, b"\x01" * 513))
+
 # ---- LSD (BEP 14) -----------------------------------------------------------
 ih1 = "00" * 20
 ih2 = "ab" * 20

@@ -75,7 +75,7 @@ fuzz_target!(|data: &[u8]| {
         wire.extend_from_slice(&enc);
     }
 
-    // The handshake spawns its modpow on the blocking pool: a runtime is needed.
+    // The handshake is async: a runtime is needed.
     thread_local! {
         static RT: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
             .build()

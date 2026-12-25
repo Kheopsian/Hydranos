@@ -34,13 +34,29 @@ pub fn udp_scrape(buf: &[u8], tx: u32, hashes: &[[u8; 20]]) -> bool {
 
 /// The 96-byte public key of the private key `seed`.
 pub fn mse_public(seed: &[u8; 20]) -> Vec<u8> {
-    crate::crypto::mse::keypair_from(seed).1
+    crate::crypto::mse::keypair_from(*seed).1.to_vec()
 }
 
 /// The shared secret between the private key `seed` and `their_public`.
 pub fn mse_secret(their_public: &[u8], seed: &[u8; 20]) -> Vec<u8> {
-    let (x, _) = crate::crypto::mse::keypair_from(seed);
-    crate::crypto::mse::compute_secret(their_public, &x)
+    let their_public = their_public.try_into().expect("a 96-byte public key");
+    crate::crypto::mse::compute_secret(their_public, seed).to_vec()
+}
+
+/// Whether a peer that sends this 96-byte public key is dropped.
+pub fn mse_refuses(their_public: &[u8]) -> bool {
+    let their_public = their_public.try_into().expect("a 96-byte public key");
+    crate::crypto::mse::check_public_key(their_public).is_err()
+}
+
+/// The search for the end of the padding.
+pub async fn mse_read_past<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+    mark: &[u8],
+    max: usize,
+    after: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    crate::crypto::resync::read_past(stream, mark, max, after).await
 }
 
 /// An RC4 stream keyed as the handshake keys it, 1024 bytes discarded:
@@ -60,7 +76,7 @@ pub async fn mse_incoming(
     skey: [u8; 20],
     rc4_only: bool,
 ) -> bool {
-    let (x, y) = crate::crypto::mse::keypair_from(seed);
+    let (x, y) = crate::crypto::mse::keypair_from(*seed);
     let mut stream = tokio::io::join(wire, tokio::io::sink());
     let known = crate::crypto::mse::sha1_combine(b"req2", &skey);
     crate::crypto::mse::handshake_incoming_keyed(
@@ -80,7 +96,7 @@ pub async fn mse_incoming(
 /// The initiating side, reading `wire` (the peer's whole answer, public key
 /// included).
 pub async fn mse_outgoing(wire: &[u8], seed: &[u8; 20], skey: [u8; 20], rc4_only: bool) -> bool {
-    let (x, y) = crate::crypto::mse::keypair_from(seed);
+    let (x, y) = crate::crypto::mse::keypair_from(*seed);
     let mut stream = tokio::io::join(wire, tokio::io::sink());
     crate::crypto::mse::handshake_outgoing_keyed(&mut stream, &skey, &[0u8; 20], rc4_only, x, y)
         .await

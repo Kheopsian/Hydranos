@@ -3024,7 +3024,6 @@ dependencies = [
  "lru",
  "nix 0.29.0",
  "num-bigint",
- "num-traits",
  "parking_lot",
  "png",
  "rand 0.8.5",
