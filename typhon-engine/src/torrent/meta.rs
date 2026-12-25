@@ -1817,8 +1817,8 @@ impl TorrentState {
     /// With several bindings, each listener and dial passes its binding's id
     /// here, and the announce passes the first binding's. The torrent's tail
     /// wins over every binding's: a tail configured on a binding is never
-    /// presented for a torrent (it is left to what has no torrent yet, a
-    /// magnet's metadata fetch). Every binding's id starts with the client's
+    /// presented for a torrent, nor for a magnet, whose id its torrent takes
+    /// over (`MagnetJobs::take_resolved_tail`). Every binding's id starts with the client's
     /// fingerprint (`EngineConfig::resolved_bindings` gives one naming another
     /// client the engine's id), so a torrent is the same peer on every binding
     /// and to every tracker.

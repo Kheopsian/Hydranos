@@ -1550,7 +1550,11 @@ impl TorrentManager {
         }
 
         // A torrent added from here on presents its own peer id from its very
-        // first announce, drawn now so its first record carries it.
+        // first announce, drawn now so its first record carries it. One that
+        // was a magnet keeps the id its metadata was looked for under.
+        if let Some(tail) = self.magnet.take_resolved_tail(&ih) {
+            state.restore_own_peer_id(&String::from_utf8_lossy(&tail));
+        }
         state.draw_own_peer_id();
         // Save resume data
         let rd = fastresume::ResumeData {

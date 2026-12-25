@@ -280,7 +280,8 @@ peer:
   torrent and kept across restarts and moves between engines. The id a tracker
   lists is the id that connects to you. Two torrents have two ids. The four
   version characters are base 36, one per component (4.2.4 → `-HY4240-`), so a
-  minor version past 9 still fits the field.
+  minor version past 9 still fits the field. A magnet has its id from its
+  first announce, and the torrent it becomes keeps it.
 - **User-Agent** `Hydranos/<version>`, on announces and on every other HTTP
   request the client makes.
 - **`key`**: 8 hex characters per torrent, stable for the life of the process,
