@@ -149,7 +149,9 @@ session (`TrackerSlot`), and derives every event from it:
   fail-over tracker, or one added while the torrent runs, gets its own
   `started` before anything else.
 - **`completed`** is sent once to every tracker that saw us leeching, when the
-  last piece verifies. It is retried if the tracker is down, and never sent
+  last piece verifies. It is retried if the tracker is down -- at a later
+  visit, once `retry in` or `Retry-After` has passed, and with the other address
+  family when that one still has us -- and never sent
   for a torrent that was already complete when its session began: a cross-seed
   or a re-added torrent is a seed, not a snatch.
 - **`stopped`** is sent to every tracker that heard `started`, when the torrent

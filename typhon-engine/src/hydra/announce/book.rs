@@ -100,7 +100,8 @@ pub fn file_owed(book: &mut [TrackerSlot], owed: u8, paused: bool) {
 /// Order matters and is the whole of the rule set:
 /// - events already owed go out first and are exempt from the floor and the
 ///   tier: they are one-shot, and `completed` before `stopped` so a download
-///   finished and stopped in one breath still counts as a snatch;
+///   finished and stopped in one breath still counts as a snatch. An owed
+///   `completed` still waits out `retry in` and `Retry-After`: it is kept;
 /// - a paused torrent says nothing else;
 /// - in hoard mode, a tracker behind one that already has us is left alone;
 /// - BEP 31 `retry in` and `Retry-After` are a floor nothing crosses;
@@ -115,11 +116,15 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
     if slot.disabled {
         return Step::Skip(Why::Disabled);
     }
-    if slot.completed_owed && slot.started {
+    let completed_owed = slot.completed_owed && slot.started;
+    if completed_owed && now >= slot.hint_until {
         return Step::Send("completed");
     }
     if slot.stopped_owed {
         return Step::Send("stopped");
+    }
+    if completed_owed {
+        return Step::Skip(Why::Floor);
     }
     if paused {
         return Step::Skip(Why::Quiet);
@@ -371,9 +376,12 @@ pub fn holds_us(slot: &TrackerSlot, why: Why) -> bool {
 }
 
 /// How long before a tracker held back by a floor (`min interval`, `retry
-/// in`, its own `pace`) accepts a periodic announce again; `None` when nothing
-/// holds it.
+/// in`, its own `pace`) is sent to again; `None` when nothing holds it. An owed
+/// `completed` waits for the tracker's `retry in` alone.
 pub fn due_in(slot: &TrackerSlot, now: i64) -> Option<Duration> {
+    if slot.completed_owed && slot.started && slot.hint_until > now {
+        return Some(Duration::from_secs((slot.hint_until - now) as u64));
+    }
     let until = (slot.last_ok + i64::from(slot.pace))
         .max(slot.not_before)
         .max(slot.hint_until);
@@ -560,6 +568,24 @@ mod tests {
         record(&mut s, "completed", &ok(0, None), 20);
         // The tracker answered 1800 s: the periodic announce is due then.
         assert_eq!(step(&s, 1820, false, false, false), Step::Send(""));
+    }
+
+    /// A `completed` refused with a wait stays owed and goes out when the wait
+    /// ends, before the periodic announce is due.
+    #[test]
+    fn an_owed_completed_waits_out_a_retry_hint() {
+        let mut s = started();
+        s.last_ok = 1_000;
+        s.pace = 1_800;
+        s.completed_owed = true;
+        let refused = Err("http 429 Too Many Requests [retry-after 600s]".into());
+        record(&mut s, "completed", &refused, 1_100);
+        assert_eq!(step(&s, 1_699, false, false, true), Step::Skip(Why::Floor));
+        assert_eq!(due_in(&s, 1_100), Some(Duration::from_secs(600)));
+        assert_eq!(
+            step(&s, 1_700, false, false, false),
+            Step::Send("completed")
+        );
     }
 
     /// A stop is owed to every tracker that heard `started`, and only to them.

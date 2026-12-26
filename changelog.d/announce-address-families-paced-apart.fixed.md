@@ -7,3 +7,5 @@
 - A 429 on one address family is kept on that family when the other answered,
   instead of being dropped with no wait, and the scheduler slows down for that
   tracker.
+- A `completed` a tracker refused is no longer sent again before the wait it asked
+  for (`retry in`, `Retry-After`) has passed.

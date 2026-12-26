@@ -589,11 +589,11 @@ fn plan_families(
             }
         }
     }
-    // An owed event goes out whatever the other family does; a `started` or a
-    // periodic announce may have to go with it.
+    // A departure goes out whatever the other family does; anything else, an
+    // owed `completed` included, may have to go with it.
     plan.due.retain(|(family, event, _)| {
         let slot = book::slot_mut_family(book, tracker_url, *family);
-        matches!(*event, "completed" | "stopped") || book::goes_alone(slot, held, retired)
+        *event == "stopped" || book::goes_alone(slot, held, retired)
     });
     plan
 }
@@ -615,6 +615,23 @@ fn record_families(
         let slot = book::slot_mut_family(book, tracker_url, *family);
         book::record(slot, event, answer, now);
     }
+}
+
+/// Whether a family of this tracker that was not in `requests` holds our
+/// session, its last announce answered.
+fn has_us_over_another_family(
+    book: &[typhon_engine::torrent::meta::TrackerSlot],
+    tracker_url: &str,
+    requests: &[(Family, &'static str, policy::Request)],
+) -> bool {
+    [Family::V4, Family::V6]
+        .into_iter()
+        .filter(|family| !requests.iter().any(|(sent, _, _)| sent == family))
+        .map(|family| tracker_family_key(tracker_url, family))
+        .any(|key| {
+            book.iter()
+                .any(|s| s.key == key && s.started && !s.disabled && s.last_class == 0)
+        })
 }
 
 /// One announce request, over the transport its URL names.
@@ -850,7 +867,10 @@ pub(super) async fn announce_one(
             // At most two sends to one tracker in one pass, and the second
             // only ever an event: `completed` then `stopped`, for a download
             // finished and stopped in one breath. Never an event followed by
-            // a periodic announce -- that is two requests where one is due.
+            // a periodic announce -- that is two requests where one is due --
+            // and never the same event again: a family whose `completed`
+            // failed still owes it, at a later visit.
+            let mut answered: Vec<Family> = Vec::new();
             for pass in 0..2 {
                 let now = typhon_engine::torrent::meta::now_secs();
                 let due = {
@@ -873,8 +893,9 @@ pub(super) async fn announce_one(
                     if pass == 0 {
                         interval = sooner(interval, plan.waits);
                     } else {
-                        plan.due
-                            .retain(|(_, ev, _)| *ev == "completed" || *ev == "stopped");
+                        plan.due.retain(|(family, ev, _)| {
+                            *ev == "stopped" && answered.contains(family)
+                        });
                     }
                     plan.due
                 };
@@ -963,7 +984,13 @@ pub(super) async fn announce_one(
                 let answers =
                     futures::future::join_all(requests.iter().map(|(_, _, req)| send_request(req)))
                         .await;
-                {
+                answered = requests
+                    .iter()
+                    .zip(&answers)
+                    .filter(|(_, answer)| answer.is_ok())
+                    .map(|((family, _, _), _)| *family)
+                    .collect();
+                let other_family_has_us = {
                     let mut book = torrent
                         .announce_book
                         .lock()
@@ -975,7 +1002,8 @@ pub(super) async fn announce_one(
                         &answers,
                         typhon_engine::torrent::meta::now_secs(),
                     );
-                }
+                    has_us_over_another_family(&book, tracker_url, &requests)
+                };
                 // A 429 on one family is not swallowed by the other's answer:
                 // its slot already holds the tracker's wait, and the scheduler
                 // hears that this host asked for less.
@@ -996,6 +1024,19 @@ pub(super) async fn announce_one(
                 let req = &requests[0].2;
                 let result = merge_family_answers(answers);
                 let took = sent_at.elapsed();
+                // One family failing while the tracker has us over the other is
+                // no error of the torrent nor a failure of the tracker, sent
+                // together (`merge_announce`) or, as here, alone.
+                if result.is_err() && other_family_has_us {
+                    results.push(scheduler::HostResult {
+                        host: super::cache::host_of(tracker_url).to_string(),
+                        took,
+                        throttled: family_throttled,
+                        timed_out: false,
+                    });
+                    throttled |= family_throttled;
+                    break;
+                }
                 match result {
                     Ok(resp) => {
                         results.push(scheduler::HostResult {
@@ -2370,6 +2411,116 @@ mod announce_one_tests {
         plan_families(&mut book, URL, &[Family::V6], 100, false, false, false);
         assert_eq!(book.len(), 1);
         assert_eq!(class(&book), "dead", "the family still announced alone");
+    }
+
+    /// A finished download whose `completed` is heard over v4 and not over v6
+    /// -- a 429 with `Retry-After`, or no way to reach it: sent once per family
+    /// in the visit, no error shown, and the v6 one goes with v4's next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_completed_that_fails_over_one_family_is_not_resent_at_once() {
+        use std::sync::atomic::Ordering;
+        let throttling = dual_stack_tracker().await;
+        if throttling.is_none() {
+            eprintln!("no IPv6 loopback here: the 429 case is not tested");
+        }
+        let v4_only = recording_tracker(OK_BODY).await;
+        let unreachable_url = v4_only.url.replace("127.0.0.1", "localhost");
+        let mut cases = vec![("unreachable", unreachable_url)];
+        cases.extend(throttling.iter().map(|t| ("throttled", t.url.clone())));
+        for (name, url) in cases {
+            // The events heard, those over v6 marked.
+            let heard = || -> Vec<String> {
+                let of = |q: &str| param(q, "event").unwrap_or_default();
+                if name == "unreachable" {
+                    return v4_only.queries().iter().map(|q| of(q)).collect();
+                }
+                let seen = throttling.as_ref().unwrap().seen.lock().unwrap().clone();
+                let mut heard: Vec<String> = seen
+                    .iter()
+                    .map(|(v6, q)| format!("{}{}", of(q), if *v6 { " v6" } else { "" }))
+                    .collect();
+                heard.sort();
+                heard
+            };
+            let once: &[&str] = match name {
+                "unreachable" => &["completed"],
+                _ => &["completed", "completed v6"],
+            };
+            let (mgr, _root) = manager(&format!("completed-{name}"));
+            let hash = add(&mgr, name, &url);
+            let torrent = state(&mgr, &hash);
+            let now = typhon_engine::torrent::meta::now_secs();
+            for family in [Family::V4, Family::V6] {
+                let mut book = torrent.announce_book.lock().unwrap();
+                let slot = book::slot_mut_family(&mut book, &url, family);
+                slot.started = true;
+                slot.completed_owed = true;
+                slot.last_ok = now - 60;
+                slot.pace = 1_800;
+            }
+            let (policy, breaker, cache) = parts();
+            for mode in [Mode::Race, Mode::Hoard] {
+                announce_one(&mgr, &policy, &breaker, &cache, 16371, mode, job(&hash)).await;
+                assert_eq!(heard(), once, "{name}, {mode:?}");
+                assert!(torrent.last_announce_ok.load(Ordering::Relaxed), "{name}");
+                assert_eq!(cache.outcomes(), (1, 0), "{name}: no failure counted");
+            }
+            let v6_slot = |change: &dyn Fn(&mut typhon_engine::torrent::meta::TrackerSlot)| {
+                let mut book = torrent.announce_book.lock().unwrap();
+                let slot = book::slot_mut_family(&mut book, &url, Family::V6);
+                change(slot);
+                slot.completed_owed
+            };
+            assert!(v6_slot(&|s| s.hint_until = 0), "{name}: still owed over v6");
+            announce_one(
+                &mgr,
+                &policy,
+                &breaker,
+                &cache,
+                16371,
+                Mode::Race,
+                job(&hash),
+            )
+            .await;
+            assert_eq!(heard(), once, "{name}: its wait over, it waits for v4");
+        }
+    }
+
+    /// v6 due alone fails while the tracker has us over v4: no error on the
+    /// torrent, no failure charged to the tracker, as when both go together.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_family_failing_alone_is_no_error_of_the_torrent() {
+        use std::sync::atomic::Ordering;
+        let t = recording_tracker(OK_BODY).await;
+        let url = t.url.replace("127.0.0.1", "localhost");
+        let (mgr, _root) = manager("v6-alone-fails");
+        let hash = add(&mgr, "v6alone", &url);
+        let torrent = state(&mgr, &hash);
+        torrent.last_announce_ok.store(true, Ordering::Relaxed);
+        let now = typhon_engine::torrent::meta::now_secs();
+        for (family, last_ok) in [(Family::V4, now), (Family::V6, now - 3_600)] {
+            let mut book = torrent.announce_book.lock().unwrap();
+            let slot = book::slot_mut_family(&mut book, &url, family);
+            slot.started = true;
+            slot.last_ok = last_ok;
+            slot.pace = 1_800;
+        }
+        let (policy, breaker, cache) = parts();
+        announce_one(
+            &mgr,
+            &policy,
+            &breaker,
+            &cache,
+            16371,
+            Mode::Race,
+            job(&hash),
+        )
+        .await;
+        assert!(t.queries().is_empty(), "v4 is not due");
+        let book = torrent.announce_book.lock().unwrap();
+        assert!(book.iter().any(|s| s.last_class != 0), "v6 was tried");
+        assert!(torrent.last_announce_ok.load(Ordering::Relaxed));
+        assert_eq!(cache.outcomes(), (0, 0));
     }
 
     /// A working family that fails once beside a retired one is tried again:
