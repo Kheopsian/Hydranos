@@ -3,3 +3,5 @@
   `unreachable`, so a workflow that deletes on `dead` leaves it alone. An IPv6
   half that never connected does not count, and neither does a family that is
   no longer announced.
+- A `udp://` tracker whose name does not resolve is classed `unreachable`, not
+  `other`.

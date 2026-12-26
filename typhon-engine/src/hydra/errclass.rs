@@ -96,6 +96,7 @@ fn class_of_part(part: &str) -> &'static str {
         || s.contains("timeout")
         || s.contains("unreachable")
         || s.contains("dns error")
+        || s.contains("dns lookup")
         || s.contains("connect error")
         || s.contains("connection refused")
         || s.contains("no route")
@@ -151,6 +152,35 @@ mod tests {
     fn no_error_is_not_a_class() {
         assert_eq!(classify(""), "");
         assert_eq!(classify("   "), "");
+    }
+
+    /// A tracker nobody answers from is `unreachable`, in the words the HTTP
+    /// client and the UDP one really use: an IPv6 half in any other class would
+    /// hide that the tracker said `dead` over IPv4.
+    #[tokio::test]
+    async fn a_tracker_that_never_answers_is_unreachable() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/announce", silent.local_addr().unwrap());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let error = client.get(url).send().await.unwrap_err();
+        let mut message = format!("http request: {error}");
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            message.push_str(&format!(": {cause}"));
+            source = cause.source();
+        }
+        assert_eq!(classify(&message), "unreachable", "{message}");
+        for message in [
+            "udp: [2001:db8::1]:6969 timed out",
+            "udp: t.example has no IPv6 address (unreachable)",
+            "udp: dns lookup of t.example failed: no record found",
+        ] {
+            assert_eq!(classify(message), "unreachable", "{message}");
+        }
     }
 
     /// One family refusing for its own reason does not turn the other
