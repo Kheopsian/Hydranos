@@ -1,0 +1,1 @@
+- On Linux, a block served by zero-copy (sendfile) now leaves with its 13-byte header instead of after it, in a packet of its own: less CPU and fewer packets per block.
