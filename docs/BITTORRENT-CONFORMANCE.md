@@ -212,7 +212,8 @@ session (`TrackerSlot`), and derives every event from it:
   has registered, at that family's time, so it neither asks for a session at
   every pass nor charges its failures to a tracker that answers over the other
   family. A family that fails while the tracker has us over the other one waits
-  for that one's time. Through a proxy, or with IPv6 off, there is one request, over IPv4.
+  for that one's time, and so does one whose other family was told to wait
+  before it could register. Through a proxy, or with IPv6 off, there is one request, over IPv4.
 - **The catalogue joins gradually.** At startup, torrents enter the schedule
   spread over one default interval, so that every torrent does not fall due at
   the same instant.

@@ -125,11 +125,14 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
     Step::Send("")
 }
 
-/// Hold a family that failed until the family of the same tracker that has us
-/// is due again. It keeps the failed one from being sent on every pass another
-/// tracker brings forward. A re-announce a person forces still crosses it.
-pub fn hold_like(failed: &mut TrackerSlot, registered: &TrackerSlot) {
-    let due = (registered.last_ok + i64::from(registered.pace)).max(registered.not_before);
+/// Hold a family that failed until the other family of the same tracker may be
+/// asked again: the time it is due when it has us, the end of its `retry in`
+/// or `Retry-After` when it was refused. It keeps the failed one from being
+/// sent alone on every pass meanwhile. A re-announce a person forces crosses it.
+pub fn hold_like(failed: &mut TrackerSlot, other: &TrackerSlot) {
+    let due = (other.last_ok + i64::from(other.pace))
+        .max(other.not_before)
+        .max(other.hint_until);
     failed.not_before = failed.not_before.max(due);
 }
 

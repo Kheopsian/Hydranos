@@ -568,7 +568,7 @@ fn plan_families(
         waits: None,
         holds_us: false,
     };
-    let mut registered_waits = false;
+    let mut other_waits = false;
     for &family in families {
         let slot = book::slot_mut_family(book, tracker_url, family);
         match book::step(slot, now, tier_done, silent, forced) {
@@ -577,7 +577,8 @@ fn plan_families(
                 plan.due.push((family, event, id));
             }
             book::Step::Skip(why) => {
-                registered_waits |= slot.started && !slot.disabled;
+                other_waits |= (slot.started && !slot.disabled)
+                    || matches!(why, book::Why::Floor | book::Why::Disabled);
                 plan.holds_us |= book::holds_us(slot, why);
                 // Left alone for its own pace: due again at its own time, not
                 // one interval of another family or tracker later.
@@ -588,11 +589,16 @@ fn plan_families(
         }
     }
     // A family the tracker has not registered -- a v6 half with no AAAA record
-    // or no route -- goes with the family it has registered, at that family's
-    // time: sent alone, it would ask for a session at every pass, and charge
-    // its failures to a tracker that answers fine over the other family.
-    if registered_waits {
-        plan.due.retain(|(_, event, _)| *event != "started");
+    // or no route -- goes with the other one, at its time, whether that one is
+    // registered or was told to wait before it could register: sent alone, it
+    // would ask for a session at every pass, and charge its failures to a
+    // tracker that answers fine over the other family. One the tracker answered
+    // last time is no such family.
+    if other_waits {
+        plan.due.retain(|(family, event, _)| {
+            let slot = book::slot_mut_family(book, tracker_url, *family);
+            *event != "started" || (slot.last_ok > 0 && slot.last_class == 0)
+        });
     }
     plan
 }
@@ -603,8 +609,9 @@ fn sooner(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
 }
 
 /// File each family's answer on its own slot. A family that failed while the
-/// tracker has us over the other one waits for that one: a host with no IPv6
-/// route would otherwise see its v6 half sent again at every pass.
+/// tracker has us over the other one, or told that one to wait, waits for it: a
+/// host with no IPv6 route would otherwise see its v6 half sent again at every
+/// pass.
 fn record_families(
     book: &mut Vec<typhon_engine::torrent::meta::TrackerSlot>,
     tracker_url: &str,
@@ -625,13 +632,16 @@ fn record_families(
             Family::V6 => Family::V4,
         };
         let key = tracker_family_key(tracker_url, other);
-        let registered = book
+        let waits_for = book
             .iter()
-            .find(|s| s.key == key && s.started && !s.disabled && s.last_class == 0)
+            .find(|s| {
+                let has_us = s.started && s.last_class == 0;
+                s.key == key && !s.disabled && (has_us || s.hint_until > now)
+            })
             .cloned();
-        if let Some(registered) = registered {
+        if let Some(other) = waits_for {
             let slot = book::slot_mut_family(book, tracker_url, *family);
-            book::hold_like(slot, &registered);
+            book::hold_like(slot, &other);
         }
     }
 }
@@ -2329,6 +2339,61 @@ mod announce_one_tests {
         .await;
         let back = outcome.next_in.as_secs();
         assert!((190..=260).contains(&back), "back in {back} s");
+    }
+
+    /// An IPv4-only tracker that refuses before it registers us -- a 429 with
+    /// `Retry-After`, `retry in`, `retry in: never`: the v6 half, which cannot
+    /// reach it, waits with the v4 one. Sent alone, five of its failures would
+    /// pause the tracker for every torrent. Forced passes hold to it too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreachable_family_waits_for_one_refused_before_registering() {
+        let throttling = status_tracker(429, Some("600")).await;
+        let later = scripted_tracker(&[b"d14:failure reason4:busy8:retry ini10ee"]).await;
+        let never = scripted_tracker(&[b"d14:failure reason4:busy8:retry in5:nevere"]).await;
+        for (name, url) in [
+            ("throttled", &throttling.url),
+            ("retry-in", &later.url),
+            ("never", &never.url),
+        ] {
+            let url = url.replace("127.0.0.1", "localhost");
+            let (mgr, _root) = manager(&format!("refused-first-{name}"));
+            let hash = add(&mgr, name, &url);
+            let (policy, breaker, cache) = parts();
+            let pass = |forced: bool| {
+                let mut job = job(&hash);
+                job.forced = forced;
+                announce_one(&mgr, &policy, &breaker, &cache, 16371, Mode::Race, job)
+            };
+            let first = pass(false).await;
+            let after_first = cache.outcomes();
+            for forced in [false, true, false, true, false, true] {
+                pass(forced).await;
+            }
+            assert_eq!(cache.outcomes(), after_first, "{name}: nothing sent alone");
+            let endpoint = crate::announce::breaker::endpoint(&url);
+            assert!(
+                breaker.allows(&endpoint, std::time::Instant::now()),
+                "{name}: the tracker is not paused"
+            );
+            if name != "never" {
+                let back = first.next_in.as_secs();
+                assert!(back >= 590, "{name}: back in {back} s, before it said");
+            }
+        }
+    }
+
+    /// A family that works opens its session although the other one is
+    /// retired: after a resume, both are owed `started`.
+    #[test]
+    fn a_family_that_answered_opens_its_session_beside_a_retired_one() {
+        const URL: &str = "http://t.example/announce";
+        let both = &[Family::V4, Family::V6];
+        let mut book = Vec::new();
+        book::slot_mut_family(&mut book, URL, Family::V4).disabled = true;
+        book::slot_mut_family(&mut book, URL, Family::V6).last_ok = 1_000;
+        let plan = plan_families(&mut book, URL, both, 2_800, false, false, false);
+        let sent: Vec<Family> = plan.due.iter().map(|(family, _, _)| *family).collect();
+        assert_eq!(sent, [Family::V6]);
     }
 
     /// Each family is paced by its own answer: the plan sends the due one,
