@@ -268,8 +268,10 @@ pub(crate) fn torrent_peer_id(
 }
 
 /// One `stopped` to each of these trackers, once, with the session's counters,
-/// as `peer_id`: the id these sessions were opened with. Returns how many
-/// answered.
+/// as `peer_id`: the id these sessions were opened with. The families of one
+/// tracker go out together, in one turn on it: one after the other, a dead
+/// IPv6 route would add its timeout to a budget a shutdown shares between every
+/// torrent. Returns how many trackers answered, over either family.
 async fn send_stopped(
     torrent: &typhon_engine::torrent::meta::TorrentState,
     policy: &Policy,
@@ -282,25 +284,39 @@ async fn send_stopped(
     let uploaded = torrent.session_uploaded() as i64;
     let downloaded = torrent.session_downloaded() as i64;
     let left = torrent.bytes_left() as i64;
-    let mut acknowledged = 0;
+    let mut trackers: Vec<(String, Vec<DueFamily>)> = Vec::new();
     for (url, family, tracker_id) in owed {
+        let due = (family, "stopped", tracker_id);
+        match trackers.last_mut() {
+            Some((last, families)) if *last == url => families.push(due),
+            _ => trackers.push((url, vec![due])),
+        }
+    }
+    let mut acknowledged = 0;
+    for (url, families) in trackers {
         if policy.skip_udp && typhon_engine::tracker::udp::is_udp(&url) {
             continue;
         }
-        let Some(req) = policy::prepare_as(
-            policy,
-            peer_id,
-            &url,
-            &ih,
-            port,
-            uploaded,
-            downloaded,
-            left,
-            "stopped",
-            None,
-            tracker_id.as_deref(),
-            family,
-        ) else {
+        let requests: Vec<policy::Request> = families
+            .iter()
+            .filter_map(|(family, event, tracker_id)| {
+                policy::prepare_as(
+                    policy,
+                    peer_id,
+                    &url,
+                    &ih,
+                    port,
+                    uploaded,
+                    downloaded,
+                    left,
+                    event,
+                    None,
+                    tracker_id.as_deref(),
+                    *family,
+                )
+            })
+            .collect();
+        let Some(first) = requests.first() else {
             continue;
         };
         let endpoint = super::breaker::endpoint(&url);
@@ -310,14 +326,14 @@ async fn send_stopped(
         if !breaker.allows(&endpoint, std::time::Instant::now()) {
             continue;
         }
-        let result = send_request(&req).await;
-        match result {
+        let answers = futures::future::join_all(requests.iter().map(send_request)).await;
+        match merge_family_answers(answers) {
             Ok(_) => {
                 breaker.record(&endpoint, true, std::time::Instant::now());
                 acknowledged += 1;
             }
             Err(e) => {
-                let e = scrub_url_secrets(&e, &req.url);
+                let e = scrub_url_secrets(&e, &first.url);
                 let kind = classify(&redact(e.split(" | v6: ").next().unwrap_or(&e)));
                 breaker.record(
                     &endpoint,
@@ -2411,6 +2427,48 @@ mod announce_one_tests {
         plan_families(&mut book, URL, &[Family::V6], 100, false, false, false);
         assert_eq!(book.len(), 1);
         assert_eq!(class(&book), "dead", "the family still announced alone");
+    }
+
+    /// Both families of a departure are on their way at once: this tracker
+    /// answers neither before it has heard both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_departure_goes_out_over_both_families_together() {
+        let both = Arc::new(tokio::sync::Barrier::new(2));
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move || {
+                let both = both.clone();
+                async move {
+                    both.wait().await;
+                    OK_BODY.to_vec()
+                }
+            }),
+        );
+        let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await else {
+            eprintln!("no IPv6 loopback here: nothing to test");
+            return;
+        };
+        for listener in [v4, v6] {
+            let app = app.clone();
+            tokio::spawn(async move { axum::serve(listener, app).await });
+        }
+        let url = format!("http://localhost:{port}/announce");
+        let (mgr, _root) = manager("depart-together");
+        let hash = add(&mgr, "together", &url);
+        let torrent = state(&mgr, &hash);
+        for family in [Family::V4, Family::V6] {
+            let mut book = torrent.announce_book.lock().unwrap();
+            book::slot_mut_family(&mut book, &url, family).started = true;
+        }
+        let (policy, breaker, _) = parts();
+        let told = tokio::time::timeout(
+            Duration::from_secs(5),
+            depart(torrent, Arc::new(policy), 16371, &breaker),
+        )
+        .await;
+        assert_eq!(told, Ok(1), "one tracker, told over both families at once");
     }
 
     /// A finished download whose `completed` is heard over v4 and not over v6
