@@ -406,6 +406,17 @@ fn may_serve(
         && !torrent.is_paused.load(Ordering::Relaxed)
 }
 
+/// Blocks a buffered serve may gather into one write, while the peer has more
+/// requests already read from its socket.
+const SERVE_BATCH: usize = 4;
+/// A 16 KiB block on the wire: length, id, index and begin, then the data.
+const BLOCK_FRAME: usize = 16 * 1024 + 13;
+
+/// Whether the next message, already read from the socket, is a whole Request.
+fn request_waiting(read_buffer: &[u8]) -> bool {
+    read_buffer.len() >= 17 && read_buffer[..5] == [0, 0, 0, 13, 6]
+}
+
 /// Slowest rate, in bytes per second, at which a peer may take a block before
 /// it is dropped: 1 KiB/s, so a 16 KiB block has 16 s, raised to the floor.
 const MIN_SERVE_RATE: u64 = 1024;
@@ -552,10 +563,15 @@ async fn serve_block(
             let len = data.len() as u64;
             let t0 = tokio::time::Instant::now();
             if !matches!(
-                tokio::time::timeout(
-                    write_deadline,
-                    framed.send(Message::Piece { index, begin, data })
-                )
+                tokio::time::timeout(write_deadline, async {
+                    framed.feed(Message::Piece { index, begin, data }).await?;
+                    // The next block can share this one's write. `run` flushes
+                    // what is left before it waits.
+                    if request_waiting(framed.read_buffer()) {
+                        return Ok(());
+                    }
+                    framed.flush().await
+                })
                 .await,
                 Ok(Ok(()))
             ) {
@@ -752,6 +768,8 @@ pub async fn run_noting_seed(
     // keeps blocks in the ARC (compressed, scan-resistant, prefetch).
     let serve_zerocopy =
         !is_encrypted && !crate::disk::path_is_zfs(torrent.save_path.read().as_path());
+    // Room for `SERVE_BATCH` blocks: feeding one more than that flushes first.
+    framed.set_backpressure_boundary((SERVE_BATCH - 1) * BLOCK_FRAME + 1);
     // Whether this peer's requests walk a piece in order, for read-ahead.
     let mut walk = crate::disk::readcache::Walk::default();
     let mut meter = ServeMeter::default();
@@ -1066,6 +1084,22 @@ pub async fn run_noting_seed(
         // Held back by the engine's download budget: a write that frees some
         // wakes this session, rather than its next choke tick.
         let budget_wait = dl.held_back_by();
+
+        // Blocks held for a request that was then refused or cancelled must
+        // not wait for the peer's next message.
+        if !framed.write_buffer().is_empty() && !request_waiting(framed.read_buffer()) {
+            let window = write_window(
+                (SERVE_BATCH * BLOCK_FRAME) as u32,
+                peer_idle_timeout(&torrent),
+            );
+            if !matches!(
+                tokio::time::timeout(window, framed.flush()).await,
+                Ok(Ok(()))
+            ) {
+                tracing::debug!("[peer-debug] {} BREAK flush of held blocks failed", addr);
+                break;
+            }
+        }
 
         tokio::select! {
             _ = async {
