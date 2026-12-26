@@ -1,0 +1,1 @@
+- Peers that cannot use zero-copy (encrypted, uTP, ZFS) get up to four requested blocks in one write, which costs less CPU per byte.
