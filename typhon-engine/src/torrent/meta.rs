@@ -1236,11 +1236,16 @@ struct WriteState {
 /// v6 slot is the same key with a fixed tag, a family of its own: the tracker
 /// paces, registers and throttles the two families as two peers.
 pub fn tracker_family_key(url: &str, family: crate::tracker::http::Family) -> u64 {
-    const V6_SLOT_TAG: u64 = 0x5f36_5f36_5f36_5f36;
     match family {
         crate::tracker::http::Family::V4 => tracker_key(url),
-        crate::tracker::http::Family::V6 => tracker_key(url) ^ V6_SLOT_TAG,
+        crate::tracker::http::Family::V6 => other_family_key(tracker_key(url)),
     }
+}
+
+/// The key of the same tracker's other family (`tracker_family_key`).
+pub fn other_family_key(key: u64) -> u64 {
+    const V6_SLOT_TAG: u64 = 0x5f36_5f36_5f36_5f36;
+    key ^ V6_SLOT_TAG
 }
 
 /// The key a tracker URL is filed under in the announce book.

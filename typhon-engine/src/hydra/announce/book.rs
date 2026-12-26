@@ -14,7 +14,8 @@
 use std::time::Duration;
 
 use typhon_engine::torrent::meta::{
-    class_code, tracker_family_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED,
+    class_code, other_family_key, tracker_family_key, TrackerSlot, ANNOUNCE_EVENT_COMPLETED,
+    ANNOUNCE_EVENT_STOPPED,
 };
 use typhon_engine::tracker::http::{retry_hint, AnnounceResponse, Family, RetryHint};
 
@@ -137,15 +138,23 @@ pub fn step(slot: &TrackerSlot, now: i64, tier_done: bool, paused: bool, forced:
     Step::Send("")
 }
 
-/// Hold a family that failed until the other family of the same tracker may be
-/// asked again: the time it is due when it has us, the end of its `retry in`
-/// or `Retry-After` when it was refused. It keeps the failed one from being
-/// sent alone on every pass meanwhile. A re-announce a person forces crosses it.
-pub fn hold_like(failed: &mut TrackerSlot, other: &TrackerSlot) {
-    let due = (other.last_ok + i64::from(other.pace))
-        .max(other.not_before)
-        .max(other.hint_until);
-    failed.not_before = failed.not_before.max(due);
+/// Whether a due family goes out while the other one of its tracker does not:
+/// `held` by a floor that will end, or `retired` by `retry in: never`.
+///
+/// One the tracker answered last time does. One that failed waits for the held
+/// one: a v6 half with no AAAA record or no route would otherwise go out alone
+/// at every pass, and charge its failures to a tracker that answers fine over
+/// v4. Beside a retired one there is no time to wait for, so only a family that
+/// never answered stays quiet.
+///
+/// Read from the two slots and never written to `not_before`: that is what the
+/// TRACKER asked for, and `all_open` makes a port change wait for it.
+pub fn goes_alone(slot: &TrackerSlot, held: bool, retired: bool) -> bool {
+    if slot.last_ok == 0 {
+        !held && !retired
+    } else {
+        !held || slot.last_class == 0
+    }
 }
 
 /// Record what one announce to this tracker achieved.
@@ -382,12 +391,25 @@ pub fn earliest_due(book: &[TrackerSlot], now: i64) -> Option<Duration> {
         .min()
 }
 
+/// Unix seconds until which a floor of the tracker holds this family, or, when
+/// it failed, the other family it waits for (`goes_alone`).
+fn floor_with_other(book: &[TrackerSlot], slot: &TrackerSlot) -> i64 {
+    let floor = |s: &TrackerSlot| s.not_before.max(s.hint_until);
+    let other = book
+        .iter()
+        .find(|s| s.key == other_family_key(slot.key) && !s.disabled);
+    match other {
+        Some(other) if slot.last_class != 0 => floor(slot).max(floor(other)),
+        _ => floor(slot),
+    }
+}
+
 /// The earliest moment any live tracker of this torrent will accept an
 /// announce, as a delay from `now`. Zero when one already does.
 pub fn earliest_open(book: &[TrackerSlot], now: i64) -> Duration {
     book.iter()
         .filter(|s| !s.disabled)
-        .map(|s| (s.not_before.max(s.hint_until) - now).max(0) as u64)
+        .map(|s| (floor_with_other(book, s) - now).max(0) as u64)
         .min()
         .map(Duration::from_secs)
         .unwrap_or(Duration::ZERO)

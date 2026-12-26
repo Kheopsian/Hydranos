@@ -569,7 +569,7 @@ fn plan_families(
         waits: None,
         holds_us: false,
     };
-    let mut other_waits = false;
+    let (mut held, mut retired) = (false, false);
     for &family in families {
         let slot = book::slot_mut_family(book, tracker_url, family);
         match book::step(slot, now, tier_done, silent, forced) {
@@ -578,8 +578,8 @@ fn plan_families(
                 plan.due.push((family, event, id));
             }
             book::Step::Skip(why) => {
-                other_waits |= (slot.started && !slot.disabled)
-                    || matches!(why, book::Why::Floor | book::Why::Disabled);
+                held |= why == book::Why::Floor;
+                retired |= why == book::Why::Disabled;
                 plan.holds_us |= book::holds_us(slot, why);
                 // Left alone for its own pace: due again at its own time, not
                 // one interval of another family or tracker later.
@@ -589,18 +589,12 @@ fn plan_families(
             }
         }
     }
-    // A family the tracker has not registered -- a v6 half with no AAAA record
-    // or no route -- goes with the other one, at its time, whether that one is
-    // registered or was told to wait before it could register: sent alone, it
-    // would ask for a session at every pass, and charge its failures to a
-    // tracker that answers fine over the other family. One the tracker answered
-    // last time is no such family.
-    if other_waits {
-        plan.due.retain(|(family, event, _)| {
-            let slot = book::slot_mut_family(book, tracker_url, *family);
-            *event != "started" || (slot.last_ok > 0 && slot.last_class == 0)
-        });
-    }
+    // An owed event goes out whatever the other family does; a `started` or a
+    // periodic announce may have to go with it.
+    plan.due.retain(|(family, event, _)| {
+        let slot = book::slot_mut_family(book, tracker_url, *family);
+        matches!(*event, "completed" | "stopped") || book::goes_alone(slot, held, retired)
+    });
     plan
 }
 
@@ -609,10 +603,7 @@ fn sooner(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
     a.into_iter().chain(b).min()
 }
 
-/// File each family's answer on its own slot. A family that failed while the
-/// tracker has us over the other one, or told that one to wait, waits for it: a
-/// host with no IPv6 route would otherwise see its v6 half sent again at every
-/// pass.
+/// File each family's answer on its own slot.
 fn record_families(
     book: &mut Vec<typhon_engine::torrent::meta::TrackerSlot>,
     tracker_url: &str,
@@ -623,27 +614,6 @@ fn record_families(
     for ((family, event, _), answer) in requests.iter().zip(answers) {
         let slot = book::slot_mut_family(book, tracker_url, *family);
         book::record(slot, event, answer, now);
-    }
-    for ((family, _, _), answer) in requests.iter().zip(answers) {
-        if answer.is_ok() {
-            continue;
-        }
-        let other = match family {
-            Family::V4 => Family::V6,
-            Family::V6 => Family::V4,
-        };
-        let key = tracker_family_key(tracker_url, other);
-        let waits_for = book
-            .iter()
-            .find(|s| {
-                let has_us = s.started && s.last_class == 0;
-                s.key == key && !s.disabled && (has_us || s.hint_until > now)
-            })
-            .cloned();
-        if let Some(other) = waits_for {
-            let slot = book::slot_mut_family(book, tracker_url, *family);
-            book::hold_like(slot, &other);
-        }
     }
 }
 
@@ -2402,6 +2372,22 @@ mod announce_one_tests {
         assert_eq!(class(&book), "dead", "the family still announced alone");
     }
 
+    /// A working family that fails once beside a retired one is tried again:
+    /// there is no time of the other one to wait for.
+    #[test]
+    fn a_family_that_failed_once_beside_a_retired_one_is_retried() {
+        const URL: &str = "http://t.example/announce";
+        let both = &[Family::V4, Family::V6];
+        let mut book = Vec::new();
+        book::slot_mut_family(&mut book, URL, Family::V4).disabled = true;
+        let v6 = book::slot_mut_family(&mut book, URL, Family::V6);
+        v6.started = true;
+        v6.last_ok = 1_000;
+        v6.last_class = typhon_engine::torrent::meta::class_code("unreachable");
+        let plan = plan_families(&mut book, URL, both, 2_800, false, false, false);
+        assert_eq!(plan.due.len(), 1);
+    }
+
     /// A family that works opens its session although the other one is
     /// retired: after a resume, both are owed `started`.
     #[test]
@@ -2457,8 +2443,18 @@ mod announce_one_tests {
         let requests = [(Family::V6, "", req.expect("prepared"))];
         let answers = [Err("http request: connect error".to_string())];
         record_families(&mut book, URL, &requests, &answers, 2_900);
-        let v6 = book::slot_mut_family(&mut book, URL, Family::V6);
-        assert_eq!(v6.not_before, 3_800, "when v4 is due");
+        let both = &[Family::V4, Family::V6];
+        let mut sent = |now| -> Vec<Family> {
+            let plan = plan_families(&mut book, URL, both, now, false, false, false);
+            plan.due.iter().map(|(family, _, _)| *family).collect()
+        };
+        assert_eq!(sent(3_799), [], "v4 is not due yet");
+        assert_eq!(sent(3_800), both);
+        assert_eq!(
+            book::all_open(&book, 2_900),
+            Duration::ZERO,
+            "the tracker set no floor: a port change waits for nothing"
+        );
     }
 
     /// A refused announce comes back when the tracker expects us -- the
@@ -3525,17 +3521,34 @@ mod announce_one_tests {
     /// tracker over HTTP that asks for 30 minutes between announces but only
     /// one second of `min interval`. Whether the new port reached it within
     /// `watch`, and every query it received.
-    async fn port_heard_after_a_port_change(mode: Mode, watch: Duration) -> (bool, Vec<String>) {
+    ///
+    /// `lost_v6`: a dual-stack engine whose v6 half the tracker had registered
+    /// and which cannot reach it any more.
+    async fn port_heard_after_a_port_change(
+        mode: Mode,
+        lost_v6: bool,
+        watch: Duration,
+    ) -> (bool, Vec<String>) {
         const LONG_INTERVAL_SHORT_FLOOR: &[u8] = b"d8:intervali1800e12:min intervali1e5:peers0:e";
         const ANNOUNCED_BEFORE: u16 = 16371;
         const ANNOUNCED_AFTER: u16 = 45200;
         const FIRST_ANNOUNCE_DEADLINE: Duration = Duration::from_secs(60);
         let t = recording_tracker(LONG_INTERVAL_SHORT_FLOOR).await;
-        let (mgr, root) = manager(&format!("port-change-e2e-{mode:?}"));
-        add(&mgr, "moved", &t.url);
+        let (mgr, root) = manager(&format!("port-change-e2e-{mode:?}-{lost_v6}"));
+        if lost_v6 {
+            let url = t.url.replace("127.0.0.1", "localhost");
+            let hash = add(&mgr, "moved", &url);
+            let torrent = state(&mgr, &hash);
+            let mut book = torrent.announce_book.lock().unwrap();
+            let v6 = book::slot_mut_family(&mut book, &url, Family::V6);
+            v6.started = true;
+            v6.last_ok = typhon_engine::torrent::meta::now_secs() - 3_600;
+        } else {
+            add(&mgr, "moved", &t.url);
+        }
         mgr.set_live_port(ANNOUNCED_BEFORE);
         let policy = Policy {
-            no_ipv6: true,
+            no_ipv6: !lost_v6,
             ..Default::default()
         };
         let _bump = start(
@@ -3556,6 +3569,18 @@ mod announce_one_tests {
             waited_for(FIRST_ANNOUNCE_DEADLINE, || announced_on(ANNOUNCED_BEFORE)).await,
             "the first announce went out"
         );
+        let answered = || {
+            mgr.all().iter().all(|t| {
+                let book = t.announce_book.lock().unwrap();
+                !book.is_empty()
+                    && book.iter().all(|s| s.last_ok > 0)
+                    && book.iter().any(|s| s.last_class != 0) == lost_v6
+            })
+        };
+        assert!(
+            waited_for(FIRST_ANNOUNCE_DEADLINE, answered).await,
+            "both families are on record"
+        );
         tokio::time::sleep(Duration::from_millis(1_100)).await;
 
         mgr.set_external_port(ANNOUNCED_AFTER);
@@ -3572,11 +3597,26 @@ mod announce_one_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_race_port_change_reaches_the_tracker_before_its_interval() {
         let (heard, queries) =
-            port_heard_after_a_port_change(Mode::Race, Duration::from_secs(60)).await;
+            port_heard_after_a_port_change(Mode::Race, false, Duration::from_secs(60)).await;
         assert!(
             heard,
             "the new port reached the tracker inside the window: {queries:?}"
         );
+    }
+
+    /// The v6 half was registered and now fails while the v4 one works: it is
+    /// held for v4's interval, and that hold is not the tracker's floor. The
+    /// new port still reaches the tracker at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dual_stack_port_change_is_not_held_by_a_family_that_failed() {
+        for mode in [Mode::Race, Mode::Hoard] {
+            let (heard, queries) =
+                port_heard_after_a_port_change(mode, true, Duration::from_secs(60)).await;
+            assert!(
+                heard,
+                "{mode:?}: the new port reached the tracker inside the window: {queries:?}"
+            );
+        }
     }
 
     /// A hoard tells its trackers about a new port as soon as their floors
@@ -3585,7 +3625,7 @@ mod announce_one_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hoard_port_change_reaches_the_tracker_before_its_interval() {
         let (heard, queries) =
-            port_heard_after_a_port_change(Mode::Hoard, Duration::from_secs(60)).await;
+            port_heard_after_a_port_change(Mode::Hoard, false, Duration::from_secs(60)).await;
         assert!(
             heard,
             "the new port reached the tracker inside the window: {queries:?}"
