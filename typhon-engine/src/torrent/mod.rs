@@ -2576,10 +2576,25 @@ impl TorrentManager {
         let mut mismatched = 0usize;
         let mut parse_time = std::time::Duration::ZERO;
         let mut parse_bytes: u64 = 0;
-        for rd in resumes {
+        // What had no readable metainfo, asked once more after all the others:
+        // a store in trouble for a moment must not cost a torrent.
+        let mut unread: Vec<fastresume::ResumeData> = Vec::new();
+        let mut resumes = resumes.into_iter();
+        let mut second_pass = false;
+        loop {
+            let Some(rd) = resumes.next() else {
+                if second_pass || unread.is_empty() {
+                    break;
+                }
+                second_pass = true;
+                resumes = std::mem::take(&mut unread).into_iter();
+                continue;
+            };
             // Counted as gone through, whether it loads or is skipped: the
             // startup screen shows how far the pass is, not how many loaded.
-            self.restore_done.fetch_add(1, Ordering::Relaxed);
+            if !second_pass {
+                self.restore_done.fetch_add(1, Ordering::Relaxed);
+            }
             let t_parse = std::time::Instant::now();
             let parsed = self.metainfo_for(&rd);
             parse_time += t_parse.elapsed();
@@ -2593,7 +2608,17 @@ impl TorrentManager {
                 .unwrap_or(0);
             let meta = match parsed {
                 Ok(m) => m,
+                Err(_) if !second_pass => {
+                    unread.push(rd);
+                    continue;
+                }
                 Err(e) => {
+                    // Not loaded is not removed: the store reconcile drops the
+                    // rows of torrents the engine does not hold, and the row
+                    // may be the last copy of this metainfo.
+                    if let Ok(mut refused) = self.refused_records.lock() {
+                        refused.insert(rd.info_hash.to_lowercase());
+                    }
                     warn!(
                         "[resume] skip {}: {}",
                         &rd.info_hash[..8.min(rd.info_hash.len())],
@@ -10269,6 +10294,54 @@ mod manager_tests {
             "and it is enforced, not only reported"
         );
         assert_eq!(again.get(&other).unwrap().rate_limits(), (0, 0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A record whose metainfo could not be read at startup is refused, not
+    /// gone: the store reconcile drops the rows of torrents the engine does
+    /// not hold, and that row is the last copy of the metainfo.
+    #[test]
+    fn a_record_whose_metainfo_cannot_be_read_is_refused() {
+        let (mgr, root) = manager("resume-unread");
+        let ih = add(&mgr, "alpha");
+        let start = |blob: Option<Vec<u8>>| {
+            let again = Arc::new(TorrentManager::new(
+                root.join("data").to_string_lossy().into_owned(),
+                root.join("resume").to_string_lossy().into_owned(),
+                Arc::new(DiskManager::new(16)),
+            ));
+            again.set_blob_source(Arc::new(move |_: &str| blob.clone()));
+            again
+        };
+        for blob in [None, Some(b"not a torrent".to_vec())] {
+            let again = start(blob);
+            assert_eq!(again.load_resume_data(), 0);
+            assert!(again.refused_records().contains(&hex_encode(&ih)));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A store that answers again before the end of the startup pass costs
+    /// no torrent: what could not be read is read once more after the others.
+    #[test]
+    fn a_metainfo_unread_at_first_is_read_again_after_the_others() {
+        let (mgr, root) = manager("resume-reread");
+        let ih = add(&mgr, "alpha");
+        let blob = torrent_bytes("alpha", &["https://tracker.example/announce"]);
+        let again = Arc::new(TorrentManager::new(
+            root.join("data").to_string_lossy().into_owned(),
+            root.join("resume").to_string_lossy().into_owned(),
+            Arc::new(DiskManager::new(16)),
+        ));
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        again.set_blob_source(Arc::new(move |_: &str| {
+            (asked.fetch_add(1, Ordering::SeqCst) >= 2).then(|| blob.clone())
+        }));
+        assert_eq!(again.load_resume_data(), 1);
+        assert!(again.get(&ih).is_some());
+        assert!(again.refused_records().is_empty());
+        assert_eq!(again.startup_issues().0, 0);
+        assert_eq!(again.restore_done.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 
