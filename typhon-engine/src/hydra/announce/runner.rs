@@ -2429,6 +2429,228 @@ mod announce_one_tests {
         assert_eq!(class(&book), "dead", "the family still announced alone");
     }
 
+    /// What a tracker does over one address family, for `every_event_over_both`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Over {
+        Answers,
+        /// 429 with `Retry-After`.
+        Throttles,
+        /// `retry in: never`.
+        Retires,
+        /// It had us, and can no longer be reached.
+        Lost,
+        /// It cannot be reached and never has been: no AAAA record, no route.
+        NeverAnswered,
+    }
+
+    /// One family of a tracker on `addr`, and the events it hears. One that
+    /// cannot be reached keeps its port, bound and not listening, so that no
+    /// other tracker of the test answers in its place.
+    struct OneFamily {
+        port: u16,
+        heard: Arc<std::sync::Mutex<Vec<String>>>,
+        _closed: Option<tokio::net::TcpSocket>,
+        _stop: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    /// `None` when the port is taken, or this host has no such loopback.
+    fn one_family(addr: std::net::SocketAddr, does: Over) -> Option<OneFamily> {
+        let socket = match addr {
+            std::net::SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+            std::net::SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+        }
+        .ok()?;
+        socket.bind(addr).ok()?;
+        let port = socket.local_addr().ok()?.port();
+        let heard: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        if matches!(does, Over::Lost | Over::NeverAnswered) {
+            return Some(OneFamily {
+                port,
+                heard,
+                _closed: Some(socket),
+                _stop: None,
+            });
+        }
+        let recorder = heard.clone();
+        let app = axum::Router::new().route(
+            "/announce",
+            axum::routing::get(move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+                let event = param(&q.unwrap_or_default(), "event").unwrap_or_default();
+                recorder.lock().unwrap().push(event);
+                async move {
+                    use axum::response::IntoResponse;
+                    match does {
+                        Over::Throttles => (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::RETRY_AFTER, "600")],
+                        )
+                            .into_response(),
+                        Over::Retires => {
+                            b"d14:failure reason4:gone8:retry in5:nevere".into_response()
+                        }
+                        _ => OK_BODY.into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = socket.listen(16).ok()?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+        Some(OneFamily {
+            port,
+            heard,
+            _closed: None,
+            _stop: Some(tx),
+        })
+    }
+
+    /// Every pair of things a tracker can do over v4 and v6, for each event of
+    /// a session. In one visit each family hears an event once, whatever the
+    /// other one does; `stopped` follows `completed` only where that one was
+    /// heard; and one family answering is enough for the torrent to show no
+    /// error and the tracker to be charged none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_event_over_both_families_whatever_each_answers() {
+        const DOES: [Over; 5] = [
+            Over::Answers,
+            Over::Throttles,
+            Over::Retires,
+            Over::Lost,
+            Over::NeverAnswered,
+        ];
+        const EVENTS: [&[&str]; 5] = [
+            &["started"],
+            &[""],
+            &["completed"],
+            &["stopped"],
+            &["completed", "stopped"],
+        ];
+        if tokio::net::TcpListener::bind("[::1]:0").await.is_err() {
+            eprintln!("no IPv6 loopback here: nothing to test");
+            return;
+        }
+        let mut cells = Vec::new();
+        for v4 in DOES {
+            for v6 in DOES {
+                cells.extend(EVENTS.map(|events| (v4, v6, events)));
+            }
+        }
+        for some in cells.chunks(25) {
+            let run = some
+                .iter()
+                .map(|&(v4, v6, events)| one_visit_over_both(v4, v6, events));
+            futures::future::join_all(run).await;
+        }
+    }
+
+    async fn one_visit_over_both(v4: Over, v6: Over, events: &[&str]) {
+        use std::sync::atomic::Ordering;
+        use typhon_engine::torrent::meta::{ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED};
+        let cell = format!("v4 {v4:?}, v6 {v6:?}, {events:?}");
+        let (four, six) = (0..20)
+            .find_map(|_| {
+                let four = one_family("127.0.0.1:0".parse().unwrap(), v4)?;
+                let six = one_family((std::net::Ipv6Addr::LOCALHOST, four.port).into(), v6)?;
+                Some((four, six))
+            })
+            .expect("one port free on both loopbacks");
+        let url = format!("http://localhost:{}/announce", four.port);
+        let tag: String = cell.chars().filter(char::is_ascii_alphanumeric).collect();
+        let (mgr, root) = manager(&tag);
+        let hash = add(&mgr, &tag, &url);
+        let torrent = state(&mgr, &hash);
+
+        let opening = events == ["started"];
+        let leaving = events.contains(&"stopped");
+        let had_us = |does: Over| !opening && does != Over::NeverAnswered;
+        {
+            let mut book = torrent.announce_book.lock().unwrap();
+            for (family, does) in [(Family::V4, v4), (Family::V6, v6)] {
+                let slot = book::slot_mut_family(&mut book, &url, family);
+                if had_us(does) {
+                    slot.started = true;
+                    slot.last_ok = typhon_engine::torrent::meta::now_secs() - 3_600;
+                    slot.pace = 1_800;
+                }
+            }
+        }
+        for (name, bit) in [
+            ("completed", ANNOUNCE_EVENT_COMPLETED),
+            ("stopped", ANNOUNCE_EVENT_STOPPED),
+        ] {
+            if events.contains(&name) {
+                torrent
+                    .pending_announce_event
+                    .fetch_or(bit, Ordering::Relaxed);
+            }
+        }
+        torrent.is_paused.store(leaving, Ordering::Relaxed);
+        let one_answers = v4 == Over::Answers || v6 == Over::Answers;
+        // The opposite of what is expected, so that it has to be written.
+        torrent
+            .last_announce_ok
+            .store(!one_answers, Ordering::Relaxed);
+
+        let (policy, breaker, cache) = parts();
+        let visit = || {
+            announce_one(
+                &mgr,
+                &policy,
+                &breaker,
+                &cache,
+                16371,
+                Mode::Race,
+                job(&hash),
+            )
+        };
+        let outcome = visit().await;
+        assert_eq!(outcome.gone, leaving, "{cell}");
+        if !leaving {
+            // At once: whoever answered or said to wait is not asked again.
+            visit().await;
+        }
+        for (name, does, family) in [("v4", v4, &four), ("v6", v6, &six)] {
+            let expected: &[&str] = match does {
+                Over::Lost | Over::NeverAnswered => &[],
+                Over::Answers => events,
+                Over::Throttles | Over::Retires => &events[..1],
+            };
+            assert_eq!(*family.heard.lock().unwrap(), expected, "{cell}: {name}");
+        }
+
+        let (ok, failed) = cache.outcomes();
+        let nobody_to_tell = leaving && !had_us(v4) && !had_us(v6);
+        if one_answers {
+            assert_eq!((ok, failed), (events.len() as u64, 0), "{cell}");
+        } else {
+            assert_eq!((ok, failed > 0), (0, !nobody_to_tell), "{cell}");
+        }
+        // A departure alone answers nothing the torrent shows when it is heard.
+        if !nobody_to_tell && !(one_answers && events == ["stopped"]) {
+            let shown = torrent.last_announce_ok.load(Ordering::Relaxed);
+            assert_eq!(shown, one_answers, "{cell}: error shown");
+        }
+        let book = torrent.announce_book.lock().unwrap();
+        for (does, family) in [(v4, Family::V4), (v6, Family::V6)] {
+            let key = tracker_family_key(&url, family);
+            let slot = book.iter().find(|s| s.key == key).expect("a slot");
+            let owed = events.contains(&"completed") && had_us(does) && does != Over::Answers;
+            assert_eq!(slot.completed_owed, owed, "{cell}: {family:?} still owed");
+            assert_eq!(
+                slot.disabled,
+                does == Over::Retires && (opening || had_us(does))
+            );
+        }
+        drop(book);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Both families of a departure are on their way at once: this tracker
     /// answers neither before it has heard both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
