@@ -563,6 +563,7 @@ fn plan_families(
     silent: bool,
     forced: bool,
 ) -> FamilyPlan {
+    book::forget_other_families(book, tracker_url, families);
     let mut plan = FamilyPlan {
         due: Vec::with_capacity(families.len()),
         waits: None,
@@ -2380,6 +2381,25 @@ mod announce_one_tests {
                 assert!(back >= 590, "{name}: back in {back} s, before it said");
             }
         }
+    }
+
+    /// A host pinned to one family: what the tracker said over the other one no
+    /// longer counts, in the book or in the torrent's error.
+    #[test]
+    fn a_family_no_longer_announced_is_forgotten() {
+        const URL: &str = "http://t.example/announce";
+        let mut book = Vec::new();
+        for (family, class) in [(Family::V4, "throttled"), (Family::V6, "dead")] {
+            let slot = book::slot_mut_family(&mut book, URL, family);
+            slot.last_class = typhon_engine::torrent::meta::class_code(class);
+        }
+        let class = |book: &[typhon_engine::torrent::meta::TrackerSlot]| {
+            typhon_engine::torrent::meta::tracker_error_class(&[URL], book, 0, 1_000_000)
+        };
+        assert_eq!(class(&book), "throttled");
+        plan_families(&mut book, URL, &[Family::V6], 100, false, false, false);
+        assert_eq!(book.len(), 1);
+        assert_eq!(class(&book), "dead", "the family still announced alone");
     }
 
     /// A family that works opens its session although the other one is

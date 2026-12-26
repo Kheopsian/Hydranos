@@ -65,6 +65,18 @@ pub fn slot_mut_family<'a>(
     book.last_mut().expect("just pushed")
 }
 
+/// Drop what a tracker said over a family we no longer announce to it -- the
+/// host pinned to the other one, a proxy added: nothing will update that slot
+/// again, and its last word would count in the torrent's error for good.
+pub fn forget_other_families(book: &mut Vec<TrackerSlot>, url: &str, announced: &[Family]) {
+    for family in [Family::V4, Family::V6] {
+        if !announced.contains(&family) {
+            let key = tracker_family_key(url, family);
+            book.retain(|s| s.key != key);
+        }
+    }
+}
+
 /// File the events the engine raised onto the trackers they are owed to.
 ///
 /// Only a tracker that heard `started` is owed `completed` or `stopped`: one

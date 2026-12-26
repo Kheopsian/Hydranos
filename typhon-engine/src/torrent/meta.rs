@@ -1136,27 +1136,8 @@ pub fn tracker_error_class(
 ) -> &'static str {
     let recent = now - added_time < REGISTRATION_WINDOW_MAX_SECS;
     let mut worst = 0u8;
-    let class_of_slot = |s: &TrackerSlot| {
-        let registering = !s.started && s.refusals > 0 && recent;
-        if s.disabled || registering {
-            0
-        } else {
-            s.last_class
-        }
-    };
     for url in listed {
-        // A tracker one family reaches is not in error: a v4-only host has no
-        // v6 to answer from, and that is normal.
-        let families = [
-            tracker_family_key(url, crate::tracker::http::Family::V4),
-            tracker_family_key(url, crate::tracker::http::Family::V6),
-        ];
-        let code = book
-            .iter()
-            .filter(|s| families.contains(&s.key))
-            .map(class_of_slot)
-            .min()
-            .unwrap_or(0);
+        let code = tracker_code(url, book, recent);
         if code == 0 {
             return "";
         }
@@ -1168,6 +1149,42 @@ pub fn tracker_error_class(
         .and_then(|i| ERROR_CLASSES.get(i))
         .copied()
         .unwrap_or("")
+}
+
+/// The code of one tracker, from what it said over each address family; 0 when
+/// it is not in error, or not known to be.
+///
+/// One family without error is enough for 0. Otherwise the LEAST actionable of
+/// the two, as between trackers: `dead` over IPv6 while IPv4 cannot be reached
+/// is a doubt, not a verdict. One case is no doubt: an IPv6 half that could not
+/// connect and has never answered is a tracker with no AAAA record or a host
+/// with no IPv6 route. It says nothing of the torrent, and counting it would
+/// leave no torrent of an IPv4-only tracker ever reading `dead`.
+fn tracker_code(url: &str, book: &[TrackerSlot], recent: bool) -> u8 {
+    use crate::tracker::http::Family;
+    let slot = |family| {
+        let key = tracker_family_key(url, family);
+        book.iter().find(|s| s.key == key)
+    };
+    let code = |s: &TrackerSlot| {
+        let registering = !s.started && s.refusals > 0 && recent;
+        if s.disabled || registering {
+            0
+        } else {
+            s.last_class
+        }
+    };
+    let never_reached =
+        |s: &TrackerSlot| s.last_ok == 0 && s.last_class == class_code("unreachable");
+    match (slot(Family::V4), slot(Family::V6)) {
+        (Some(v4), Some(v6)) if never_reached(v6) => code(v4),
+        (Some(v4), Some(v6)) => match (code(v4), code(v6)) {
+            (0, _) | (_, 0) => 0,
+            (v4, v6) => v4.max(v6),
+        },
+        (Some(only), None) | (None, Some(only)) => code(only),
+        (None, None) => 0,
+    }
 }
 
 /// One shared copy of `host`. The pool only grows, by one entry per distinct
@@ -4535,6 +4552,33 @@ mod announce_session_tests {
         );
         assert_eq!(tracker_family_key(A, Family::V4), tracker_key(A));
         assert_ne!(tracker_family_key(A, Family::V6), tracker_key(A));
+    }
+
+    /// A rule can delete files on `dead`: one family saying it is not enough
+    /// while the other is in another error. Only an IPv6 half that never
+    /// connected is left out, as on any IPv4-only tracker.
+    #[test]
+    fn one_family_saying_dead_is_not_enough() {
+        use crate::tracker::http::Family;
+        let over = |family, class: &str, last_ok: i64| TrackerSlot {
+            key: tracker_family_key(A, family),
+            last_class: class_code(class),
+            last_ok,
+            ..Default::default()
+        };
+        for (v4, v6, v6_last_ok, expected) in [
+            ("unreachable", "dead", 0, "unreachable"),
+            ("throttled", "dead", 0, "throttled"),
+            ("dead", "throttled", 0, "throttled"),
+            ("dead", "dead", 0, "dead"),
+            ("dead", "unreachable", 0, "dead"),
+            ("dead", "unreachable", 1, "unreachable"),
+            ("", "dead", 0, ""),
+            ("dead", "", 1, ""),
+        ] {
+            let book = [over(Family::V4, v4, 0), over(Family::V6, v6, v6_last_ok)];
+            assert_eq!(class_of(&[A], &book), expected, "v4 {v4:?}, v6 {v6:?}");
+        }
     }
 
     /// The slot is one per tracker per torrent, a node holds a million
