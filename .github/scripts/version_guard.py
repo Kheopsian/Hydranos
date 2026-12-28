@@ -182,6 +182,16 @@ def self_test() -> int:
             ("4.15.0", "", ok_log, tags),
             1,
         ),
+        (
+            "a release candidate above every release passes",
+            ("5.0.0-rc.1", "-HY2430-", "## v5.0.0-rc.1 -- a candidate\n", tags),
+            0,
+        ),
+        (
+            "the release that follows its candidate passes",
+            ("5.0.0", "-HY2430-", "## v5.0.0 -- out\n", tags + ["v5.0.0-rc.1"]),
+            0,
+        ),
         ("an empty changelog fails", ("4.15.0", "-HY2430-", "", tags), 1),
     ]
     failed = 0

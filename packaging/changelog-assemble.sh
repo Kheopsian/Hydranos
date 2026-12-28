@@ -2,7 +2,7 @@
 # Turns the fragments of changelog.d/ into the section of a release, at the top
 # of CHANGELOG.md, and removes the fragments it used.
 #
-#   sh packaging/changelog-assemble.sh [--dry-run] vX.Y.Z "title"
+#   sh packaging/changelog-assemble.sh [--dry-run] vX.Y.Z[-rc.N] "title"
 #
 # A change is written as one file, changelog.d/<zone>-<slug>.<type>.md, so that
 # two pull requests never edit the same lines. The section comes out with its
@@ -30,7 +30,7 @@ if [ "${1:-}" = "--dry-run" ]; then
     shift
 fi
 if [ $# -ne 2 ]; then
-    echo "usage: sh packaging/changelog-assemble.sh [--dry-run] vX.Y.Z \"title\"" >&2
+    echo "usage: sh packaging/changelog-assemble.sh [--dry-run] vX.Y.Z[-rc.N] \"title\"" >&2
     exit 2
 fi
 version=$1
@@ -46,8 +46,8 @@ errors=$tmp/errors
 : > "$errors"
 bad() { echo "changelog-assemble: $1" >> "$errors"; }
 
-printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' ||
-    bad "\"$version\" is not a version like v4.13.0"
+printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' ||
+    bad "\"$version\" is not a version like v4.13.0 or v5.0.0-rc.1"
 printf '%s' "$title" | grep -q '[^[:space:]]' || bad "the title is empty"
 [ -f "$changelog" ] || bad "$changelog does not exist"
 if [ -f "$changelog" ]; then

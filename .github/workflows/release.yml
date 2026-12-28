@@ -28,12 +28,27 @@ env:
 jobs:
   meta:
     runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.channel.outputs.prerelease }}
+      latest: ${{ steps.channel.outputs.latest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      # A release candidate must not become what hydranos-update installs, and
+      # neither must a fix of an older line: see the script for the rule.
+      - name: Pre-release or not, latest or not
+        id: channel
+        # bash, for pipefail: a refusal must fail the job, not leave both empty.
+        shell: bash
+        # The script of this workflow's own commit: a manual run checks out an
+        # existing tag, which can be older than the script.
+        run: |
+          git show "$GITHUB_SHA:packaging/release-channel.sh" > "$RUNNER_TEMP/release-channel.sh"
+          sh "$RUNNER_TEMP/release-channel.sh" "$REL_TAG" | tee -a "$GITHUB_OUTPUT"
 
       - name: Compute affected platforms + release body
         shell: bash
@@ -308,6 +323,8 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           body_path: dist/body.md
+          prerelease: ${{ needs.meta.outputs.prerelease }}
+          make_latest: ${{ needs.meta.outputs.latest }}
           files: |
             dist/hydranos-*.tar.gz
             dist/hydranos-*.tar.gz.sha256

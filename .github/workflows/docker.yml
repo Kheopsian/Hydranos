@@ -127,11 +127,29 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Whether the pushed tag is the one `latest` should point at. A job of its own:
+  # it needs a checkout, and `merge` holds the registry token.
+  channel:
+    runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.channel.outputs.latest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Latest or not
+        id: channel
+        if: github.ref_type == 'tag'
+        # bash, for pipefail: a refusal must fail the job, not leave it empty.
+        shell: bash
+        run: sh packaging/release-channel.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+
   # Publishes the tags as a manifest list. Needs every build job: a tag that
   # sometimes carries arm64 and sometimes does not is worse than a failed run,
   # because it fails on the user's machine instead of here.
   merge:
-    needs: push
+    needs: [push, channel]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -157,8 +175,12 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
+          # Off, because the default adds `latest` to ANY pushed tag, a release
+          # candidate included. The two rules below say when it applies.
+          flavor: latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ needs.channel.outputs.latest == 'true' }}
             type=ref,event=tag
             type=sha,format=short
 
@@ -205,5 +227,5 @@ jobs:
           # The exact shape matters: this is the string the daemon uses to
           # identify itself, and it used to read "hydra 0.1.0" -- the old name
           # and the untouched Cargo version, not the release number.
-          printf '%s' "$OUT" | grep -qE '^hydranos [0-9]+\.[0-9]+\.[0-9]+$' \
+          printf '%s' "$OUT" | grep -qE '^hydranos [0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
             || { echo "::error::--version did not identify the build"; exit 1; }

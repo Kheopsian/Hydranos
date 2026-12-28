@@ -3,10 +3,88 @@
 
   python3 ghcr-prune.py            -> plan seul, ne supprime rien
   python3 ghcr-prune.py --apply    -> supprime par lots, verifie entre chaque
+  python3 ghcr-prune.py --self-test -> checks the rules below, reads no registry
 
 Pas d action tierce: chaque appel est explicite et verifiable.
 """
-import json, os, sys, time, urllib.request, urllib.error
+import json, os, re, sys, time, urllib.request, urllib.error
+
+# Release candidates kept, counted apart from the releases so that they never
+# take one of their places. Same number as KEEP_RC in retention.yml.
+KEEP_RC = 3
+
+PLAIN = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+CANDIDATE = re.compile(r"v(\d+)\.(\d+)\.(\d+)-rc\.(\d+)")
+# A tag that follows a branch: `v5` is the newest build of the branch v5, not a
+# version five. It is always kept and never counted.
+ROLLING = re.compile(r"v\d+")
+
+def key_of(pattern, tag):
+    m = pattern.fullmatch(tag)
+    return [int(x) for x in m.groups()] if m else None
+
+def vkey(t):
+    return key_of(PLAIN, t)
+
+def kept_tags(tags, keep_n, keep_rc=KEEP_RC):
+    """The tags whose image stays: the newest releases, the newest candidates,
+    `latest`, and the branch images."""
+    def newest(pattern, n):
+        found = sorted((t for t in tags if pattern.fullmatch(t)), key=lambda t: key_of(pattern, t))
+        return set(found[-n:])
+    return (newest(PLAIN, keep_n) | newest(CANDIDATE, keep_rc)
+            | {t for t in tags if ROLLING.fullmatch(t)} | {"latest"})
+
+def without(keep, only):
+    """`keep` minus the tags a manual run names. Never minus `latest`: naming it
+    must be refused by the guard, not delete the image everybody pulls."""
+    return (keep - set(only)) | {"latest"}
+
+def fate(tags, digest, keep, protected, unreadable):
+    """"keep", "child" or "delete", for a registry entry that is not recent."""
+    if any(t in keep for t in tags):
+        return "keep"
+    # Before the tags are looked at: docker.yml pushes each architecture under a
+    # tag of its own (`build-amd64-<run>`), so a child is not always untagged.
+    if digest in protected:
+        return "child"
+    # Un index n a pas pu etre lu: ses enfants sont inconnus et pourraient
+    # etre dans ce lot. On ne supprime aucun orphelin ce tour-ci.
+    if unreadable and (not tags or all(t.startswith("build-") for t in tags)):
+        return "child"
+    return "delete"
+
+def self_test():
+    rel = ["v4.%d.0" % n for n in range(5, 16)]
+    rcs = ["v5.0.0-rc.%d" % n for n in (1, 2, 9, 10)]
+    base = kept_tags(rel, 10)
+    k = kept_tags(rel + rcs + ["v5", "sha-1234567", "latest"], 10)
+    cases = [
+        ("the 10 newest releases are kept", base == set(rel[1:]) | {"latest"}),
+        ("4.15 is newer than 4.9, although it sorts below as text", "v4.15.0" in kept_tags(rel, 5)),
+        ("candidates and v5 take no place from a release", set(rel[1:]) <= k and "v4.5.0" not in k),
+        ("the 3 newest candidates are kept, 10 above 9", {t for t in k if "-rc." in t} == set(rcs[1:])),
+        ("the branch image is kept", "v5" in k),
+        ("a commit tag keeps nothing", "sha-1234567" not in k),
+        ("a named tag is no longer kept", "v4.15.0" not in without(k, ["v4.15.0"])),
+        ("naming latest does not unprotect it", "latest" in without(k, ["latest"])),
+        ("a kept tag", fate(["sha-1", "v4.15.0"], "d", k, set(), 0) == "keep"),
+        ("an old release", fate(["sha-1", "v4.5.0"], "d", k, set(), 0) == "delete"),
+        ("a replaced v5 build", fate(["sha-1"], "d", k, set(), 0) == "delete"),
+        ("a tagged child of a kept image", fate(["build-amd64-1"], "d", k, {"d"}, 0) == "child"),
+        ("a tagged child of nothing kept", fate(["build-amd64-1"], "d", k, set(), 0) == "delete"),
+        ("a tagged child while an index is unreadable", fate(["build-amd64-1"], "d", k, set(), 1) == "child"),
+        ("an orphan", fate([], "d", k, set(), 0) == "delete"),
+        ("an orphan while an index is unreadable", fate([], "d", k, set(), 1) == "child"),
+    ]
+    bad = [name for name, held in cases if not held]
+    for name in bad:
+        print("self-test FAILED: " + name)
+    print("self-test: %d/%d cases right" % (len(cases) - len(bad), len(cases)))
+    return 1 if bad else 0
+
+if "--self-test" in sys.argv:
+    sys.exit(self_test())
 
 OWNER = os.environ.get("OWNER", "Kheopsian")
 PKG   = os.environ.get("PKG", "hydranos")
@@ -51,10 +129,6 @@ def api(url, method="GET"):
             time.sleep(5 * (attempt + 1))
     return 0, None
 
-def vkey(t):
-    try:    return [int(x) for x in t.lstrip("v").split(".")]
-    except Exception: return None
-
 # ---- inventaire ----------------------------------------------------------
 versions, page = [], 1
 while True:
@@ -74,8 +148,9 @@ if not versions:
     sys.exit("REFUS: zero version lue alors que le paquet existe -- lecture incomplete")
 print("versions dans le registre :", len(versions))
 
-rel_tags = sorted({t for v in versions for t in v["metadata"]["container"]["tags"] if vkey(t)}, key=vkey)
-keep = set(rel_tags[-KEEP_N:])
+all_tags = {t for v in versions for t in v["metadata"]["container"]["tags"]}
+rel_tags = sorted((t for t in all_tags if vkey(t)), key=vkey)
+keep = kept_tags(all_tags, KEEP_N)
 # ⚠ Subtract the explicit targets HERE, before anything reads `keep`.
 # Doing it later -- inside the plan, where it reads naturally -- was too late:
 # `protected_digests` below is built from the KEPT indexes, so the children of
@@ -83,10 +158,10 @@ keep = set(rel_tags[-KEEP_N:])
 # refused the plan for containing them. The guard was right; the ordering was
 # not.
 if ONLY_TAGS:
-    keep -= set(ONLY_TAGS)
-print("tags de version : %d | conserves : %s" % (len(rel_tags), sorted(keep, key=vkey)))
+    keep = without(keep, ONLY_TAGS)
+print("tags de version : %d | conserves : %s" % (len(rel_tags), sorted(keep)))
 if ONLY_TAGS:
-    print("mode explicite, retires de la retention : %s" % sorted(ONLY_TAGS, key=vkey))
+    print("mode explicite, retires de la retention : %s" % sorted(ONLY_TAGS))
 
 # filet: les 15 versions les plus recentes sont intouchables quoi qu il arrive
 recent = {v["id"] for v in sorted(versions, key=lambda x: x["created_at"], reverse=True)[:15]}
@@ -130,7 +205,7 @@ protected_digests = set()
 unreadable = 0
 for v in versions:
     tags = v["metadata"]["container"]["tags"]
-    kept_here = v["id"] in recent or any(t == "latest" or t in keep for t in tags)
+    kept_here = v["id"] in recent or any(t in keep for t in tags)
     if not (kept_here and tags):
         continue
     kids = children_of(tags[0])
@@ -186,25 +261,19 @@ else:
     tags = v["metadata"]["container"]["tags"]
     if v["id"] in recent:
         spared_kept += 1; continue
-    if tags:
-        if any(t == "latest" or t in keep for t in tags):
-            spared_kept += 1; continue
-        doomed.append((v["id"], tags))
-        continue
-    # Sans tag: un enfant d index vivant, sinon un orphelin.
-    if v["name"] in protected_digests:
-        spared_untagged += 1; continue
-    if unreadable:
-        # Un index n a pas pu etre lu: ses enfants sont inconnus et pourraient
-        # etre dans ce lot. On ne supprime aucun orphelin ce tour-ci.
-        spared_untagged += 1; continue
-    doomed.append((v["id"], ["<sans tag: %s>" % v["name"][:19]]))
+    what = fate(tags, v["name"], keep, protected_digests, unreadable)
+    if what == "keep":
+        spared_kept += 1
+    elif what == "child":
+        spared_untagged += 1
+    else:
+        doomed.append((v["id"], tags or ["<sans tag: %s>" % v["name"][:19]]))
 
-print("a supprimer : %d | epargnes : %d taggees/recentes + %d sans tag"
+print("a supprimer : %d | epargnes : %d taggees/recentes + %d enfants"
       % (len(doomed), spared_kept, spared_untagged))
 
 # ---- garde-fou: aucune version protegee ne doit etre dans la liste -------
-protected = {t for t in keep} | {"latest"}
+protected = set(keep) | {"latest"}
 for vid, tags in doomed:
     inter = protected.intersection(tags)
     assert not inter, "REFUS: la version %s porte un tag protege %s" % (vid, inter)
@@ -232,7 +301,7 @@ def live_ok():
     acc = ("application/vnd.oci.image.index.v1+json,"
            "application/vnd.docker.distribution.manifest.list.v2+json,"
            "application/vnd.oci.image.manifest.v1+json")
-    for tag in list(keep) + ["latest"]:
+    for tag in sorted(keep):
         req = urllib.request.Request(
             "https://ghcr.io/v2/%s/%s/manifests/%s" % (OWNER.lower(), PKG, tag))
         req.add_header("Authorization", "Bearer " + tok)
@@ -253,7 +322,7 @@ def live_ok():
 bad = live_ok()
 if bad:
     print("ARRET avant suppression, etat initial deja casse :", bad); sys.exit(1)
-print("etat initial verifie: les 11 tags vivants repondent\n")
+print("etat initial verifie: les %d tags vivants repondent\n" % len(keep))
 
 deleted = 0
 for i in range(0, len(doomed), BATCH):
@@ -269,4 +338,4 @@ for i in range(0, len(doomed), BATCH):
         print("  ARRET: un tag vivant a casse apres %d suppressions -> %s" % (deleted, bad)); sys.exit(1)
     print("  %d/%d supprimees, tags vivants OK" % (deleted, len(doomed)), flush=True)
 
-print("\nTermine: %d versions supprimees, les 11 tags vivants intacts." % deleted)
+print("\nTermine: %d versions supprimees, les %d tags vivants intacts." % (deleted, len(keep)))
