@@ -26,6 +26,23 @@ which writes the section below this header and removes the fragments, and sets
 the fragments not yet released to the page it serves, as a `## Unreleased`
 section; this file never holds one.
 
+## v4.15.1 -- a torrent the store fails to read at startup is kept
+
+### Changed
+
+- A release candidate (`vX.Y.Z-rc.N`) can be published without touching what
+  everyone else gets: it is marked as a pre-release on GitHub, `latest` stays on
+  the newest release of `main` (the image and `hydranos-update` alike), and it
+  takes none of the 10 places kept for the images and downloads of releases.
+
+### Fixed
+
+- A torrent whose metainfo the store failed to read at startup was taken for
+  one without metainfo: the read error was not logged, it stayed out of its engine until
+  the next start, and its store row could then be removed as an orphan. The
+  read is now tried again, once at once and once after the other torrents, a
+  failure is logged, and the row of a torrent that could not be loaded is kept.
+
 ## v4.15.0 -- a second security pass, faster transfers with distant peers, encrypted connections on less CPU, graduate between engines of the same mode
 
 ### Security
