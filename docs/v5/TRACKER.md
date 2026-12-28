@@ -13,7 +13,7 @@ find something missing.
 
 | Item | Status | PR | Notes |
 |---|---|---|---|
-| Let write-access users merge approved PRs into `v5` | todo | | Admin only, see PROCESS.md |
+| Let write-access users merge into `v5` | done | | See PROCESS.md for the exception |
 | Design: totals and version in the header | done | | On Overview and Hoard; phone still to do |
 | Design: right-click menu | done | | Page "All", row "Fixes, right-click" |
 | Design: Daylight theme | todo | | Only the dark look is drawn |
@@ -23,20 +23,20 @@ find something missing.
 | UI build in releases, Linux and Windows | todo | | |
 | CI runs on pushes to `v5` | todo | | |
 | New UI served at `/v5/` | todo | | |
-| `:v5` image on every merge into `v5` | todo | | On `v5`; needs no git tag |
+| `:v5` image on every merge into `v5` | done | https://github.com/Kheopsian/Hydranos/pull/308 | Needs no git tag |
 | Daemon: interface settings on the server | todo | | Same UI on every device |
 | Translation files, filled from v4 | todo | | |
 
-## Release fixes, on `main`, before the first release candidate
+## Release fixes
 
 | Item | Status | PR | Notes |
 |---|---|---|---|
-| `release.yml`: mark RCs as pre-release, set "latest" by the rule | todo | | Blocks RCs |
-| `docker.yml`: `latest` only by the rule | todo | | Blocks RCs |
-| `retention.yml`: do not count RCs | todo | | Blocks RCs |
-| `ghcr_prune.py`: do not count `v5`, keep `:v5` and the newest RCs | todo | | Before the first `v*` tag after `:v5` exists |
-| `changelog-assemble.sh`: accept `vX.Y.Z-rc.N` | todo | | Refused today |
-| `docker.yml`: start test accepts `X.Y.Z-rc.N` | todo | | Blocks RCs |
+| `release.yml`: mark RCs as pre-release, set "latest" by the rule | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
+| `docker.yml`: `latest` only by the rule | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
+| `retention.yml`: do not count RCs | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
+| `ghcr_prune.py`: do not count `v5`, keep `:v5` and the newest RCs | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
+| `changelog-assemble.sh`: accept `vX.Y.Z-rc.N` | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
+| `docker.yml`: start test accepts `X.Y.Z-rc.N` | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
 | Update check: tell RC users that the final version is out | todo | | Can go on `v5` |
 | `version_guard.py`: allow a v4 patch once v5 is tagged | todo | | Needed after 5.0, not before |
 
@@ -198,3 +198,4 @@ Open v4 PRs to watch:
 | Date | `main` synced up to | PR |
 |---|---|---|
 | 2026-12-28 | `88fb955e` | Starting point, `v5` equals `main` |
+| 2026-12-28 | `29c4b842` | https://github.com/Kheopsian/Hydranos/pull/309, fast-forward |

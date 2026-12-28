@@ -1,7 +1,7 @@
 # Hydranos v5 UI: plan
 
 Status: draft, 28 December 2026. The v5 redesign was discussed with Kheopsian and
-the stack is chosen. Merge rights on `v5` are still open.
+the stack is chosen.
 
 How to work on it: [PROCESS.md](PROCESS.md). What is done: [TRACKER.md](TRACKER.md).
 
@@ -28,17 +28,12 @@ is deleted and `web-v5/` is renamed to `web/`.
 | # | Decision | State |
 |---|---|---|
 | 1 | Frontend stack | **Decided**: TypeScript, Preact and Vite (section 3) |
-| 2 | Who can merge into `v5` | Open: Kheopsian has to change the ruleset |
+| 2 | Who can merge into `v5` | **Decided**: anyone with write access. `.github/` and the Dockerfile need Kheopsian's review (PROCESS.md) |
 | 3 | Themes | **Decided**: Abyss (dark blue) and Daylight (light). Slate, Ember and Kelp go; their users get Abyss |
 | 4 | Languages | **Decided**: keep all 7. One file per language, short keys, and a library for plurals, numbers and variables. Library proposed in section 3 |
 | 5 | Simple mode | **Parked**, still being thought about. Direction so far: a way of using Hydranos, not only a look, with no race engine (section 3). Nothing else waits for it |
 | 6 | Screens of Simple mode | Parked with it: its own, or the full ones with less on them |
 | 7 | Interface settings | **Decided**: saved on the server, so every device shows the same UI |
-
-On decision 2: `v5` exists and is currently identical to `main`. The ruleset
-"other branches: admins, deploy key and Dependabot only" blocks everyone else
-from updating it, including by merging an approved PR. Until that changes, every
-v5 PR waits for an admin.
 
 ## 2. Branches
 
@@ -248,10 +243,9 @@ To settle before the screens that need them:
 
 Each phase ends with something that runs.
 
-**0. Prepare.** Get merge rights on `v5`. Fill the design gaps above, and draw the
-phone totals.
+**0. Prepare.** Fill the design gaps above, and draw the phone totals.
 
-**1. Foundations.** Node build in CI, Docker and releases, and the `:v5` image. `web-v5/` served at
+**1. Foundations.** Node build in CI, Docker and releases. `web-v5/` served at
 `/v5/` beside the old UI, so both can be compared on the same daemon. Tokens, API
 client, live stream, sign-in, translations. CI also runs on pushes to `v5`; today
 it runs only on PRs and on `main`.
@@ -284,73 +278,40 @@ Two kinds, and the first does not need any git tag:
 
 | | `:v5` image | Release candidate |
 |---|---|---|
-| Made by | Every merge into the `v5` branch | Tagging `v5.0.0-rc.1` |
+| Made by | Every merge into the `v5` branch, unless it only touches docs | Tagging `v5.0.0-rc.1` |
 | Get it with | `docker pull ghcr.io/kheopsian/hydranos:v5` | `:v5.0.0-rc.1`, or the GitHub download |
 | Moves | Yes, always the newest v5 | No |
 | Windows | No | Yes |
-| Touches `latest` | No | Only until the fixes below are done |
+| Touches `latest` | No | No |
 
-**The `:v5` image** is a small change to `docker.yml` on the `v5` branch: also run
-on pushes to `v5`, and add the tag rule `type=ref,event=branch`. In the pinned
-`metadata-action`, a branch rule never sets `latest`. Each build also has its
-commit tag, so a tester can go back to a recent one; the cleanup at each v4 release
-removes older ones. A newer push should cancel the build still running.
-
-**What it does to v4 images.** GitHub's documentation gives no limit on the number
-of images, and public ones are free. The limit is our own `ghcr_prune.py`. At each
-`v*` tag it keeps the images of the 10 highest versions, `latest`, and the 15
-newest registry entries (about 3 images, since each image is several entries).
-
-- `:v5` builds do not start the cleanup. But the script reads `v5` as version 5, so
-  it takes one of the 10 places, once, and the oldest v4 image leaves one release
-  earlier.
-- A release candidate is not read as a version, so it takes no place. Its tag does
-  start the cleanup. The cleanup of a release runs before its own image is
-  published, so 11 versions are left after it: the first candidate removes the
-  oldest one, which the next v4 release would have removed anyway.
-- Nothing protects the candidates themselves. After a few `:v5` builds, the next
-  `v*` tag can delete one that people still test.
-
-So the script must leave `v5` out of the count and always keep `:v5` and the newest
-candidates.
+**The `:v5` image** (https://github.com/Kheopsian/Hydranos/pull/308) also gets its commit tag, so a
+tester can go back to a recent one. The cleanup at each version tag removes older
+ones. A newer merge cancels the build still running.
 
 Testers should use a copy of their `/config`, since v5 may change the database.
 Until v5 has its own number it reports the v4 version, so show the commit too.
 
-**Release candidates** need the fixes below first.
+**Release candidates** (https://github.com/Kheopsian/Hydranos/pull/307) are marked as pre-releases on
+GitHub and never become `latest`.
 
-**Yes, there is a problem to fix.** The workflows cannot tell a pre-release from a
-release. It has caused no harm so far only because no pre-release was ever tagged.
-The first `v5.0.0-rc.1` tag would go wrong:
+**The rule: a tag is "latest" only if it is a plain `vX.Y.Z`, its commit is on
+`main`, and no plain tag on `main` is higher.** `packaging/release-channel.sh`
+applies it to the image and to the GitHub release, which is what
+`hydranos-update` installs. After 5.0, a v4 security release tagged on the `v4`
+branch therefore does not replace v5. A release commit must be on `main` before
+its tag is pushed; otherwise it is published without becoming `latest`, with a
+warning in the run.
 
-| Where | What a pre-release tag does today | What is needed |
-|---|---|---|
-| GitHub release | Published as a normal release, so it can become "Latest", which `hydranos-update` installs on v4 machines | Mark as pre-release, set "latest" by the rule |
-| Docker | **Moves `latest` to it**, so v4 users who pull get it | Turn off the automatic `latest`, add it by the rule |
-| Old downloads (`retention.yml`) | Each one takes one of the 10 places, so a v4 release loses its files | Do not count pre-releases |
-| Old images (`ghcr_prune.py`) | Takes no place, but can be deleted while still in use | Keep the newest candidates, and do not count `v5` |
-| Changelog script | Refuses the version: it accepts only `vX.Y.Z` | Accept `-rc.N` |
-| Docker start test | Fails, after publishing: it accepts only `X.Y.Z` as version | Accept `-rc.N` |
-| In-app update badge | Nothing on v4, which ignores it. A release candidate user is never told that 5.0.0 is out | Compare the suffix too |
+**What is kept.** Each `v*` tag starts a cleanup. It keeps the images and downloads
+of the 10 newest releases and, counted apart, of the 3 newest candidates. The
+`:v5` image is always kept and takes no place.
 
-The Docker line was confirmed in the source of the pinned `metadata-action`: a
-`type=ref,event=tag` rule sets `latest` for any tag.
+**Where a workflow change goes.** A push or a tag runs the workflow files of the
+commit it points at: v4 tags use those of `main`, release candidates those of
+`v5`. A change both need lands on `main` and reaches `v5` by a sync.
 
-**The rule: a tag is "latest" only if it is plain `vX.Y.Z` and its commit is on
-`main`.** A git tag points at a commit, not at a branch, so the workflow has to
-check it, with `git merge-base --is-ancestor`. The second half matters after 5.0:
-a v4 security release tagged on the `v4` branch must not replace v5.
-
-**Where each change goes.** A push or a tag runs the workflow files of the commit
-it points at: v4 tags use those of `main`, release candidates those of `v5`. The
-fixes are needed on both, so they land on `main` and reach `v5` by a sync.
-
-| Change | Lands on | Needed before |
-|---|---|---|
-| Build `:v5` on every merge | `v5` | Any time |
-| Image cleanup | `main`, then sync | The first `v*` tag, v4 included, after `:v5` exists |
-| The rest of the table above, except the badge | `main`, then sync | The first release candidate |
-| Update badge | `v5` | 5.0.0 |
+**Still to do before 5.0.0:** the in-app update badge compares only the numbers, so
+someone on a candidate is never told that 5.0.0 is out. It can go on `v5`.
 
 **After 5.0**, `version_guard.py` also needs a change. It refuses a version below
 the highest tag, so it would block `v4.20.1` once `v5.0.0` exists.
