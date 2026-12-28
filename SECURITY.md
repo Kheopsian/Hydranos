@@ -15,7 +15,8 @@ first question on any issue will be whether it reproduces on the current tag.
 
 Prebuilt archives and container images are kept for the **10 most recent
 releases**. Older releases keep their tag, their notes and their changelog
-entry, but their binaries and images are pruned automatically.
+entry, but their binaries and images are pruned automatically. Release
+candidates (`vX.Y.Z-rc.N`) are counted apart: the 3 most recent are kept.
 
 The project moves fast and every release is a full rebuild of the Rust
 daemon, so old artifacts add up quickly while nobody

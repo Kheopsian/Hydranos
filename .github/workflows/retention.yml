@@ -33,6 +33,8 @@ permissions:
 
 env:
   KEEP: ${{ github.event.inputs.keep || 10 }}
+  # Same number as KEEP_RC in ghcr_prune.py.
+  KEEP_RC: 3
   DRY: ${{ github.event.inputs.dry_run || false }}
 
 jobs:
@@ -69,9 +71,14 @@ jobs:
           # ancient versions into the retention window and evict current ones.
           gh release list --limit 400 --json tagName --jq ".[].tagName" \
             | sort -V -r > all.txt
-          total=$(wc -l < all.txt)
-          tail -n +$((KEEP + 1)) all.txt > prune.txt || true
-          echo "$total releases, keeping $KEEP, pruning $(wc -l < prune.txt)"
+          # Release candidates are counted apart: each one would otherwise push
+          # a real release out of the window.
+          plain='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          grep -E "$plain" all.txt > releases.txt || true
+          grep -vE "$plain" all.txt > candidates.txt || true
+          tail -n +$((KEEP + 1)) releases.txt > prune.txt
+          tail -n +$((KEEP_RC + 1)) candidates.txt >> prune.txt
+          echo "$(wc -l < releases.txt) releases, keeping $KEEP; $(wc -l < candidates.txt) candidates, keeping $KEEP_RC; pruning $(wc -l < prune.txt)"
           freed=0
           while read -r tag; do
             [ -n "$tag" ] || continue
