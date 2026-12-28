@@ -296,11 +296,23 @@ on pushes to `v5`, and add the tag rule `type=ref,event=branch`. In the pinned
 commit tag, so a tester can go back to a recent one; the cleanup at each v4 release
 removes older ones. A newer push should cancel the build still running.
 
-**It does not remove v4.** GitHub's documentation gives no limit on the number of
-images, and public ones are free. The limit is our own `ghcr_prune.py`: at each
-`v*` tag it keeps the 10 newest versions and `latest`. `:v5` builds do not start
-it. But it reads `v5` as version 5, so `v5` takes one of the 10 places and the
-oldest v4 image leaves one release earlier. Leave `v5` out of that count.
+**What it does to v4 images.** GitHub's documentation gives no limit on the number
+of images, and public ones are free. The limit is our own `ghcr_prune.py`. At each
+`v*` tag it keeps the images of the 10 highest versions, `latest`, and the 15
+newest registry entries (about 3 images, since each image is several entries).
+
+- `:v5` builds do not start the cleanup. But the script reads `v5` as version 5, so
+  it takes one of the 10 places, once, and the oldest v4 image leaves one release
+  earlier.
+- A release candidate is not read as a version, so it takes no place. Its tag does
+  start the cleanup. The cleanup of a release runs before its own image is
+  published, so 11 versions are left after it: the first candidate removes the
+  oldest one, which the next v4 release would have removed anyway.
+- Nothing protects the candidates themselves. After a few `:v5` builds, the next
+  `v*` tag can delete one that people still test.
+
+So the script must leave `v5` out of the count and always keep `:v5` and the newest
+candidates.
 
 Testers should use a copy of their `/config`, since v5 may change the database.
 Until v5 has its own number it reports the v4 version, so show the commit too.
@@ -315,7 +327,8 @@ The first `v5.0.0-rc.1` tag would go wrong:
 |---|---|---|
 | GitHub release | Published as a normal release, so it can become "Latest", which `hydranos-update` installs on v4 machines | Mark as pre-release, set "latest" by the rule |
 | Docker | **Moves `latest` to it**, so v4 users who pull get it | Turn off the automatic `latest`, add it by the rule |
-| Old downloads | It takes one of the 10 places kept, pushing out a v4 release | Do not count pre-releases |
+| Old downloads (`retention.yml`) | Each one takes one of the 10 places, so a v4 release loses its files | Do not count pre-releases |
+| Old images (`ghcr_prune.py`) | Takes no place, but can be deleted while still in use | Keep the newest candidates, and do not count `v5` |
 | Changelog script | Refuses the version: it accepts only `vX.Y.Z` | Accept `-rc.N` |
 | Docker start test | Fails, after publishing: it accepts only `X.Y.Z` as version | Accept `-rc.N` |
 | In-app update badge | Nothing on v4, which ignores it. A release candidate user is never told that 5.0.0 is out | Compare the suffix too |
@@ -328,8 +341,16 @@ The Docker line was confirmed in the source of the pinned `metadata-action`: a
 check it, with `git merge-base --is-ancestor`. The second half matters after 5.0:
 a v4 security release tagged on the `v4` branch must not replace v5.
 
-Make these fixes on `main`, then sync: a tag runs the workflow files of the
-commit it points at.
+**Where each change goes.** A push or a tag runs the workflow files of the commit
+it points at: v4 tags use those of `main`, release candidates those of `v5`. The
+fixes are needed on both, so they land on `main` and reach `v5` by a sync.
+
+| Change | Lands on | Needed before |
+|---|---|---|
+| Build `:v5` on every merge | `v5` | Any time |
+| Image cleanup | `main`, then sync | The first `v*` tag, v4 included, after `:v5` exists |
+| The rest of the table above, except the badge | `main`, then sync | The first release candidate |
+| Update badge | `v5` | 5.0.0 |
 
 **After 5.0**, `version_guard.py` also needs a change. It refuses a version below
 the highest tag, so it would block `v4.20.1` once `v5.0.0` exists.

@@ -23,7 +23,7 @@ find something missing.
 | UI build in releases, Linux and Windows | todo | | |
 | CI runs on pushes to `v5` | todo | | |
 | New UI served at `/v5/` | todo | | |
-| `:v5` image on every merge into `v5` | todo | | Needs no git tag |
+| `:v5` image on every merge into `v5` | todo | | On `v5`; needs no git tag |
 | Daemon: interface settings on the server | todo | | Same UI on every device |
 | Translation files, filled from v4 | todo | | |
 
@@ -34,6 +34,7 @@ find something missing.
 | `release.yml`: mark RCs as pre-release, set "latest" by the rule | todo | | Blocks RCs |
 | `docker.yml`: `latest` only by the rule | todo | | Blocks RCs |
 | `retention.yml`: do not count RCs | todo | | Blocks RCs |
+| `ghcr_prune.py`: do not count `v5`, keep `:v5` and the newest RCs | todo | | Before the first `v*` tag after `:v5` exists |
 | `changelog-assemble.sh`: accept `vX.Y.Z-rc.N` | todo | | Refused today |
 | `docker.yml`: start test accepts `X.Y.Z-rc.N` | todo | | Blocks RCs |
 | Update check: tell RC users that the final version is out | todo | | Can go on `v5` |
