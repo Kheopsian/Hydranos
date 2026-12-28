@@ -27,7 +27,7 @@ is deleted and `web-v5/` is renamed to `web/`.
 
 | # | Decision | State |
 |---|---|---|
-| 1 | Frontend stack | **Decided**: TypeScript, Preact and Vite (section 3) |
+| 1 | Frontend stack | **Decided**: TypeScript, Preact, Vite and Tailwind CSS v4 (section 3) |
 | 2 | Who can merge into `v5` | **Decided**: anyone with write access. `.github/` and the Dockerfile need Kheopsian's review (PROCESS.md) |
 | 3 | Themes | **Decided**: Abyss (dark blue) and Daylight (light). Slate, Ember and Kelp go; their users get Abyss |
 | 4 | Languages | **Decided**: keep all 7. One file per language, short keys, and a library for plurals, numbers and variables. Library proposed in section 3 |
@@ -76,6 +76,21 @@ the figures that changed (useful for the live stream), escapes text by default,
 and uses React's component model. React libraries mostly work through
 `preact/compat`; check each one before relying on it.
 
+**Styles: Tailwind CSS v4**, through its Vite plugin. It replaces the v4
+stylesheet, which is not carried over: each screen is written with Tailwind
+classes when it is built, from the design. `web/static/style.css` stays as it is
+until the old UI is deleted.
+
+- Colours, spacing and type are declared once, in the `@theme` block of
+  `styles.css`. There is no `tailwind.config.js`.
+- Colours are named by role (`bg-surface`, `text-muted`), not by shade. Abyss is
+  the default and Daylight gives the same names other values, so components do
+  not need a `dark:` variant.
+- Repeated looks become Preact components in `ui/`, not `@apply` classes.
+- Class names are written in full. Tailwind reads the source as text and misses
+  names put together at run time, such as `bg-${state}`.
+- The build produces a plain CSS file, served like the others.
+
 **Nothing changes at run time, on Windows or elsewhere.** `hydranos.exe` still
 carries the UI files inside it, still runs the web server, and the browser still
 downloads the files from it. Node is needed only on the machine that builds
@@ -110,7 +125,7 @@ web-v5/src/
   shell/       side menu, header, phone tab bar, search
   pages/       one folder per page
   locales/     one file per language
-  tokens.css   colours, spacing, type
+  styles.css   Tailwind import, @theme tokens, Daylight colours
 ```
 
 **Simple mode (parked).** Notes so far, to pick up later. It is a way of using Hydranos: one list of torrents and one
@@ -246,8 +261,8 @@ Each phase ends with something that runs.
 **0. Prepare.** Fill the design gaps above, and draw the phone totals.
 
 **1. Foundations.** Node build in CI, Docker and releases. `web-v5/` served at
-`/v5/` beside the old UI, so both can be compared on the same daemon. Tokens, API
-client, live stream, sign-in, translations. CI also runs on pushes to `v5`; today
+`/v5/` beside the old UI, so both can be compared on the same daemon. Tailwind
+and its tokens, API client, live stream, sign-in, translations. CI also runs on pushes to `v5`; today
 it runs only on PRs and on `main`.
 
 **2. Shell and Overview.** Side menu, header with totals and version, phone tab

@@ -23,6 +23,7 @@ find something missing.
 | UI build in releases, Linux and Windows | todo | | |
 | CI runs on pushes to `v5` | todo | | |
 | New UI served at `/v5/` | todo | | |
+| Tailwind CSS v4 and the tokens for both themes | todo | | PLAN.md, section 3. Daylight colours wait for the design |
 | `:v5` image on every merge into `v5` | done | https://github.com/Kheopsian/Hydranos/pull/308 | Needs no git tag |
 | Daemon: interface settings on the server | todo | | Same UI on every device |
 | Translation files, filled from v4 | todo | | |
