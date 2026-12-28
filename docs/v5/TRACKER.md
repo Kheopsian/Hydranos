@@ -1,0 +1,200 @@
+# v5 tracker
+
+Each PR updates the rows it covers. 5.0.0 ships when every row is `done` or
+`dropped`.
+
+Status: `todo`, `doing`, `done`, `later` (5.1), `dropped` (say why in Notes).
+In the PR column, write the full link.
+
+The rows come from the v4 page and script on 28 December 2026. Add a row when you
+find something missing.
+
+## Setup
+
+| Item | Status | PR | Notes |
+|---|---|---|---|
+| Let write-access users merge approved PRs into `v5` | todo | | Admin only, see PROCESS.md |
+| Design: totals and version in the header | done | | On Overview and Hoard; phone still to do |
+| Design: right-click menu | done | | Page "All", row "Fixes, right-click" |
+| Design: Daylight theme | todo | | Only the dark look is drawn |
+| Design: gaps in PLAN.md, section 5 | todo | | |
+| UI build in CI | todo | | |
+| UI build in the Dockerfile | todo | | |
+| UI build in releases, Linux and Windows | todo | | |
+| CI runs on pushes to `v5` | todo | | |
+| New UI served at `/v5/` | todo | | |
+| `:v5` image on every merge into `v5` | todo | | On `v5`; needs no git tag |
+| Daemon: interface settings on the server | todo | | Same UI on every device |
+| Translation files, filled from v4 | todo | | |
+
+## Release fixes, on `main`, before the first release candidate
+
+| Item | Status | PR | Notes |
+|---|---|---|---|
+| `release.yml`: mark RCs as pre-release, set "latest" by the rule | todo | | Blocks RCs |
+| `docker.yml`: `latest` only by the rule | todo | | Blocks RCs |
+| `retention.yml`: do not count RCs | todo | | Blocks RCs |
+| `ghcr_prune.py`: do not count `v5`, keep `:v5` and the newest RCs | todo | | Before the first `v*` tag after `:v5` exists |
+| `changelog-assemble.sh`: accept `vX.Y.Z-rc.N` | todo | | Refused today |
+| `docker.yml`: start test accepts `X.Y.Z-rc.N` | todo | | Blocks RCs |
+| Update check: tell RC users that the final version is out | todo | | Can go on `v5` |
+| `version_guard.py`: allow a v4 patch once v5 is tagged | todo | | Needed after 5.0, not before |
+
+## Shell
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Sign in, sign out, first password | todo | | |
+| Navigation, side menu and phone tab bar | todo | | |
+| Upload and download speed | todo | | |
+| Upload and download today | todo | | |
+| Upload and download, all time | todo | | |
+| Version and update badge | todo | | Badge not drawn yet |
+| Uptime and ratio | todo | | |
+| Exit IP and network paths panel | todo | | One row per engine |
+| Search from any page | todo | | New in v5 |
+| Themes: Abyss and Daylight | todo | | Slate, Ember and Kelp dropped; their users get Abyss |
+| Languages | todo | | All 7 kept; one file per language, short keys, i18next proposed (PLAN.md, section 3) |
+| Private mode | todo | | Called Incognito in v4 |
+| Units, hidden tabs, landing page | todo | | Not in the design |
+| Startup progress, startup pause, launch notices | todo | | Not in the design |
+| Restart needed banner | todo | | |
+| Controller without engines | todo | | Not in the design |
+
+## Overview
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Live speed and graph | todo | | |
+| Figures per engine | todo | | Several engines can share a role |
+| Storage | todo | | |
+| All-time upload and milestone | todo | | |
+| Records | todo | | |
+| "You need to act" list | todo | | New in v5 |
+
+## Torrent lists, Race and Hoard
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Hoard table, paged by the server | todo | | Test with a very large catalogue |
+| Race table | todo | | |
+| Columns: sort, order, show or hide, width | todo | | |
+| Filters: state, tracker, category, tag, error | todo | | |
+| Select several, select all matching | todo | | |
+| Bulk action progress | todo | | |
+| Storage volumes | todo | | |
+| Race drain per volume, with history | todo | | |
+
+## Torrent actions
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Start, stop, force download | todo | | |
+| Recheck, reannounce | todo | | |
+| Copy passkey, edit trackers, replace announce URL | todo | | |
+| Change category, with or without moving files | todo | | |
+| Set location | todo | | |
+| Tags | todo | | |
+| Speed limits, share limits | todo | | |
+| Sequential, first and last piece first, seed only | todo | | |
+| Duplicate or move to another engine or node | todo | | |
+| Export: .torrent files, hash list, CSV | todo | | |
+| Remove, with or without files | todo | | |
+
+## Torrent panel
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| General, speed and connections | todo | | |
+| Pieces map | todo | | |
+| Peers | todo | | |
+| Trackers | todo | | |
+| Files | todo | | |
+| Workflows that apply | todo | | |
+| Race timeline | todo | | |
+
+## Adding torrents
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Files, magnets, server paths | todo | | |
+| Drop files anywhere on the page | todo | | |
+| Content preview | todo | | |
+| Engine, category, default folder | todo | | |
+| Magnets waiting for metadata | todo | | |
+| Import from qBittorrent | todo | | |
+| Import from Transmission | todo | | |
+
+## Other pages
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Categories: list and form | todo | | |
+| Workflows: list, editor, preview, activity | todo | | |
+| RSS: feeds, articles, rules | todo | | |
+| Trackers: figures, chart, errors | todo | | |
+| Trackers: passkeys, moving host, hidden trackers | todo | | |
+| Nodes: other nodes, enrol, declare, test, rotate key | todo | | |
+| Nodes: add or remove an engine | todo | | |
+| Jobs | todo | | |
+| Logs: filter, live, copy, export | todo | | |
+| Benchmark: live figures, history, A/B comparison | todo | | |
+| Benchmark: speed test | todo | | |
+| Changelog | todo | | |
+
+## Config
+
+| v4 feature | Status | PR | Notes |
+|---|---|---|---|
+| Account: password, API key | todo | | |
+| All settings: search, advanced, save, reset | todo | | |
+| Network per engine | todo | | |
+| WireGuard | todo | | |
+| IP filter and bans | todo | | |
+| Watched folders | todo | | |
+| Duplicate data | todo | | |
+
+## Simple mode (parked)
+
+Still being thought about, see PLAN.md, section 3. Do not start these rows, and do
+not hold 5.0 for them.
+
+| Screen | Status | PR | Notes |
+|---|---|---|---|
+| Daemon: mode without the race engine | todo | | Adds without a category must go to hoard |
+| Going from Full to Simple | todo | | Refused while a workflow or RSS rule uses race |
+| First start | todo | | |
+| Sign in | todo | | |
+| Nothing here yet, My torrents | todo | | |
+| Add, open and remove a torrent | todo | | |
+| Technical details | todo | | |
+| Settings, switch to the full version | todo | | |
+
+## Before deleting the old UI
+
+| Item | Status | PR | Notes |
+|---|---|---|---|
+| v5 version of each Rust test that reads `web/` | todo | | `web.rs`, `rules.rs`, `deadkeys.rs`, `api_access_tests.rs` |
+| `web/tests/` replaced | todo | | |
+| `docs/WEB-UI.md` rewritten | todo | | |
+| README screenshots | todo | | |
+
+## v4 UI changes to port
+
+Filled in at each sync.
+
+| v4 change | Status | v5 PR | Notes |
+|---|---|---|---|
+| | | | |
+
+Open v4 PRs to watch:
+
+- https://github.com/Kheopsian/Hydranos/pull/288: uploaded column, wider search,
+  tracker alerts
+- https://github.com/Kheopsian/Hydranos/pull/298: skipping files in a torrent
+
+## Sync log
+
+| Date | `main` synced up to | PR |
+|---|---|---|
+| 2026-12-28 | `88fb955e` | Starting point, `v5` equals `main` |
