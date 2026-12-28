@@ -352,11 +352,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: typhon-engine
+      # 16 threads on 4 cores: the tests mostly wait on timers, sockets and the
+      # disk, and one thread per core left most of the CPU idle. 32 was no faster
+      # and made a timing-sensitive test fail.
       - name: Tests
         working-directory: typhon-engine
         env:
           RUSTFLAGS: "--cfg tokio_unstable"
-        run: cargo test --locked --workspace --no-fail-fast
+        run: cargo test --locked --workspace --no-fail-fast -- --test-threads=16
 
       # The tests that only mean something on NTFS: a data file made without
       # preallocation really is sparse, and a junction or a link in a data
