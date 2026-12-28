@@ -22,7 +22,8 @@ Do not edit `web/` on `v5`: those files belong to v4.
 3. Open it against **`v5`**. GitHub proposes `main` by default, so check the base.
 4. Title in the usual form, for example `feat(ui): add the Hoard table`.
 5. Update the rows it covers in the tracker, with the PR number.
-6. Once approved, **squash and merge**.
+6. **Squash and merge.** Changes to `.github/` or the Dockerfile wait for
+   Kheopsian's review first (see "Who can merge").
 
 Before asking for review:
 
@@ -55,19 +56,14 @@ Weekly, and after every v4 release.
 | Branch | Rule today |
 |---|---|
 | `main` | One approval from the code owner, then anyone with write access can merge, by squash only |
-| `v5` | **Admins only, even when the PR is approved** |
+| `v5` | Anyone with write access can push and merge, no approval needed, with one exception below |
 
-`v5` falls under the ruleset "other branches: admins, deploy key and Dependabot
-only". It restricts updates, and merging a PR is an update.
+**The exception: `.github/` and the Dockerfile.** Send those changes to `v5` as a PR
+and wait for Kheopsian's review. A wrong tag rule in `docker.yml` could move
+`latest` to a v5 build, and everyone on v4 who pulls it would get v5. GitHub does
+not enforce this, so check it yourself. It covers a sync that brings such files.
 
-To fix it, a repository admin:
-
-1. excludes `v5` from that ruleset;
-2. adds a ruleset for `v5`: no deletion, no force push, a pull request with one
-   approval, and both **squash** and **merge commit** allowed (syncs need the
-   second).
-
-After that, an approved PR into `v5` can be merged by anyone with write access.
+Force pushes and deleting `v5` are blocked.
 
 ## Releases
 
@@ -81,7 +77,6 @@ After that, an approved PR into `v5` can be merged by anyone with write access.
 The `:v5` Docker image is separate: it follows every merge into `v5` and needs no
 tag.
 
-**This is the target, not what happens today.** Do not tag a release candidate
-before the release fixes in the tracker are done. The reasons are in PLAN.md, section 7.
+The rules behind this table are in PLAN.md, section 7.
 
 Only admins and the deploy key can create `v*` tags.
