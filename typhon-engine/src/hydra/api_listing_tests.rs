@@ -461,8 +461,12 @@ async fn a_row_read_off_the_engine_is_the_one_the_native_row_gives() {
     );
 
     // The category shortcut and the walk give the same row.
-    let walked = listing(s, &format!("hashes={}", l.hashes[0])).await;
-    assert_eq!(listing(s, "category=tv&sort=name").await[0], walked[0]);
+    let mut walked = listing(s, &format!("hashes={}", l.hashes[0])).await;
+    let mut scoped = listing(s, "category=tv&sort=name").await;
+    // The one clock left running between the two calls.
+    walked[0]["time_active"] = 0.into();
+    scoped[0]["time_active"] = 0.into();
+    assert_eq!(scoped[0], walked[0]);
     assert_eq!(walked[0]["ratio_limit"], 1.5);
     assert_eq!(walked[0]["max_seeding_time"], 60);
     assert_eq!(walked[0]["up_limit"], 1000);
