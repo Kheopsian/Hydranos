@@ -4,14 +4,26 @@ on:
   # fix or a changelog line each produced a multi-architecture Rust release
   # build and pushed an image nobody asked for -- minutes of runner time and
   # a GHCR version per documentation commit. An image belongs to a release.
+  #
+  # The branch v5 is the exception, until 5.0 is out: each merge moves the image
+  # `:v5`, for those who test it. Never `latest`. A merge that only touches
+  # documentation builds nothing; GitHub does not apply paths to a tag.
   push:
     tags: ["v*"]
+    branches: [v5]
+    paths-ignore: ["docs/**", "changelog.d/**", "**/*.md"]
   workflow_dispatch:
 # Read-only by default. The registry token is held by `push` and `merge` alone,
 # which build nothing and run no image: the build jobs hand their image over as
 # an artifact. pin_guard.py refuses a job that holds a write token and builds.
 permissions:
   contents: read
+
+# A newer merge into v5 replaces the build still running, so an older one can
+# never finish last and take `:v5` back. The build of a tag is never cancelled.
+concurrency:
+  group: docker-${{ github.ref_name == 'v5' && github.ref_type == 'branch' && 'v5' || github.run_id }}
+  cancel-in-progress: true
 
 env:
   IMAGE: ghcr.io/kheopsian/hydranos
@@ -182,6 +194,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=latest,enable=${{ needs.channel.outputs.latest == 'true' }}
             type=ref,event=tag
+            type=ref,event=branch,enable=${{ github.ref_name == 'v5' }}
             type=sha,format=short
 
       - name: Create manifest list and push
