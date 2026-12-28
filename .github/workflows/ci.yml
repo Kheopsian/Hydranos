@@ -177,6 +177,7 @@ jobs:
           shellcheck -s sh packaging/test-unit.sh packaging/test-entrypoint.sh packaging/test-options.sh packaging/test-rollback.sh packaging/test-system-sandbox.sh packaging/test-enrol-register.sh packaging/test-enrol-tls.sh
           shellcheck -s sh packaging/release-notes.sh packaging/test-release-notes.sh
           shellcheck -s sh packaging/changelog-assemble.sh packaging/changelog-guard.sh packaging/test-changelog-assemble.sh
+          shellcheck -s sh packaging/release-channel.sh packaging/test-release-channel.sh
       - name: Bare-metal installer, run as root in a container
         run: sh packaging/test-install.sh
       - name: Bare-metal installer, nothing done as root on the account's files
@@ -201,6 +202,8 @@ jobs:
         run: sh packaging/test-release-notes.sh
       - name: Changelog fragments assemble into a release section
         run: sh packaging/test-changelog-assemble.sh
+      - name: Which tag is a pre-release, and which one is the latest
+        run: sh packaging/test-release-channel.sh
 
   # The conformance suite in `rust` checks the client against OUR reading of
   # the BEPs, on trackers we wrote for the purpose. This checks it against
