@@ -35,6 +35,11 @@ def kept_tags(tags, keep_n, keep_rc=KEEP_RC):
     return (newest(PLAIN, keep_n) | newest(CANDIDATE, keep_rc)
             | {t for t in tags if ROLLING.fullmatch(t)} | {"latest"})
 
+def without(keep, only):
+    """`keep` minus the tags a manual run names. Never minus `latest`: naming it
+    must be refused by the guard, not delete the image everybody pulls."""
+    return (keep - set(only)) | {"latest"}
+
 def fate(tags, digest, keep, protected, unreadable):
     """"keep", "child" or "delete", for a registry entry that is not recent."""
     if any(t in keep for t in tags):
@@ -61,6 +66,8 @@ def self_test():
         ("the 3 newest candidates are kept, 10 above 9", {t for t in k if "-rc." in t} == set(rcs[1:])),
         ("the branch image is kept", "v5" in k),
         ("a commit tag keeps nothing", "sha-1234567" not in k),
+        ("a named tag is no longer kept", "v4.15.0" not in without(k, ["v4.15.0"])),
+        ("naming latest does not unprotect it", "latest" in without(k, ["latest"])),
         ("a kept tag", fate(["sha-1", "v4.15.0"], "d", k, set(), 0) == "keep"),
         ("an old release", fate(["sha-1", "v4.5.0"], "d", k, set(), 0) == "delete"),
         ("a replaced v5 build", fate(["sha-1"], "d", k, set(), 0) == "delete"),
@@ -151,7 +158,7 @@ keep = kept_tags(all_tags, KEEP_N)
 # refused the plan for containing them. The guard was right; the ordering was
 # not.
 if ONLY_TAGS:
-    keep -= set(ONLY_TAGS)
+    keep = without(keep, ONLY_TAGS)
 print("tags de version : %d | conserves : %s" % (len(rel_tags), sorted(keep)))
 if ONLY_TAGS:
     print("mode explicite, retires de la retention : %s" % sorted(ONLY_TAGS))
@@ -266,7 +273,7 @@ print("a supprimer : %d | epargnes : %d taggees/recentes + %d enfants"
       % (len(doomed), spared_kept, spared_untagged))
 
 # ---- garde-fou: aucune version protegee ne doit etre dans la liste -------
-protected = set(keep)
+protected = set(keep) | {"latest"}
 for vid, tags in doomed:
     inter = protected.intersection(tags)
     assert not inter, "REFUS: la version %s porte un tag protege %s" % (vid, inter)
