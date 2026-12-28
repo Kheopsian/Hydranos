@@ -121,6 +121,17 @@ refuse "no changelog.d at all" "$r" v2.1.0 t 'no fragment'
 r=$(fresh k)
 if run "$r" v2.0.1 t >/dev/null; then ok "v2.0.1 is not blocked by v2.0.0"; else ko "v2.0.1 refused"; fi
 
+r=$(fresh l)
+if run "$r" v2.1.0-rc.1 "a candidate" >/dev/null && sh "$notes" v2.1.0-rc.1 linux "$r/CHANGELOG.md" | grep -qx -- '- fix peer'; then
+    ok "a release candidate gets a section, and its notes"
+else ko "v2.1.0-rc.1 refused"; fi
+printf '%s\n' '- after the candidate' > "$r/changelog.d/peer-r.fixed.md"
+if run "$r" v2.1.0 "the release" >/dev/null; then ok "v2.1.0 is not blocked by its candidate"; else ko "v2.1.0 refused"; fi
+r=$(fresh m)
+refuse "a candidate without a number" "$r" v2.1.0-rc t 'not a version'
+r=$(fresh n)
+refuse "another suffix" "$r" v2.1.0-beta.1 t 'not a version'
+
 # --- inside git, the fragments leave with git rm ---------------------------
 if command -v git >/dev/null 2>&1; then
     r=$(fresh g1)
