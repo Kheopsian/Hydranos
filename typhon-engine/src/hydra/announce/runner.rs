@@ -4254,9 +4254,15 @@ mod announce_one_tests {
     /// new port still reaches the tracker at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dual_stack_port_change_is_not_held_by_a_family_that_failed() {
-        for mode in [Mode::Race, Mode::Hoard] {
-            let (heard, queries) =
-                port_heard_after_a_port_change(mode, true, Duration::from_secs(60)).await;
+        // Both at once: each waits for the scheduler's own re-announce window.
+        let runs = [Mode::Race, Mode::Hoard].map(|mode| async move {
+            let watch = Duration::from_secs(60);
+            (
+                mode,
+                port_heard_after_a_port_change(mode, true, watch).await,
+            )
+        });
+        for (mode, (heard, queries)) in futures::future::join_all(runs).await {
             assert!(
                 heard,
                 "{mode:?}: the new port reached the tracker inside the window: {queries:?}"
