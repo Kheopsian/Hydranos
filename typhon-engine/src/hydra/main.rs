@@ -96,6 +96,7 @@ mod trackeredit;
 mod trackerlists;
 mod tray;
 mod trayicon;
+mod uisettings;
 mod volumes;
 mod walrepair;
 mod watch;
@@ -1214,6 +1215,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         sessions: Default::default(),
         spread: Default::default(),
         chips: Default::default(),
+        ui_settings: Default::default(),
     };
     // Download roots: `[daemon] download_roots`, or, while it is empty, the
     // exclusion rule of `pathroots` (nothing is read or copied here).
