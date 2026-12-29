@@ -1924,7 +1924,7 @@ pub fn path_is_zfs(path: &std::path::Path) -> bool {
     if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
         return false;
     }
-    st.f_type as u64 == 0x2fc12fc1 // ZFS_SUPER_MAGIC
+    st.f_type as u64 == ZFS_SUPER_MAGIC
 }
 #[cfg(not(unix))]
 pub fn path_is_zfs(_path: &std::path::Path) -> bool {
@@ -2316,7 +2316,88 @@ pub(crate) fn fail_read_of(path: PathBuf) {
 #[cfg(unix)]
 fn pwrite_all(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
-    file.write_all_at(buf, offset)
+    if buf.len() as u64 <= WRITE_STEP || file_is_zfs(file) {
+        return file.write_all_at(buf, offset);
+    }
+    in_write_steps(buf, offset, |part, at| file.write_all_at(part, at))
+}
+
+/// Most bytes handed to the kernel in one write.
+///
+/// A page cache with large folios (XFS, ext4) looks for one contiguous run of
+/// memory as long as the write. On a host whose free memory is in small
+/// pieces, a whole piece per write made it compact memory for each one: most
+/// of the CPU of a download, and over half its speed. Runs of 128 KiB are
+/// still found there.
+#[cfg(unix)]
+const WRITE_STEP: u64 = 128 << 10;
+
+/// Hand `buf` to `write` in parts that end on multiples of `WRITE_STEP` in the
+/// file, so that no part straddles two folios.
+#[cfg(unix)]
+fn in_write_steps(
+    mut buf: &[u8],
+    mut offset: u64,
+    mut write: impl FnMut(&[u8], u64) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let step = (WRITE_STEP - offset % WRITE_STEP).min(buf.len() as u64);
+        let (part, rest) = buf.split_at(step as usize);
+        write(part, offset)?;
+        buf = rest;
+        offset += step;
+    }
+    Ok(())
+}
+
+/// ZFS takes a write whole: it has no folios to find, and a record rewritten
+/// in parts is first read back from the disk when it is not cached.
+#[cfg(unix)]
+fn file_is_zfs(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: a zeroed `statfs` is a valid out-parameter and the fd is open.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) }) == 0
+        && st.f_type as u64 == ZFS_SUPER_MAGIC
+}
+#[cfg(unix)]
+const ZFS_SUPER_MAGIC: u64 = 0x2fc12fc1;
+
+#[cfg(all(test, unix))]
+mod write_step_tests {
+    use super::*;
+
+    /// A piece goes down in parts of 128 KiB at most, cut on the file's own
+    /// boundaries wherever the piece starts, and none of it is lost.
+    #[test]
+    fn a_large_write_is_cut_on_the_files_boundaries() {
+        let data: Vec<u8> = (0..(1usize << 20) + 777).map(|i| (i % 251) as u8).collect();
+        for start in [0u64, 5, WRITE_STEP - 1, 3 * WRITE_STEP + 4096] {
+            let (mut next, mut got) = (start, Vec::new());
+            in_write_steps(&data, start, |part, at| {
+                assert_eq!(at, next, "no gap, no overlap");
+                assert!(part.len() as u64 <= WRITE_STEP);
+                assert_eq!(at / WRITE_STEP, (at + part.len() as u64 - 1) / WRITE_STEP);
+                next = at + part.len() as u64;
+                got.extend_from_slice(part);
+                Ok(())
+            })
+            .unwrap();
+            assert!(got == data, "every byte, in order");
+        }
+    }
+
+    /// The first part refused ends the write with its error.
+    #[test]
+    fn a_refused_part_ends_the_write() {
+        let mut asked = 0;
+        let r = in_write_steps(&[0; 1 << 20], 0, |_, _| {
+            asked += 1;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        });
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(asked, 1);
+    }
 }
 #[cfg(windows)]
 fn pwrite_all(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
