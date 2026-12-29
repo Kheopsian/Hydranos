@@ -515,6 +515,9 @@ pub struct TakenPiece {
     pub senders: Vec<Owner>,
     pub block_size: u32,
     pub block_src: Vec<Option<Owner>>,
+    /// Where each sender connected from when the piece was taken: one may be gone
+    /// by the time the piece is found bad.
+    pub addrs: Vec<(Owner, std::net::IpAddr)>,
 }
 
 /// One block of a failed piece: which slot, who sent it, its hash.
@@ -1401,11 +1404,17 @@ impl PiecePicker {
         for b in p.blocks.into_iter().flatten() {
             out.extend_from_slice(&b);
         }
+        let addrs = p
+            .sources
+            .iter()
+            .filter_map(|o| Some((*o, self.sessions.get(o).copied().flatten()?)))
+            .collect();
         Some(TakenPiece {
             data: out,
             senders: p.sources,
             block_size: p.block_size,
             block_src: p.block_src,
+            addrs,
         })
     }
 
@@ -1449,21 +1458,23 @@ impl PiecePicker {
             return;
         }
         let bs = t.block_size as usize;
-        let blocks: Vec<FailedBlock> = t
-            .block_src
-            .iter()
-            .enumerate()
-            .filter_map(|(i, src)| {
-                let owner = (*src)?;
-                let chunk = t.data.get(i * bs..((i + 1) * bs).min(t.data.len()))?;
-                Some(FailedBlock {
-                    index: i,
-                    owner,
-                    ip: self.sessions.get(&owner).copied().flatten(),
-                    hash: Sha1::digest(chunk).into(),
+        let blocks: Vec<FailedBlock> =
+            t.block_src
+                .iter()
+                .enumerate()
+                .filter_map(|(i, src)| {
+                    let owner = (*src)?;
+                    let chunk = t.data.get(i * bs..((i + 1) * bs).min(t.data.len()))?;
+                    Some(FailedBlock {
+                        index: i,
+                        owner,
+                        ip: self.sessions.get(&owner).copied().flatten().or_else(|| {
+                            t.addrs.iter().find(|(o, _)| *o == owner).map(|(_, ip)| *ip)
+                        }),
+                        hash: Sha1::digest(chunk).into(),
+                    })
                 })
-            })
-            .collect();
+                .collect();
         if blocks.is_empty() {
             return;
         }

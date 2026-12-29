@@ -437,11 +437,60 @@ fn open_rw_fresh(path: &std::path::Path) -> std::io::Result<Arc<File>> {
 /// pwrite, sendfile, fsync, fdatasync) at once, all volumes and all callers
 /// together.
 pub const VOLUME_LANE: usize = 32;
+/// Turns of a volume's lane that writes may hold at once: the others are left
+/// to reads. One fast peer has several pieces written at the same time, so a
+/// few of them would otherwise take the whole lane, and what we send to others
+/// from that disk would wait behind what we receive.
+pub const WRITE_LANE: usize = VOLUME_LANE / 2;
+
+/// `write_piece` gave up because the torrent was removed, or its folder
+/// changed, while the piece waited or was written: no fault of the disk, and
+/// the piece is missing where the torrent now is.
+pub const LEFT: &str = "the torrent left this folder before the piece was written";
 
 /// The lane of each volume, by `lane_key`.
 fn lanes() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>> {
     static L: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The turns writes may hold in the lane of each volume, by `lane_key`.
+fn write_lanes() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>> {
+    static L: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `on_volume` for a write: it first takes one of the `WRITE_LANE` turns
+/// writes share, always before the volume's own, so neither waits for the
+/// other in a circle.
+async fn write_on_volume<T, F>(
+    save_path: &std::path::Path,
+    f: F,
+) -> Result<T, tokio::task::JoinError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let share = lane_key(save_path).map(|key| {
+        write_lanes()
+            .lock()
+            .entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(WRITE_LANE)))
+            .clone()
+    });
+    let turn = match share {
+        Some(lane) => Some(
+            lane.acquire_owned()
+                .await
+                .expect("volume lanes are never closed"),
+        ),
+        None => None,
+    };
+    on_volume(save_path, move || {
+        let _turn = turn;
+        f()
+    })
+    .await
 }
 
 /// The lane of the volume holding `save_path`, or none when the volume
@@ -584,6 +633,20 @@ where
         f()
     })
     .await
+}
+
+/// `write_stall` for the tests of what sits above the disk.
+#[cfg(test)]
+pub(crate) fn stall_writes_for_test(root: &std::path::Path) {
+    write_stall::stall(root);
+}
+#[cfg(test)]
+pub(crate) fn held_writes_for_test(root: &std::path::Path) -> usize {
+    write_stall::held(root)
+}
+#[cfg(test)]
+pub(crate) fn release_writes_for_test(root: &std::path::Path) {
+    write_stall::release(root);
 }
 
 /// A write held at the disk, for tests: every write below a stalled folder
@@ -1354,7 +1417,7 @@ impl DiskManager {
     /// Write a complete piece to disk and verify SHA1.
     pub async fn write_piece(
         &self,
-        torrent: &TorrentState,
+        torrent: &Arc<TorrentState>,
         piece: u32,
         data: Vec<u8>,
     ) -> Result<bool, String> {
@@ -1446,9 +1509,18 @@ impl DiskManager {
         let picker = torrent.picker.get().cloned();
         let (free_task, spans_task) = (free.clone(), free_spans.clone());
         let lane_path = save_path.clone();
-        let outcome = on_volume(&lane_path, move || {
+        let owner = torrent.clone();
+        let outcome = write_on_volume(&lane_path, move || {
             if !check.matches(&data) {
                 return Ok(false);
+            }
+            // Asked here, once the turn has come: the wait for it can be long,
+            // and a write that starts after the torrent was removed creates
+            // again the files just deleted.
+            let left =
+                || owner.is_removed.load(Ordering::Relaxed) || *owner.save_path.read() != save_path;
+            if left() {
+                return Err(LEFT.to_string());
             }
             // A piece over a free link is written by one task at a time, from
             // the comparison to the last byte: two edge pieces of the same
@@ -1605,6 +1677,11 @@ impl DiskManager {
                 data_offset += op.length as usize;
             }
 
+            // Moved while it was being written: the piece is not where the
+            // torrent now looks for it.
+            if left() {
+                return Err(LEFT.to_string());
+            }
             Ok(true)
         })
         .await
@@ -4861,6 +4938,84 @@ garbage
             );
         });
         rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// Two torrents on one volume whose writes, for the first, do not come
+    /// back: as many are asked for as the whole lane, and more.
+    async fn a_volume_full_of_writes(tag: &str) -> (Fixture, Fixture, Vec<u8>, LetGo) {
+        let content = pattern(5, 4096);
+        let (busy, other) = (
+            fixture(&format!("{tag}-busy"), &content),
+            fixture(&format!("{tag}-other"), &content),
+        );
+        for f in [&busy, &other] {
+            let at = f.torrent.save_path.read().clone();
+            lane_keys_for_test()
+                .lock()
+                .insert(at, format!("test:{tag}"));
+        }
+        write_stall::stall(&busy.root);
+        let let_go = LetGo(busy.root.clone());
+        for _ in 0..VOLUME_LANE + 16 {
+            let (disk, t, c) = (busy.disk.clone(), busy.torrent.clone(), content.clone());
+            tokio::spawn(async move { disk.write_piece(&t, 0, c).await });
+        }
+        for _ in 0..500 {
+            if write_stall::held(&busy.root) == WRITE_LANE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (busy, other, content, let_go)
+    }
+
+    /// ⭐ However many pieces are being written on a volume, what is read
+    /// from it still gets a turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writes_leave_turns_to_the_reads_of_their_volume() {
+        let (busy, other, content, _let_go) = a_volume_full_of_writes("lane-shared").await;
+        std::fs::write(other.torrent.save_path.read().join("payload.bin"), &content).unwrap();
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_range(&other.torrent, 0, 0, 4096),
+        )
+        .await;
+        assert!(
+            matches!(&read, Ok(Ok(b)) if b[..] == content[..]),
+            "a read waits behind the writes"
+        );
+        assert_eq!(write_stall::most_held(&busy.root), WRITE_LANE);
+    }
+
+    /// A piece waiting for its turn when its torrent goes (removed, or given
+    /// another folder) is not written: nothing comes back where it was, and
+    /// it is not taken for a piece we hold.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_whose_torrent_left_while_it_waited_is_not_written() {
+        type Leave = fn(&TorrentState);
+        let cases: [(&str, Leave); 2] = [
+            ("removed", |t| t.is_removed.store(true, Ordering::Relaxed)),
+            ("moved", |t| {
+                let to = t.save_path.read().join("elsewhere");
+                *t.save_path.write() = to;
+            }),
+        ];
+        for (name, leave) in cases {
+            let (_busy, other, content, let_go) = a_volume_full_of_writes(name).await;
+            let was = other.torrent.save_path.read().join("payload.bin");
+            let (disk, t) = (other.disk.clone(), other.torrent.clone());
+            let waiting = tokio::spawn(async move { disk.write_piece(&t, 0, content).await });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!waiting.is_finished(), "{name}: it waits for its turn");
+            leave(&other.torrent);
+            drop(let_go);
+            let r = tokio::time::timeout(Duration::from_secs(10), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(r, Err(LEFT.to_string()), "{name}");
+            assert!(!was.exists(), "{name}: the file is back");
+        }
     }
 
     /// Lets a stalled folder go however the test ends: a blocking task still

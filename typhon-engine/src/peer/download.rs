@@ -127,6 +127,10 @@ const MAX_STARTED_PIECES: usize = 32;
 /// quarter, so that other peers and torrents keep making progress while this
 /// one holds its pieces. One piece is always allowed, however large.
 const SESSION_BUDGET_SHARE: u64 = 4;
+/// Pieces of one session being verified and written at once. Past it the
+/// session waits for one to land before it reads on, so a peer faster than the
+/// disk is slowed down instead of filling the memory.
+pub const MAX_LANDING: usize = 8;
 
 /// A piece this peer is fetching.
 struct Started {
@@ -208,6 +212,29 @@ pub struct DownloadState {
     interest_checked: Option<(u32, Instant)>,
     /// Losses this peer has told us of that we took (see `on_dont_have`).
     dont_haves: u32,
+    /// Bytes of this session's pieces being written: still its share of the
+    /// engine's download memory.
+    landing: u64,
+}
+
+/// How a piece handed over by `DownloadState::receive` ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Landed {
+    pub index: u32,
+    len: u64,
+    end: LandedEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LandedEnd {
+    /// Verified and written: ours.
+    Owned,
+    /// Every block of it came from this session's peer and it failed its hash.
+    /// `strikes` counts the address, over its connections; `limit` is how many
+    /// it is allowed.
+    Charged { strikes: Option<u32>, limit: u32 },
+    /// Neither: missing again, and nobody's fault here.
+    Missing,
 }
 
 impl DownloadState {
@@ -220,6 +247,7 @@ impl DownloadState {
             am_interested: false,
             interest_checked: None,
             dont_haves: 0,
+            landing: 0,
             peer_choking: true,
             owner: piece_picker::new_owner(),
             inflight: VecDeque::new(),
@@ -682,14 +710,15 @@ impl DownloadState {
 
     /// Would one more piece of `size` take this session past what it may hold?
     fn over_share(&self, picker: &piece_picker::PiecePicker, size: u32) -> bool {
-        if self.started.is_empty() {
+        if self.started.is_empty() && self.landing == 0 {
             return false;
         }
-        let held: u64 = self
+        let started: u64 = self
             .started
             .keys()
             .map(|&p| self.torrent.meta.piece_size(p) as u64)
             .sum();
+        let held = started + self.landing;
         self.started.len() >= MAX_STARTED_PIECES
             || picker
                 .mem_budget()
@@ -854,8 +883,52 @@ impl DownloadState {
         requests
     }
 
-    /// Process received Piece data. Returns Some(piece_index) if a piece completed.
+    /// `receive`, then the piece it completes, if any, seen through to the disk
+    /// before anything else. Returns Some(piece_index) if it is now ours.
+    #[cfg(test)]
     pub async fn on_piece(&mut self, index: u32, begin: u32, data: &[u8]) -> Option<u32> {
+        let landed = self.receive(index, begin, data)?.await;
+        self.on_landed(landed)
+    }
+
+    /// A piece handed over by `receive` was verified and written, or was not.
+    /// Returns Some(piece_index) if it is now ours.
+    pub fn on_landed(&mut self, landed: Landed) -> Option<u32> {
+        self.landing = self.landing.saturating_sub(landed.len);
+        match landed.end {
+            LandedEnd::Owned => {
+                self.cut_if_convicted();
+                Some(landed.index)
+            }
+            LandedEnd::Charged { strikes, limit } => {
+                self.bad_pieces += 1;
+                let charged = strikes.map_or(self.bad_pieces, |n| n.max(self.bad_pieces));
+                if charged >= limit && !self.cut_off {
+                    tracing::warn!(
+                        "[download] {}: cutting off a peer after {} pieces that failed their hash",
+                        &crate::torrent::hex_encode(&self.torrent.info_hash)[..8],
+                        self.bad_pieces
+                    );
+                    self.cut_off = true;
+                    self.on_disconnect();
+                }
+                None
+            }
+            LandedEnd::Missing => None,
+        }
+    }
+
+    /// Process received Piece data. The block that completes a piece returns
+    /// the work left on it: verifying it, writing it, and answering for it if
+    /// it is bad. That work stands alone, so the session can go on reading
+    /// while it runs and it ends even if the session does not last; its result
+    /// goes to `on_landed`.
+    pub fn receive(
+        &mut self,
+        index: u32,
+        begin: u32,
+        data: &[u8],
+    ) -> Option<impl std::future::Future<Output = Landed> + Send + 'static> {
         // A verdict lands while ANOTHER peer completes the piece, so it is
         // read here, when this peer next sends something.
         self.cut_if_convicted();
@@ -869,10 +942,7 @@ impl DownloadState {
             return None;
         }
 
-        let picker = match self.torrent.picker.get() {
-            Some(p) => p,
-            None => return None,
-        };
+        let picker = self.torrent.picker.get()?;
 
         // Stored and, if it was the last block, taken in the same lock: two
         // peers finishing the same endgame piece cannot both hand it over.
@@ -928,66 +998,19 @@ impl DownloadState {
             // Off this peer's books either way: the picker no longer holds it,
             // and blocks of it still queued are skipped by `wants_block`.
             self.started.remove(&index);
-            match commit(&self.torrent, &self.disk, index, piece_data).await {
-                Commit::Owned => {
-                    let culprits = {
-                        let mut p = picker.lock().unwrap();
-                        p.end_parole(index);
-                        match &keep {
-                            Some(good) => p.convict(index, good, taken.block_size),
-                            None => Vec::new(),
-                        }
-                    };
-                    if !culprits.is_empty() {
-                        tracing::warn!(
-                            "[download] {}: a good copy of piece {index} proved {} peer(s) sent bad blocks",
-                            &crate::torrent::hex_encode(&self.torrent.info_hash)[..8],
-                            culprits.len()
-                        );
-                        self.cut_if_convicted();
-                    }
-                    return Some(index);
-                }
-                // Several senders: the bad bytes could be any of theirs. Parole:
-                // the next try has one fetcher, and its failure is its own.
-                Commit::BadHash if senders.len() > 1 => {
-                    let mut p = picker.lock().unwrap();
-                    p.put_on_parole(index);
-                    if let Some(bad) = keep {
-                        taken.data = bad;
-                        p.record_failed(index, &taken);
-                    }
-                }
-                // Every block of it came from this peer: the bad bytes are its.
-                // The last block is ours, so a sole sender can only be us.
-                Commit::BadHash if senders == [self.owner] => {
-                    // The charge follows the address, not the connection: a
-                    // peer that reconnects after each bad piece is the same
-                    // peer, and its count carries over.
-                    let (on_parole, strikes) = {
-                        let mut p = picker.lock().unwrap();
-                        let parole = p.is_on_parole(index);
-                        (parole, self.addr.map(|ip| p.strike(ip)))
-                    };
-                    let limit = if on_parole {
-                        PAROLE_BAD_PIECES_BEFORE_CUT
-                    } else {
-                        BAD_PIECES_BEFORE_CUT
-                    };
-                    self.bad_pieces += 1;
-                    let charged = strikes.map_or(self.bad_pieces, |n| n.max(self.bad_pieces));
-                    if charged >= limit {
-                        tracing::warn!(
-                            "[download] {}: cutting off a peer after {} pieces that failed their hash",
-                            &crate::torrent::hex_encode(&self.torrent.info_hash)[..8],
-                            self.bad_pieces
-                        );
-                        self.cut_off = true;
-                        self.on_disconnect();
-                    }
-                }
-                Commit::BadHash | Commit::Failed => {}
-            }
+            let len = piece_data.len() as u64;
+            self.landing += len;
+            // Taken here and not when the work starts: dropped before its first
+            // turn, it must still give the piece and the memory back.
+            let reserved = WriteEnds(self.torrent.clone(), index);
+            let writing = picker.lock().unwrap().mem().map(|m| m.hold_write(len));
+            let (torrent, disk) = (self.torrent.clone(), self.disk.clone());
+            let (owner, addr) = (self.owner, self.addr);
+            return Some(async move {
+                let how = commit_held(&torrent, &disk, index, piece_data, reserved, writing).await;
+                let end = settle(&torrent, index, how, keep, taken, senders, owner, addr);
+                Landed { index, len, end }
+            });
         }
         None
     }
@@ -1100,6 +1123,78 @@ pub async fn commit_piece_outcome(
     commit(torrent, disk, index, piece_data).await
 }
 
+/// What the picker is told once a piece from peers was committed: who sent the
+/// bad bytes, if any were, as far as that can be told.
+#[allow(clippy::too_many_arguments)]
+fn settle(
+    torrent: &TorrentState,
+    index: u32,
+    how: Commit,
+    keep: Option<Vec<u8>>,
+    mut taken: piece_picker::TakenPiece,
+    senders: Vec<Owner>,
+    owner: Owner,
+    addr: Option<std::net::IpAddr>,
+) -> LandedEnd {
+    let Some(picker) = torrent.picker.get() else {
+        return LandedEnd::Missing;
+    };
+    match how {
+        Commit::Owned => {
+            let culprits = {
+                let mut p = picker.lock().unwrap();
+                p.end_parole(index);
+                match &keep {
+                    Some(good) => p.convict(index, good, taken.block_size),
+                    None => Vec::new(),
+                }
+            };
+            if !culprits.is_empty() {
+                tracing::warn!(
+                    "[download] {}: a good copy of piece {index} proved {} peer(s) sent bad blocks",
+                    &crate::torrent::hex_encode(&torrent.info_hash)[..8],
+                    culprits.len()
+                );
+            }
+            LandedEnd::Owned
+        }
+        // Several senders: the bad bytes could be any of theirs. Parole: the
+        // next try has one fetcher, and its failure is its own.
+        Commit::BadHash if senders.len() > 1 => {
+            let mut p = picker.lock().unwrap();
+            p.put_on_parole(index);
+            if let Some(bad) = keep {
+                taken.data = bad;
+                p.record_failed(index, &taken);
+            }
+            LandedEnd::Missing
+        }
+        // Every block of it came from this peer: the bad bytes are its. The
+        // last block is ours, so a sole sender can only be us.
+        Commit::BadHash if senders == [owner] => {
+            // The charge follows the address, not the connection: a peer that
+            // reconnects after each bad piece is the same peer, and its count
+            // carries over. So does the ban, which cannot wait for a session
+            // that may be gone.
+            let mut p = picker.lock().unwrap();
+            let limit = if p.is_on_parole(index) {
+                PAROLE_BAD_PIECES_BEFORE_CUT
+            } else {
+                BAD_PIECES_BEFORE_CUT
+            };
+            let strikes = addr.map(|ip| {
+                let n = p.strike(ip);
+                if n >= limit {
+                    p.ban(ip);
+                }
+                n
+            });
+            LandedEnd::Charged { strikes, limit }
+        }
+        Commit::BadHash | Commit::Failed => LandedEnd::Missing,
+    }
+}
+
 /// How `commit` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Commit {
@@ -1112,14 +1207,16 @@ pub enum Commit {
 }
 
 /// Calls `PiecePicker::write_ended` for a piece when dropped.
-struct WriteEnds<'a>(&'a std::sync::Mutex<piece_picker::PiecePicker>, u32);
+struct WriteEnds(Arc<TorrentState>, u32);
 
-impl Drop for WriteEnds<'_> {
+impl Drop for WriteEnds {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .write_ended(self.1);
+        if let Some(picker) = self.0.picker.get() {
+            picker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .write_ended(self.1);
+        }
     }
 }
 
@@ -1129,21 +1226,35 @@ async fn commit(
     index: u32,
     piece_data: Vec<u8>,
 ) -> Commit {
-    let picker = match torrent.picker.get() {
-        Some(p) => p,
-        None => return Commit::Failed,
+    let len = piece_data.len() as u64;
+    let Some(picker) = torrent.picker.get() else {
+        return Commit::Failed;
     };
-    // The picker holds the piece back from every source until this returns,
-    // or is cancelled.
-    let _reserved = WriteEnds(picker, index);
+    let writing = picker.lock().unwrap().mem().map(|m| m.hold_write(len));
+    let reserved = WriteEnds(torrent.clone(), index);
+    commit_held(torrent, disk, index, piece_data, reserved, writing).await
+}
+
+/// `commit`, given what the piece holds until this returns or is cancelled:
+/// the picker keeps it back from every source, and the engine's download
+/// budget counts its bytes.
+async fn commit_held(
+    torrent: &Arc<TorrentState>,
+    disk: &Arc<DiskManager>,
+    index: u32,
+    piece_data: Vec<u8>,
+    _reserved: WriteEnds,
+    _writing: Option<piece_picker::WriteHold>,
+) -> Commit {
+    let Some(picker) = torrent.picker.get() else {
+        return Commit::Failed;
+    };
     // A seed-only torrent keeps nothing it is sent (the flag may have been set
     // while this piece was in flight): not written, and not a disk failure.
     if torrent.is_seed_only() {
         return Commit::Failed;
     }
     let len = piece_data.len() as u64;
-    // Counted in the engine's download budget until the write returns.
-    let _writing = picker.lock().unwrap().mem().map(|m| m.hold_write(len));
     match disk.write_piece(torrent, index, piece_data).await {
         Ok(true) => {
             torrent.total_downloaded.fetch_add(len, Ordering::Relaxed);
@@ -1223,8 +1334,9 @@ async fn commit(
             // read-only mount, and each attempt pulls a whole piece off the
             // swarm again -- so this downloaded the same piece forever, at full
             // speed, making no progress and showing none.
-            if torrent.is_seed_only() {
-                // Refused by the flag, not by the disk: nothing to count.
+            if torrent.is_seed_only() || e == crate::disk::LEFT {
+                // Refused by the flag, or the torrent went meanwhile, not by
+                // the disk: nothing to count.
                 return Commit::Failed;
             }
             tracing::warn!("[download] piece {} write failed: {}", index, e);
@@ -3404,6 +3516,53 @@ mod poison_tests {
                 assert!(a.cut_off(), "the second, on a new connection, is");
             }
         }
+    }
+
+    /// Nor when several peers sent the piece: the one that left while it was
+    /// checked is banned once a good copy shows its block was the bad one.
+    #[test]
+    fn a_peer_gone_before_a_shared_bad_piece_is_checked_is_banned_by_a_good_copy() {
+        let t = torrent(1);
+        let rt = rt();
+        let (mut a, mut b, mut c) = (peer(&t), peer(&t), peer(&t));
+        let ip_a: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        let ip_b: std::net::IpAddr = "10.0.0.2".parse().unwrap();
+        a.set_addr(ip_a);
+        b.set_addr(ip_b);
+        a.get_requests();
+        b.get_requests();
+        rt.block_on(b.on_piece(0, 0, &good()[..BLOCK_SIZE as usize]));
+        let work = a
+            .receive(0, BLOCK_SIZE, &vec![0u8; BLOCK_SIZE as usize])
+            .expect("the piece is whole");
+        drop(a);
+        rt.block_on(work);
+        assert_eq!(c.get_requests().len(), 2, "C takes the piece on parole");
+        rt.block_on(c.on_piece(0, 0, &good()[..BLOCK_SIZE as usize]));
+        rt.block_on(c.on_piece(0, BLOCK_SIZE, &good()[BLOCK_SIZE as usize..]));
+        let picker = t.picker.get().unwrap().lock().unwrap();
+        assert!(picker.is_banned(ip_a), "A sent the bad block");
+        assert!(!picker.is_banned(ip_b), "B sent a good one");
+    }
+
+    /// Leaving does not clear an address: pieces are charged to it once they
+    /// are found bad, even when its session ended before that.
+    #[test]
+    fn a_peer_gone_before_its_bad_pieces_are_checked_is_banned() {
+        let t = torrent(8);
+        let ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        let mut a = peer(&t);
+        a.set_addr(ip);
+        let mut work = Vec::new();
+        for (p, begin, len) in a.get_requests().into_iter().take(4) {
+            work.extend(a.receive(p, begin, &vec![0u8; len as usize]));
+        }
+        assert_eq!(work.len(), 2, "two pieces are whole");
+        drop(a);
+        for w in work {
+            rt().block_on(w);
+        }
+        assert!(t.picker.get().unwrap().lock().unwrap().is_banned(ip));
     }
 
     /// An endgame piece filled by two peers that fails charges neither; it
