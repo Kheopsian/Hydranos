@@ -286,6 +286,9 @@ async fn every_route_but_the_open_ones_refuses_a_caller_with_no_key() {
     }
 
     let s = state_from("every-route", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    // One router for them all: building it takes longer than asking it.
+    let peer = std::net::SocketAddr::from(([10, 0, 0, 7], 40000));
+    let app = router(s.state.clone()).layer(axum::extract::connect_info::MockConnectInfo(peer));
     let mut answered = Vec::new();
     for path in &paths {
         if is_open(path) {
@@ -301,7 +304,7 @@ async fn every_route_but_the_open_ones_refuses_a_caller_with_no_key() {
             .collect::<Vec<_>>()
             .join("/");
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-            let r = call(&s.state, "10.0.0.7", anonymous(method, &uri)).await;
+            let r = app.clone().oneshot(anonymous(method, &uri)).await.unwrap();
             if r.status() != StatusCode::UNAUTHORIZED && r.status() != StatusCode::FORBIDDEN {
                 answered.push(format!("{method} {path} -> {}", r.status()));
             }
