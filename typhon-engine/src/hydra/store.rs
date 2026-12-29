@@ -9512,9 +9512,10 @@ mod paged_read_tests {
                 .unwrap();
         }
         let mut groups = 0;
-        // The content index is walked twice, then the members are read.
-        let holds = 2 * n.div_ceil(CONTENT_PAGE as usize) + n.div_ceil(MEMBERS_PAGE);
-        lets_go_between_holds(holds, || {
+        // The content index is walked twice, then the members are read. Between
+        // those three there is no pause, only the sorting of what was read.
+        let walk = n / CONTENT_PAGE as usize + 1;
+        lets_go_between_holds(&[walk, walk, n / MEMBERS_PAGE], || {
             store
                 .for_each_duplicate_group(|_| {
                     assert!(is_free(&store), "handed over with the connection held");
@@ -9591,28 +9592,27 @@ mod paged_read_tests {
         lock.reader.as_ref().unwrap().try_lock().is_ok()
     }
 
-    /// Run `work`, which must take a connection at least `holds` times and
-    /// leave it free for a pause between two. A slow machine only makes those
-    /// pauses longer; half of `PAGE_PAUSE` is enough, since a sleep on Windows
-    /// can end a little early and one taken again at once is microseconds.
-    fn lets_go_between_holds(holds: usize, work: impl FnOnce()) {
+    /// Run `work`, made of walks that must take a connection this many times
+    /// each, and leave it free for `PAGE_PAUSE` between two holds of one walk.
+    /// A slow machine only makes those pauses longer. What separates two walks
+    /// is not looked at: it lasts as long as the work done there.
+    fn lets_go_between_holds(walks: &[usize], work: impl FnOnce()) {
         HOLDS.set(Some(Vec::new()));
         work();
         let seen = HOLDS.take().unwrap();
-        assert!(
-            seen.len() >= holds,
-            "{} holds for {holds} pages: one hold reads more than a page",
-            seen.len()
-        );
-        let shortest: Duration = seen
-            .windows(2)
-            .map(|w| w[1].0.duration_since(w[0].1))
-            .min()
-            .expect("more than one page");
-        assert!(
-            shortest >= PAGE_PAUSE / 2,
-            "taken again after {shortest:?}: a waiting request would not get it"
-        );
+        assert_eq!(seen.len(), walks.iter().sum::<usize>(), "one hold a page");
+        let mut rest = &seen[..];
+        for &holds in walks {
+            let (walk, after) = rest.split_at(holds);
+            rest = after;
+            for w in walk.windows(2) {
+                let free: Duration = w[1].0.duration_since(w[0].1);
+                assert!(
+                    free >= PAGE_PAUSE,
+                    "taken again after {free:?}: a waiting request would not get it"
+                );
+            }
+        }
     }
 
     /// The scanner's ordinary round asks the store about its few new torrents
@@ -9641,8 +9641,8 @@ mod paged_read_tests {
         let n = 3 * PAGE as usize + 1;
         let (dir, lock) = filled("whole", n);
         let (mut meta, mut rows, mut hashes) = (None, 0usize, None);
-        lets_go_between_holds(4, || meta = Some(lock.link_index_meta().unwrap()));
-        lets_go_between_holds(4, || {
+        lets_go_between_holds(&[4], || meta = Some(lock.link_index_meta().unwrap()));
+        lets_go_between_holds(&[4], || {
             let mut last = String::new();
             lock.for_each_link_row(|h, s, p, at, blob| {
                 assert!(is_free(&lock), "handed over with the connection held");
@@ -9654,7 +9654,9 @@ mod paged_read_tests {
             })
             .unwrap()
         });
-        lets_go_between_holds(4, || hashes = Some(lock.session_hashes("hoard").unwrap()));
+        lets_go_between_holds(&[4], || {
+            hashes = Some(lock.session_hashes("hoard").unwrap())
+        });
 
         // The same rows as one hold would have returned.
         let meta = meta.unwrap();
@@ -9675,7 +9677,7 @@ mod paged_read_tests {
         let (dir, lock) = filled("facts", n);
 
         let mut facts = None;
-        lets_go_between_holds(4, || facts = Some(lock.workflow_facts("hoard").unwrap()));
+        lets_go_between_holds(&[4], || facts = Some(lock.workflow_facts("hoard").unwrap()));
         let facts = facts.unwrap();
         assert_eq!(facts.len(), n);
         assert!(facts.contains_key(&format!("{:040x}", n - 1)));
