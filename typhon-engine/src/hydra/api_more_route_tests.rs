@@ -7,10 +7,14 @@ fn with_key(tag: &str) -> TestState {
     state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
 }
 
+/// A folder that is there on every system. With no path the picker opens on
+/// `/`, which is not an absolute path on Windows.
+const BROWSED: &str = concat!("path=", env!("CARGO_MANIFEST_DIR"), "/src");
+
 /// Refused without a key, and answering with one, on a fresh install: 200
-/// unless another status is named.
+/// unless another status is named. A route takes its query in brackets.
 macro_rules! read_routes {
-    ($($test_name:ident => $name:ident $(: $status:ident)?),+ $(,)?) => {
+    ($($test_name:ident => $name:ident $([$query:expr])? $(: $status:ident)?),+ $(,)?) => {
         $(
             #[tokio::test]
             async fn $test_name() {
@@ -22,8 +26,9 @@ macro_rules! read_routes {
                     StatusCode::UNAUTHORIZED,
                     concat!(stringify!($name), " must refuse a caller with no key")
                 );
+                let query = None::<&str>$(.or(Some($query)))?.map(String::from);
                 let allowed =
-                    super::$name(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+                    super::$name(State(s.state.clone()), RawQuery(query), keyed(KEY)).await;
                 let expected = [StatusCode::OK $(, StatusCode::$status)?];
                 assert_eq!(Some(&allowed.status()), expected.last(), stringify!($name));
             }
@@ -96,7 +101,7 @@ read_routes!(
     r_qbit_build_info => qbit_build_info,
     r_qbit_preferences => qbit_preferences,
     r_qbit_transfer_info => qbit_transfer_info,
-    r_get_fs_browse => get_fs_browse: FORBIDDEN,
+    r_get_fs_browse => get_fs_browse[BROWSED],
     r_post_node_enrol => post_node_enrol,
     r_hoard_pause_all => hoard_pause_all,
     r_hoard_resume_all => hoard_resume_all,

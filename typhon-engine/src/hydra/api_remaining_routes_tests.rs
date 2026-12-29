@@ -36,13 +36,18 @@ fn populated(tag: &str) -> (TestState, String) {
     (s, hash)
 }
 
+/// A folder that is there on every system. With no path the picker opens on
+/// `/`, which is not an absolute path on Windows.
+const BROWSED: &str = concat!("path=", env!("CARGO_MANIFEST_DIR"), "/src");
+
 /// The rest of the read surface, on a node that holds something.
 ///
 /// Two properties per route, and they are the ones that were actually
 /// broken in this repo: it REFUSES an unauthenticated caller (the open API
 /// of 10/09), and it answers on real state: 200 unless another status is named.
+/// A route takes its query in brackets.
 macro_rules! rest_routes {
-    ($($t:ident => $name:ident $(: $status:ident)?),+ $(,)?) => {
+    ($($t:ident => $name:ident $([$query:expr])? $(: $status:ident)?),+ $(,)?) => {
         $(
             #[tokio::test]
             async fn $t() {
@@ -56,8 +61,9 @@ macro_rules! rest_routes {
                     concat!(stringify!($name), " must refuse a caller with no key")
                 );
 
+                let query = None::<&str>$(.or(Some($query)))?.map(String::from);
                 let allowed = super::$name(
-                    State(s.state.clone()), RawQuery(None), keyed(KEY)
+                    State(s.state.clone()), RawQuery(query), keyed(KEY)
                 ).await;
                 let expected = [StatusCode::OK $(, StatusCode::$status)?];
                 assert_eq!(Some(&allowed.status()), expected.last(), stringify!($name));
@@ -71,7 +77,7 @@ rest_routes!(
     rest_get_bench_records => get_bench_records,
     rest_get_drain_graduations => get_drain_graduations,
     rest_get_drain_history => get_drain_history,
-    rest_get_fs_browse => get_fs_browse: FORBIDDEN,
+    rest_get_fs_browse => get_fs_browse[BROWSED],
     rest_get_live_announce_policy => get_live_announce_policy,
     rest_get_logs => get_logs,
     rest_get_network_interfaces => get_network_interfaces,
