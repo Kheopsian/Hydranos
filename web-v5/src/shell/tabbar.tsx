@@ -22,7 +22,7 @@ export function TabBar() {
           key={tab.page}
           href={linkTo(tab.page)}
           aria-current={lit === tab.page ? "page" : undefined}
-          class={`flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-2xs font-semibold ${
+          class={`flex h-14 min-w-0 flex-auto flex-col items-center justify-center gap-1 text-2xs font-semibold ${
             lit === tab.page ? "text-text" : "text-muted"
           }`}
         >
