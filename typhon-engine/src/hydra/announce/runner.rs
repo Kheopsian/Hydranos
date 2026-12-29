@@ -2755,15 +2755,30 @@ mod announce_one_tests {
                 cells.extend(EVENTS.map(|events| (v4, v6, events)));
             }
         }
+        // A task per visit, and none sends before all are set up: on one task,
+        // the setup of the others ran on the clock of a request already sent. On
+        // a loaded machine that passed the announce client's 15 s, and a request
+        // that times out is sent again. A `JoinSet`, so that a visit failing in
+        // its setup fails the test instead of leaving the others at the barrier.
         for some in cells.chunks(25) {
-            let run = some
-                .iter()
-                .map(|&(v4, v6, events)| one_visit_over_both(v4, v6, events));
-            futures::future::join_all(run).await;
+            let ready = Arc::new(tokio::sync::Barrier::new(some.len()));
+            let mut visits = tokio::task::JoinSet::new();
+            for &(v4, v6, events) in some {
+                visits.spawn(one_visit_over_both(v4, v6, events, ready.clone()));
+            }
+            while let Some(visit) = visits.join_next().await {
+                visit.expect("a visit failed, see its own message above");
+            }
         }
     }
 
-    async fn one_visit_over_both(v4: Over, v6: Over, events: &[&str]) {
+    /// `ready` is passed once every visit of the batch is set up.
+    async fn one_visit_over_both(
+        v4: Over,
+        v6: Over,
+        events: &'static [&'static str],
+        ready: Arc<tokio::sync::Barrier>,
+    ) {
         use std::sync::atomic::Ordering;
         use typhon_engine::torrent::meta::{ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED};
         let cell = format!("v4 {v4:?}, v6 {v6:?}, {events:?}");
@@ -2823,6 +2838,7 @@ mod announce_one_tests {
                 job(&hash),
             )
         };
+        ready.wait().await;
         let outcome = visit().await;
         assert_eq!(outcome.gone, leaving, "{cell}");
         if !leaving {
