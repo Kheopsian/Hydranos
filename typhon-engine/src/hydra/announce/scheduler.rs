@@ -264,9 +264,10 @@ struct State {
     /// The next dispatch carries a forced bump. Cleared once it has.
     forced_next: bool,
     in_flight: bool,
-    /// The port moved while this torrent's announce was in flight, so that
-    /// announce carried the old one: it comes back soon, not an interval on.
-    port_stale: bool,
+    /// What happened too late for the announce in flight to tell it:
+    /// `MISSED_PORT`, `MISSED_EVENT`. One byte, not two flags: a fifth `bool`
+    /// costs eight bytes per torrent.
+    missed: u8,
     /// Bumped every time this torrent is rescheduled out of band.
     ///
     /// A manual reannounce pushes a second deadline for a hash that already has
@@ -286,14 +287,28 @@ struct State {
     host: Arc<str>,
 }
 
+/// The port moved: that announce carried the old one, so the torrent comes
+/// back soon, not an interval on.
+const MISSED_PORT: u8 = 1;
+/// The engine asked for an announce (`completed`, `stopped`, a resume):
+/// another follows as soon as this one is back.
+const MISSED_EVENT: u8 = 2;
+
 impl State {
+    /// Whether `what` was missed; it is then settled.
+    fn take_missed(&mut self, what: u8) -> bool {
+        let was = self.missed & what != 0;
+        self.missed &= !what;
+        was
+    }
+
     /// A torrent that has not announced yet.
     fn new(host: Arc<str>) -> Self {
         Self {
             first_announce: true,
             forced_next: false,
             in_flight: false,
-            port_stale: false,
+            missed: 0,
             epoch: 0,
             last_bump: None,
             interval_s: DEFAULT_INTERVAL.as_secs() as u32,
@@ -699,8 +714,15 @@ pub async fn run<C, F, Fut>(
                 // pack without meaningfully delaying any single torrent.
                 let jitter = spread(&key, (wait / JITTER_FRACTION).min(MAX_JITTER));
                 state.interval_s = wait.as_secs().clamp(1, u32::MAX as u64) as u32;
+                // Once: an announce that cannot say it yet (a check in
+                // progress) comes back when it said it would.
+                let delay = if state.take_missed(MISSED_EVENT) {
+                    Duration::ZERO
+                } else {
+                    wait + jitter
+                };
                 heap.push(Reverse(Deadline {
-                    at: Instant::now() + wait + jitter,
+                    at: Instant::now() + delay,
                     info_hash: key,
                     epoch: state.epoch,
                 }));
@@ -1304,19 +1326,19 @@ fn reannounce_all<C: Catalogue + ?Sized>(
     *heap = BinaryHeap::from(kept);
     for state in states.values_mut() {
         if state.in_flight {
-            state.port_stale = true;
+            state.missed |= MISSED_PORT;
         }
     }
     moved
 }
 
 /// How long a torrent waits after an announce, given the runner's answer and
-/// whether the port moved while it was out (`State::port_stale`). That
+/// whether the port moved while it was out (`MISSED_PORT`). That
 /// announce told its trackers the old port, so it goes again as soon as they
 /// accept it, rather than an interval on.
 fn wait_for(state: &mut State, outcome: &Outcome, reopens: impl FnOnce() -> Duration) -> Duration {
     let wait = wait_after(outcome);
-    if std::mem::take(&mut state.port_stale) {
+    if state.take_missed(MISSED_PORT) {
         wait.min(reopens().max(MIN_INTERVAL))
     } else {
         wait
@@ -1384,7 +1406,9 @@ fn bump_now(
     let state = states
         .entry(hash)
         .or_insert_with(|| State::new(Arc::from("")));
-    if let Some(last) = state.last_bump {
+    // The cooldown is for people and their tools. An event is said once, and
+    // refused here it would wait for the next interval, half an hour away.
+    if let Some(last) = state.last_bump.filter(|_| forced) {
         let since = now.duration_since(last);
         if since < BUMP_COOLDOWN {
             return BumpOutcome::Cooldown {
@@ -1394,6 +1418,9 @@ fn bump_now(
     }
     // Already with a worker: the announce the caller wants is in progress.
     if state.in_flight {
+        if !forced {
+            state.missed |= MISSED_EVENT;
+        }
         return BumpOutcome::InFlight;
     }
     // The epoch moves first: every deadline made before this one is now stale
@@ -2033,7 +2060,7 @@ mod tests {
             first_announce: false,
             forced_next: false,
             in_flight: false,
-            port_stale: false,
+            missed: 0,
             epoch: 0,
             last_bump: None,
             interval_s: DEFAULT_INTERVAL.as_secs() as u32,
@@ -2835,11 +2862,15 @@ mod tests {
         }
     }
 
-    /// Torrents found by reconcile, and a tracker that answers at once.
-    struct Held(std::sync::Mutex<Vec<InfoHash>>);
+    /// Torrents found by reconcile, and the events they owe.
+    #[derive(Default)]
+    struct Held {
+        hashes: std::sync::Mutex<Vec<InfoHash>>,
+        owed: std::sync::Mutex<HashSet<InfoHash>>,
+    }
     impl Catalogue for Held {
         fn hashes(&self) -> Vec<InfoHash> {
-            self.0.lock().unwrap().clone()
+            self.hashes.lock().unwrap().clone()
         }
     }
 
@@ -2848,19 +2879,34 @@ mod tests {
         added: mpsc::Sender<InfoHash>,
         bump: mpsc::Sender<BumpReq>,
         sent: Arc<std::sync::Mutex<Vec<(InfoHash, Instant)>>>,
+        /// When an announce that carried an event left.
+        events: Arc<std::sync::Mutex<Vec<Instant>>>,
     }
 
     impl Running {
-        /// The scheduler itself, just past its first reconcile.
+        /// The scheduler itself, just past its first reconcile, with a
+        /// tracker that answers at once.
         async fn start() -> Self {
-            let held = Arc::new(Held(Default::default()));
+            Self::with_answers_after(Duration::ZERO).await
+        }
+
+        async fn with_answers_after(took: Duration) -> Self {
+            let held = Arc::new(Held::default());
+            let events: Arc<std::sync::Mutex<Vec<Instant>>> = Default::default();
+            let (catalogue, carried) = (held.clone(), events.clone());
             let sent: Arc<std::sync::Mutex<Vec<(InfoHash, Instant)>>> = Default::default();
             let log = sent.clone();
             let announce = Arc::new(move |job: Job| {
-                let log = log.clone();
+                let (log, carried) = (log.clone(), carried.clone());
+                let catalogue = catalogue.clone();
                 async move {
                     let hash = hex_decode(&job.info_hash).unwrap();
                     log.lock().unwrap().push((hash, Instant::now()));
+                    // Taken as the announce leaves, as the runner does.
+                    if catalogue.owed.lock().unwrap().remove(&hash) {
+                        carried.lock().unwrap().push(Instant::now());
+                    }
+                    tokio::time::sleep(took).await;
                     Outcome {
                         info_hash: job.info_hash,
                         ..answered(false)
@@ -2883,11 +2929,29 @@ mod tests {
                 added,
                 bump,
                 sent,
+                events,
             }
         }
 
+        async fn bump(&self, info_hash: InfoHash, forced: bool) -> BumpOutcome {
+            let (reply, answer) = oneshot::channel();
+            let req = BumpReq {
+                info_hash,
+                forced,
+                reply: Some(reply),
+            };
+            assert!(self.bump.send(req).await.is_ok());
+            answer.await.unwrap()
+        }
+
+        /// The download is over: `completed` is owed, and asked for.
+        async fn complete(&self, info_hash: InfoHash) -> BumpOutcome {
+            self.held.owed.lock().unwrap().insert(info_hash);
+            self.bump(info_hash, false).await
+        }
+
         fn add(&self, hash: InfoHash) {
-            self.held.0.lock().unwrap().push(hash);
+            self.held.hashes.lock().unwrap().push(hash);
             let _ = self.added.try_send(hash);
         }
 
@@ -2908,18 +2972,48 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(r.sent_within(start, Duration::from_millis(100)), 1);
 
-        let (reply, answer) = oneshot::channel();
-        let _ = r
-            .bump
-            .send(BumpReq {
-                info_hash: k("a"),
-                forced: false,
-                reply: Some(reply),
-            })
-            .await;
-        assert_eq!(answer.await.unwrap(), BumpOutcome::Bumped);
+        assert_eq!(r.complete(k("a")).await, BumpOutcome::Bumped);
         tokio::time::sleep(3 * RECONCILE).await;
         assert_eq!(r.sent.lock().unwrap().len(), 2);
+    }
+
+    /// ⭐ A client that re-announces a race by hand while it downloads must not
+    /// cost it its `completed`: said now, not at the next interval.
+    #[tokio::test(start_paused = true)]
+    async fn a_completion_soon_after_a_manual_announce_goes_out_at_once() {
+        let r = Running::start().await;
+        r.add(k("a"));
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(r.bump(k("a"), true).await, BumpOutcome::Bumped);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let done = Instant::now();
+        r.complete(k("a")).await;
+        tokio::time::sleep(3 * RECONCILE).await;
+        let events = r.events.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "one completed");
+        assert!(events[0] - done < Duration::from_millis(100));
+        assert_eq!(r.sent.lock().unwrap().len(), 3, "and nothing more");
+        assert!(
+            matches!(r.bump(k("a"), true).await, BumpOutcome::Cooldown { .. }),
+            "the person's button still waits"
+        );
+    }
+
+    /// Finished while the first announce was still out: that one left without
+    /// the event, so another carries it as soon as it is back.
+    #[tokio::test(start_paused = true)]
+    async fn a_completion_during_an_announce_goes_out_when_it_returns() {
+        let answer = Duration::from_secs(4);
+        let r = Running::with_answers_after(answer).await;
+        let start = Instant::now();
+        r.add(k("a"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(r.complete(k("a")).await, BumpOutcome::InFlight);
+        tokio::time::sleep(3 * RECONCILE).await;
+        let events = r.events.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "one completed");
+        assert!(events[0] - start < answer + Duration::from_millis(100));
+        assert_eq!(r.sent.lock().unwrap().len(), 2, "and nothing more");
     }
 
     /// Hundreds added in a row stay spread, and every one announces once.
@@ -3095,16 +3189,16 @@ mod tests {
         reannounce_all(&Open, &mut states, &mut heap, now);
 
         let state = states.get_mut(&k("out")).unwrap();
-        assert!(state.port_stale);
+        assert_eq!(state.missed, MISSED_PORT);
         let floor = Duration::from_secs(300);
         assert_eq!(wait_for(state, &answered(false), || floor), floor);
-        assert!(!state.port_stale, "once");
+        assert_eq!(state.missed, 0, "once");
         assert_eq!(
             wait_for(state, &answered(false), || floor),
             DEFAULT_INTERVAL
         );
         // Never under the shortest honest gap between two announces.
-        state.port_stale = true;
+        state.missed |= MISSED_PORT;
         assert_eq!(
             wait_for(state, &answered(false), || Duration::ZERO),
             MIN_INTERVAL
