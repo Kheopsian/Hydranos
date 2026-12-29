@@ -9499,14 +9499,15 @@ mod paged_read_tests {
                 .unwrap();
         }
         let mut groups = 0;
-        let (worst, took) = longest_wait_during(&store, || {
+        let short = |worst: Duration, took: Duration| worst < took / 20;
+        let (worst, took) = longest_wait_during(&store, short, || {
             groups = 0;
             store.for_each_duplicate_group(|_| groups += 1).unwrap()
         });
         eprintln!("{groups} groups in {took:?}, longest wait {worst:?}");
         assert!(groups >= n / 2 - 1, "{groups}");
         assert!(
-            worst < took / 20,
+            short(worst, took),
             "a request waited {worst:?} of the {took:?} the count took"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -9554,41 +9555,44 @@ mod paged_read_tests {
         let writer = Store::open(&path, false).unwrap();
         let reader = Store::open(&path, true).unwrap();
         writer.ensure_link_index().unwrap();
-        let tx = writer.conn.unchecked_transaction().unwrap();
-        {
-            let mut q = tx
-                .prepare("INSERT INTO torrents (info_hash, session, torrent) VALUES (?1, 'hoard', x'00')")
-                .unwrap();
-            for i in 0..n {
-                q.execute([format!("{i:040x}")]).unwrap();
-            }
-        }
-        tx.commit().unwrap();
-        let rows: Vec<LinkRow> = (0..n)
-            .map(|i| LinkRow {
-                info_hash: format!("{i:040x}"),
-                session: "hoard".into(),
-                save_path: format!("/data/{i}"),
-                measured_at: i as i64,
-                files: 3,
-                missing: 0,
-                stats: vec![7; 40],
-            })
-            .collect();
-        writer.put_link_rows(&rows).unwrap();
+        // Made by SQLite itself: a statement per row took most of the test.
+        let numbers = format!(
+            "WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i + 1 < {n})"
+        );
+        let stats = "07".repeat(40);
+        writer
+            .conn
+            .execute_batch(&format!(
+                "BEGIN;
+                 {numbers} INSERT INTO torrents (info_hash, session, torrent)
+                     SELECT printf('%040x', i), 'hoard', x'00' FROM c;
+                 {numbers} INSERT INTO link_index
+                     (info_hash, session, save_path, measured_at, files, missing, stats)
+                     SELECT printf('%040x', i), 'hoard', '/data/' || i, i, 3, 0, x'{stats}' FROM c;
+                 COMMIT;"
+            ))
+            .unwrap();
         (dir, Arc::new(StoreLock::with_reader(writer, Some(reader))))
     }
 
     /// The longest a `read()` waited while `work` ran, and how long `work` took.
     ///
-    /// The best of three runs: a `work` that keeps the connection makes a
-    /// request wait in every one of them, a machine that stalls for a moment
-    /// does not.
-    fn longest_wait_during(lock: &Arc<StoreLock>, mut work: impl FnMut()) -> (Duration, Duration) {
-        (0..3)
-            .map(|_| longest_wait_once(lock, &mut work))
-            .min()
-            .unwrap()
+    /// The first of three runs whose wait is `short`, else the last: a `work`
+    /// that keeps the connection makes a request wait in every one of them, a
+    /// machine that stalls for a moment does not.
+    fn longest_wait_during(
+        lock: &Arc<StoreLock>,
+        short: impl Fn(Duration, Duration) -> bool,
+        mut work: impl FnMut(),
+    ) -> (Duration, Duration) {
+        let mut run = longest_wait_once(lock, &mut work);
+        for _ in 0..2 {
+            if short(run.0, run.1) {
+                break;
+            }
+            run = longest_wait_once(lock, &mut work);
+        }
+        run
     }
 
     fn longest_wait_once(lock: &Arc<StoreLock>, work: &mut impl FnMut()) -> (Duration, Duration) {
@@ -9660,10 +9664,13 @@ mod paged_read_tests {
             "the table is too small to show anything ({whole:?}): raise n"
         );
 
+        let short = |wait: Duration, _: Duration| wait < whole / 4;
         let (mut meta, mut rows, mut hashes) = (None, 0usize, None);
         let waits = [
-            longest_wait_during(&lock, || meta = Some(lock.link_index_meta().unwrap())),
-            longest_wait_during(&lock, || {
+            longest_wait_during(&lock, short, || {
+                meta = Some(lock.link_index_meta().unwrap())
+            }),
+            longest_wait_during(&lock, short, || {
                 rows = 0;
                 let mut last = String::new();
                 lock.for_each_link_row(|h, s, p, at, blob| {
@@ -9675,7 +9682,7 @@ mod paged_read_tests {
                 })
                 .unwrap()
             }),
-            longest_wait_during(&lock, || {
+            longest_wait_during(&lock, short, || {
                 hashes = Some(lock.session_hashes("hoard").unwrap())
             }),
         ]
@@ -9723,7 +9730,8 @@ mod paged_read_tests {
         );
 
         let mut facts = None;
-        let (wait, _) = longest_wait_during(&lock, || {
+        let short = |wait: Duration, _: Duration| wait < whole / 4;
+        let (wait, _) = longest_wait_during(&lock, short, || {
             facts = Some(lock.workflow_facts("hoard").unwrap())
         });
         eprintln!("longest wait: {wait:?}");
