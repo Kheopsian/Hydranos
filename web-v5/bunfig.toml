@@ -1,0 +1,6 @@
+[install]
+exact = true
+
+[run]
+# Vite and Vitest run on Bun too, even where Node is installed.
+bun = true

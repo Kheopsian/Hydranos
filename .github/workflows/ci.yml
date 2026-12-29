@@ -167,12 +167,12 @@ jobs:
         working-directory: web-v5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: 24
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm run build
+          bun-version-file: web-v5/package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run test
+      - run: bun run build
 
   # entrypoint.sh is the first thing every container runs and it is not covered
   # by any Go test: a syntax error in it turns into a container that exits

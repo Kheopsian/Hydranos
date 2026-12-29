@@ -19,7 +19,7 @@ find something missing.
 | Design: Daylight theme | todo | | Only the dark look is drawn |
 | Design: gaps in PLAN.md, section 5 | todo | | |
 | UI build in CI | done | https://github.com/Kheopsian/Hydranos/pull/318 | Tests, types and build |
-| UI build in the Dockerfile | done | https://github.com/Kheopsian/Hydranos/pull/317 | A Node stage builds it; `HYDRANOS_REQUIRE_UI=1` stops an image without it |
+| UI build in the Dockerfile | done | https://github.com/Kheopsian/Hydranos/pull/317 | A Bun stage builds it; `HYDRANOS_REQUIRE_UI=1` stops an image without it |
 | UI build in releases, Linux and Windows | todo | | Set `HYDRANOS_REQUIRE_UI=1` there |
 | CI runs on pushes to `v5` | todo | | |
 | New UI served at `/v5/` | done | https://github.com/Kheopsian/Hydranos/pull/317 | `web_v5.rs`. A daemon built without it says how to build it |

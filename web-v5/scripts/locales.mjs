@@ -1,4 +1,4 @@
-// Translation files. `node scripts/locales.mjs` lists what each language lacks;
+// Translation files. `bun scripts/locales.mjs` lists what each language lacks;
 // with `--fill`, it first takes what v4 already translated, matching on the
 // English text. It never replaces a translation that is there.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";

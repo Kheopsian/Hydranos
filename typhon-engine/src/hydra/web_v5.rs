@@ -16,8 +16,8 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; i
      font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'self'; \
      object-src 'none'; frame-ancestors 'none'";
 
-const NOT_BUILT: &str = "The v5 interface is not in this build. Run `npm ci` then \
-     `npm run build` in web-v5/, and build Hydranos again.\n";
+const NOT_BUILT: &str = "The v5 interface is not in this build. Run `bun install` then \
+     `bun run build` in web-v5/, and build Hydranos again.\n";
 
 /// `/v5` has relative links that would resolve against `/`.
 pub async fn to_index() -> Redirect {
@@ -122,7 +122,7 @@ mod tests {
         let r = serve(&[], "index.html");
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
-        assert!(String::from_utf8_lossy(&body).contains("npm run build"));
+        assert!(String::from_utf8_lossy(&body).contains("bun run build"));
     }
 
     /// Holds whether or not the interface was built before this test.

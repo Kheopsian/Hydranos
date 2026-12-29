@@ -1,7 +1,7 @@
 //! Lists the files of the v5 interface (`web-v5/dist`) for `hydra/web_v5.rs`.
 //!
 //! Vite names its files after their content, so the list cannot be written by
-//! hand the way `web.rs` does for v4. Node is needed to make them and not to
+//! hand the way `web.rs` does for v4. Bun is needed to make them and not to
 //! build the daemon: without them the build goes on, and `/v5/` says what is
 //! missing. `HYDRANOS_REQUIRE_UI=1` makes that an error, for release builds.
 
@@ -39,7 +39,8 @@ pub fn write_list(root: &Path, out: &Path) {
 
     let mut files = files_in(&dist);
     if !files.iter().any(|(name, _)| name == "index.html") {
-        let how = "the v5 interface is not built: run `npm ci` then `npm run build` in web-v5/";
+        let how =
+            "the v5 interface is not built: run `bun install` then `bun run build` in web-v5/";
         assert!(
             std::env::var("HYDRANOS_REQUIRE_UI").as_deref() != Ok("1"),
             "{how}"

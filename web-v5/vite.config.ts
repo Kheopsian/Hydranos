@@ -1,7 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
-// `npm run dev` sends the API calls to a running daemon.
+// `bun run dev` sends the API calls to a running daemon.
 const daemon = process.env.HYDRANOS_URL ?? "http://127.0.0.1:8199";
 
 export default defineConfig({
