@@ -7,9 +7,10 @@ fn with_key(tag: &str) -> TestState {
     state_from(tag, &format!("[daemon]\napi_key = \"{KEY}\"\n"))
 }
 
-/// Refused without a key, and answering with one, on a fresh install.
+/// Refused without a key, and answering with one, on a fresh install: 200
+/// unless another status is named.
 macro_rules! read_routes {
-    ($($test_name:ident => $name:ident),+ $(,)?) => {
+    ($($test_name:ident => $name:ident $(: $status:ident)?),+ $(,)?) => {
         $(
             #[tokio::test]
             async fn $test_name() {
@@ -23,11 +24,8 @@ macro_rules! read_routes {
                 );
                 let allowed =
                     super::$name(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
-                assert!(
-                    allowed.status().is_success() || allowed.status().is_client_error(),
-                    concat!(stringify!($name), " answered {:?}"),
-                    allowed.status()
-                );
+                let expected = [StatusCode::OK $(, StatusCode::$status)?];
+                assert_eq!(Some(&allowed.status()), expected.last(), stringify!($name));
             }
         )+
     };
@@ -80,15 +78,15 @@ read_routes!(
     r_get_bench_range => get_bench_range,
     r_get_tracker_stats_range => get_tracker_stats_range,
     r_get_network_interfaces => get_network_interfaces,
-    r_agents_gone => agents_gone,
-    r_move_remote_gone => move_remote_gone,
+    r_agents_gone => agents_gone: GONE,
+    r_move_remote_gone => move_remote_gone: GONE,
     r_get_network_engines => get_network_engines,
-    r_get_qbit_import_events => get_qbit_import_events,
+    r_get_qbit_import_events => get_qbit_import_events: NOT_FOUND,
     r_get_status => get_status,
     r_get_logs => get_logs,
     r_get_bench_current => get_bench_current,
     r_get_port_forward => get_port_forward,
-    r_get_bench_compare => get_bench_compare,
+    r_get_bench_compare => get_bench_compare: BAD_REQUEST,
     r_get_wireguard => get_wireguard,
     r_get_live_announce_policy => get_live_announce_policy,
     r_get_health_anomalies => get_health_anomalies,
@@ -98,7 +96,7 @@ read_routes!(
     r_qbit_build_info => qbit_build_info,
     r_qbit_preferences => qbit_preferences,
     r_qbit_transfer_info => qbit_transfer_info,
-    r_get_fs_browse => get_fs_browse,
+    r_get_fs_browse => get_fs_browse: FORBIDDEN,
     r_post_node_enrol => post_node_enrol,
     r_hoard_pause_all => hoard_pause_all,
     r_hoard_resume_all => hoard_resume_all,
@@ -107,7 +105,7 @@ read_routes!(
 /// The same, for the shim routes that also read a form body: cross-seed
 /// sends their parameters there.
 macro_rules! read_routes_with_body {
-    ($($test_name:ident => $name:ident),+ $(,)?) => {
+    ($($test_name:ident => $name:ident $(: $status:ident)?),+ $(,)?) => {
         $(
             #[tokio::test]
             async fn $test_name() {
@@ -125,22 +123,19 @@ macro_rules! read_routes_with_body {
                     State(s.state.clone()), RawQuery(None), keyed(KEY), String::new(),
                 )
                 .await;
-                assert!(
-                    allowed.status().is_success() || allowed.status().is_client_error(),
-                    concat!(stringify!($name), " answered {:?}"),
-                    allowed.status()
-                );
+                let expected = [StatusCode::OK $(, StatusCode::$status)?];
+                assert_eq!(Some(&allowed.status()), expected.last(), stringify!($name));
             }
         )+
     };
 }
 
 read_routes_with_body!(
-    r_qbit_torrent_files => qbit_torrent_files,
-    r_qbit_torrent_properties => qbit_torrent_properties,
-    r_qbit_torrent_trackers => qbit_torrent_trackers,
-    r_qbit_torrent_export => qbit_torrent_export,
-    r_post_import_retry => post_import_retry,
+    r_qbit_torrent_files => qbit_torrent_files: NOT_FOUND,
+    r_qbit_torrent_properties => qbit_torrent_properties: NOT_FOUND,
+    r_qbit_torrent_trackers => qbit_torrent_trackers: NOT_FOUND,
+    r_qbit_torrent_export => qbit_torrent_export: NOT_FOUND,
+    r_post_import_retry => post_import_retry: NOT_FOUND,
 );
 
 gate_only!(
