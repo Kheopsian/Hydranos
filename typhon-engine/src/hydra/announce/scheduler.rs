@@ -702,7 +702,17 @@ pub async fn run<C, F, Fut>(
                 };
                 state.in_flight = false;
                 if outcome.gone {
-                    states.remove(&key);
+                    // Asked for since (a resume while `stopped` was out): it
+                    // is gone for that announce only. One more tells.
+                    if state.take_missed(MISSED_EVENT) {
+                        heap.push(Reverse(Deadline {
+                            at: Instant::now(),
+                            info_hash: key,
+                            epoch: state.epoch,
+                        }));
+                    } else {
+                        states.remove(&key);
+                    }
                     continue;
                 }
                 state.first_announce = false;
@@ -1347,8 +1357,10 @@ fn wait_for(state: &mut State, outcome: &Outcome, reopens: impl FnOnce() -> Dura
 
 /// Announce a torrent that was just added now, while `at_once` lasts.
 ///
-/// Its first announce only: one already sent, or asked for by hand, is left
-/// as it is. Not a bump, so `BUMP_COOLDOWN` does not start: a small torrent is
+/// What is held under its hash already is either a reconcile that saw it
+/// first, or the same torrent removed a moment ago: this deadline replaces
+/// theirs. The runner sends nothing twice to a tracker that has just answered.
+/// Not a bump, so `BUMP_COOLDOWN` does not start: a small torrent is
 /// whole seconds later, and its `completed` must go out then. Everything else
 /// an announce obeys, it obeys: it waits for its tracker's slot, and the
 /// runner still refuses for a paused torrent or a tracker set aside.
@@ -1364,13 +1376,14 @@ fn admit_added<C: Catalogue + ?Sized>(
         return;
     }
     let epoch = match states.entry(hash) {
-        // A reconcile took it first: its deadline, up to a cycle away, is
-        // replaced by this one.
         std::collections::hash_map::Entry::Occupied(mut e) => {
             let state = e.get_mut();
-            if !state.first_announce || state.in_flight || state.last_bump.is_some() {
+            if state.in_flight {
+                state.missed |= MISSED_EVENT;
+                *at_once -= 1;
                 return;
             }
+            state.first_announce = true;
             state.epoch += 1;
             state.epoch
         }
@@ -2845,21 +2858,40 @@ mod tests {
         assert!(live[0] <= Instant::now());
     }
 
+    /// Removed and added again before a reconcile saw it leave: what is held
+    /// under its hash belongs to the one that left.
     #[test]
-    fn an_added_torrent_that_announced_is_left_alone() {
-        for (label, change) in [
-            ("sent", (|s| s.first_announce = false) as fn(&mut State)),
-            ("in flight", |s| s.in_flight = true),
-            ("bumped", |s| s.last_bump = Some(Instant::now())),
-        ] {
-            let mut a = Added::new();
-            let mut state = State::new(Arc::from(""));
-            change(&mut state);
-            a.states.insert(k("a"), state);
-            a.add(k("a"));
-            assert!(a.heap.is_empty(), "{label}");
-            assert_eq!(a.at_once, NEW_AT_ONCE, "{label}");
-        }
+    fn a_torrent_added_again_does_not_wait_for_the_old_ones_turn() {
+        let mut a = Added::new();
+        a.states.insert(k("a"), fresh());
+        a.heap.push(Reverse(Deadline {
+            at: Instant::now() + DEFAULT_INTERVAL,
+            info_hash: k("a"),
+            epoch: 0,
+        }));
+        a.add(k("a"));
+        let Reverse(d) = a.heap.peek().unwrap();
+        assert!(d.at <= Instant::now());
+        assert_eq!(d.epoch, a.states[&k("a")].epoch);
+        assert!(a.states[&k("a")].first_announce);
+    }
+
+    /// Asked for while an announce is out, it follows that one, and counts
+    /// against the limit like any other.
+    #[test]
+    fn a_torrent_added_while_its_hash_is_announced_goes_next() {
+        let mut a = Added::new();
+        a.states.insert(
+            k("a"),
+            State {
+                in_flight: true,
+                ..fresh()
+            },
+        );
+        a.add(k("a"));
+        assert!(a.heap.is_empty(), "not two at a time");
+        assert_eq!(a.states[&k("a")].missed, MISSED_EVENT);
+        assert_eq!(a.at_once, NEW_AT_ONCE - 1);
     }
 
     /// Torrents found by reconcile, and the events they owe.
@@ -2881,6 +2913,8 @@ mod tests {
         sent: Arc<std::sync::Mutex<Vec<(InfoHash, Instant)>>>,
         /// When an announce that carried an event left.
         events: Arc<std::sync::Mutex<Vec<Instant>>>,
+        /// Every announce answers that its torrent is gone.
+        leaving: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Running {
@@ -2894,11 +2928,13 @@ mod tests {
             let held = Arc::new(Held::default());
             let events: Arc<std::sync::Mutex<Vec<Instant>>> = Default::default();
             let (catalogue, carried) = (held.clone(), events.clone());
+            let leaving: Arc<std::sync::atomic::AtomicBool> = Default::default();
+            let gone = leaving.clone();
             let sent: Arc<std::sync::Mutex<Vec<(InfoHash, Instant)>>> = Default::default();
             let log = sent.clone();
             let announce = Arc::new(move |job: Job| {
                 let (log, carried) = (log.clone(), carried.clone());
-                let catalogue = catalogue.clone();
+                let (catalogue, gone) = (catalogue.clone(), gone.clone());
                 async move {
                     let hash = hex_decode(&job.info_hash).unwrap();
                     log.lock().unwrap().push((hash, Instant::now()));
@@ -2909,6 +2945,7 @@ mod tests {
                     tokio::time::sleep(took).await;
                     Outcome {
                         info_hash: job.info_hash,
+                        gone: gone.load(Ordering::Relaxed),
                         ..answered(false)
                     }
                 }
@@ -2930,6 +2967,7 @@ mod tests {
                 bump,
                 sent,
                 events,
+                leaving,
             }
         }
 
@@ -3014,6 +3052,23 @@ mod tests {
         assert_eq!(events.len(), 1, "one completed");
         assert!(events[0] - start < answer + Duration::from_millis(100));
         assert_eq!(r.sent.lock().unwrap().len(), 2, "and nothing more");
+    }
+
+    /// Resumed while its `stopped` was out: the runner has done with the
+    /// torrent, the engine has not. And one that is really gone is let go.
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_during_the_last_announce_goes_out_when_it_returns() {
+        let answer = Duration::from_secs(4);
+        let r = Running::with_answers_after(answer).await;
+        r.leaving.store(true, Ordering::Relaxed);
+        let start = Instant::now();
+        r.added.send(k("a")).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(r.bump(k("a"), false).await, BumpOutcome::InFlight);
+        tokio::time::sleep(3 * RECONCILE).await;
+        let sent = r.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2, "once more, not in a loop");
+        assert!(sent[1].1 - start < answer + Duration::from_millis(100));
     }
 
     /// Hundreds added in a row stay spread, and every one announces once.
