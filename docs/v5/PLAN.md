@@ -93,7 +93,7 @@ until the old UI is deleted.
 
 **Nothing changes at run time, on Windows or elsewhere.** `hydranos.exe` still
 carries the UI files inside it, still runs the web server, and the browser still
-downloads the files from it. Node is needed only on the machine that builds
+downloads the files from it. Bun is needed only on the machine that builds
 Hydranos, never on a user's machine.
 
 What must stay true:
@@ -107,12 +107,13 @@ What the build step costs:
 
 - One UI job in `ci.yml` and `release.yml` builds the files once and hands them to
   the Linux and Windows jobs, which then run `cargo build` as today. The
-  Dockerfile gets a Node stage before the Rust one.
+  Dockerfile gets a Bun stage before the Rust one.
 - `web.rs` lists each file by hand. Vite output has several files with changing
   names, so the list has to be generated from the build.
-- A committed lockfile, `npm ci --ignore-scripts`, pinned versions, and a
-  dependency audit in CI, to match how the repository treats Rust crates.
-- Anyone building from source needs Node, or a prebuilt UI archive. A missing UI
+- A committed lockfile, `bun install --frozen-lockfile --ignore-scripts`, pinned
+  versions, and a dependency audit in CI, to match how the repository treats Rust
+  crates. Bun installs the packages and runs Vite and Vitest.
+- Anyone building from source needs Bun, or a prebuilt UI archive. A missing UI
   build must fail with a clear message.
 
 Suggested layout:
@@ -260,7 +261,7 @@ Each phase ends with something that runs.
 
 **0. Prepare.** Fill the design gaps above, and draw the phone totals.
 
-**1. Foundations.** Node build in CI, Docker and releases. `web-v5/` served at
+**1. Foundations.** UI build in CI, Docker and releases. `web-v5/` served at
 `/v5/` beside the old UI, so both can be compared on the same daemon. Tailwind
 and its tokens, API client, live stream, sign-in, translations. CI also runs on pushes to `v5`; today
 it runs only on PRs and on `main`.

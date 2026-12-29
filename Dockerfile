@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 # Stage 1: the v5 interface. Its files are the same on every platform, so it runs
-# on the builder's own one, never emulated. Node stays in this stage.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS ui-builder
+# on the builder's own one, never emulated. Bun stays in this stage.
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS ui-builder
 
 WORKDIR /build/web-v5
 # Packages first, in a layer of their own: it only rebuilds when they change.
-COPY web-v5/package.json web-v5/package-lock.json web-v5/.npmrc ./
-RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY web-v5/package.json web-v5/bun.lock web-v5/bunfig.toml ./
+RUN bun install --frozen-lockfile --ignore-scripts
 COPY web-v5 ./
-RUN npm run build
+RUN bun run build
 
 # Stage 2: Typhon engine builder — the BitTorrent engine.
 FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS typhon-builder

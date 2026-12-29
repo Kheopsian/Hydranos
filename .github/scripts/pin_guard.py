@@ -51,7 +51,7 @@ INSTALL = re.compile(r"\b(cargo\s+install|choco\s+install)\b")
 # and runs a dependency's code.
 BUILDS = re.compile(
     r"\b(cargo|rustc|rustup|docker\s+(?:run|build|buildx\s+build)|npm|npx|pip3?|make|cmake|"
-    r"choco|apk|apt-get|go\s+(?:build|install|run)|pnpm|yarn)\b")
+    r"choco|apk|apt-get|go\s+(?:build|install|run)|pnpm|yarn|bunx?)\b")
 BUILD_ACTIONS = ("docker/build-push-action@", "dtolnay/rust-toolchain@", "Swatinem/rust-cache@",
                  "actions/cache@", "actions/cache/restore@", "actions/cache/save@")
 WRITE = re.compile(r"^\s*([\w-]+):\s*write\s*$")
@@ -239,6 +239,7 @@ def scan_dockerfile(text: str) -> list[str]:
 _HEAD = "permissions:\n  contents: read\njobs:\n"
 WRITE_BUILD = _HEAD + "  pub:\n    permissions:\n      contents: write\n    steps:\n      - run: cargo build --locked\n"
 WRITE_INHERITED = "permissions:\n  packages: write\njobs:\n  pub:\n    steps:\n      - run: npm ci\n"
+WRITE_BUN = _HEAD + "  pub:\n    permissions:\n      contents: write\n    steps:\n      - run: bun install\n"
 WRITE_ACTION = _HEAD + "  pub:\n    permissions:\n      packages: write\n    steps:\n      - uses: docker/build-push-action@" + "0" * 40 + "\n"
 WRITE_PUBLISH = _HEAD + ("  build:\n    steps:\n      - run: cargo build --locked\n"
                         "  pub:\n    permissions:\n      contents: write\n    steps:\n      - run: gh release create v1\n")
@@ -267,6 +268,7 @@ def self_test() -> int:
         ("choco latest", scan_workflow("          choco install nasm -y\n"), True),
         ("choco pinned", scan_workflow("          choco install nasm --version 2.16.3 -y\n"), False),
         ("write job builds", scan_workflow(WRITE_BUILD), True),
+        ("write job bun", scan_workflow(WRITE_BUN), True),
         ("write job inherited", scan_workflow(WRITE_INHERITED), True),
         ("write job action build", scan_workflow(WRITE_ACTION), True),
         ("write job only publishes", scan_workflow(WRITE_PUBLISH), False),
