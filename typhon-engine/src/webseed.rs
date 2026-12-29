@@ -1115,7 +1115,7 @@ async fn drive_runs(
                 Some(d) => d,
                 None => continue,
             };
-            let piece_data = std::mem::take(&mut taken.data);
+            let piece_data = taken.assemble();
             // Peers may have stored blocks of this piece while the run was in
             // flight: the bytes are then partly theirs, and a bad hash is
             // judged as the peer path judges it. A copy is kept for that, and

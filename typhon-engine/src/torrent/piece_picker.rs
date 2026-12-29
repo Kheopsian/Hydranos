@@ -510,6 +510,9 @@ pub struct PiecePicker {
 
 /// A piece handed over complete: its bytes and who sent which block.
 pub struct TakenPiece {
+    /// Its blocks in order, until `assemble` joins them.
+    blocks: Vec<Box<[u8]>>,
+    /// The bytes of a failed piece, put back to be remembered by.
     pub data: Vec<u8>,
     /// Everyone who sent a block of it.
     pub senders: Vec<Owner>,
@@ -518,6 +521,31 @@ pub struct TakenPiece {
     /// Where each sender connected from when the piece was taken: one may be gone
     /// by the time the piece is found bad.
     pub addrs: Vec<(Owner, std::net::IpAddr)>,
+}
+
+// Pieces joined on this thread.
+#[cfg(test)]
+thread_local!(pub(crate) static JOINED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
+impl TakenPiece {
+    /// Its size in bytes, before `assemble`.
+    pub fn size(&self) -> u64 {
+        self.blocks.iter().map(|b| b.len() as u64).sum()
+    }
+
+    /// The piece in one buffer, each block freed as soon as it is copied in.
+    ///
+    /// Up to 16 MiB to copy: never under the picker's lock, which every session
+    /// of the torrent takes for each block it receives.
+    pub fn assemble(&mut self) -> Vec<u8> {
+        #[cfg(test)]
+        JOINED.with(|n| n.set(n.get() + 1));
+        let mut out = Vec::with_capacity(self.size() as usize);
+        for b in std::mem::take(&mut self.blocks) {
+            out.extend_from_slice(&b);
+        }
+        out
+    }
 }
 
 /// One block of a failed piece: which slot, who sent it, its hash.
@@ -1383,10 +1411,9 @@ impl PiecePicker {
     /// The one piece-sized buffer left on the download path: `write_piece`
     /// checks the hash and writes from a contiguous piece, and that path is
     /// shared with the webseed and deliberately left as it is. It lives from
-    /// here to the end of the write, for the one piece being committed, and
-    /// each block is freed as soon as it has been copied in.
+    /// here to the end of the write, for the one piece being committed.
     pub fn take_piece_data(&mut self, piece: u32) -> Option<Vec<u8>> {
-        self.take_piece(piece).map(|t| t.data)
+        self.take_piece(piece).map(|mut t| t.assemble())
     }
 
     /// `take_piece_data`, with everyone who sent a block of it.
@@ -1400,17 +1427,14 @@ impl PiecePicker {
         }
         let p = self.drop_pending(piece)?;
         self.writing.insert(piece);
-        let mut out = Vec::with_capacity(p.piece_size as usize);
-        for b in p.blocks.into_iter().flatten() {
-            out.extend_from_slice(&b);
-        }
         let addrs = p
             .sources
             .iter()
             .filter_map(|o| Some((*o, self.sessions.get(o).copied().flatten()?)))
             .collect();
         Some(TakenPiece {
-            data: out,
+            blocks: p.blocks.into_iter().flatten().collect(),
+            data: Vec::new(),
             senders: p.sources,
             block_size: p.block_size,
             block_src: p.block_src,
@@ -1770,7 +1794,8 @@ mod receive_block_tests {
             p.receive_block_from(piece, 16, &[2u8; 16], good),
             Block::Complete
         );
-        let taken = p.take_piece(piece).unwrap();
+        let mut taken = p.take_piece(piece).unwrap();
+        taken.data = taken.assemble();
         p.record_failed(piece, &taken);
     }
 
@@ -1830,7 +1855,8 @@ mod receive_block_tests {
             p.receive_block_from(0, 16, &[2u8; 16], peer),
             Block::Complete
         );
-        let taken = p.take_piece(0).unwrap();
+        let mut taken = p.take_piece(0).unwrap();
+        taken.data = taken.assemble();
         p.record_failed(0, &taken);
         assert!(p.convict(0, &good_piece(), 16).is_empty());
         assert!(!p.is_convicted(peer));
@@ -1850,7 +1876,8 @@ mod receive_block_tests {
         // The mirror's own copy of that block is dropped as a duplicate.
         assert_eq!(p.receive_block(0, 0, &[1u8; 16]), Block::Duplicate);
         assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
-        let taken = p.take_piece(0).unwrap();
+        let mut taken = p.take_piece(0).unwrap();
+        taken.data = taken.assemble();
         assert_eq!(taken.senders, vec![peer]);
         assert!(
             p.webseed_failed(0, &taken),
@@ -1870,7 +1897,8 @@ mod receive_block_tests {
         p.start_piece(0, 32, 16, web);
         p.receive_block(0, 0, &[0xFF; 16]);
         assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
-        let taken = p.take_piece(0).unwrap();
+        let mut taken = p.take_piece(0).unwrap();
+        taken.data = taken.assemble();
         assert!(!p.webseed_failed(0, &taken));
         assert!(!p.is_on_parole(0));
     }
