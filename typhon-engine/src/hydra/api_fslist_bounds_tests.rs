@@ -60,12 +60,14 @@ fn enc(v: &str) -> String {
 }
 
 /// A folder of 50 000 entries is listed within a bounded answer and time, and
-/// the daemon keeps answering another request while it is read.
+/// the daemon keeps answering another request while it is read. 10 000 on
+/// Windows, where making and removing the files takes half a millisecond each.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_very_big_folder_is_listed_bounded_and_the_api_stays_up() {
     let (s, root) = with_root("fsl-50k");
     let big = root.join("big");
-    fill(&big, 50_000, false);
+    let size = if cfg!(windows) { 10_000 } else { 50_000 };
+    fill(&big, size, false);
     let uri = format!("/api/fs/list?path={}", enc(big.to_str().unwrap()));
 
     let started = std::time::Instant::now();
@@ -80,7 +82,7 @@ async fn a_very_big_folder_is_listed_bounded_and_the_api_stays_up() {
     let n = v["entries"].as_array().unwrap().len();
     assert!(n <= crate::fslist::MAX_ENTRIES, "{n} entries");
     assert!(
-        n == 50_000 || v["truncated"] == true,
+        n == size || v["truncated"] == true,
         "whole, or marked cut: {n}"
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
@@ -94,7 +96,7 @@ async fn a_very_big_folder_is_listed_bounded_and_the_api_stays_up() {
 async fn the_folder_picker_is_cut_at_its_cap_and_says_so() {
     let (s, root) = with_root("fsl-browse-cap");
     let many = root.join("many");
-    fill(&many, 12_000, true);
+    fill(&many, crate::fslist::BROWSE_MAX_DIRS + 1, true);
     let (code, v) = get(
         &s,
         &format!("/api/fs/browse?path={}", enc(many.to_str().unwrap())),
