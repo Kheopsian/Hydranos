@@ -1261,7 +1261,12 @@ async fn commit_held(
             // A web seed lands pieces with no peer connected: this is the one
             // place such traffic enters the hot set the 1 Hz tick walks.
             torrent.mark_hot();
-            let was_lost = picker.lock().unwrap().set_have(index);
+            // Under one lock: of the last pieces landing together, only one
+            // finds the torrent complete.
+            let (was_lost, is_complete) = {
+                let mut p = picker.lock().unwrap();
+                (p.set_have(index), p.is_complete())
+            };
             // Broadcast Have to all peers
             torrent.have_sender().send(index).ok();
             if was_lost {
@@ -1270,10 +1275,6 @@ async fn commit_held(
                 torrent.wake_sessions();
             }
 
-            let is_complete = {
-                let p = picker.lock().unwrap();
-                p.is_complete()
-            };
             if is_complete {
                 info!(
                     "[download] {} complete!",
@@ -3340,6 +3341,32 @@ mod poison_tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    /// The last pieces of a torrent written at the same moment finish it once:
+    /// a completion reported twice would run its workflows twice.
+    #[test]
+    fn last_pieces_written_together_complete_the_torrent_once() {
+        use std::sync::Barrier;
+        const PIECES: u32 = 8;
+        for round in 0..2000 {
+            let t = torrent(PIECES);
+            let (tx, mut completions) = tokio::sync::mpsc::unbounded_channel();
+            assert!(t.completed_tx.set(tx).is_ok());
+            let together = Barrier::new(PIECES as usize);
+            std::thread::scope(|s| {
+                for i in 0..PIECES {
+                    let (t, together) = (&t, &together);
+                    s.spawn(move || {
+                        let (rt, disk) = (rt(), Arc::new(DiskManager::new(4)));
+                        together.wait();
+                        assert!(rt.block_on(commit_piece(t, &disk, i, good())));
+                    });
+                }
+            });
+            assert!(completions.try_recv().is_ok(), "round {round}: not told");
+            assert!(completions.try_recv().is_err(), "round {round}: told twice");
+        }
     }
 
     /// ⭐ A torrent whose only seeder is one address downloads whole and at
