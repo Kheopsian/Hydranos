@@ -123,6 +123,9 @@ const ENDGAME_RECHECK: Duration = Duration::from_secs(10);
 /// blocks that are refused (a slot freed without the piece advancing) stops
 /// here instead of reserving a whole torrent.
 const MAX_STARTED_PIECES: usize = 32;
+
+/// Blocks a second from which a peer is read in bulk (`is_fast_source`).
+const BULK_WINDOW: usize = 128;
 /// Share of the engine's download memory budget one session may reserve: a
 /// quarter, so that other peers and torrents keep making progress while this
 /// one holds its pieces. One piece is always allowed, however large.
@@ -486,6 +489,13 @@ impl DownloadState {
         } else {
             self.window.size
         }
+    }
+
+    /// Blocks are due from a peer that delivers 2 MiB a second or more: worth a
+    /// large read buffer (`BtCodec::set_bulk`). A line carries few peers at that
+    /// rate; the others keep the small one.
+    pub fn is_fast_source(&self) -> bool {
+        !self.inflight.is_empty() && self.window.size >= BULK_WINDOW
     }
 
     pub fn on_unchoke(&mut self) {

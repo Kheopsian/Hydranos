@@ -157,7 +157,7 @@ use crate::peer::extension::{self, PeerExt, OUR_UT_PEX_ID};
 use crate::peer::message::Message;
 use crate::torrent::meta::{PeerGuard, PeerStats, TorrentState, TorrentStatus};
 use crate::torrent::ratelimit::{Admit, Dir, Gate};
-use crate::wire::codec::BtCodec;
+use crate::wire::codec::{give_back_read_buffer, holds_a_message, BtCodec};
 
 /// Build the BEP 9 reply for one requested block, or a reject if we cannot
 /// serve it.
@@ -1066,7 +1066,12 @@ pub async fn run_noting_seed(
             dl.am_interested = true;
             framed.send(Message::Interested).await.ok();
         }
-        if dl.is_downloading()
+        // While a whole message waits in the read buffer, the next turn comes at
+        // once: blocks are asked for after the last of them, in one write,
+        // rather than in one write per block received.
+        let all_read = !holds_a_message(framed.read_buffer());
+        if all_read
+            && dl.is_downloading()
             && !dl.peer_choking
             && dl_wait.is_none_or(|t| tokio::time::Instant::now() >= t)
         {
@@ -1102,6 +1107,13 @@ pub async fn run_noting_seed(
                 tracing::debug!("[peer-debug] {} BREAK flush-requests failed", addr);
             }
         }
+        if all_read && dl.is_fast_source() != framed.codec().is_bulk() {
+            let bulk = dl.is_fast_source();
+            framed.codec_mut().set_bulk(bulk);
+            if !bulk {
+                give_back_read_buffer(framed.read_buffer_mut());
+            }
+        }
 
         // A slot that came while this turn was under way (a short wait, a busy
         // machine): the top of the loop serves it now. Left to the timer below,
@@ -1112,7 +1124,7 @@ pub async fn run_noting_seed(
         let now = tokio::time::Instant::now();
         let came = |t: &Option<tokio::time::Instant>| t.is_some_and(|t| t <= now);
         if (!ul_queue.is_empty() && came(&ul_wait))
-            || (dl.is_downloading() && !dl.peer_choking && came(&dl_wait))
+            || (all_read && dl.is_downloading() && !dl.peer_choking && came(&dl_wait))
         {
             continue;
         }
@@ -2748,6 +2760,8 @@ mod stalled_write_tests {
 mod far_peer_tests {
     use super::*;
     use crate::torrent::meta::TorrentMeta;
+    use tokio::io::AsyncWriteExt;
+    use tokio_util::codec::Encoder;
 
     const BLOCK: u32 = 16384;
 
@@ -2755,6 +2769,12 @@ mod far_peer_tests {
     /// `reqq` requests, and answers what it was asked 50 ms later. The most
     /// requests it had waiting at once, over a second and a half.
     async fn most_waiting(reqq: Option<u32>) -> usize {
+        far_peer(reqq).await.0
+    }
+
+    /// `most_waiting`, then the blocks sent, and how many times the session
+    /// read from and wrote to its socket.
+    async fn far_peer(reqq: Option<u32>) -> (usize, usize, usize, usize) {
         // Pieces of 64 MiB: none completes here, so no hash is asked for.
         let meta = TorrentMeta {
             info_hash: [7u8; 20],
@@ -2782,22 +2802,15 @@ mod far_peer_tests {
                 BtCodec::new(),
             )
         };
+        let calls = Arc::<crate::crypto::stream::Calls>::default();
+        let counted = calls.clone();
         let session = tokio::spawn(async move {
             let (s, addr) = listener.accept().await.unwrap();
             let disk = Arc::new(DiskManager::new(4));
+            let mut ours = framed(s);
+            ours.get_mut().calls = counted;
             run(
-                framed(s),
-                addr,
-                t,
-                disk,
-                [7u8; 20],
-                [9u8; 20],
-                false,
-                true,
-                true,
-                None,
-                0,
-                false,
+                ours, addr, t, disk, [7u8; 20], [9u8; 20], false, true, true, None, 0, false,
             )
             .await;
         });
@@ -2817,7 +2830,7 @@ mod far_peer_tests {
         }
         c.send(Message::Unchoke).await.unwrap();
         let end = tokio::time::Instant::now() + Duration::from_millis(1500);
-        let mut most = 0;
+        let (mut most, mut sent) = (0, 0);
         while tokio::time::Instant::now() < end {
             let mut asked = Vec::new();
             let answer_at = tokio::time::Instant::now() + Duration::from_millis(50);
@@ -2833,20 +2846,32 @@ mod far_peer_tests {
                 }
             }
             most = most.max(asked.len());
+            sent += asked.len();
+            let mut answer = bytes::BytesMut::new();
             for (index, begin) in asked {
-                c.feed(Message::Piece {
-                    index,
-                    begin,
-                    data: vec![0u8; BLOCK as usize].into(),
-                })
-                .await
-                .unwrap();
+                let data = vec![0u8; BLOCK as usize].into();
+                let piece = Message::Piece { index, begin, data };
+                BtCodec::new().encode(piece, &mut answer).unwrap();
             }
-            c.flush().await.unwrap();
+            c.get_mut().write_all(&answer).await.unwrap();
         }
         drop(c);
         let _ = tokio::time::timeout(Duration::from_secs(5), session).await;
-        most
+        let n = |c: &std::sync::atomic::AtomicUsize| c.load(Ordering::Relaxed);
+        (most, sent, n(&calls.0), n(&calls.1))
+    }
+
+    /// Every block received used to cost one write for the request it made room
+    /// for, and nearly one read: a third of a fast download's time went there.
+    /// One thread, so the peer's whole answer is there when the session reads.
+    #[tokio::test]
+    async fn blocks_that_come_together_are_read_and_asked_for_together() {
+        let (_, blocks, reads, writes) = far_peer(Some(240)).await;
+        assert!(blocks > 1000, "{blocks} blocks only");
+        assert!(
+            writes * 4 < blocks && reads * 4 < blocks,
+            "{blocks} blocks took {reads} reads and {writes} writes"
+        );
     }
 
     /// ⭐ 32 requests at a time held a peer 50 ms away to 10 MB/s, whatever its
