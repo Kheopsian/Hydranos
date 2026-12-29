@@ -1,0 +1,5 @@
+node_modules/
+# The build output. The folder itself stays, so that cargo can watch it before
+# the first UI build (typhon-engine/build.rs).
+dist/*
+!dist/.gitkeep

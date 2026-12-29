@@ -1,0 +1,100 @@
+import { signal } from "@preact/signals";
+
+/** The name v4 uses, so signing in to one interface opens the other. */
+const KEY = "hydra_api_key";
+
+export type Access = "unknown" | "signed_out" | "signed_in";
+export const access = signal<Access>("unknown");
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly retryAfter?: number,
+  ) {
+    super(message);
+  }
+}
+
+export function heldKey(): string {
+  return sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY) ?? "";
+}
+
+/** `stay`: keep the key after the browser closes. */
+export function keepKey(key: string, stay: boolean): void {
+  forgetKey();
+  (stay ? localStorage : sessionStorage).setItem(KEY, key);
+}
+
+function forgetKey(): void {
+  sessionStorage.removeItem(KEY);
+  localStorage.removeItem(KEY);
+}
+
+async function read<T>(res: Response): Promise<T> {
+  if (res.ok) return (await res.json()) as T;
+  let message = `HTTP ${res.status}`;
+  let retryAfter: number | undefined;
+  try {
+    const body = (await res.json()) as { error?: unknown; retry_after?: unknown };
+    if (typeof body.error === "string") message = body.error;
+    if (typeof body.retry_after === "number") retryAfter = body.retry_after;
+  } catch {
+    // Not JSON, a proxy's error page for example: the status says enough.
+  }
+  throw new ApiError(res.status, message, retryAfter);
+}
+
+/** A request that needs no key: setup, sign-in, startup. */
+export async function open<T>(path: string, body?: unknown): Promise<T> {
+  const init: RequestInit =
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        };
+  return read<T>(await fetch(path, init));
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const key = heldKey();
+  const headers = new Headers(init.headers);
+  headers.set("X-Api-Key", key);
+  const res = await fetch(path, { ...init, headers });
+  // Only if the key was not replaced meanwhile: a late answer to an old key
+  // must not sign out the new one.
+  if (res.status === 401 && key === heldKey()) access.value = "signed_out";
+  return read<T>(res);
+}
+
+/**
+ * A live session cookie, which the event stream needs: EventSource cannot send
+ * a header, and a key in its address would end up in logs. Same steps as v4: a
+ * login only when no session is live and the key is known to be good, since a
+ * refused login counts against this address.
+ */
+export async function ensureSession(): Promise<void> {
+  const live = await fetch("/api/provenance", { credentials: "same-origin" });
+  if (live.ok) return;
+  await api("/api/provenance");
+  const key = heldKey();
+  const res = await fetch("/api/v2/auth/login", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Api-Key": key },
+    body: new URLSearchParams({ username: "hydranos", password: key }),
+  });
+  if ((await res.text()).trim() !== "Ok.") throw new ApiError(res.status, "no session");
+}
+
+export async function signOut(): Promise<void> {
+  try {
+    await fetch("/api/v2/auth/logout", { method: "POST", credentials: "same-origin" });
+  } catch {
+    // Unreachable: forgetting the key is what signs this browser out.
+  }
+  forgetKey();
+  access.value = "signed_out";
+}

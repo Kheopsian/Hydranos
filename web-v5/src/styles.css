@@ -1,0 +1,89 @@
+@import "tailwindcss" source("./");
+@import "@fontsource-variable/inter/wght.css";
+
+/* Colours are named by role. Abyss is the default; Daylight gives the same
+ * names other values, so no component needs a dark: variant. */
+@theme {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --color-page: #080c14;
+  --color-menu: #0a0f19;
+  --color-surface: #0e1420;
+  --color-raised: #141d2c;
+  --color-line: #1d2737;
+  --color-line-strong: #58687f;
+
+  --color-text: #dde8f5;
+  --color-muted: #93a7bd;
+
+  --color-accent: #58a6ff;
+  --color-on-accent: #06101f;
+  --color-race: #f0883e;
+  --color-hoard: #58a6ff;
+  --color-good: #3fb950;
+  --color-bad: #ff6b63;
+  --color-warn: #e3b341;
+  --color-milestone: #bc8cff;
+  --color-alert: #4a1f22;
+  --color-on-alert: #ffb4ae;
+
+  /* The two sizes under Tailwind's own scale that the design uses. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 0.9375rem;
+
+  /* The side menu keeps its names from this width up. */
+  --breakpoint-wide: 90rem;
+  --breakpoint-full: 120rem;
+  --breakpoint-huge: 150rem;
+}
+
+/* Values carried over from v4's Daylight until the design draws it. */
+@layer base {
+  html[data-theme="daylight"] {
+    color-scheme: light;
+    --color-page: #f4f6fa;
+    --color-menu: #fbfcfe;
+    --color-surface: #ffffff;
+    --color-raised: #e6edf7;
+    --color-line: #dbe1ea;
+    --color-line-strong: #7b8da5;
+    --color-text: #16202e;
+    --color-muted: #55657a;
+    --color-accent: #1f6feb;
+    --color-on-accent: #ffffff;
+    --color-race: #b45309;
+    --color-hoard: #1f6feb;
+    --color-good: #1a7f37;
+    --color-bad: #cf222e;
+    --color-warn: #8a5d00;
+    --color-milestone: #8250df;
+    --color-alert: #ffdcd9;
+    --color-on-alert: #8c1720;
+  }
+
+  html {
+    color-scheme: dark;
+    scrollbar-color: var(--color-line) transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+
+  body {
+    background: var(--color-page);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}

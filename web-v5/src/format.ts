@@ -1,0 +1,81 @@
+import { language, t } from "./i18n";
+
+const SIZES = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] as const;
+export const PIB = 2 ** 50;
+
+const cache = new Map<string, Intl.NumberFormat>();
+function numbers(options: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const id = language.value + JSON.stringify(options);
+  let found = cache.get(id);
+  if (!found) cache.set(id, (found = new Intl.NumberFormat(language.value, options)));
+  return found;
+}
+
+/** Shown for a figure the daemon has not measured yet: not the same as 0. */
+export const NONE = "–";
+
+export function count(n: number | null | undefined): string {
+  return n == null ? NONE : numbers({ maximumFractionDigits: 0 }).format(n);
+}
+
+/** "1.05M", for the narrow places. */
+export function shortCount(n: number): string {
+  if (n < 10_000) return count(n);
+  return numbers({ notation: "compact", maximumSignificantDigits: 3 }).format(n);
+}
+
+export function decimal(n: number | null | undefined, digits = 2): string {
+  if (n == null) return NONE;
+  return numbers({ minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
+}
+
+/** As many decimals as the value has, two at most. */
+export function figure(n: number): string {
+  return numbers({ maximumFractionDigits: 2 }).format(n);
+}
+
+/** Four significant digits, two decimals at most. */
+export function bytes(n: number | null | undefined): string {
+  if (n == null) return NONE;
+  if (n < 1) return "0 B";
+  const step = Math.min(Math.floor(Math.log2(n) / 10), SIZES.length - 1);
+  const value = n / 1024 ** step;
+  if (step === 0) return `${count(value)} B`;
+  const digits = Math.min(2, Math.max(0, 3 - Math.floor(Math.log10(value))));
+  return `${decimal(value, digits)} ${SIZES[step]}`;
+}
+
+export function speed(n: number | null | undefined): string {
+  return n == null ? NONE : `${bytes(n)}/s`;
+}
+
+export function uptime(seconds: number): string {
+  const d = Math.floor(seconds / 86_400);
+  const h = Math.floor((seconds % 86_400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (d > 0) return t("time.days_hours", { d, h });
+  if (h > 0) return t("time.hours_minutes", { h, m });
+  return t("time.minutes", { m });
+}
+
+/** English writes the day first, as the design does. */
+const dates = () => (language.value === "en" ? "en-GB" : language.value);
+
+/** A day the daemon wrote as "2027-01-31", which names no time zone. */
+export function longDate(iso: string): string {
+  const day = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(day.getTime())) return iso;
+  return new Intl.DateTimeFormat(dates(), { dateStyle: "long", timeZone: "UTC" }).format(day);
+}
+
+/** The records' "Nov 14", in the reader's language. */
+export function shortDate(monthDay: string): string {
+  // Browsers read a date in almost any text, so the shape is checked first.
+  const day = new Date(/^[A-Z][a-z]{2} \d{1,2}$/.test(monthDay) ? `${monthDay} 2000 UTC` : "");
+  if (Number.isNaN(day.getTime())) return monthDay;
+  return new Intl.DateTimeFormat(dates(), {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  }).format(day);
+}
