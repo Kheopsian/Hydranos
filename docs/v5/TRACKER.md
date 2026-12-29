@@ -55,8 +55,8 @@ find something missing.
 | Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
 | Search from any page | todo | | New in v5. Not in the header until it works |
 | Add torrent button | todo | | Not in the header until it works |
-| Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/317 | Both work. Chosen in Config, kept on the server |
-| Languages | done | https://github.com/Kheopsian/Hydranos/pull/317 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
+| Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |
+| Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
 | Private mode | todo | | Called Incognito in v4 |
 | Units, hidden tabs, landing page | todo | | Not in the design |
 | Startup progress, startup pause, launch notices | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Progress done, not drawn in the design |
