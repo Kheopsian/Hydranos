@@ -7358,8 +7358,22 @@ mod lifecycle_tests {
             let count = disk_count(&key) as u32;
             let disk = disk_sem(&key).acquire_many_owned(count).await.unwrap();
             mgr.recheck(&ih).expect("recheck starts");
-            // Its disk found (a stat, on the blocking pool), it waits.
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            // It finds its disk (a stat, on the blocking pool), then waits for
+            // it. The pool must be done with that before its one thread is
+            // taken: it does not run its jobs in order, and a stat left behind
+            // the blocker would never give the check its turn.
+            let deadline = std::time::Duration::from_secs(30);
+            tokio::task::yield_now().await;
+            let pool = tokio::runtime::Handle::current().metrics();
+            tokio::time::timeout(deadline, async {
+                while pool.blocking_queue_depth() > 0
+                    || pool.num_idle_blocking_threads() < pool.num_blocking_threads()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the check finds its disk");
             // The pool's one thread taken: the check's reads cannot end.
             let (release, wait) = std::sync::mpsc::channel::<()>();
             let (entered, ready) = tokio::sync::oneshot::channel();
@@ -7369,12 +7383,15 @@ mod lifecycle_tests {
             });
             ready.await.unwrap();
             drop(disk);
-            for _ in 0..500 {
-                if !t.waiting_for_check() {
-                    break;
+            // Every test of this process shares the disk's lock, so its turn can
+            // come after theirs: the deadline is long, and only a failure waits
+            // for it.
+            let _ = tokio::time::timeout(deadline, async {
+                while t.waiting_for_check() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            })
+            .await;
             assert!(!t.waiting_for_check(), "the check has its turn");
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             assert!(t.rechecking.load(Ordering::SeqCst));
@@ -7386,11 +7403,8 @@ mod lifecycle_tests {
 
             mgr.cancel_check(&ih);
             mgr.stop_torrent(&ih).unwrap();
-            let turn = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                disk_sem(&key).acquire_many_owned(count),
-            )
-            .await;
+            let turn =
+                tokio::time::timeout(deadline, disk_sem(&key).acquire_many_owned(count)).await;
             assert!(
                 turn.is_ok(),
                 "the disk is given back while the reads are stuck"

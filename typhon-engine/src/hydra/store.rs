@@ -664,6 +664,14 @@ thread_local! {
     pub static PING_STALL_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When this thread took and let go of a connection, one entry a hold,
+    /// while a test asks for it (`Some`).
+    static HOLDS: std::cell::RefCell<Option<Vec<(std::time::Instant, std::time::Instant)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The current holder of one connection.
 struct Hold {
     since: std::time::Instant,
@@ -1508,6 +1516,12 @@ impl std::ops::DerefMut for StoreGuard<'_> {
 impl Drop for StoreGuard<'_> {
     fn drop(&mut self) {
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        #[cfg(test)]
+        HOLDS.with_borrow_mut(|h| {
+            if let Some(h) = h {
+                h.push((self.since, std::time::Instant::now()));
+            }
+        });
         let held = self.since.elapsed();
         if held >= LOCK_WARN {
             tracing::warn!(
@@ -9471,22 +9485,21 @@ mod tag_since_tests {
 }
 
 /// The readers that walk a whole table hold the read connection one page at a
-/// time. Measured the way a request meets them: another thread asks for
-/// `read()` in a loop, and the longest wait is what a list page would have
-/// waited.
+/// time, and leave it free between two. Read from the holds themselves, not
+/// from how long another thread waited: on a loaded machine that thread waits
+/// for the CPU too, however short the holds are.
 #[cfg(test)]
 mod paged_read_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// ⭐ Nor does it keep the read connection from the requests: thousands of
     /// small groups are thousands of holds, and one taken again at once is one
     /// no waiting request gets.
     #[test]
     fn counting_many_duplicates_lets_the_readers_in() {
-        let n = 40_000;
+        let n = 2_000;
         let (dir, store) = filled("dups-read", n);
         {
             let w = store.lock().unwrap();
@@ -9499,17 +9512,18 @@ mod paged_read_tests {
                 .unwrap();
         }
         let mut groups = 0;
-        let short = |worst: Duration, took: Duration| worst < took / 20;
-        let (worst, took) = longest_wait_during(&store, short, || {
-            groups = 0;
-            store.for_each_duplicate_group(|_| groups += 1).unwrap()
+        // The content index is walked twice, then the members are read. Between
+        // those three there is no pause, only the sorting of what was read.
+        let walk = n / CONTENT_PAGE as usize + 1;
+        lets_go_between_holds(&[walk, walk, n / MEMBERS_PAGE], || {
+            store
+                .for_each_duplicate_group(|_| {
+                    assert!(is_free(&store), "handed over with the connection held");
+                    groups += 1;
+                })
+                .unwrap()
         });
-        eprintln!("{groups} groups in {took:?}, longest wait {worst:?}");
         assert!(groups >= n / 2 - 1, "{groups}");
-        assert!(
-            short(worst, took),
-            "a request waited {worst:?} of the {took:?} the count took"
-        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -9544,9 +9558,7 @@ mod paged_read_tests {
     }
 
     /// A store on disk with a writer and a reader, `n` torrents in the hoard
-    /// session and `n` rows in the link index. Enough rows that one hold over
-    /// the whole table lasts far longer than a page does, even in a release
-    /// build.
+    /// session and `n` rows in the link index.
     fn filled(tag: &str, n: usize) -> (std::path::PathBuf, Arc<StoreLock>) {
         let dir = std::env::temp_dir().join(format!("paged-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -9575,49 +9587,32 @@ mod paged_read_tests {
         (dir, Arc::new(StoreLock::with_reader(writer, Some(reader))))
     }
 
-    /// The longest a `read()` waited while `work` ran, and how long `work` took.
-    ///
-    /// The first of three runs whose wait is `short`, else the last: a `work`
-    /// that keeps the connection makes a request wait in every one of them, a
-    /// machine that stalls for a moment does not.
-    fn longest_wait_during(
-        lock: &Arc<StoreLock>,
-        short: impl Fn(Duration, Duration) -> bool,
-        mut work: impl FnMut(),
-    ) -> (Duration, Duration) {
-        let mut run = longest_wait_once(lock, &mut work);
-        for _ in 0..2 {
-            if short(run.0, run.1) {
-                break;
-            }
-            run = longest_wait_once(lock, &mut work);
-        }
-        run
+    /// Nobody holds the read connection.
+    fn is_free(lock: &StoreLock) -> bool {
+        lock.reader.as_ref().unwrap().try_lock().is_ok()
     }
 
-    fn longest_wait_once(lock: &Arc<StoreLock>, work: &mut impl FnMut()) -> (Duration, Duration) {
-        let done = Arc::new(AtomicBool::new(false));
-        let probe = {
-            let (lock, done) = (lock.clone(), done.clone());
-            std::thread::spawn(move || {
-                let mut worst = Duration::ZERO;
-                while !done.load(Ordering::Relaxed) {
-                    let asked = Instant::now();
-                    let held = lock.read().unwrap();
-                    worst = worst.max(asked.elapsed());
-                    drop(held);
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                worst
-            })
-        };
-        // Let the probe start before the work does.
-        std::thread::sleep(Duration::from_millis(20));
-        let t = Instant::now();
+    /// Run `work`, made of walks that must take a connection this many times
+    /// each, and leave it free for `PAGE_PAUSE` between two holds of one walk.
+    /// A slow machine only makes those pauses longer. What separates two walks
+    /// is not looked at: it lasts as long as the work done there.
+    fn lets_go_between_holds(walks: &[usize], work: impl FnOnce()) {
+        HOLDS.set(Some(Vec::new()));
         work();
-        let took = t.elapsed();
-        done.store(true, Ordering::Relaxed);
-        (probe.join().unwrap(), took)
+        let seen = HOLDS.take().unwrap();
+        assert_eq!(seen.len(), walks.iter().sum::<usize>(), "one hold a page");
+        let mut rest = &seen[..];
+        for &holds in walks {
+            let (walk, after) = rest.split_at(holds);
+            rest = after;
+            for w in walk.windows(2) {
+                let free: Duration = w[1].0.duration_since(w[0].1);
+                assert!(
+                    free >= PAGE_PAUSE,
+                    "taken again after {free:?}: a waiting request would not get it"
+                );
+            }
+        }
     }
 
     /// The scanner's ordinary round asks the store about its few new torrents
@@ -9643,51 +9638,25 @@ mod paged_read_tests {
     /// rows as ever, and no request waits for the length of the table.
     #[test]
     fn a_whole_table_read_lets_go_of_the_connection_between_pages() {
-        let n = 300_000;
+        let n = 3 * PAGE as usize + 1;
         let (dir, lock) = filled("whole", n);
-        let none = (String::new(), String::new());
-
-        // What one hold over the table costs: the longest wait the old reads
-        // imposed.
-        let t = Instant::now();
-        let all = lock
-            .read()
-            .unwrap()
-            .link_rows_page(&none, i64::MAX)
-            .unwrap();
-        let whole = t.elapsed();
-        assert_eq!(all.len(), n);
-        drop(all);
-        eprintln!("one hold over the table: {whole:?}");
-        assert!(
-            whole > Duration::from_millis(100),
-            "the table is too small to show anything ({whole:?}): raise n"
-        );
-
-        let short = |wait: Duration, _: Duration| wait < whole / 4;
         let (mut meta, mut rows, mut hashes) = (None, 0usize, None);
-        let waits = [
-            longest_wait_during(&lock, short, || {
-                meta = Some(lock.link_index_meta().unwrap())
-            }),
-            longest_wait_during(&lock, short, || {
-                rows = 0;
-                let mut last = String::new();
-                lock.for_each_link_row(|h, s, p, at, blob| {
-                    assert!(h > last.as_str(), "in key order");
-                    last = h.to_string();
-                    assert_eq!((s, p.len() > 6, blob), ("hoard", true, &[7u8; 40][..]));
-                    assert_eq!(at, i64::from_str_radix(h, 16).unwrap());
-                    rows += 1;
-                })
-                .unwrap()
-            }),
-            longest_wait_during(&lock, short, || {
-                hashes = Some(lock.session_hashes("hoard").unwrap())
-            }),
-        ]
-        .map(|(wait, _)| wait);
-        eprintln!("longest waits (meta, rows, hashes): {waits:?}");
+        lets_go_between_holds(&[4], || meta = Some(lock.link_index_meta().unwrap()));
+        lets_go_between_holds(&[4], || {
+            let mut last = String::new();
+            lock.for_each_link_row(|h, s, p, at, blob| {
+                assert!(is_free(&lock), "handed over with the connection held");
+                assert!(h > last.as_str(), "in key order");
+                last = h.to_string();
+                assert_eq!((s, p.len() > 6, blob), ("hoard", true, &[7u8; 40][..]));
+                assert_eq!(at, i64::from_str_radix(h, 16).unwrap());
+                rows += 1;
+            })
+            .unwrap()
+        });
+        lets_go_between_holds(&[4], || {
+            hashes = Some(lock.session_hashes("hoard").unwrap())
+        });
 
         // The same rows as one hold would have returned.
         let meta = meta.unwrap();
@@ -9697,13 +9666,6 @@ mod paged_read_tests {
         let k = (format!("{:040x}", n - 1), "hoard".to_string());
         assert_eq!(meta[&k].measured_at, n as i64 - 1);
         assert_eq!(meta[&k].files, 3);
-
-        for w in waits {
-            assert!(
-                w < whole / 4,
-                "a request waited {w:?} for the connection; one hold over the table is {whole:?}"
-            );
-        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -9711,39 +9673,16 @@ mod paged_read_tests {
     /// query, and no request waits for the length of the table.
     #[test]
     fn the_facts_of_a_session_are_read_without_holding_the_connection() {
-        let n = 300_000;
+        let n = 3 * PAGE as usize + 1;
         let (dir, lock) = filled("facts", n);
 
-        let t = Instant::now();
-        let all = lock
-            .read()
-            .unwrap()
-            .workflow_facts_page("hoard", "", i64::MAX)
-            .unwrap();
-        let whole = t.elapsed();
-        assert_eq!(all.len(), n);
-        drop(all);
-        eprintln!("one hold over the table: {whole:?}");
-        assert!(
-            whole > Duration::from_millis(100),
-            "the table is too small to show anything ({whole:?}): raise n"
-        );
-
         let mut facts = None;
-        let short = |wait: Duration, _: Duration| wait < whole / 4;
-        let (wait, _) = longest_wait_during(&lock, short, || {
-            facts = Some(lock.workflow_facts("hoard").unwrap())
-        });
-        eprintln!("longest wait: {wait:?}");
+        lets_go_between_holds(&[4], || facts = Some(lock.workflow_facts("hoard").unwrap()));
         let facts = facts.unwrap();
         assert_eq!(facts.len(), n);
         assert!(facts.contains_key(&format!("{:040x}", n - 1)));
         assert!(facts.contains_key(&format!("{:040x}", 0)));
         assert!(lock.workflow_facts("other").unwrap().is_empty());
-        assert!(
-            wait < whole / 4,
-            "a request waited {wait:?} for the connection; one hold over the table is {whole:?}"
-        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
