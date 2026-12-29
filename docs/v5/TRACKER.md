@@ -18,7 +18,7 @@ find something missing.
 | Design: right-click menu | done | | Page "All", row "Fixes, right-click" |
 | Design: Daylight theme | todo | | Only the dark look is drawn |
 | Design: gaps in PLAN.md, section 5 | todo | | |
-| UI build in CI | done | | Tests, types and build |
+| UI build in CI | done | https://github.com/Kheopsian/Hydranos/pull/318 | Tests, types and build |
 | UI build in the Dockerfile | done | https://github.com/Kheopsian/Hydranos/pull/317 | A Node stage builds it; `HYDRANOS_REQUIRE_UI=1` stops an image without it |
 | UI build in releases, Linux and Windows | todo | | Set `HYDRANOS_REQUIRE_UI=1` there |
 | CI runs on pushes to `v5` | todo | | |
