@@ -2064,11 +2064,7 @@ mod handler_tests {
             keyed(KEY),
         )
         .await;
-        assert!(
-            !resp.status().is_success(),
-            "a workflow that is not here cannot have run: {:?}",
-            resp.status()
-        );
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
     /// Deleting one that does not exist says so rather than reporting success.
@@ -2082,7 +2078,7 @@ mod handler_tests {
             keyed(KEY),
         )
         .await;
-        assert!(!resp.status().is_success(), "got {:?}", resp.status());
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
     /// The full life of a rule: saved, listed, run on an empty library, and

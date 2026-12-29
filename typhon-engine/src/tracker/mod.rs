@@ -1547,10 +1547,9 @@ mod self_dial_tests {
             pushed.iter().any(|s| s == "93.184.216.34"),
             "got {pushed:?}"
         );
-        assert_eq!(
-            own.len(),
-            own.len(),
-            "the observed set is reported separately"
+        assert!(
+            !own.iter().any(|s| s == "93.184.216.34"),
+            "a pushed address is not reported as observed: {own:?}"
         );
 
         // Replacing the set REPLACES it: an address that is no longer ours
@@ -1589,10 +1588,19 @@ mod self_dial_tests {
     #[test]
     fn an_empty_env_seed_leaves_the_pushed_set_alone() {
         let _lock = ip_guard();
+        let pushed: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+        set_self_ips(vec![pushed]);
         std::env::remove_var("TYPHON_SELF_IPS");
         seed_self_ips_from_env();
-        // Nothing to assert about the contents -- the point is that it did not
-        // panic and did not clear anything it was not given.
+        assert!(is_self_ip(pushed), "unset: the pushed address is kept");
+        // Set and empty, or with nothing in it that is an address.
+        for empty in ["", " , ", "not-an-ip"] {
+            std::env::set_var("TYPHON_SELF_IPS", empty);
+            seed_self_ips_from_env();
+            assert!(is_self_ip(pushed), "{empty:?}: the pushed address is kept");
+        }
+        std::env::remove_var("TYPHON_SELF_IPS");
+        set_self_ips(vec![]);
     }
 
     #[test]

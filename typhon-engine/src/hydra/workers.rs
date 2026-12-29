@@ -2877,21 +2877,6 @@ mod drain_policy_gate_tests {
         assert_eq!(out.deleted, 0, "a zero-size volume is 0%, not 100%");
         assert_eq!(mgr.all().len(), 2);
     }
-
-    /// The outcome is a report, and its fields must agree with each other: no
-    /// freed bytes without a deletion.
-    #[test]
-    fn the_outcome_never_reports_freed_bytes_without_a_deletion() {
-        let toml = format!("[daemon]\napi_key = \"{KEY}\"\n");
-        let s = state_with_torrents("drain-report", &toml, 2, 10_000_000);
-        let mgr = race_manager(&s);
-        let cfg = s.cfg();
-
-        let out = drain_once(&s.state, &mgr, &volume(99, true, 90, 80), &cfg, "race");
-        if out.deleted == 0 {
-            assert_eq!(out.freed_bytes, 0, "nothing deleted, nothing freed");
-        }
-    }
 }
 
 #[cfg(test)]

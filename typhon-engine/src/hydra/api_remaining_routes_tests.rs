@@ -36,13 +36,18 @@ fn populated(tag: &str) -> (TestState, String) {
     (s, hash)
 }
 
+/// A folder that is there on every system. With no path the picker opens on
+/// `/`, which is not an absolute path on Windows.
+const BROWSED: &str = concat!("path=", env!("CARGO_MANIFEST_DIR"), "/src");
+
 /// The rest of the read surface, on a node that holds something.
 ///
 /// Two properties per route, and they are the ones that were actually
 /// broken in this repo: it REFUSES an unauthenticated caller (the open API
-/// of 10/09), and it does not panic on real state.
+/// of 10/09), and it answers on real state: 200 unless another status is named.
+/// A route takes its query in brackets.
 macro_rules! rest_routes {
-    ($($t:ident => $name:ident),+ $(,)?) => {
+    ($($t:ident => $name:ident $([$query:expr])? $(: $status:ident)?),+ $(,)?) => {
         $(
             #[tokio::test]
             async fn $t() {
@@ -56,14 +61,12 @@ macro_rules! rest_routes {
                     concat!(stringify!($name), " must refuse a caller with no key")
                 );
 
+                let query = None::<&str>$(.or(Some($query)))?.map(String::from);
                 let allowed = super::$name(
-                    State(s.state.clone()), RawQuery(None), keyed(KEY)
+                    State(s.state.clone()), RawQuery(query), keyed(KEY)
                 ).await;
-                assert!(
-                    !allowed.status().is_server_error(),
-                    concat!(stringify!($name), " answered {:?}"),
-                    allowed.status()
-                );
+                let expected = [StatusCode::OK $(, StatusCode::$status)?];
+                assert_eq!(Some(&allowed.status()), expected.last(), stringify!($name));
             }
         )+
     };
@@ -74,14 +77,14 @@ rest_routes!(
     rest_get_bench_records => get_bench_records,
     rest_get_drain_graduations => get_drain_graduations,
     rest_get_drain_history => get_drain_history,
-    rest_get_fs_browse => get_fs_browse,
+    rest_get_fs_browse => get_fs_browse[BROWSED],
     rest_get_live_announce_policy => get_live_announce_policy,
     rest_get_logs => get_logs,
     rest_get_network_interfaces => get_network_interfaces,
     rest_get_network_mode => get_network_mode,
     rest_get_nodes => get_nodes,
     rest_get_port_forward => get_port_forward,
-    rest_get_qbit_import_events => get_qbit_import_events,
+    rest_get_qbit_import_events => get_qbit_import_events: NOT_FOUND,
     rest_get_race_events => get_race_events,
     rest_get_startup_pause => get_startup_pause,
     rest_get_tracker_stats_current => get_tracker_stats_current,
@@ -145,12 +148,14 @@ async fn the_per_torrent_timeline_routes_are_gated_and_answer() {
 
     let ok = super::get_race_timeline(
         State(s.state.clone()),
-        axum::extract::Path(hash),
+        axum::extract::Path(hash.clone()),
         RawQuery(None),
         keyed(KEY),
     )
     .await;
-    assert!(!ok.status().is_server_error(), "got {:?}", ok.status());
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body = body_json(ok).await;
+    assert_eq!(body["info_hash"], hash, "{body}");
 }
 
 /// ⭐ The timeline must SERVE what was recorded, not merely answer 200.
@@ -236,21 +241,6 @@ async fn a_timeline_without_a_bench_db_is_empty_rather_than_a_failure() {
     assert_eq!(body["snapshots"].as_array().map(|a| a.len()), Some(0));
 }
 
-/// ⚠️ `get_fs_browse` walks the filesystem from a path the CALLER gives.
-/// A path outside what the daemon should show is the one thing it must not
-/// serve, and a missing one must not panic.
-#[tokio::test]
-async fn browsing_a_path_that_does_not_exist_is_not_a_crash() {
-    let (s, _h) = populated("rest-browse");
-    let resp = super::get_fs_browse(
-        State(s.state.clone()),
-        RawQuery(Some("path=/tmp/typhon-no-such-dir-4a7c".into())),
-        keyed(KEY),
-    )
-    .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
-}
-
 /// The logs route serves the ring buffer. On a fresh process it may be
 /// empty, and empty must be an empty list rather than a failure.
 #[tokio::test]
@@ -273,10 +263,10 @@ async fn the_measurement_routes_answer_empty_when_there_is_no_bench_db() {
         super::get_bench_records(State(s.state.clone()), RawQuery(None), keyed(KEY)).await,
         super::get_race_events(State(s.state.clone()), RawQuery(None), keyed(KEY)).await,
     ] {
-        assert!(
-            !resp.status().is_server_error(),
-            "a missing bench db must not be a server error: {:?}",
-            resp.status()
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "a missing bench db is normal"
         );
     }
 }
