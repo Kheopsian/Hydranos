@@ -153,6 +153,7 @@ async fn the_session_cookie_is_secure_only_for_an_https_login() {
 /// somebody has to read.
 const OPEN: &[&str] = &[
     "/",
+    "/v5",
     "/health",
     "/metrics",
     "/api/setup",
@@ -168,7 +169,7 @@ const OPEN: &[&str] = &[
 ];
 
 fn is_open(path: &str) -> bool {
-    OPEN.contains(&path) || path.starts_with("/static/")
+    OPEN.contains(&path) || path.starts_with("/static/") || path.starts_with("/v5/")
 }
 
 fn anonymous(method: &str, uri: &str) -> axum::http::Request<axum::body::Body> {
@@ -1141,6 +1142,8 @@ async fn no_open_path_takes_a_write_on_a_cookie_alone() {
     let cookie = cookie_of(&s.state);
     let mut paths: Vec<&str> = OPEN.to_vec();
     paths.push("/static/app.js");
+    paths.push("/v5/");
+    paths.push("/v5/index.html");
     let mut accepted = Vec::new();
     for path in paths {
         if KNOWN_HARMLESS.contains(&path) {

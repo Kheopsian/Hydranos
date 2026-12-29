@@ -35,8 +35,9 @@ COPY CHANGELOG.md /build/CHANGELOG.md
 # section: without this folder the image would serve the file alone and not say
 # what main carries. The README alone keeps the folder from being missing.
 COPY changelog.d /build/changelog.d
-# The build script that does the assembly, and the module it shares with the tests.
-COPY typhon-engine/build.rs typhon-engine/changelog_build.rs ./
+# The build script that does the assembly, the module it shares with the tests,
+# and the one that lists the files of the v5 interface.
+COPY typhon-engine/build.rs typhon-engine/changelog_build.rs typhon-engine/web_v5_build.rs ./
 # Baked in like the changelog and the front: /install.sh is served to a machine
 # that is about to become a node, so it has to travel inside the binary.
 COPY install.sh /build/install.sh
