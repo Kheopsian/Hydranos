@@ -20,7 +20,7 @@ find something missing.
 | Design: gaps in PLAN.md, section 5 | todo | | |
 | UI build in CI | done | https://github.com/Kheopsian/Hydranos/pull/318 | Tests, types and build |
 | UI build in the Dockerfile | done | https://github.com/Kheopsian/Hydranos/pull/317 | A Bun stage builds it; `HYDRANOS_REQUIRE_UI=1` stops an image without it |
-| UI build in releases, Linux and Windows | done | | Built once, then given to each build. `HYDRANOS_REQUIRE_UI=1` stops an archive without it. To confirm on the first release candidate |
+| UI build in releases, Linux and Windows | done | https://github.com/Kheopsian/Hydranos/pull/323 | Built once, then given to each build. `HYDRANOS_REQUIRE_UI=1` stops an archive without it. To confirm on the first release candidate |
 | CI runs on pushes to `v5` | todo | | |
 | New UI served at `/v5/` | done | https://github.com/Kheopsian/Hydranos/pull/317 | `web_v5.rs`. A daemon built without it says how to build it |
 | Tailwind CSS v4 and the tokens for both themes | done | https://github.com/Kheopsian/Hydranos/pull/317 | Daylight uses the v4 colours until the design draws it |
