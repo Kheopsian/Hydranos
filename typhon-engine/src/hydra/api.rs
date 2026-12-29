@@ -12496,6 +12496,38 @@ fn file_piece_range(offset: u64, len: u64, piece_len: u64) -> (u64, u64) {
     (first, last)
 }
 
+/// The `** [DHT] **` and `** [PeX] **` rows of a torrent's trackers, by
+/// qBittorrent's rule: disabled (status 0) when the torrent is private or its
+/// engine runs without that source, else working.
+fn dht_pex_pseudo_rows(
+    state: &AppState,
+    engine_id: &str,
+    torrent: &typhon_engine::torrent::meta::TorrentState,
+) -> [serde_json::Value; 2] {
+    let engines = state.engines.engines();
+    let manager = engines
+        .iter()
+        .find(|e| e.id == engine_id)
+        .map(|e| &e.manager);
+    let private = !torrent.meta.allows_peer_discovery();
+    let msg = if private {
+        "This torrent is private"
+    } else {
+        ""
+    };
+    let row = |url: &str, on: bool| {
+        let status = if on && !private { 2 } else { 0 };
+        serde_json::json!({
+            "msg": msg, "num_downloaded": 0, "num_leeches": 0, "num_peers": 0,
+            "num_seeds": 0, "status": status, "tier": "", "url": url,
+        })
+    };
+    [
+        row("** [DHT] **", manager.is_some_and(|m| m.dht().is_some())),
+        row("** [PeX] **", manager.is_some_and(|m| m.policy().pex())),
+    ]
+}
+
 /// The `** [LSD] **` row of a torrent's trackers, as LSD really stands for it:
 /// disabled (status 0) when its engine runs no LSD or the torrent is private,
 /// else working with the LAN peers LSD found for it in `num_peers`.

@@ -1,0 +1,1 @@
+- The DHT and PeX rows of a torrent's trackers in the qBittorrent API always said "working", private torrents included. They are now disabled when they do not apply, so a client set to delete a torrent when no reannounce succeeds can now really do it.

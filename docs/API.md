@@ -447,7 +447,7 @@ What each monitoring route reports: [Monitoring and Logs](https://github.com/Khe
 
 Documented on [qBittorrent Shim and Automation](https://github.com/Kheopsian/Hydranos/wiki/qBittorrent-Shim-and-Automation). Changes in 4.3.1 and 4.4:
 
-- `torrents/files`, `torrents/properties` and `torrents/trackers` read `hash` from a POST form body as well as the query string (cross-seed sends every call as a POST). An unknown hash on `torrents/trackers` is a 404. Its `** [LSD] **` row is real: `status` 0 with `msg` "LSD is off for this engine" or "This torrent is private", else 2 with `num_peers` = LAN peers Local Service Discovery found for the torrent since the engine started.
+- `torrents/files`, `torrents/properties` and `torrents/trackers` read `hash` from a POST form body as well as the query string (cross-seed sends every call as a POST). An unknown hash on `torrents/trackers` is a 404. Its `** [DHT] **` and `** [PeX] **` rows are `status` 0 when the torrent is private (`msg` "This torrent is private") or its engine runs without that source (`msg` empty), else 2. Its `** [LSD] **` row is real: `status` 0 with `msg` "LSD is off for this engine" or "This torrent is private", else 2 with `num_peers` = LAN peers Local Service Discovery found for the torrent since the engine started.
 - `torrents/categories` and `torrents/tags` answer POST as well as GET.
 - `torrents/export` serves the stored `.torrent` of `hash`.
 - A torrent being rechecked is `checkingUP` (complete) or `checkingDL` in `torrents/info`, **stopped or not**, as in qBittorrent; once the check ends it is back to `stoppedUP`/`stoppedDL`, `queuedUP`/`queuedDL` or whatever it was. The other states are `downloading`, `stalledDL`, `uploading`, `stalledUP`, `error`, `moving`, `allocating`.
