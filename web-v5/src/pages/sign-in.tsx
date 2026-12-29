@@ -23,7 +23,7 @@ function explain(e: unknown): string {
   if (!(e instanceof ApiError)) return t("sign_in.unreachable");
   if (e.status === 401) return t("sign_in.refused");
   if (e.status === 429 && e.retryAfter) return t("sign_in.blocked", { count: e.retryAfter });
-  return t("sign_in.failed", { detail: e.message });
+  return t("sign_in.failed");
 }
 
 /** Sign in, or create the account on an instance that has none. */
@@ -52,7 +52,8 @@ export function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }
       onDone();
     } catch (e) {
       // Setup's refusals say what is wrong with the code or the name.
-      problem.value = setup && e instanceof ApiError ? e.message : explain(e);
+      const refusal = setup && e instanceof ApiError && e.status < 500;
+      problem.value = refusal ? e.message : explain(e);
     } finally {
       busy.value = false;
     }

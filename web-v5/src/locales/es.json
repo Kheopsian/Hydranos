@@ -39,5 +39,7 @@
   "sign_in.password": "Contraseña",
   "setup.code": "Código de configuración",
   "setup.submit": "Crear cuenta",
-  "setup.mismatch": "Las dos contraseñas no coinciden."
+  "setup.mismatch": "Las dos contraseñas no coinciden.",
+  "config.theme": "Tema",
+  "config.language": "Idioma"
 }

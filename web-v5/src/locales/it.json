@@ -39,5 +39,7 @@
   "sign_in.password": "Password",
   "setup.code": "Codice di configurazione",
   "setup.submit": "Crea account",
-  "setup.mismatch": "Le due password non coincidono."
+  "setup.mismatch": "Le due password non coincidono.",
+  "config.theme": "Tema",
+  "config.language": "Lingua"
 }

@@ -1,0 +1,57 @@
+import { beforeEach, expect, test, vi } from "vitest";
+
+const api = vi.hoisted(() => vi.fn());
+vi.mock("../src/api/client", () => ({ api }));
+const { receive, save, settings } = await import("../src/state/settings");
+
+const sent = () => api.mock.calls.map(([, init]) => JSON.parse(init.body));
+
+beforeEach(() => {
+  api.mockReset();
+  receive({ theme: "abyss" });
+});
+
+test("a choice shows at once and stays once saved", async () => {
+  api.mockResolvedValue({});
+  const done = save("theme", "daylight");
+  expect(settings.value.theme).toBe("daylight");
+  await done;
+  expect(settings.value.theme).toBe("daylight");
+  expect(sent()).toEqual([{ theme: "daylight" }]);
+});
+
+test("a refused choice is taken back, and the next one still goes out", async () => {
+  api.mockRejectedValueOnce(new Error("no")).mockResolvedValue({});
+  await expect(save("theme", "daylight")).rejects.toThrow("no");
+  expect(settings.value.theme).toBe("abyss");
+  await save("language", "fr");
+  expect(settings.value).toEqual({ theme: "abyss", language: "fr" });
+});
+
+test("quick choices are sent in order and the last one never flickers back", async () => {
+  const answers: (() => void)[] = [];
+  api.mockImplementation(() => new Promise<void>((done) => answers.push(done)));
+  const first = save("theme", "daylight");
+  const second = save("theme", "abyss");
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  answers[0]?.();
+  await first;
+  expect(settings.value.theme).toBe("abyss");
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[1]?.();
+  await second;
+  expect(sent()).toEqual([{ theme: "daylight" }, { theme: "abyss" }]);
+  expect(settings.value.theme).toBe("abyss");
+});
+
+test("another device's change does not undo a choice being saved", async () => {
+  let answer = () => {};
+  api.mockImplementation(() => new Promise<void>((done) => (answer = done)));
+  const done = save("theme", "daylight");
+  receive({ theme: "abyss", language: "de" });
+  expect(settings.value).toEqual({ theme: "daylight", language: "de" });
+  await vi.waitFor(() => expect(api).toHaveBeenCalled());
+  answer();
+  await done;
+  expect(settings.value).toEqual({ theme: "daylight", language: "de" });
+});

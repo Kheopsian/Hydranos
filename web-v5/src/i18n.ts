@@ -1,6 +1,7 @@
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import i18next from "i18next";
 import en from "./locales/en.json";
+import { settings } from "./state/settings";
 
 /** Every language Hydranos ships, by its own name. */
 export const languages = {
@@ -25,10 +26,10 @@ const files = import.meta.glob<{ default: Record<string, string> }>([
 
 const isLanguage = (code: string): code is Language => Object.hasOwn(languages, code);
 
-/** The language to start in: the last one this browser saw, else its own. */
-export function startLanguage(seen: string | null, wanted: readonly string[]): Language {
-  for (const tag of [seen ?? "", ...wanted]) {
-    const code = tag.toLowerCase().split("-")[0] ?? "";
+/** The first tag Hydranos has a language for. */
+export function languageFrom(...tags: unknown[]): Language {
+  for (const tag of tags) {
+    const code = typeof tag === "string" ? (tag.toLowerCase().split("-")[0] ?? "") : "";
     if (isLanguage(code)) return code;
   }
   return "en";
@@ -36,7 +37,10 @@ export function startLanguage(seen: string | null, wanted: readonly string[]): L
 
 export const language = signal<Language>("en");
 
+let latest = 0;
+
 export async function loadLanguage(code: Language): Promise<void> {
+  const mine = ++latest;
   if (!i18next.isInitialized) {
     await i18next.init({
       lng: "en",
@@ -53,9 +57,32 @@ export async function loadLanguage(code: Language): Promise<void> {
   if (file && !i18next.hasResourceBundle(code, "translation")) {
     i18next.addResourceBundle(code, "translation", (await file()).default);
   }
+  // Another language was asked for while this one loaded.
+  if (mine !== latest) return;
   await i18next.changeLanguage(code);
   document.documentElement.lang = code;
   language.value = code;
+}
+
+/** For the pages before sign-in, where the server's settings cannot be read. */
+const SEEN = "hydranos_lang";
+
+/** Speak the language of the settings; without one, the last this browser saw, else its own. */
+export async function followLanguage(): Promise<void> {
+  const first = languageFrom(
+    localStorage.getItem(SEEN),
+    localStorage.getItem("hydra_lang"),
+    ...navigator.languages,
+  );
+  // A language file that does not load leaves the page in English.
+  await loadLanguage(first).catch(() => loadLanguage("en"));
+  effect(() => {
+    const wanted = settings.value.language;
+    const code = languageFrom(wanted, first);
+    if (code === wanted) localStorage.setItem(SEEN, code);
+    // Asked again even for the language on screen: another may be loading.
+    loadLanguage(code).catch(() => {});
+  });
 }
 
 export function t(key: Key, values: Record<string, string | number> = {}): string {
