@@ -1132,7 +1132,7 @@ async fn mcp_is_opened_by_the_key_or_a_bearer_and_never_by_the_cookie() {
 /// from another origin or any. The open paths answer to a credential of their
 /// own or to none; a cookie is not one of them.
 ///
-/// Two exceptions, both harmless. `/api/v2/auth/logout` ends the session the
+/// Two exceptions, both harmless. `/api/v2/auth/logout` ends the sessions the
 /// request carries and returns 200 whatever it carries; forging it only logs
 /// the caller out of a session the forger could not use. `/api/v2/auth/login`
 /// reads no cookie: it answers 200 with the body `Fails.` to credentials it
@@ -1885,4 +1885,128 @@ async fn a_cookie_does_not_set_a_credential_written_as_a_dotted_key() {
         assert_eq!(s.state.cfg().auth.username, "admin");
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "{key}");
     }
+}
+
+/// A qBittorrent request authenticated by `Cookie` headers alone.
+fn by_cookie(
+    method: &str,
+    uri: &str,
+    cookies: &[&str],
+    extra: &[(&str, &str)],
+    form: &str,
+) -> axum::http::Request<axum::body::Body> {
+    let mut b = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/x-www-form-urlencoded");
+    for cookie in cookies {
+        b = b.header("cookie", *cookie);
+    }
+    for (name, value) in extra {
+        b = b.header(*name, *value);
+    }
+    b.body(axum::body::Body::from(form.to_string())).unwrap()
+}
+
+async fn listing_status(s: &TestState, cookies: &[&str]) -> StatusCode {
+    let req = by_cookie("GET", "/api/v2/torrents/info", cookies, &[], "");
+    call(&s.state, "10.0.0.7", req).await.status()
+}
+
+/// `n` `SID` pairs that name no session.
+fn dead_sids(n: usize) -> String {
+    (0..n).map(|i| format!("SID=dead{i}; ")).collect()
+}
+
+/// A client that logs in again may send its expired `SID` next to the new one,
+/// in either order, in one `Cookie` header or in two.
+#[tokio::test]
+async fn any_live_sid_cookie_authorises_whatever_comes_before_it() {
+    let s = state_from("sid-any", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let live = cookie_of(&s.state);
+    for cookies in [
+        vec![format!("SID=expired; {live}")],
+        vec![format!("{live}; SID=expired")],
+        vec!["SID=expired".to_string(), live.clone()],
+        vec![live.clone(), "SID=expired".to_string()],
+    ] {
+        let headers: Vec<&str> = cookies.iter().map(String::as_str).collect();
+        assert_eq!(
+            listing_status(&s, &headers).await,
+            StatusCode::OK,
+            "{headers:?}"
+        );
+    }
+}
+
+/// Only so many `SID` cookies of one request are tried: 16.
+#[tokio::test]
+async fn dead_sid_cookies_are_refused_and_only_sixteen_are_tried() {
+    let s = state_from("sid-cap", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let live = cookie_of(&s.state);
+    assert_eq!(
+        listing_status(&s, &["SID=expired; SID=older"]).await,
+        StatusCode::FORBIDDEN
+    );
+    let last_tried = format!("{}{live}", dead_sids(15));
+    assert_eq!(listing_status(&s, &[&last_tried]).await, StatusCode::OK);
+    let one_too_many = format!("{}{live}", dead_sids(16));
+    assert_eq!(
+        listing_status(&s, &[&one_too_many]).await,
+        StatusCode::FORBIDDEN
+    );
+    // The cap is per request, not per header.
+    assert_eq!(
+        listing_status(&s, &[&dead_sids(16), &live]).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn logout_ends_every_sid_the_request_carries() {
+    let s = state_from("sid-logout", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let (first, second) = (cookie_of(&s.state), cookie_of(&s.state));
+    let both = format!("SID=expired; {first}");
+    let req = by_cookie("POST", "/api/v2/auth/logout", &[&both, &second], &[], "");
+    assert_eq!(
+        call(&s.state, "10.0.0.7", req).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        listing_status(&s, &[&first]).await,
+        StatusCode::FORBIDDEN,
+        "the first session"
+    );
+    assert_eq!(
+        listing_status(&s, &[&second]).await,
+        StatusCode::FORBIDDEN,
+        "the second session"
+    );
+}
+
+/// Trying every `SID` leaves the origin rule of cookie writes as it was.
+#[tokio::test]
+async fn a_cookie_write_from_another_origin_is_refused_with_two_sids() {
+    let s = state_from("sid-origin", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let cookies = format!("SID=expired; {}", cookie_of(&s.state));
+    let write = |origin: &str| {
+        by_cookie(
+            "POST",
+            "/api/v2/torrents/createCategory",
+            &[&cookies],
+            &[("host", "hydra.lan:8199"), ("origin", origin)],
+            "category=films",
+        )
+    };
+    let r = call(&s.state, "10.0.0.7", write("http://hydra.lan:8199")).await;
+    assert_eq!(r.status(), StatusCode::OK, "our own page");
+    let r = call(&s.state, "10.0.0.7", write("http://hydra.lan:9999")).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&body).contains("cross-origin"),
+        "{body:?}"
+    );
 }

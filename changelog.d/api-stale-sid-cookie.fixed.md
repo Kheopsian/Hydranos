@@ -1,0 +1,1 @@
+- A qBittorrent client that sent an expired session cookie along with its new one was refused at every request. Any of them that is still valid is now accepted, and logging out closes them all.

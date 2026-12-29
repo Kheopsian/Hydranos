@@ -895,10 +895,10 @@ pub(super) async fn qbit_password_ok(
     .await
 }
 
-/// End the session this request carries, and tell the client to drop it.
+/// End the sessions this request carries, and tell the client to drop its cookie.
 pub(super) async fn qbit_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(sid) = session_of(&headers) {
-        state.sessions.revoke(&sid);
+    for sid in sessions_of(&headers) {
+        state.sessions.revoke(sid);
     }
     let cookie = format!(
         "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",

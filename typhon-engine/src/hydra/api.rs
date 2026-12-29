@@ -451,10 +451,7 @@ pub fn authorised(state: &AppState, headers: &HeaderMap, query: &str) -> bool {
     // A caller that logged in carries a cookie instead. This is the only path
     // the *arr stack has: its qBittorrent form holds a username and a password
     // and has nowhere to put a key.
-    match session_of(headers) {
-        Some(sid) => state.sessions.validate(&sid),
-        None => false,
-    }
+    state.sessions.validate_any(sessions_of(headers))
 }
 
 /// Whether the request carries the API key, in the header or the query.
@@ -487,13 +484,20 @@ pub(crate) fn key_authorised(state: &AppState, headers: &HeaderMap, query: &str)
     !provided.is_empty() && constant_time_eq(provided.as_bytes(), expected.as_bytes())
 }
 
-/// The session id this request carries, if it carries one.
-fn session_of(headers: &HeaderMap) -> Option<String> {
+/// How many `SID` cookies of one request are tried. A client that logs in
+/// again may send stale ones next to the live one; this bounds what a request
+/// full of them costs.
+const MAX_SESSION_COOKIES: usize = 16;
+
+/// The session ids this request carries, over all its `Cookie` headers.
+fn sessions_of(headers: &HeaderMap) -> impl Iterator<Item = &str> {
     headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| crate::session::cookie_value(v, crate::session::COOKIE_NAME))
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| crate::session::cookie_values(v, crate::session::COOKIE_NAME))
         .filter(|v| !v.is_empty())
+        .take(MAX_SESSION_COOKIES)
 }
 
 /// Compare two secrets without returning early on the first difference.
