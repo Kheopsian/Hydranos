@@ -6,3 +6,5 @@ target/
 *.bak*
 *.log
 node_modules/
+web-v5/node_modules/
+web-v5/dist/

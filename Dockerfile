@@ -1,5 +1,16 @@
 # syntax=docker/dockerfile:1
-# Stage 1: Typhon engine builder — the BitTorrent engine.
+# Stage 1: the v5 interface. Its files are the same on every platform, so it runs
+# on the builder's own one, never emulated. Node stays in this stage.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS ui-builder
+
+WORKDIR /build/web-v5
+# Packages first, in a layer of their own: it only rebuilds when they change.
+COPY web-v5/package.json web-v5/package-lock.json web-v5/.npmrc ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY web-v5 ./
+RUN npm run build
+
+# Stage 2: Typhon engine builder — the BitTorrent engine.
 FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS typhon-builder
 
 WORKDIR /build/typhon-engine
@@ -47,6 +58,8 @@ COPY configs /build/configs
 # the good failure -- the one where a page is missing at runtime cost a
 # production rollback tonight.
 COPY web /build/web
+# The v5 interface, built above and listed by web_v5_build.rs.
+COPY --from=ui-builder /build/web-v5/dist /build/web-v5/dist
 COPY typhon-engine/src ./src
 COPY typhon-engine/benches ./benches
 # COPY keeps the files' own modification times, and a checkout can be older
@@ -57,11 +70,12 @@ COPY typhon-engine/benches ./benches
 # blunt s/hydra/hydranos/ that also rewrote the already-renamed name, while
 # entrypoint.sh execs `hydranos`: v4.1.0 through v4.1.4 all built an image
 # that exited instantly with "executable file not found in $PATH".
+# HYDRANOS_REQUIRE_UI: an image without the v5 interface is a failed build.
 RUN touch src/lib.rs src/hydra/main.rs \
-    && cargo build --release --locked --bin hydranos \
+    && HYDRANOS_REQUIRE_UI=1 cargo build --release --locked --bin hydranos \
     && cp target/release/hydranos /usr/local/bin/hydranos
 
-# Stage 2: Runtime.
+# Stage 3: Runtime.
 FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

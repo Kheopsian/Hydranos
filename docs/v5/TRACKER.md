@@ -19,7 +19,7 @@ find something missing.
 | Design: Daylight theme | todo | | Only the dark look is drawn |
 | Design: gaps in PLAN.md, section 5 | todo | | |
 | UI build in CI | todo | | |
-| UI build in the Dockerfile | todo | | Until then the `:v5` image has no new UI. Set `HYDRANOS_REQUIRE_UI=1` there |
+| UI build in the Dockerfile | done | | A Node stage builds it; `HYDRANOS_REQUIRE_UI=1` stops an image without it |
 | UI build in releases, Linux and Windows | todo | | Set `HYDRANOS_REQUIRE_UI=1` there |
 | CI runs on pushes to `v5` | todo | | |
 | New UI served at `/v5/` | done | | `web_v5.rs`. A daemon built without it says how to build it |
