@@ -1913,10 +1913,11 @@ mod per_engine_dial_tests {
     async fn a_peer_named_on_purpose_is_dialled_despite_its_backoff() {
         let limiter = engine(0.0);
         let t = torrent_of(&limiter, 34);
-        // A port nobody listens on, so the first dial fails.
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
+        // Bound and not listening: the first dial fails, and no other test can
+        // take the port before the peer comes up on it.
+        let peer = tokio::net::TcpSocket::new_v4().unwrap();
+        peer.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = peer.local_addr().unwrap();
         let before = DIAL_SKIPPED_BACKOFF.load(AtomicOrdering::Relaxed);
         enqueue_dial(addr, t.clone());
         until(30, "the failed peer to be skipped on a repeat", || {
@@ -1925,7 +1926,7 @@ mod per_engine_dial_tests {
         })
         .await;
         // Backing off now. The peer comes up, and is named again on purpose.
-        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let listener = peer.listen(16).unwrap();
         enqueue_explicit_dial(addr, t.clone());
         let accepted = tokio::time::timeout(Duration::from_secs(30), listener.accept()).await;
         assert!(
