@@ -59,6 +59,10 @@ struct Window {
     cap: usize,
     since: Option<Instant>,
     blocks: u32,
+    /// No rate measured yet: every block delivered earns one more, so the
+    /// window doubles each round trip. Held at the floor until the first
+    /// measure, a download spent its first half second at the floor's rate.
+    opening: bool,
 }
 
 impl Window {
@@ -68,6 +72,7 @@ impl Window {
             cap: MAX_PIPELINE,
             since: None,
             blocks: 0,
+            opening: true,
         }
     }
 
@@ -83,8 +88,12 @@ impl Window {
         self.blocks += 1;
         let took = now.saturating_duration_since(since);
         if took < WINDOW_EVERY {
+            if self.opening && self.size < self.cap {
+                self.size += 1;
+            }
             return;
         }
+        self.opening = false;
         let a_second = (f64::from(self.blocks) / took.as_secs_f64()) as usize;
         self.size = a_second.clamp(MAX_PIPELINE.min(self.cap), self.cap);
         self.since = Some(now);
@@ -2476,6 +2485,30 @@ mod release_tests {
 
     fn block() -> Vec<u8> {
         vec![0xA5; BLOCK_SIZE as usize]
+    }
+
+    /// Until its rate is measured, a peer earns a request per block it sends:
+    /// one far away is not held to 32 for the whole first measure.
+    #[test]
+    fn the_window_opens_with_the_first_blocks() {
+        let t = torrent(64, 4 << 20);
+        let mut a = peer(&t);
+        let now = Instant::now();
+        let send = |a: &mut DownloadState, n: u32, at: Instant| {
+            (0..n).for_each(|_| a.window.delivered(at));
+        };
+        send(&mut a, 32, now);
+        assert_eq!(a.pipeline(), MAX_PIPELINE, "it never said it takes more");
+        a.on_reqq(250);
+        send(&mut a, 32, now);
+        assert_eq!(a.pipeline(), 64, "twice as many after a round trip");
+        send(&mut a, 1000, now);
+        assert_eq!(a.pipeline(), 250, "no more than it takes");
+
+        a_second(&mut a, now, 40);
+        assert_eq!(a.pipeline(), 40, "its rate decides once measured");
+        send(&mut a, 32, now);
+        assert_eq!(a.pipeline(), 40);
     }
 
     /// Have the peer deliver `blocks` over a second, ending at `at`.
