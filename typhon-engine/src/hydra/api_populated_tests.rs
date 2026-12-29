@@ -63,11 +63,7 @@ macro_rules! populated_routes {
                 let (s, _h) = populated(concat!("pop-", stringify!($name)));
                 let resp =
                     super::$name(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
-                assert!(
-                    resp.status().is_success() || resp.status().is_client_error(),
-                    concat!(stringify!($name), " answered {:?}"),
-                    resp.status()
-                );
+                assert_eq!(resp.status(), StatusCode::OK, stringify!($name));
                 let _ = body_json(resp).await;
             }
         )+
@@ -158,42 +154,58 @@ async fn the_torrent_file_of_a_torrent_we_hold_comes_back() {
 
 /// ⭐⭐ A bulk action names its torrents. Acting on an EMPTY list must
 /// touch nothing -- a bulk that reads "no hashes" as "all of them" is how
-/// a whole library gets paused by an accidental click.
+/// a whole library gets started by an accidental click.
 #[tokio::test]
 async fn a_bulk_action_on_an_empty_list_touches_nothing() {
     let (s, _h) = populated("pop-bulkempty");
-    let before: Vec<String> = {
-        let store = s.store.lock().unwrap();
-        store.paused_hashes("race").unwrap_or_default()
-    };
+    let paused = || s.store.lock().unwrap().paused_hashes("race").unwrap();
+    let before = paused();
+    assert_eq!(before.len(), 2, "the fixture adds them stopped");
     let resp = super::race_pause_bulk(
         State(s.state.clone()),
         RawQuery(None),
         keyed(KEY),
-        r#"{"hashes":[]}"#.to_string(),
+        r#"{"hashes":[],"paused":false}"#.to_string(),
     )
     .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
-    let after: Vec<String> = {
-        let store = s.store.lock().unwrap();
-        store.paused_hashes("race").unwrap_or_default()
-    };
-    assert_eq!(before.len(), after.len(), "an empty bulk paused something");
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(paused(), before, "an empty bulk started something");
+
+    // The other bulk route refuses it: "all" has to be said.
+    let resp = super::race_bulk(
+        State(s.state.clone()),
+        RawQuery(None),
+        keyed(KEY),
+        r#"{"hashes":[],"action":"start"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(paused(), before, "an empty bulk started something");
 }
 
 /// A bulk action naming a real torrent acts on it, and on it only.
 #[tokio::test]
 async fn a_bulk_action_acts_on_the_torrents_it_names() {
     let (s, hashes) = populated("pop-bulkone");
-    let target = hashes[0].clone();
-    let resp = super::race_pause_bulk(
-        State(s.state.clone()),
-        RawQuery(None),
-        keyed(KEY),
-        serde_json::json!({"hashes": [target]}).to_string(),
-    )
-    .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    // The fixture adds them stopped: start the one named, then stop it.
+    for (paused, still_paused) in [
+        (false, vec![&hashes[1]]),
+        (true, vec![&hashes[0], &hashes[1]]),
+    ] {
+        let resp = super::race_pause_bulk(
+            State(s.state.clone()),
+            RawQuery(None),
+            keyed(KEY),
+            serde_json::json!({"hashes": [hashes[0]], "paused": paused}).to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut got = s.store.lock().unwrap().paused_hashes("race").unwrap();
+        got.sort();
+        let mut want: Vec<String> = still_paused.into_iter().cloned().collect();
+        want.sort();
+        assert_eq!(got, want, "paused: {paused}");
+    }
 }
 
 /// The listing and the shim must not disagree about how many torrents the
@@ -1010,14 +1022,14 @@ async fn reannouncing_with_no_runner_refuses_out_loud_rather_than_claiming_succe
         keyed(KEY),
     )
     .await;
-    assert!(
-        !resp.status().is_success(),
-        "a reannounce that cannot happen must not report success: {:?}",
-        resp.status()
+    assert_eq!(
+        resp.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a reannounce that cannot happen must not report success"
     );
     let body = body_json(resp).await;
     assert!(
-        body.get("error").is_some() || !body.to_string().is_empty(),
+        body["error"].as_str().is_some_and(|e| !e.is_empty()),
         "and it says why: {body}"
     );
 }

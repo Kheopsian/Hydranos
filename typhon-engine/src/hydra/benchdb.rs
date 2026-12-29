@@ -2265,7 +2265,8 @@ mod sample_tests {
         let payload = d
             .records_payload()
             .expect("an empty database still has a payload");
-        assert!(payload.is_object(), "got {payload}");
+        assert_eq!(payload["records"], serde_json::json!([]), "{payload}");
+        assert_eq!(payload["milestones"], serde_json::json!([]), "{payload}");
     }
 
     fn peak_upload_gbps(d: &BenchDb) -> f64 {

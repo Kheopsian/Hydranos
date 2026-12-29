@@ -210,8 +210,7 @@ async fn a_fresh_state_reports_zeroed_counters_rather_than_nothing() {
     let s = state_from("counters", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
     let (session, day, life) = session_and_day(&s.state);
     for (name, (ul, dl)) in [("session", session), ("day", day), ("life", life)] {
-        assert!(ul >= 0, "{name} upload is not negative");
-        assert!(dl >= 0, "{name} download is not negative");
+        assert_eq!((ul, dl), (0, 0), "{name}");
     }
 }
 

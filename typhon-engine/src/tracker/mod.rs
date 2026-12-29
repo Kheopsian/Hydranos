@@ -1547,10 +1547,9 @@ mod self_dial_tests {
             pushed.iter().any(|s| s == "93.184.216.34"),
             "got {pushed:?}"
         );
-        assert_eq!(
-            own.len(),
-            own.len(),
-            "the observed set is reported separately"
+        assert!(
+            !own.iter().any(|s| s == "93.184.216.34"),
+            "a pushed address is not reported as observed: {own:?}"
         );
 
         // Replacing the set REPLACES it: an address that is no longer ours

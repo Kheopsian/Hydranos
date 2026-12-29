@@ -2424,19 +2424,21 @@ mod gate_tests {
             Some("https://archive.example/files/"),
             false,
         );
+        // The fixture adds it stopped.
+        t.is_paused.store(false, Ordering::Relaxed);
         t.status
             .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
 
         mgr.webseed().queue.lock().unwrap().push_back(t.info_hash);
-        let got = next_candidate(&mgr);
-        if got.is_some() {
-            assert!(
-                mgr.webseed().claimed.contains(&t.info_hash),
-                "it is claimed"
-            );
-            // The queue is empty now, so a second worker gets nothing.
-            assert!(next_candidate(&mgr).is_none());
-        }
+        let got = next_candidate(&mgr).expect("an eligible torrent is handed out");
+        assert_eq!(got.info_hash, t.info_hash);
+        assert!(
+            mgr.webseed().claimed.contains(&t.info_hash),
+            "it is claimed"
+        );
+        // Queued again while the first worker has it: nobody else takes it.
+        mgr.webseed().queue.lock().unwrap().push_back(t.info_hash);
+        assert!(next_candidate(&mgr).is_none(), "handed out twice");
         let _ = std::fs::remove_dir_all(root);
     }
 

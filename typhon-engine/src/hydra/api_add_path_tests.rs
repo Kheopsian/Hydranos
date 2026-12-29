@@ -255,7 +255,7 @@ async fn the_qbit_preferences_are_an_object() {
         super::qbit_preferences(State(s.state.clone()), RawQuery(None), keyed(KEY)).await,
     )
     .await;
-    assert!(body.is_object(), "got {body}");
+    assert!(body["save_path"].is_string(), "got {body}");
 }
 
 /// `torrents/info` is the listing an *arr polls. On an empty node it is an
