@@ -377,6 +377,9 @@ pub struct TorrentManager {
     /// cannot be named from here; unset, events wait for the next scheduled
     /// announce, which is how every test and a trackerless engine run.
     announce_hook: std::sync::OnceLock<Arc<dyn Fn(InfoHash) + Send + Sync>>,
+    /// Told of each torrent added ready to announce (`announce_added`). Set by
+    /// the announcer.
+    added_hook: std::sync::OnceLock<Arc<dyn Fn(InfoHash) + Send + Sync>>,
     /// Told when the announced port moves after trackers were given one (a
     /// NAT-PMP renewal, gluetun's rotation, a rebind from the API): every
     /// tracker still hands peers the old port until each torrent's next
@@ -446,6 +449,21 @@ impl TorrentManager {
     /// without an announcer.
     pub fn announce_soon(&self, info_hash: &InfoHash) {
         if let Some(hook) = self.announce_hook.get() {
+            hook(*info_hash);
+        }
+    }
+
+    /// Install the announcer's "this one was just added" entry point. Once.
+    pub fn set_added_hook(&self, hook: Arc<dyn Fn(InfoHash) + Send + Sync>) {
+        let _ = self.added_hook.set(hook);
+    }
+
+    /// This torrent was just added and nothing holds it back: its first
+    /// announce may go out now rather than with the catalogue. The caller says
+    /// so once the add is over -- a check asked right after it would otherwise
+    /// start under an announce that called us a leecher of data we hold.
+    pub fn announce_added(&self, info_hash: &InfoHash) {
+        if let Some(hook) = self.added_hook.get() {
             hook(*info_hash);
         }
     }
@@ -837,6 +855,7 @@ impl TorrentManager {
             piece_mem: Default::default(),
             mark_writes: Default::default(),
             announce_hook: std::sync::OnceLock::new(),
+            added_hook: std::sync::OnceLock::new(),
             port_change_hook: std::sync::OnceLock::new(),
             completion_hook: std::sync::OnceLock::new(),
             state_db,

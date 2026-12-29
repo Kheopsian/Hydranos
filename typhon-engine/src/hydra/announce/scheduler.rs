@@ -112,6 +112,17 @@ const BOOT_DELAY: Duration = Duration::from_secs(5);
 /// the floor so a small catalogue still joins promptly.
 const MIN_NEW_PER_CYCLE: usize = 100;
 
+/// How many torrents just added may announce at once per cycle, instead of
+/// joining with the catalogue.
+///
+/// Someone who adds a torrent waits for its peers, and joining with the
+/// catalogue costs up to a cycle to be seen and another to be spread over it:
+/// 12 s at the median on ten races, 20 s at worst, before the tracker was even
+/// asked. A bulk add is what the quota and the spreading are for, however fast
+/// or slow it comes in: past this many, the rest of the cycle's adds join the
+/// ordinary way. Two a second at most, whatever is added.
+const NEW_AT_ONCE: usize = 20;
+
 /// How many torrents may join this cycle, given how many there are in total.
 ///
 /// `total / DEFAULT_INTERVAL` announces per second is what the catalogue will
@@ -273,6 +284,22 @@ struct State {
     /// The tracker this torrent is announced to first: the one whose
     /// concurrency limit it waits on.
     host: Arc<str>,
+}
+
+impl State {
+    /// A torrent that has not announced yet.
+    fn new(host: Arc<str>) -> Self {
+        Self {
+            first_announce: true,
+            forced_next: false,
+            in_flight: false,
+            port_stale: false,
+            epoch: 0,
+            last_bump: None,
+            interval_s: DEFAULT_INTERVAL.as_secs() as u32,
+            host,
+        }
+    }
 }
 
 /// A deadline in the heap. Ordered by time only; the hash breaks ties so the
@@ -571,6 +598,10 @@ impl Admission {
 /// back. It is given no lock and no shared state on purpose: everything the
 /// scheduler owns stays on this task.
 ///
+/// `added_rx` names each torrent as it is added, ready to announce
+/// (`admit_added`). One that is not sent, or not taken, is found by the next
+/// reconcile: nothing depends on it but the wait.
+///
 /// `port_changed` is notified when the announced port moves; the catalogue is
 /// then re-announced (`reannounce_all`). A `Notify`, so a port that flaps
 /// several times before the scheduler wakes costs one pass, not one each.
@@ -578,6 +609,7 @@ pub async fn run<C, F, Fut>(
     catalogue: Arc<C>,
     announce: Arc<F>,
     mut bump_rx: mpsc::Receiver<BumpReq>,
+    mut added_rx: mpsc::Receiver<InfoHash>,
     port_changed: Arc<tokio::sync::Notify>,
     admission: Arc<Admission>,
 ) where
@@ -600,6 +632,7 @@ pub async fn run<C, F, Fut>(
     let mut pool = Pool::default();
     let mut hosts: HashMap<String, Arc<str>> = HashMap::new();
     let mut waiting = Waiting::default();
+    let mut at_once = NEW_AT_ONCE;
 
     off_the_runtime(|| {
         reconcile_now(
@@ -680,6 +713,9 @@ pub async fn run<C, F, Fut>(
                     let _ = reply.send(outcome);
                 }
             }
+            Some(hash) = added_rx.recv() => {
+                admit_added(catalogue.as_ref(), &mut states, &mut heap, &mut hosts, hash, &mut at_once);
+            }
             _ = port_changed.notified() => {
                 let now = Instant::now();
                 let moved = off_the_runtime(|| reannounce_all(catalogue.as_ref(), &mut states, &mut heap, now));
@@ -693,6 +729,7 @@ pub async fn run<C, F, Fut>(
             _ = reconcile.tick() => {
                 let health = off_the_runtime(|| measure(&states, &heap, &pool, Instant::now()));
                 pool.adjust();
+                at_once = NEW_AT_ONCE;
                 health.publish(&admission, &pool);
                 off_the_runtime(|| reconcile_now(&catalogue, &mut states, &mut heap, &admission, &mut hosts, &mut waiting));
             }
@@ -1138,19 +1175,7 @@ fn reconcile_now<C: Catalogue>(
     // or the engine has just started, and both want the tracker told rather
     // than a thirty-minute wait.
     let mut admit = |states: &mut HashMap<InfoHash, State>, hash: InfoHash, host, at| {
-        states.insert(
-            hash,
-            State {
-                first_announce: true,
-                forced_next: false,
-                in_flight: false,
-                port_stale: false,
-                epoch: 0,
-                last_bump: None,
-                interval_s: DEFAULT_INTERVAL.as_secs() as u32,
-                host,
-            },
-        );
+        states.insert(hash, State::new(host));
         heap.push(Reverse(Deadline {
             at,
             info_hash: hash,
@@ -1298,6 +1323,48 @@ fn wait_for(state: &mut State, outcome: &Outcome, reopens: impl FnOnce() -> Dura
     }
 }
 
+/// Announce a torrent that was just added now, while `at_once` lasts.
+///
+/// Its first announce only: one already sent, or asked for by hand, is left
+/// as it is. Not a bump, so `BUMP_COOLDOWN` does not start: a small torrent is
+/// whole seconds later, and its `completed` must go out then. Everything else
+/// an announce obeys, it obeys: it waits for its tracker's slot, and the
+/// runner still refuses for a paused torrent or a tracker set aside.
+fn admit_added<C: Catalogue + ?Sized>(
+    catalogue: &C,
+    states: &mut HashMap<InfoHash, State>,
+    heap: &mut BinaryHeap<Reverse<Deadline>>,
+    hosts: &mut HashMap<String, Arc<str>>,
+    hash: InfoHash,
+    at_once: &mut usize,
+) {
+    if *at_once == 0 {
+        return;
+    }
+    let epoch = match states.entry(hash) {
+        // A reconcile took it first: its deadline, up to a cycle away, is
+        // replaced by this one.
+        std::collections::hash_map::Entry::Occupied(mut e) => {
+            let state = e.get_mut();
+            if !state.first_announce || state.in_flight || state.last_bump.is_some() {
+                return;
+            }
+            state.epoch += 1;
+            state.epoch
+        }
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(State::new(intern(hosts, catalogue.host_of(&hash))));
+            0
+        }
+    };
+    *at_once -= 1;
+    heap.push(Reverse(Deadline {
+        at: Instant::now(),
+        info_hash: hash,
+        epoch,
+    }));
+}
+
 /// Move one torrent to the head of the queue, out of band.
 ///
 /// Returns whether it was actually scheduled: a caller too soon after the last
@@ -1314,16 +1381,9 @@ fn bump_now(
     forced: bool,
 ) -> BumpOutcome {
     let now = Instant::now();
-    let state = states.entry(hash).or_insert_with(|| State {
-        first_announce: true,
-        forced_next: false,
-        in_flight: false,
-        port_stale: false,
-        epoch: 0,
-        last_bump: None,
-        interval_s: DEFAULT_INTERVAL.as_secs() as u32,
-        host: Arc::from(""),
-    });
+    let state = states
+        .entry(hash)
+        .or_insert_with(|| State::new(Arc::from("")));
     if let Some(last) = state.last_bump {
         let since = now.duration_since(last);
         if since < BUMP_COOLDOWN {
@@ -2673,6 +2733,236 @@ mod tests {
             "and it announces as a first announce"
         );
         assert_eq!(heap.len(), 1);
+    }
+
+    /// What `admit_added` works on, with a catalogue of one tracker.
+    struct Added {
+        states: HashMap<InfoHash, State>,
+        heap: BinaryHeap<Reverse<Deadline>>,
+        hosts: HashMap<String, Arc<str>>,
+        at_once: usize,
+    }
+
+    impl Added {
+        fn new() -> Self {
+            Self {
+                states: HashMap::new(),
+                heap: BinaryHeap::new(),
+                hosts: HashMap::new(),
+                at_once: NEW_AT_ONCE,
+            }
+        }
+
+        fn add(&mut self, hash: InfoHash) {
+            admit_added(
+                &OneTracker,
+                &mut self.states,
+                &mut self.heap,
+                &mut self.hosts,
+                hash,
+                &mut self.at_once,
+            );
+        }
+    }
+
+    struct OneTracker;
+    impl Catalogue for OneTracker {
+        fn hashes(&self) -> Vec<InfoHash> {
+            Vec::new()
+        }
+        fn host_of(&self, _: &InfoHash) -> String {
+            "tracker.example".into()
+        }
+    }
+
+    /// It waits for its own tracker's slot, like any other announce.
+    #[test]
+    fn an_added_torrent_is_due_now_on_its_own_tracker() {
+        let mut a = Added::new();
+        a.add(k("new"));
+        let Reverse(d) = a.heap.peek().expect("a deadline");
+        assert!(d.at <= Instant::now());
+        assert_eq!(&*a.states[&k("new")].host, "tracker.example");
+        assert!(a.states[&k("new")].first_announce);
+    }
+
+    /// A bulk add, one by one or not, must not become a burst: past the limit
+    /// the torrents are left to the catalogue, which spreads them.
+    #[test]
+    fn only_so_many_added_torrents_go_at_once() {
+        let mut a = Added::new();
+        for i in 0..500 {
+            a.add(nth(i));
+        }
+        assert_eq!(a.heap.len(), NEW_AT_ONCE);
+        assert_eq!(a.states.len(), NEW_AT_ONCE, "the rest is left to reconcile");
+    }
+
+    #[test]
+    fn an_added_torrent_already_scheduled_is_brought_forward_once() {
+        let mut a = Added::new();
+        a.states.insert(k("a"), State::new(Arc::from("")));
+        a.heap.push(Reverse(Deadline {
+            at: Instant::now() + RECONCILE,
+            info_hash: k("a"),
+            epoch: 0,
+        }));
+        a.add(k("a"));
+        let live: Vec<Instant> = a
+            .heap
+            .iter()
+            .filter(|Reverse(d)| d.epoch == a.states[&k("a")].epoch)
+            .map(|Reverse(d)| d.at)
+            .collect();
+        assert_eq!(live.len(), 1, "one live deadline, not two announces");
+        assert!(live[0] <= Instant::now());
+    }
+
+    #[test]
+    fn an_added_torrent_that_announced_is_left_alone() {
+        for (label, change) in [
+            ("sent", (|s| s.first_announce = false) as fn(&mut State)),
+            ("in flight", |s| s.in_flight = true),
+            ("bumped", |s| s.last_bump = Some(Instant::now())),
+        ] {
+            let mut a = Added::new();
+            let mut state = State::new(Arc::from(""));
+            change(&mut state);
+            a.states.insert(k("a"), state);
+            a.add(k("a"));
+            assert!(a.heap.is_empty(), "{label}");
+            assert_eq!(a.at_once, NEW_AT_ONCE, "{label}");
+        }
+    }
+
+    /// Torrents found by reconcile, and a tracker that answers at once.
+    struct Held(std::sync::Mutex<Vec<InfoHash>>);
+    impl Catalogue for Held {
+        fn hashes(&self) -> Vec<InfoHash> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    struct Running {
+        held: Arc<Held>,
+        added: mpsc::Sender<InfoHash>,
+        bump: mpsc::Sender<BumpReq>,
+        sent: Arc<std::sync::Mutex<Vec<(InfoHash, Instant)>>>,
+    }
+
+    impl Running {
+        /// The scheduler itself, just past its first reconcile.
+        async fn start() -> Self {
+            let held = Arc::new(Held(Default::default()));
+            let sent: Arc<std::sync::Mutex<Vec<(InfoHash, Instant)>>> = Default::default();
+            let log = sent.clone();
+            let announce = Arc::new(move |job: Job| {
+                let log = log.clone();
+                async move {
+                    let hash = hex_decode(&job.info_hash).unwrap();
+                    log.lock().unwrap().push((hash, Instant::now()));
+                    Outcome {
+                        info_hash: job.info_hash,
+                        ..answered(false)
+                    }
+                }
+            });
+            let (bump, bump_rx) = mpsc::channel(64);
+            let (added, added_rx) = mpsc::channel(64);
+            tokio::spawn(run(
+                held.clone(),
+                announce,
+                bump_rx,
+                added_rx,
+                Arc::new(tokio::sync::Notify::new()),
+                Arc::new(Admission::default()),
+            ));
+            tokio::time::sleep(BOOT_DELAY + Duration::from_secs(1)).await;
+            Self {
+                held,
+                added,
+                bump,
+                sent,
+            }
+        }
+
+        fn add(&self, hash: InfoHash) {
+            self.held.0.lock().unwrap().push(hash);
+            let _ = self.added.try_send(hash);
+        }
+
+        fn sent_within(&self, from: Instant, window: Duration) -> usize {
+            let sent = self.sent.lock().unwrap();
+            sent.iter().filter(|(_, at)| *at <= from + window).count()
+        }
+    }
+
+    /// ⭐ The wait a person sees between adding a torrent and its first peer.
+    /// And its `completed`, two seconds later, is not held by the cooldown of
+    /// a manual announce: two announces, no more, once the cycles have passed.
+    #[tokio::test(start_paused = true)]
+    async fn an_added_torrent_announces_at_once_and_its_completion_too() {
+        let r = Running::start().await;
+        let start = Instant::now();
+        r.add(k("a"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(r.sent_within(start, Duration::from_millis(100)), 1);
+
+        let (reply, answer) = oneshot::channel();
+        let _ = r
+            .bump
+            .send(BumpReq {
+                info_hash: k("a"),
+                forced: false,
+                reply: Some(reply),
+            })
+            .await;
+        assert_eq!(answer.await.unwrap(), BumpOutcome::Bumped);
+        tokio::time::sleep(3 * RECONCILE).await;
+        assert_eq!(r.sent.lock().unwrap().len(), 2);
+    }
+
+    /// Hundreds added in a row stay spread, and every one announces once.
+    #[tokio::test(start_paused = true)]
+    async fn a_bulk_add_stays_spread_and_each_torrent_announces_once() {
+        let r = Running::start().await;
+        let start = Instant::now();
+        for i in 0..300 {
+            r.add(nth(i));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            r.sent_within(start, Duration::from_secs(2)),
+            NEW_AT_ONCE,
+            "only the first ones go at once"
+        );
+        tokio::time::sleep(6 * RECONCILE).await;
+        let sent = r.sent.lock().unwrap();
+        let distinct: HashSet<InfoHash> = sent.iter().map(|(h, _)| *h).collect();
+        assert_eq!((sent.len(), distinct.len()), (300, 300));
+        // No second holds more than what goes at once and its even share.
+        let mut per_second: HashMap<u64, usize> = HashMap::new();
+        for (_, at) in sent.iter() {
+            *per_second.entry((*at - start).as_secs()).or_default() += 1;
+        }
+        let busiest = per_second.values().max().unwrap();
+        assert!(*busiest <= NEW_AT_ONCE + 30, "{busiest} in one second");
+    }
+
+    /// The limit is per cycle: the next one lets new torrents through again.
+    #[tokio::test(start_paused = true)]
+    async fn the_next_cycle_lets_added_torrents_through_again() {
+        let r = Running::start().await;
+        for i in 0..NEW_AT_ONCE {
+            r.add(nth(i));
+        }
+        tokio::time::sleep(RECONCILE + Duration::from_secs(1)).await;
+        let start = Instant::now();
+        r.add(k("later"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let sent = r.sent.lock().unwrap();
+        assert!(sent.iter().any(|(h, at)| *h == k("later") && *at >= start));
     }
 
     /// `n` torrents tracked, each due `due` from `now`.

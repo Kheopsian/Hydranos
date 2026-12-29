@@ -540,6 +540,13 @@ pub fn start(
             });
         }));
     }
+    // A torrent just added announces now, not when a reconcile finds it. Its
+    // own queue, so a bulk add takes no room from the events above; what does
+    // not fit joins with the catalogue.
+    let (added_tx, added_rx) = tokio::sync::mpsc::channel(64);
+    hook_manager.set_added_hook(Arc::new(move |ih: [u8; 20]| {
+        let _ = added_tx.try_send(ih);
+    }));
     // A new forwarded port (NAT-PMP renewal, gluetun, the API) reaches every
     // tracker now, spread out, not at each torrent's next interval (#116).
     let port_changed = Arc::new(tokio::sync::Notify::new());
@@ -548,7 +555,15 @@ pub fn start(
         hook_manager.set_port_change_hook(Arc::new(move || port_changed.notify_one()));
     }
     tokio::spawn(async move {
-        scheduler::run(catalogue, announce, bump_rx, port_changed, admission).await;
+        scheduler::run(
+            catalogue,
+            announce,
+            bump_rx,
+            added_rx,
+            port_changed,
+            admission,
+        )
+        .await;
     });
     bump_tx
 }

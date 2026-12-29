@@ -3751,6 +3751,10 @@ pub(crate) fn place_torrent_bytes(
     // order they end, and the earlier, emptier one could land last.
     if !claim.hold && add_recheck_wanted(seed_mode, engine.manager.any_file_exists(&info_hash)) {
         let _ = engine.manager.recheck(&info_hash);
+    } else if !paused {
+        // Nothing to wait for: neither a check, nor a proof (a held torrent is
+        // paused, and its start announces it), nor a person.
+        engine.manager.announce_added(&info_hash);
     }
 
     if claim.hold {
