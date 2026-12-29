@@ -475,7 +475,8 @@ jobs:
           # 7 900 lines no build compiles any more. Clean the workspace's
           # coverage artifacts first, so only what this tree builds is measured.
           cargo llvm-cov clean --workspace
-          cargo llvm-cov --workspace --locked --no-report
+          # 16 threads: the tests mostly wait, see `rust-windows`.
+          cargo llvm-cov --workspace --locked --no-report -- --test-threads=16
       - name: Interop tests under coverage
         working-directory: typhon-engine
         env:
