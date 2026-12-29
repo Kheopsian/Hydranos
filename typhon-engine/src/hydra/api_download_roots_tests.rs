@@ -525,13 +525,11 @@ async fn the_folder_picker_lists_only_under_a_download_root() {
     assert_eq!(code, StatusCode::OK, "{body}");
     assert!(body.contains("films") && body.contains("series"), "{body}");
 
-    let (code, body) = browse(root.join("missing").display().to_string()).await;
-    assert_eq!(code, StatusCode::NOT_FOUND, "{body}");
-
     let mut refused = Vec::new();
     for p in [
         outside.display().to_string(),
         outside.join("missing").display().to_string(),
+        root.join("missing").display().to_string(),
         format!("{}/../elsewhere", root.display()),
         "/".to_string(),
     ] {
