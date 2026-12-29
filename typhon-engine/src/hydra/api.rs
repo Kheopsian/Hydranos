@@ -20484,6 +20484,9 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .route("/metrics", get(get_metrics_gated))
         .route("/", get(crate::web::index))
         .route("/static/*path", get(crate::web::static_file))
+        .route("/v5", get(crate::web_v5::to_index))
+        .route("/v5/", get(crate::web_v5::index))
+        .route("/v5/*path", get(crate::web_v5::file))
         .route("/api/status", get(get_status))
         .route("/api/network/interfaces", get(get_network_interfaces))
         .route("/api/network/engines", get(get_network_engines))
@@ -20618,6 +20621,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
 /// `api_access_tests` pins the list.
 const OPEN_PATHS: &[&str] = &[
     "/",
+    "/v5",
     "/health",
     "/metrics",
     "/api/setup",
@@ -20633,7 +20637,7 @@ const OPEN_PATHS: &[&str] = &[
 ];
 
 fn is_open_path(path: &str) -> bool {
-    OPEN_PATHS.contains(&path) || path.starts_with("/static/")
+    OPEN_PATHS.contains(&path) || path.starts_with("/static/") || path.starts_with("/v5/")
 }
 
 /// Refuse by default.

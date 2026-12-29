@@ -19,14 +19,14 @@ find something missing.
 | Design: Daylight theme | todo | | Only the dark look is drawn |
 | Design: gaps in PLAN.md, section 5 | todo | | |
 | UI build in CI | todo | | |
-| UI build in the Dockerfile | todo | | |
-| UI build in releases, Linux and Windows | todo | | |
+| UI build in the Dockerfile | done | https://github.com/Kheopsian/Hydranos/pull/317 | A Node stage builds it; `HYDRANOS_REQUIRE_UI=1` stops an image without it |
+| UI build in releases, Linux and Windows | todo | | Set `HYDRANOS_REQUIRE_UI=1` there |
 | CI runs on pushes to `v5` | todo | | |
-| New UI served at `/v5/` | todo | | |
-| Tailwind CSS v4 and the tokens for both themes | todo | | PLAN.md, section 3. Daylight colours wait for the design |
+| New UI served at `/v5/` | done | https://github.com/Kheopsian/Hydranos/pull/317 | `web_v5.rs`. A daemon built without it says how to build it |
+| Tailwind CSS v4 and the tokens for both themes | done | https://github.com/Kheopsian/Hydranos/pull/317 | Daylight uses the v4 colours until the design draws it |
 | `:v5` image on every merge into `v5` | done | https://github.com/Kheopsian/Hydranos/pull/308 | Needs no git tag |
 | Daemon: interface settings on the server | todo | | Same UI on every device |
-| Translation files, filled from v4 | todo | | |
+| Translation files, filled from v4 | doing | https://github.com/Kheopsian/Hydranos/pull/317 | `web-v5/scripts/locales.mjs` fills them and lists what is missing. English and French are complete |
 
 ## Release fixes
 
@@ -45,33 +45,35 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Sign in, sign out, first password | todo | | |
-| Navigation, side menu and phone tab bar | todo | | |
-| Upload and download speed | todo | | |
-| Upload and download today | todo | | |
-| Upload and download, all time | todo | | |
-| Version and update badge | todo | | Badge not drawn yet |
-| Uptime and ratio | todo | | |
-| Exit IP and network paths panel | todo | | One row per engine |
-| Search from any page | todo | | New in v5 |
-| Themes: Abyss and Daylight | todo | | Slate, Ember and Kelp dropped; their users get Abyss |
-| Languages | todo | | All 7 kept; one file per language, short keys, i18next proposed (PLAN.md, section 3) |
+| Sign in, sign out, first password | done | https://github.com/Kheopsian/Hydranos/pull/317 | "Forgot it?" names `hydranos reset-password` |
+| Navigation, side menu and phone tab bar | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Pages still to build link to v4. Red counts to do |
+| Upload and download speed | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| Upload and download today | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| Upload and download, all time | done | https://github.com/Kheopsian/Hydranos/pull/317 | On a phone, in the first Overview card |
+| Version and update badge | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| Uptime and ratio | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
+| Search from any page | todo | | New in v5. Not in the header until it works |
+| Add torrent button | todo | | Not in the header until it works |
+| Themes: Abyss and Daylight | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Both work. The choice waits for the settings on the server; until then the last v4 choice of the browser |
+| Languages | doing | https://github.com/Kheopsian/Hydranos/pull/317 | i18next. The choice waits for the settings on the server, as for themes |
 | Private mode | todo | | Called Incognito in v4 |
 | Units, hidden tabs, landing page | todo | | Not in the design |
-| Startup progress, startup pause, launch notices | todo | | Not in the design |
+| Startup progress, startup pause, launch notices | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Progress done, not drawn in the design |
 | Restart needed banner | todo | | |
-| Controller without engines | todo | | Not in the design |
+| Controller without engines | todo | | Not in the design. Overview shows zeros for now |
 
 ## Overview
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Live speed and graph | todo | | |
-| Figures per engine | todo | | Several engines can share a role |
-| Storage | todo | | |
-| All-time upload and milestone | todo | | |
-| Records | todo | | |
-| "You need to act" list | todo | | New in v5 |
+| Live speed and graph | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| Figures per engine | done | https://github.com/Kheopsian/Hydranos/pull/317 | Summed per role |
+| Storage | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| All-time upload and milestone | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| Records | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
+| "You need to act" list | todo | | New in v5. Needs one new route; Storage has its place until then |
+| Busiest torrents and disks, on 2560 wide | todo | | New in v5 |
 
 ## Torrent lists, Race and Hoard
 

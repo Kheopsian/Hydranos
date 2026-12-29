@@ -100,6 +100,7 @@ mod volumes;
 mod walrepair;
 mod watch;
 mod web;
+mod web_v5;
 mod wgtun;
 mod wgtunnel;
 mod workers;
