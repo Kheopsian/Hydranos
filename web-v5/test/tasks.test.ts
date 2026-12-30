@@ -7,7 +7,7 @@ const picks = { list, view: "hoard", drop: vi.fn() } as unknown as TorrentPicks;
 const all: Selection = { by: "filters", filters: [], matched: 5, except: new Map() };
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 const progress = (over: object) =>
-  reply(200, { total: 5, done: 5, tally: { ok: 5 }, failed: 0, errors: [], finished: true, cancelled: false, ...over });
+  reply(200, { id: "sel01", action: "stop", total: 5, done: 5, tally: { ok: 5 }, failed: 0, errors: [], finished: true, cancelled: false, ...over });
 const asked = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>();
 
 beforeEach(() => {

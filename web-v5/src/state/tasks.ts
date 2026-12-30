@@ -81,9 +81,10 @@ async function follow(id: number, job: string, picks: TorrentPicks) {
   for (let pause = 150; ; pause = Math.min(POLL_MS, pause * 1.5)) {
     await wait(pause);
     try {
-      const now = await api<Progress>(`/api/selection/jobs/${job}`);
+      const now = await api<Progress & { id: string }>(`/api/selection/jobs/${job}`);
       misses = 0;
-      change(id, { ...now, trouble: undefined });
+      // Its id is the daemon's: the task keeps its own.
+      change(id, { ...now, id, trouble: undefined });
       if (now.finished) break;
     } catch (e) {
       // Refused for good, or only out of reach for now.
