@@ -106,7 +106,7 @@
   "startup.starting_workers": "Démarrage",
   "startup.progress": "{{done}} torrents sur {{total}}",
   "config.interface": "Interface",
-  "config.interface_note": "Ces choix vous suivent sur tous vos appareils.",
+  "config.interface_note": "Ce que vous choisissez ici vous suit sur tous vos appareils.",
   "config.theme": "Thème",
   "config.language": "Langue",
   "config.not_saved": "Non enregistré, réessayez.",
