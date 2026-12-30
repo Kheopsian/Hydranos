@@ -35,6 +35,7 @@ export function Header() {
   const role = ROLES.find((r) => r === page.value);
   // The engines are those of this instance; the Hoard list has the other nodes too.
   const torrents = role && roles && ((role === "hoard" ? hoard.total.value : null) ?? roles[role].torrents);
+  const kept = role === "hoard" && hoard.filters.value.length ? hoard.filtered.value : null;
   return (
     <>
       <header class="flex h-14 shrink-0 items-center gap-3.5 border-b border-line px-4 wide:h-16 wide:px-5">
@@ -45,7 +46,9 @@ export function Header() {
           {s && roles && (
             <p class="truncate text-xs text-muted md:text-[0.8125rem]">
               {typeof torrents === "number"
-                ? t("header.torrents", { count: torrents, n: count(torrents) })
+                ? kept !== null
+                  ? t("header.torrents_of", { count: torrents, kept: count(kept), n: count(torrents) })
+                  : t("header.torrents", { count: torrents, n: count(torrents) })
                 : t("header.uptime", { time: uptime(s.uptime) })}
             </p>
           )}

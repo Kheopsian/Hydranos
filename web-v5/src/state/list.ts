@@ -1,5 +1,6 @@
 import { batch, signal } from "@preact/signals";
-import type { Torrent, TorrentPage, TorrentStats } from "../api/types";
+import type { Facets, Torrent, TorrentPage, TorrentStats } from "../api/types";
+import { asQuery, type Filters } from "./filters";
 
 export const SORTS = [
   "added_time",
@@ -84,6 +85,8 @@ type Ask = (query: URLSearchParams) => Promise<TorrentPage>;
  */
 export function torrentList(ask: Ask) {
   const sort = signal<Sort>({ key: "added_time", ascending: false });
+  const filters = signal<Filters>([]);
+  const facets = signal<Facets | null>(null);
   const rows = signal<readonly Torrent[]>([]);
   /** The place of `rows[0]` in the list. */
   const offset = signal(0);
@@ -92,7 +95,7 @@ export function torrentList(ask: Ask) {
   /** The whole library, other nodes included. Null until the first answer. */
   const total = signal<number | null>(null);
   const failed = signal(false);
-  /** The rows are still those of the previous order. */
+  /** The rows are still those of the previous order or filters. */
   const stale = signal(false);
 
   let screen = { first: 0, last: 0 };
@@ -105,11 +108,13 @@ export function torrentList(ask: Ask) {
   /** Live figures newer than the page on its way, which would undo them. */
   let late: [agent: string, stats: readonly TorrentStats[]][] = [];
   let answered = "";
+  /** What the facets were counted for, and when. */
+  let counted = { question: "", at: 0 };
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const question = () => {
     const { key, ascending } = sort.value;
-    return new URLSearchParams({ sort: key, order: ascending ? "asc" : "desc" });
+    return new URLSearchParams({ sort: key, order: ascending ? "asc" : "desc", ...asQuery(filters.value) });
   };
 
   /** Whether the screen has its rows, or asking would bring the same ones. */
@@ -141,9 +146,11 @@ export function torrentList(ask: Ask) {
     const from = spanFor(screen.first, screen.last);
     query.set("offset", String(from));
     query.set("limit", String(SPAN));
+    // A scroll asks for rows only.
+    if (counted.question !== asked || Date.now() - counted.at >= REFRESH_SOON_MS) query.set("facets", "1");
     try {
       const page = await ask(query);
-      // An answer to the previous order is dropped; `again` is set by then.
+      // An answer to the previous question is dropped; `again` is set by then.
       if (asked === question().toString()) {
         answered = asked;
         batch(() => {
@@ -151,6 +158,10 @@ export function torrentList(ask: Ask) {
           offset.value = from;
           filtered.value = page.filtered;
           total.value = page.total;
+          if (page.facets) {
+            facets.value = page.facets;
+            counted = { question: asked, at: Date.now() };
+          }
           failed.value = false;
           stale.value = false;
           for (const [agent, stats] of late) apply(agent, stats);
@@ -165,6 +176,13 @@ export function torrentList(ask: Ask) {
     if (again || (!failed.value && !inHand())) void load();
     else if (missed && !failed.value) plan(CHANGED_MS);
     else plan(failed.value || MOVING.includes(sort.value.key) ? REFRESH_SOON_MS : REFRESH_MS);
+  };
+
+  /** Another question: its answer starts from the top. */
+  const reask = () => {
+    stale.value = question().toString() !== answered;
+    screen = { first: 0, last: screen.last - screen.first };
+    void load();
   };
 
   /** The library changed: ask soon, but not for each change. */
@@ -190,6 +208,8 @@ export function torrentList(ask: Ask) {
 
   return {
     sort,
+    filters,
+    facets,
     rows,
     offset,
     filtered,
@@ -199,9 +219,12 @@ export function torrentList(ask: Ask) {
 
     sortBy(next: Sort) {
       sort.value = next;
-      stale.value = question().toString() !== answered;
-      screen = { first: 0, last: screen.last - screen.first };
-      void load();
+      reask();
+    },
+
+    filterBy(next: Filters) {
+      filters.value = next;
+      reask();
     },
 
     /** The rows on screen, `last` excluded. */

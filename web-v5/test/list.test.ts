@@ -52,7 +52,7 @@ function daemon(size: number) {
       const settled = () => vi.advanceTimersByTimeAsync(0);
       asked.push({
         query: new URLSearchParams(query),
-        answer: () => (resolve({ total: size, filtered: size, rows }), settled()).then(() => {}),
+        answer: () => (resolve({ total: size, filtered: size, rows, facets: null }), settled()).then(() => {}),
         refuse: () => (reject(new Error("down")), settled()).then(() => {}),
       });
     });
@@ -125,7 +125,7 @@ test("a daemon that sends fewer rows than it counts is not asked in a loop", asy
   const asked: string[] = [];
   const list = torrentList(async (q) => {
     asked.push(q.toString());
-    return { total: 900, filtered: 900, rows: [row(1)] };
+    return { total: 900, filtered: 900, rows: [row(1)], facets: null };
   });
   const stop = list.watch();
   await vi.advanceTimersByTimeAsync(0);
@@ -172,6 +172,32 @@ test("many changes in a row ask once, and a hidden or closed page never", async 
   list.changed();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(d.asked).toHaveLength(2);
+});
+
+test("filters are asked for from the top, with fresh counts; a scroll asks for rows only", async () => {
+  const d = daemon(5000);
+  const list = torrentList(async (q) => {
+    const page = await d.ask(q);
+    return { ...page, facets: q.has("facets") ? ({ all: 1 } as TorrentPage["facets"]) : null };
+  });
+  const stop = list.watch();
+  await d.last().answer();
+  expect(list.facets.value?.all).toBe(1);
+  list.show(1000, 1030);
+  expect(d.last().query.has("facets")).toBe(false);
+  await d.last().answer();
+  expect(list.facets.value?.all).toBe(1);
+
+  list.filterBy([{ field: "tracker", value: "a.example", not: true }]);
+  expect(list.stale.value).toBe(true);
+  expect(Object.fromEntries(d.last().query)).toMatchObject({
+    tracker_not: "a.example",
+    offset: "0",
+    facets: "1",
+  });
+  await d.last().answer();
+  expect(list.stale.value).toBe(false);
+  stop();
 });
 
 test("a change during a request is asked for soon after it", async () => {
