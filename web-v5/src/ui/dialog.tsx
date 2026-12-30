@@ -44,7 +44,7 @@ export function Dialog(props: {
       </header>
       <div class="px-5 pb-5">{props.children}</div>
       {props.footer && (
-        <footer class="flex flex-wrap justify-end gap-2 border-t border-line bg-raised px-5 py-3">
+        <footer class="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-line bg-raised px-5 py-3">
           {props.footer}
         </footer>
       )}
