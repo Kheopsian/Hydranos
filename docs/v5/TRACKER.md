@@ -94,7 +94,7 @@ find something missing.
 |---|---|---|---|
 | Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 | Recheck, reannounce | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
-| Copy passkey, edit trackers, replace announce URL | todo | | |
+| Copy passkey, edit trackers, replace announce URL | doing | https://github.com/Kheopsian/Hydranos/pull/334 | Hoard only for now |
 | Change category, with or without moving files | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
 | Set location | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection. The folder is typed, no browser yet |
 | Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
@@ -111,7 +111,7 @@ find something missing.
 | General, speed and connections | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Hoard only for now |
 | Pieces map | doing | https://github.com/Kheopsian/Hydranos/pull/332 | The daemon gives a count, drawn as a bar |
 | Peers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
-| Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Editing still to do |
+| Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | |
 | Files | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Priority and recheck of one file |
 | Workflows that apply | todo | | With the Workflows page |
 | Race timeline | todo | | With the Race page |
