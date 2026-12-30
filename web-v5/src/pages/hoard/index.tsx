@@ -5,7 +5,7 @@ import { type Key, t } from "../../i18n";
 import { hoard, watchHoard } from "../../state/hoard";
 import { byRole } from "../../state/roles";
 import { phone, wide } from "../../state/screen";
-import { Chips, ClearAll, FilterBar } from "../../ui/torrents/filters/bar";
+import { Chips, ClearAll, FilterBar, useKeptFocus } from "../../ui/torrents/filters/bar";
 import { FilterPanel } from "../../ui/torrents/filters/panel";
 import { FilterSheet } from "../../ui/torrents/filters/sheet";
 import { TorrentRows } from "../../ui/torrents/rows";
@@ -33,8 +33,9 @@ function Figures() {
 
 /** Two rows of buttons on a phone, the filters that are on in the second. */
 function PhoneBar() {
+  const box = useKeptFocus<HTMLDivElement>(hoard);
   return (
-    <>
+    <div ref={box} class="flex flex-col gap-3">
       <div class="flex gap-2">
         <FilterSheet list={hoard} />
         <SortMenu list={hoard} />
@@ -44,7 +45,7 @@ function PhoneBar() {
           <Chips list={hoard} />
         </div>
       )}
-    </>
+    </div>
   );
 }
 

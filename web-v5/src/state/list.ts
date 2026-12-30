@@ -87,6 +87,9 @@ export function torrentList(ask: Ask) {
   const sort = signal<Sort>({ key: "added_time", ascending: false });
   const filters = signal<Filters>([]);
   const facets = signal<Facets | null>(null);
+  /** The first facets of this visit without a filter: they order the filters. */
+  const whole = signal<Facets | null>(null);
+  let settled = false;
   const rows = signal<readonly Torrent[]>([]);
   /** The place of `rows[0]` in the list. */
   const offset = signal(0);
@@ -160,6 +163,10 @@ export function torrentList(ask: Ask) {
           total.value = page.total;
           if (page.facets) {
             facets.value = page.facets;
+            if (!settled && !filters.value.length) {
+              whole.value = page.facets;
+              settled = true;
+            }
             counted = { question: asked, at: Date.now() };
           }
           failed.value = false;
@@ -210,6 +217,7 @@ export function torrentList(ask: Ask) {
     sort,
     filters,
     facets,
+    whole,
     rows,
     offset,
     filtered,
@@ -245,6 +253,7 @@ export function torrentList(ask: Ask) {
     /** Keep the list fresh while a page shows it. Returns the way to stop. */
     watch() {
       watched = true;
+      settled = false;
       const seen = () => void load();
       document.addEventListener("visibilitychange", seen);
       void load();

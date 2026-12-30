@@ -11,7 +11,7 @@ export interface Filter {
 }
 export type Filters = readonly Filter[];
 
-/** Without a category, or without a tag. */
+/** Without a tracker, a category or a tag. */
 export const NONE = "__none__";
 
 const SINGLE: readonly Field[] = ["search", "state"];
@@ -52,19 +52,35 @@ export interface Option {
   count: number;
 }
 
-const FAMILIES = { tracker: undefined, category: "uncategorized", tag: "untagged" } as const;
+const FAMILIES = { tracker: "no_tracker", category: "uncategorized", tag: "untagged" } as const;
 export type Family = keyof typeof FAMILIES;
 
+function counts(facets: Facets | null, field: Family): Map<string, number> {
+  const found = new Map(Object.entries(facets?.[field] ?? {}));
+  const none = facets?.[FAMILIES[field]];
+  if (none) found.set(NONE, none);
+  return found;
+}
+
 /**
- * The values of a family, the largest first. A value that is filtered on stays
- * listed when no torrent has it any more, or it could not be taken off.
+ * The values of a family, the largest of `whole` first: the counts of the
+ * unfiltered library as the page opened. Counts that move do not move the
+ * values under the pointer, and a value stays listed when its count falls to 0.
  */
-export function options(facets: Facets | null, filters: Filters, field: Family): Option[] {
-  const counts = new Map(Object.entries(facets?.[field] ?? {}));
-  const none = FAMILIES[field];
-  if (none && facets?.[none]) counts.set(NONE, facets[none]);
-  for (const f of filters) if (f.field === field && !counts.has(f.value)) counts.set(f.value, 0);
-  return [...counts]
-    .map(([value, count]) => ({ field, value, count }))
-    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+export function options(
+  facets: Facets | null,
+  whole: Facets | null,
+  filters: Filters,
+  field: Family,
+): Option[] {
+  const now = counts(facets, field);
+  const first = counts(whole, field);
+  const values = new Set([...first.keys(), ...now.keys()]);
+  // One that is on must stay, or it could not be taken off.
+  for (const f of filters) if (f.field === field) values.add(f.value);
+  return [...values]
+    .map((value) => ({ field, value, count: now.get(value) ?? 0 }))
+    .sort(
+      (a, b) => (first.get(b.value) ?? 0) - (first.get(a.value) ?? 0) || a.value.localeCompare(b.value),
+    );
 }

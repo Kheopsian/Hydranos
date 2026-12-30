@@ -7,11 +7,28 @@ import { t } from "../../../i18n";
 import { without } from "../../../state/filters";
 import type { TorrentList } from "../../../state/list";
 import { Choices, Groups } from "./choices";
-import { ABOUT, type Group, type GroupId, groups, said } from "./groups";
+import { ABOUT, type Group, type GroupId, groups, said, sum } from "./groups";
+
+/** A menu's width, w-72, and the margin of the page. */
+const WIDTH = 288 + 16;
+
+/** Keep the keyboard in `box` when the filter button it was on goes away. */
+export function useKeptFocus<E extends HTMLElement>(list: TorrentList) {
+  const box = useRef<E>(null);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (opened.current && document.activeElement === document.body)
+      box.current?.querySelector<HTMLElement>("button")?.focus();
+    opened.current = true;
+  }, [list.filters.value]);
+  return box;
+}
 
 /** A button that opens a small panel, closed by Escape or a press outside. */
 function Menu(props: { label: ComponentChildren; children: ComponentChildren }) {
   const open = useSignal(false);
+  /** Opens towards the left where the right has no room. */
+  const back = useSignal(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -25,6 +42,10 @@ function Menu(props: { label: ComponentChildren; children: ComponentChildren }) 
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
     };
+  }, [open.value]);
+  useLayoutEffect(() => {
+    const left = box.current?.getBoundingClientRect().left ?? 0;
+    back.value = left + WIDTH > innerWidth;
   }, [open.value]);
   return (
     <div
@@ -46,7 +67,7 @@ function Menu(props: { label: ComponentChildren; children: ComponentChildren }) 
         {props.label}
       </button>
       {open.value && (
-        <div class="absolute top-full left-0 z-20 mt-1 flex max-h-[min(28rem,60dvh)] w-72 flex-col gap-3 overflow-y-auto rounded-xl border border-line-strong bg-surface p-2 shadow-lg">
+        <div class={`absolute top-full z-20 mt-1 flex max-h-[min(28rem,60dvh)] w-72 flex-col gap-3 overflow-y-auto rounded-xl border border-line-strong bg-surface p-2 shadow-lg ${back.value ? "right-0" : "left-0"}`}>
           {props.children}
         </div>
       )}
@@ -60,11 +81,12 @@ export function Chips({ list }: { list: TorrentList }) {
       {list.filters.value.map((f) => {
         const name = said(f);
         const about = ABOUT[f.field];
+        const whole = about ? `${t(about)}: ${name}` : name;
         return (
           <button
             key={`${f.field} ${f.value}`}
             type="button"
-            aria-label={t("filter.off", { name })}
+            aria-label={t("filter.off", { name: whole })}
             onClick={() => list.filterBy(without(list.filters.value, f))}
             class="flex h-11 max-w-80 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-accent bg-accent/20 px-3 text-[0.8125rem] md:h-9 md:rounded-lg"
           >
@@ -94,15 +116,8 @@ const MENUS: readonly GroupId[] = ["status", "tracker", "category", "tag"];
 
 /** The filters where there is no room for the panel: a row of menus. */
 export function FilterBar({ list }: { list: TorrentList }) {
-  const all = groups(list.facets.value, list.filters.value);
-  const box = useRef<HTMLDivElement>(null);
-  const moved = useRef(false);
-  // The menu or chip that was pressed is gone: keep the keyboard in the bar.
-  useLayoutEffect(() => {
-    if (moved.current && document.activeElement === document.body)
-      box.current?.querySelector<HTMLElement>("button")?.focus();
-    moved.current = true;
-  }, [list.filters.value]);
+  const all = groups(list);
+  const box = useKeptFocus<HTMLDivElement>(list);
   const down = <ChevronDown size={14} aria-hidden="true" />;
   if (list.filters.value.length) {
     return (
@@ -122,8 +137,10 @@ export function FilterBar({ list }: { list: TorrentList }) {
       </div>
     );
   }
-  const need = all.find((g) => g.id === "act")?.choices.reduce((n, c) => n + (c.count ?? 0), 0) ?? 0;
-  const faults = all.filter((g: Group) => g.id === "act" || g.id === "clears");
+  const act = all.find((g) => g.id === "act");
+  const clears = all.find((g) => g.id === "clears");
+  const need = sum(act);
+  const faults = [act, clears].filter((g): g is Group => g !== undefined);
   return (
     <div ref={box} class="flex flex-wrap items-center gap-2">
       {all
@@ -133,7 +150,7 @@ export function FilterBar({ list }: { list: TorrentList }) {
             key={g.id}
             label={
               <>
-                {t(ABOUT[g.choices[0]!.field] ?? g.label)}
+                {t(g.menu)}
                 <span class="font-semibold text-text">{t(g.id === "status" ? "filter.all" : "filter.any")}</span>
                 {down}
               </>
@@ -144,12 +161,14 @@ export function FilterBar({ list }: { list: TorrentList }) {
             </div>
           </Menu>
         ))}
-      {need > 0 && (
+      {(need > 0 || sum(clears) > 0) && (
         <Menu
           label={
             <>
-              <span class="font-semibold text-text">{t("filter.need", { count: need, n: count(need) })}</span>
-              <TriangleAlert size={14} class="text-bad" aria-hidden="true" />
+              <span class="font-semibold text-text">
+                {need ? t("filter.need", { count: need, n: count(need) }) : t("filter.faults")}
+              </span>
+              {need ? <TriangleAlert size={14} class="text-bad" aria-hidden="true" /> : down}
             </>
           }
         >

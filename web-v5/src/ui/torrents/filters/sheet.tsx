@@ -38,7 +38,7 @@ export function FilterSheet({ list }: { list: TorrentList }) {
           </button>
         </header>
         <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
-          <Groups list={list} groups={groups(list.facets.value, list.filters.value)} />
+          <Groups list={list} groups={groups(list)} />
         </div>
         <footer class="flex shrink-0 gap-2 border-t border-line bg-raised px-4 py-2">
           <button
@@ -53,7 +53,7 @@ export function FilterSheet({ list }: { list: TorrentList }) {
             onClick={close}
             class="h-11 flex-1 cursor-pointer rounded-lg bg-accent font-semibold text-on-accent tabular-nums"
           >
-            {t("filter.show", { n: kept === null ? "" : count(kept) })}
+            {t("filter.show", { n: kept === null || list.stale.value ? "…" : count(kept) })}
           </button>
         </footer>
       </dialog>

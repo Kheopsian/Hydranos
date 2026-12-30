@@ -148,6 +148,8 @@
   "filter.other": "Other tracker errors",
   "filter.unreachable": "Tracker unreachable",
   "filter.throttled": "Rate-limited",
+  "filter.no_tracker": "No tracker",
+  "filter.faults": "Errors",
   "filter.no_category": "No category",
   "filter.no_tag": "Untagged",
   "sort.by": "Sort by",

@@ -65,6 +65,7 @@
   "filter.dead": "Muerto en el tracker",
   "filter.unreachable": "Tracker inaccesible",
   "filter.throttled": "Limitado por tasa",
+  "filter.no_tracker": "Sin tracker",
   "filter.no_category": "Sin categoría",
   "filter.no_tag": "Sin tag",
   "sign_in.username": "Usuario",

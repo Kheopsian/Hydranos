@@ -1,6 +1,7 @@
 import type { Facets } from "../../../api/types";
 import { type Key, t } from "../../../i18n";
 import type { Mark } from "../../../state/activity";
+import type { TorrentList } from "../../../state/list";
 import { type Family, type Field, type Filter, type Filters, held, NONE, options } from "../../../state/filters";
 
 /** One value to filter on. */
@@ -44,6 +45,7 @@ const STATUS: readonly Fixed[] = [
 const ACT: readonly Fixed[] = [
   { field: "error_class", value: "dead", label: "filter.dead", mark: "dead", count: fault("dead") },
   { field: "error_class", value: "auth", label: "filter.auth", mark: "dead", count: fault("auth"), rare: true },
+  // The daemon reads this one as a status, so it takes the place of another.
   { field: "state", value: "__error__", label: "filter.errors", mark: "error", count: (f) => f.torrent_error },
   { field: "error_class", value: "other", label: "filter.other", mark: "error", count: fault("other"), rare: true },
 ];
@@ -57,13 +59,15 @@ export type GroupId = "status" | "act" | "clears" | Family;
 export interface Group {
   id: GroupId;
   label: Key;
+  /** Its name on a menu, where it is about one value. */
+  menu: Key;
   choices: Choice[];
 }
 
-const NAMES: Record<Family, { label: Key; none?: Key }> = {
-  tracker: { label: "filter.trackers" },
-  category: { label: "filter.categories", none: "filter.no_category" },
-  tag: { label: "torrent.tags", none: "filter.no_tag" },
+const NAMES: Record<Family, { label: Key; menu: Key; none: Key }> = {
+  tracker: { label: "filter.trackers", menu: "torrent.tracker", none: "filter.no_tracker" },
+  category: { label: "filter.categories", menu: "torrent.category", none: "filter.no_category" },
+  tag: { label: "torrent.tags", menu: "torrent.tags", none: "filter.no_tag" },
 };
 
 function nameOf(field: Field, value: string): string {
@@ -94,19 +98,26 @@ const fixed = (list: readonly Fixed[], facets: Facets | null, filters: Filters):
     .map((f) => ({ ...f, name: t(f.label), count: facets && f.count(facets) }))
     .filter((f) => !f.rare || f.count || held(filters, f.field, f.value));
 
-export function groups(facets: Facets | null, filters: Filters): Group[] {
+export function groups(list: TorrentList): Group[] {
+  const facets = list.facets.value;
+  const filters = list.filters.value;
   const family = (id: Family): Group => ({
     id,
     label: NAMES[id].label,
-    choices: options(facets, filters, id).map((o) => ({ ...o, name: nameOf(id, o.value) })),
+    menu: NAMES[id].menu,
+    choices: options(facets, list.whole.value, filters, id).map((o) => ({ ...o, name: nameOf(id, o.value) })),
   });
   const all: Group[] = [
-    { id: "status", label: "filter.status", choices: fixed(STATUS, facets, filters) },
-    { id: "act", label: "filter.act", choices: fixed(ACT, facets, filters) },
-    { id: "clears", label: "filter.clears", choices: fixed(CLEARS, facets, filters) },
+    { id: "status", label: "filter.status", menu: "filter.status", choices: fixed(STATUS, facets, filters) },
+    { id: "act", label: "filter.act", menu: "filter.act", choices: fixed(ACT, facets, filters) },
+    { id: "clears", label: "filter.clears", menu: "filter.clears", choices: fixed(CLEARS, facets, filters) },
     family("tracker"),
     family("category"),
     family("tag"),
   ];
   return all.filter((g) => g.choices.length);
 }
+
+/** How many torrents a group is about. One with two of its faults counts twice. */
+export const sum = (group: Group | undefined) =>
+  group?.choices.reduce((n, c) => n + (c.count ?? 0), 0) ?? 0;

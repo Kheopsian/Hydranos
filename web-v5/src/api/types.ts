@@ -127,6 +127,7 @@ export interface Facets {
   pinned: number;
   uncategorized: number;
   untagged: number;
+  no_tracker: number;
   state: Record<string, number>;
   category: Record<string, number>;
   tracker: Record<string, number>;

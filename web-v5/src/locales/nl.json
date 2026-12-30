@@ -65,6 +65,7 @@
   "filter.dead": "Dood op de tracker",
   "filter.unreachable": "Tracker onbereikbaar",
   "filter.throttled": "Snelheidsbeperkt",
+  "filter.no_tracker": "Zonder tracker",
   "filter.no_category": "Geen categorie",
   "filter.no_tag": "Zonder tag",
   "sign_in.username": "Gebruikersnaam",
