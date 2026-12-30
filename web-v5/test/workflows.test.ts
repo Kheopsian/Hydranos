@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, test } from "vitest";
 import { loadLanguage } from "../src/i18n";
 import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, nextTo, type Node, put, type Rule, secondsOf, type Stand, type Workflow, wrongIn } from "../src/state/workflows";
-import { condition, current } from "../src/ui/workflow-words";
+import { condition, current, span } from "../src/ui/workflow-words";
 
 const cond = (field: string, op: string, value: string, more = {}): Node => ({ kind: "cond", field, op, value, ...more });
 const stored: Workflow = {
@@ -155,7 +155,19 @@ describe("what waits on a torrent", () => {
     expect(said({ field: "seeding_time", kind: "duration", value: "3d", current: 90_000 })).toEqual(["Time spent seeding is at least 3 d", "1 d 1 h"]);
     expect(said({ field: "user_paused", op: "eq", kind: "bool", value: "true", current: false })).toEqual(["Stopped by hand is yes", "no"]);
     expect(said({ field: "category", op: "eq", kind: "text", value: "", current: "films" })).toEqual(["Category is None", "films"]);
-    expect(said({ field: "progress", kind: "percent", value: "50", current: 100 })).toEqual(["Progress is at least 50.0%", "100%"]);
+    expect(said({ field: "progress", kind: "percent", value: "50", current: 100 })).toEqual(["Progress is at least 50%", "100%"]);
     expect(said({ field: "tag_age", op: "gt", kind: "duration", value: "36h", tag: "old", current: null })).toEqual(["Time since tagged (old) is more than 36 h", "–"]);
+    expect(said({ field: "progress", op: "gt", kind: "percent", value: "33.3", current: 1.46 })).toEqual(["Progress is more than 33.3%", "1.4%"]);
+    expect(said({ field: "upload_rate", op: "lt", kind: "size", value: "100KB", current: 2048 })).toEqual(["Upload speed is less than 100 KB/s", "2.00 KiB/s"]);
+    // A category is called what its owner calls it.
+    expect(said({ field: "category", op: "eq", kind: "text", value: "other", current: "dead" })).toEqual(["Category is other", "dead"]);
+    expect(said({ field: "tracker_error_class", op: "eq", kind: "text", value: "dead", current: "auth" })).toEqual(["Tracker error, on all its trackers is Not registered", "Refused passkey or account"]);
+  });
+  it("says for how long, and what must not be", () => {
+    const paused = { field: "user_paused", op: "eq", kind: "bool", value: "true", for_secs: 604_800 } as const;
+    expect(condition(stand(paused))).toBe("Stopped by hand is yes, for at least 7 d");
+    expect(condition(stand({ ...paused, due: 5 }))).toBe("Stopped by hand is yes");
+    expect(condition(stand({ negated: true }))).toBe("Not: Ratio is at least 1");
+    expect([span(604_800), span(864_437)]).toEqual(["7 d", "10 d 0 h"]);
   });
 });

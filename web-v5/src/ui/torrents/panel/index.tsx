@@ -241,7 +241,8 @@ function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; en
   const where = <Where row={row} detail={detail} />;
   const waits = (
     <Section title={t("wf.wait")}>
-      <Waits hash={row.info_hash} engine={engine} />
+      {/* Asked again when something it can be about changes. */}
+      <Waits key={`${row.state} ${row.category} ${row.tags?.join()}`} hash={row.info_hash} engine={engine} />
     </Section>
   );
   const stopped = row.state === "stopped";

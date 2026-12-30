@@ -478,7 +478,10 @@ export interface Stand {
   value: string;
   tag?: string;
   kind: Field["kind"];
+  /** Now, and for as long as it has to be. */
   holds: boolean;
+  /** The workflow needs it not to be true. */
+  negated?: boolean;
   current: string | number | boolean | string[] | null;
   /** On one that has to hold for some time, once it does. `since` is null until a run has seen it. */
   for_secs?: number;

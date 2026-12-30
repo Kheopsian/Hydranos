@@ -1,13 +1,13 @@
-import { Check, X } from "lucide-preact";
+import { Check, Clock, X } from "lucide-preact";
 import { usePolled } from "../../../api/poll";
 import { lap, moment } from "../../../format";
 import { t } from "../../../i18n";
 import { atLeastOne } from "../../../state/detail";
-import { lengthOf, readWaits, type Stand, type Wait } from "../../../state/workflows";
-import { condition, current, does, spell } from "../../workflow-words";
+import { readWaits, type Stand, type Wait } from "../../../state/workflows";
+import { condition, current, does, span } from "../../workflow-words";
 import { Note } from "./parts";
 
-/** What it says only changes with time, or when a workflow runs. */
+/** What it says changes with time, or when a workflow runs. */
 const LOOK_MS = 60_000;
 
 /** The workflows that act on a torrent once enough time has passed. */
@@ -43,18 +43,24 @@ function when({ ready, fires_at }: Wait, now: number): string {
 }
 
 function Line({ stand, now }: { stand: Stand; now: number }) {
-  const { holds, for_secs, due } = stand;
+  const { holds, negated = false, for_secs, due } = stand;
   const counting = for_secs !== undefined && due !== undefined;
   const done = counting ? Math.min(for_secs, Math.max(0, now - (stand.since ?? now))) : 0;
-  const Icon = holds ? Check : X;
+  // True, but not for long enough yet.
+  const [Icon, label, tone] =
+    counting && !holds
+      ? ([Clock, "wf.wait_counting", "text-accent"] as const)
+      : holds !== negated
+        ? ([Check, "wf.wait_fits", "text-good"] as const)
+        : ([X, "wf.wait_misses", "text-muted"] as const);
   return (
     <li class="flex gap-2">
-      <Icon size={14} role="img" aria-label={t(holds ? "wf.wait_true" : "wf.wait_false")} class={`mt-0.5 shrink-0 ${holds ? "text-good" : "text-muted"}`} />
+      <Icon size={14} role="img" aria-label={t(label)} class={`mt-0.5 shrink-0 ${tone}`} />
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap justify-between gap-x-3">
           <span class="wrap-anywhere">{condition(stand)}</span>
           <span class="text-muted wrap-anywhere tabular-nums">
-            {counting ? t("wf.wait_since", { done: lap(done), time: spell(lengthOf(for_secs)) }) : t("wf.wait_now", { value: current(stand) })}
+            {counting ? t("wf.wait_since", { done: done < for_secs ? lap(done) : span(for_secs), time: span(for_secs) }) : t("wf.wait_now", { value: current(stand) })}
           </span>
         </div>
         {counting && (
