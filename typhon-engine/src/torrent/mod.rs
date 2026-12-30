@@ -2,6 +2,7 @@ pub mod fastresume;
 pub mod merkle;
 pub mod meta;
 pub mod metainfo;
+pub mod piece_bytes;
 pub mod piece_picker;
 pub mod proof;
 pub mod rate;

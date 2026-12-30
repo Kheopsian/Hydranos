@@ -1111,21 +1111,15 @@ async fn drive_runs(
             }
 
             let taken = { picker.lock().unwrap().take_piece(index) };
-            let mut taken = match taken {
+            let taken = match taken {
                 Some(d) => d,
                 None => continue,
             };
-            let piece_data = taken.assemble();
             // Peers may have stored blocks of this piece while the run was in
             // flight: the bytes are then partly theirs, and a bad hash is
-            // judged as the peer path judges it. A copy is kept for that, and
-            // for a piece that failed before (a good copy convicts).
+            // judged as the peer path judges it.
             let shared = !taken.senders.is_empty();
-            let keep = if shared || picker.lock().unwrap().has_failed_record(index) {
-                Some(piece_data.clone())
-            } else {
-                None
-            };
+            let piece_data = taken.data.clone();
             let t_commit = std::time::Instant::now();
             let outcome =
                 crate::peer::download::commit_piece_outcome(t, disk, index, piece_data).await;
@@ -1137,17 +1131,12 @@ async fn drive_runs(
                     budget = budget.saturating_sub(1);
                     let mut p = picker.lock().unwrap();
                     p.end_parole(index);
-                    if let Some(good) = &keep {
-                        p.convict(index, good, taken.block_size);
-                    }
+                    p.convict(index, &taken.data, taken.block_size);
                 }
                 // A peer's blocks are in it: the failure is theirs to answer
                 // for, not the mirror's. The piece is on parole and the run
                 // goes on.
                 Commit::BadHash if shared => {
-                    if let Some(bad) = keep {
-                        taken.data = bad;
-                    }
                     picker.lock().unwrap().webseed_failed(index, &taken);
                 }
                 _ => {

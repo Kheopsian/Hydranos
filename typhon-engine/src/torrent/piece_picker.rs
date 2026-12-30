@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::meta::FileEntry;
+use super::piece_bytes::PieceBytes;
 
 /// qBittorrent's file priorities, the only ones Hydranos accepts.
 ///
@@ -510,10 +511,7 @@ pub struct PiecePicker {
 
 /// A piece handed over complete: its bytes and who sent which block.
 pub struct TakenPiece {
-    /// Its blocks in order, until `assemble` joins them.
-    blocks: Vec<Box<[u8]>>,
-    /// The bytes of a failed piece, put back to be remembered by.
-    pub data: Vec<u8>,
+    pub data: PieceBytes,
     /// Everyone who sent a block of it.
     pub senders: Vec<Owner>,
     pub block_size: u32,
@@ -521,31 +519,6 @@ pub struct TakenPiece {
     /// Where each sender connected from when the piece was taken: one may be gone
     /// by the time the piece is found bad.
     pub addrs: Vec<(Owner, std::net::IpAddr)>,
-}
-
-// Pieces joined on this thread.
-#[cfg(test)]
-thread_local!(pub(crate) static JOINED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-
-impl TakenPiece {
-    /// Its size in bytes, before `assemble`.
-    pub fn size(&self) -> u64 {
-        self.blocks.iter().map(|b| b.len() as u64).sum()
-    }
-
-    /// The piece in one buffer, each block freed as soon as it is copied in.
-    ///
-    /// Up to 16 MiB to copy: never under the picker's lock, which every session
-    /// of the torrent takes for each block it receives.
-    pub fn assemble(&mut self) -> Vec<u8> {
-        #[cfg(test)]
-        JOINED.with(|n| n.set(n.get() + 1));
-        let mut out = Vec::with_capacity(self.size() as usize);
-        for b in std::mem::take(&mut self.blocks) {
-            out.extend_from_slice(&b);
-        }
-        out
-    }
 }
 
 /// One block of a failed piece: which slot, who sent it, its hash.
@@ -1413,7 +1386,7 @@ impl PiecePicker {
     /// shared with the webseed and deliberately left as it is. It lives from
     /// here to the end of the write, for the one piece being committed.
     pub fn take_piece_data(&mut self, piece: u32) -> Option<Vec<u8>> {
-        self.take_piece(piece).map(|mut t| t.assemble())
+        self.take_piece(piece).map(|t| t.data.to_vec())
     }
 
     /// `take_piece_data`, with everyone who sent a block of it.
@@ -1433,8 +1406,7 @@ impl PiecePicker {
             .filter_map(|o| Some((*o, self.sessions.get(o).copied().flatten()?)))
             .collect();
         Some(TakenPiece {
-            blocks: p.blocks.into_iter().flatten().collect(),
-            data: Vec::new(),
+            data: PieceBytes::new(p.blocks.into_iter().flatten().collect()),
             senders: p.sources,
             block_size: p.block_size,
             block_src: p.block_src,
@@ -1477,7 +1449,6 @@ impl PiecePicker {
     /// Remember a piece that failed its hash, block by block (see `convict`).
     /// Bounded: a hostile swarm cannot make this grow without limit.
     pub fn record_failed(&mut self, piece: u32, t: &TakenPiece) {
-        use sha1::{Digest, Sha1};
         if t.block_size == 0 {
             return;
         }
@@ -1488,14 +1459,14 @@ impl PiecePicker {
                 .enumerate()
                 .filter_map(|(i, src)| {
                     let owner = (*src)?;
-                    let chunk = t.data.get(i * bs..((i + 1) * bs).min(t.data.len()))?;
+                    let at = (i * bs < t.data.len()).then_some(i * bs)?;
                     Some(FailedBlock {
                         index: i,
                         owner,
                         ip: self.sessions.get(&owner).copied().flatten().or_else(|| {
                             t.addrs.iter().find(|(o, _)| *o == owner).map(|(_, ip)| *ip)
                         }),
-                        hash: Sha1::digest(chunk).into(),
+                        hash: t.data.sha1(at..at + bs),
                     })
                 })
                 .collect();
@@ -1517,8 +1488,7 @@ impl PiecePicker {
     /// The piece passed: a block that failed attempts sent and that differs
     /// from the good one was bad, and its sender sent it. Those senders are
     /// convicted and their addresses banned. Returns them.
-    pub fn convict(&mut self, piece: u32, good: &[u8], block_size: u32) -> Vec<Owner> {
-        use sha1::{Digest, Sha1};
+    pub fn convict(&mut self, piece: u32, good: &PieceBytes, block_size: u32) -> Vec<Owner> {
         let Some(attempts) = self.failed.remove(&piece) else {
             return Vec::new();
         };
@@ -1528,11 +1498,8 @@ impl PiecePicker {
         }
         let mut culprits = Vec::new();
         for b in attempts.iter().flatten() {
-            let Some(chunk) = good.get(b.index * bs..((b.index + 1) * bs).min(good.len())) else {
-                continue;
-            };
-            let ok: [u8; 20] = Sha1::digest(chunk).into();
-            if ok != b.hash {
+            let at = b.index * bs;
+            if at < good.len() && good.sha1(at..at + bs) != b.hash {
                 if let Some(ip) =
                     b.ip.or_else(|| self.sessions.get(&b.owner).copied().flatten())
                 {
@@ -1794,8 +1761,7 @@ mod receive_block_tests {
             p.receive_block_from(piece, 16, &[2u8; 16], good),
             Block::Complete
         );
-        let mut taken = p.take_piece(piece).unwrap();
-        taken.data = taken.assemble();
+        let taken = p.take_piece(piece).unwrap();
         p.record_failed(piece, &taken);
     }
 
@@ -1817,7 +1783,7 @@ mod receive_block_tests {
             fail_piece(&mut p, piece, bad, good);
         }
         let convicting = (0..100u32)
-            .filter(|&piece| !p.convict(piece, &good_piece(), 16).is_empty())
+            .filter(|&piece| !p.convict(piece, &good_piece().into(), 16).is_empty())
             .count();
         assert_eq!(convicting, 64);
     }
@@ -1835,7 +1801,7 @@ mod receive_block_tests {
             p.register_owner(b, None);
             fail_piece(&mut p, 0, b, honest);
         }
-        let culprits = p.convict(0, &good_piece(), 16);
+        let culprits = p.convict(0, &good_piece().into(), 16);
         assert_eq!(culprits.len(), 4);
         assert!(bad[2..].iter().all(|b| culprits.contains(b)));
         assert!(!culprits.contains(&bad[0]) && !culprits.contains(&bad[1]));
@@ -1855,10 +1821,9 @@ mod receive_block_tests {
             p.receive_block_from(0, 16, &[2u8; 16], peer),
             Block::Complete
         );
-        let mut taken = p.take_piece(0).unwrap();
-        taken.data = taken.assemble();
+        let taken = p.take_piece(0).unwrap();
         p.record_failed(0, &taken);
-        assert!(p.convict(0, &good_piece(), 16).is_empty());
+        assert!(p.convict(0, &good_piece().into(), 16).is_empty());
         assert!(!p.is_convicted(peer));
     }
 
@@ -1876,8 +1841,7 @@ mod receive_block_tests {
         // The mirror's own copy of that block is dropped as a duplicate.
         assert_eq!(p.receive_block(0, 0, &[1u8; 16]), Block::Duplicate);
         assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
-        let mut taken = p.take_piece(0).unwrap();
-        taken.data = taken.assemble();
+        let taken = p.take_piece(0).unwrap();
         assert_eq!(taken.senders, vec![peer]);
         assert!(
             p.webseed_failed(0, &taken),
@@ -1885,7 +1849,7 @@ mod receive_block_tests {
         );
         assert!(p.is_on_parole(0));
         assert!(p.has_failed_record(0));
-        assert_eq!(p.convict(0, &good_piece(), 16), vec![peer]);
+        assert_eq!(p.convict(0, &good_piece().into(), 16), vec![peer]);
         assert!(p.is_convicted(peer));
     }
 
@@ -1897,8 +1861,7 @@ mod receive_block_tests {
         p.start_piece(0, 32, 16, web);
         p.receive_block(0, 0, &[0xFF; 16]);
         assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
-        let mut taken = p.take_piece(0).unwrap();
-        taken.data = taken.assemble();
+        let taken = p.take_piece(0).unwrap();
         assert!(!p.webseed_failed(0, &taken));
         assert!(!p.is_on_parole(0));
     }
@@ -1988,7 +1951,7 @@ mod receive_block_tests {
         p.register_owner(good, None);
         fail_piece(&mut p, 0, bad, good);
         p.forget_owner(bad);
-        assert_eq!(p.convict(0, &good_piece(), 16), vec![bad]);
+        assert_eq!(p.convict(0, &good_piece().into(), 16), vec![bad]);
         assert!(p.is_banned(ip));
         assert!(!p.is_convicted(bad));
     }

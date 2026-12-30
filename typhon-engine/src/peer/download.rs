@@ -9,6 +9,7 @@ use tracing::info;
 
 use crate::disk::DiskManager;
 use crate::torrent::meta::{PeerStats, TorrentState, TorrentStatus};
+use crate::torrent::piece_bytes::PieceBytes;
 use crate::torrent::piece_picker::{self, Block, Owner};
 
 const BLOCK_SIZE: u32 = 16384;
@@ -132,10 +133,6 @@ const ENDGAME_RECHECK: Duration = Duration::from_secs(10);
 /// blocks that are refused (a slot freed without the piece advancing) stops
 /// here instead of reserving a whole torrent.
 const MAX_STARTED_PIECES: usize = 32;
-
-/// Largest piece joined on a task of the runtime rather than on a thread made
-/// for blocking work.
-const ASSEMBLE_INLINE: u64 = 1 << 20;
 
 /// Blocks a second from which a peer is read in bulk (`is_fast_source`).
 const BULK_WINDOW: usize = 128;
@@ -1008,15 +1005,10 @@ impl DownloadState {
 
         if let Some(mut taken) = piece_data {
             let senders = std::mem::take(&mut taken.senders);
-            // The commit consumes the bytes. A copy is kept only for a piece
-            // that could need it afterwards: shared by several senders (it may
-            // fail, and is then remembered block by block), or one that failed
-            // before (a good copy now convicts whoever sent a different block).
-            let keeps = senders.len() > 1 || picker.lock().unwrap().has_failed_record(index);
             // Off this peer's books either way: the picker no longer holds it,
             // and blocks of it still queued are skipped by `wants_block`.
             self.started.remove(&index);
-            let len = taken.size();
+            let len = taken.data.len() as u64;
             self.landing += len;
             // Taken here and not when the work starts: dropped before its first
             // turn, it must still give the piece and the memory back.
@@ -1025,23 +1017,9 @@ impl DownloadState {
             let (torrent, disk) = (self.torrent.clone(), self.disk.clone());
             let (owner, addr) = (self.owner, self.addr);
             return Some(async move {
-                // Not in `receive`: the session would read nothing meanwhile.
-                let join = move || {
-                    let data = taken.assemble();
-                    let keep = keeps.then(|| data.clone());
-                    (taken, data, keep)
-                };
-                let joined = if len > ASSEMBLE_INLINE {
-                    tokio::task::spawn_blocking(join).await
-                } else {
-                    Ok(join())
-                };
-                let Ok((taken, data, keep)) = joined else {
-                    let end = LandedEnd::Missing;
-                    return Landed { index, len, end };
-                };
+                let data = taken.data.clone();
                 let how = commit_held(&torrent, &disk, index, data, reserved, writing).await;
-                let end = settle(&torrent, index, how, keep, taken, senders, owner, addr);
+                let end = settle(&torrent, index, how, &taken, senders, owner, addr);
                 Landed { index, len, end }
             });
         }
@@ -1140,9 +1118,9 @@ pub async fn commit_piece(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
     index: u32,
-    piece_data: Vec<u8>,
+    piece_data: impl Into<PieceBytes>,
 ) -> bool {
-    commit(torrent, disk, index, piece_data).await == Commit::Owned
+    commit(torrent, disk, index, piece_data.into()).await == Commit::Owned
 }
 
 /// `commit_piece`, saying how it ended: a hash that does not match is not a
@@ -1151,7 +1129,7 @@ pub async fn commit_piece_outcome(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
     index: u32,
-    piece_data: Vec<u8>,
+    piece_data: PieceBytes,
 ) -> Commit {
     commit(torrent, disk, index, piece_data).await
 }
@@ -1163,8 +1141,7 @@ fn settle(
     torrent: &TorrentState,
     index: u32,
     how: Commit,
-    keep: Option<Vec<u8>>,
-    mut taken: piece_picker::TakenPiece,
+    taken: &piece_picker::TakenPiece,
     senders: Vec<Owner>,
     owner: Owner,
     addr: Option<std::net::IpAddr>,
@@ -1177,10 +1154,7 @@ fn settle(
             let culprits = {
                 let mut p = picker.lock().unwrap();
                 p.end_parole(index);
-                match &keep {
-                    Some(good) => p.convict(index, good, taken.block_size),
-                    None => Vec::new(),
-                }
+                p.convict(index, &taken.data, taken.block_size)
             };
             if !culprits.is_empty() {
                 tracing::warn!(
@@ -1196,10 +1170,7 @@ fn settle(
         Commit::BadHash if senders.len() > 1 => {
             let mut p = picker.lock().unwrap();
             p.put_on_parole(index);
-            if let Some(bad) = keep {
-                taken.data = bad;
-                p.record_failed(index, &taken);
-            }
+            p.record_failed(index, taken);
             LandedEnd::Missing
         }
         // Every block of it came from this peer: the bad bytes are its. The
@@ -1257,7 +1228,7 @@ async fn commit(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
     index: u32,
-    piece_data: Vec<u8>,
+    piece_data: PieceBytes,
 ) -> Commit {
     let len = piece_data.len() as u64;
     let Some(picker) = torrent.picker.get() else {
@@ -1275,7 +1246,7 @@ async fn commit_held(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
     index: u32,
-    piece_data: Vec<u8>,
+    piece_data: PieceBytes,
     _reserved: WriteEnds,
     _writing: Option<piece_picker::WriteHold>,
 ) -> Commit {
@@ -2499,25 +2470,6 @@ mod release_tests {
 
     fn block() -> Vec<u8> {
         vec![0xA5; BLOCK_SIZE as usize]
-    }
-
-    /// The last block of a piece costs the session, and every session waiting
-    /// for the picker, no copy of the piece: it is joined by the work handed
-    /// back.
-    #[test]
-    fn a_piece_is_not_joined_while_the_session_waits() {
-        let joined = || piece_picker::JOINED.with(|n| n.get());
-        let t = torrent(1, PIECE);
-        let mut a = peer(&t);
-        let before = joined();
-        let mut work = None;
-        for (index, begin, _) in a.get_requests() {
-            work = a.receive(index, begin, &block());
-        }
-        let work = work.expect("the last block completes the piece");
-        assert_eq!(joined(), before, "joined while the session waited");
-        rt().block_on(work);
-        assert_eq!(joined(), before + 1);
     }
 
     /// Until its rate is measured, a peer earns a request per block it sends:

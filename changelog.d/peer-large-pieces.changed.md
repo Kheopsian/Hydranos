@@ -1,3 +1,3 @@
-- Faster downloads from several peers, most of all with large pieces: a finished
-  piece is put together aside, instead of holding up every connection of the
-  torrent while it is copied.
+- Faster downloads, most of all with large pieces, and less memory for them: a
+  finished piece is checked and written from the blocks it came in, without a
+  second copy, and holds up no other connection of the torrent.
