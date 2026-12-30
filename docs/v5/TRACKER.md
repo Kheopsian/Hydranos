@@ -83,8 +83,8 @@ find something missing.
 | Race table | todo | | |
 | Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Sorting done, not kept after a reload |
 | Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Hoard done, Race to do. Not kept after a reload |
-| Select several, select all matching | todo | | |
-| Bulk action progress | todo | | |
+| Select several, select all matching | doing | https://github.com/Kheopsian/Hydranos/pull/328 | Hoard done, Race to do |
+| Bulk action progress | doing | https://github.com/Kheopsian/Hydranos/pull/328 | Lost on a reload of the page |
 | Storage volumes | todo | | |
 | Race drain per volume, with history | todo | | |
 
@@ -92,8 +92,8 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Start, stop, force download | todo | | |
-| Recheck, reannounce | todo | | |
+| Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection. No right-click menu yet |
+| Recheck, reannounce | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 | Copy passkey, edit trackers, replace announce URL | todo | | |
 | Change category, with or without moving files | todo | | |
 | Set location | todo | | |
@@ -102,7 +102,7 @@ find something missing.
 | Sequential, first and last piece first, seed only | todo | | |
 | Duplicate or move to another engine or node | todo | | |
 | Export: .torrent files, hash list, CSV | todo | | |
-| Remove, with or without files | todo | | |
+| Remove, with or without files | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 
 ## Torrent panel
 
