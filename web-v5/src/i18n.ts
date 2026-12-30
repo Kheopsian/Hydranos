@@ -15,8 +15,8 @@ export const languages = {
 } as const;
 export type Language = keyof typeof languages;
 
-// `x_one` and `x_other` are asked for as `x`, with a count.
-type Plural<K> = K extends `${infer Base}_${"one" | "many" | "other"}` ? Base : K;
+// `x_one` and `x_other` are asked for as `x`, with a count. `x_ordinal_one` too, with `ordinal`.
+type Plural<K> = K extends `${infer Base}_ordinal_${string}` ? Base : K extends `${infer Base}_${"one" | "many" | "other"}` ? Base : K;
 export type Key = Plural<keyof typeof en>;
 
 const files = import.meta.glob<{ default: Record<string, string> }>([
@@ -94,7 +94,7 @@ export async function followLanguage(): Promise<void> {
   });
 }
 
-export function t(key: Key, values: Record<string, string | number> = {}): string {
+export function t(key: Key, values: Record<string, string | number | boolean> = {}): string {
   // Read so that a component redraws when the language changes.
   void language.value;
   return i18next.t(key as string, values) as string;

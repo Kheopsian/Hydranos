@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { ApiError } from "../../../api/client";
 import { usePolled } from "../../../api/poll";
-import type { Detail, Torrent } from "../../../api/types";
+import type { Detail, Role, Torrent } from "../../../api/types";
 import { bytes, count, decimal, moment, NONE, speed, uptime } from "../../../format";
 import { t } from "../../../i18n";
 import { activity } from "../../../state/activity";
@@ -17,6 +17,7 @@ import { ActionDialogs, type Asking } from "../actions/dialogs";
 import { useListAfter } from "../focus";
 import { MarkIcon, tone } from "../mark";
 import { Figures, Files, Peers, TrackerLines, Trackers, Where } from "./parts";
+import { Timeline } from "./timeline";
 
 interface Props {
   picks: TorrentPicks;
@@ -129,6 +130,7 @@ function Inside({ picks, at, onClose }: Props) {
               row={row}
               detail={detail}
               engine={engine}
+              role={picks.view}
               edit={() => (asking.value = { about: "edit_trackers", selection: one.now.value })}
             />
           </>
@@ -201,25 +203,29 @@ function Top({ row, detail }: { row: Torrent; detail: Detail | null }) {
   );
 }
 
-const TABS = ["summary", "peers", "files", "trackers"] as const;
-type Tab = (typeof TABS)[number];
+const TABS = {
+  race: ["timeline", "summary", "peers", "files", "trackers"],
+  hoard: ["summary", "peers", "files", "trackers"],
+} as const;
+type Tab = (typeof TABS)[Role][number];
 /** Kept from one torrent to the next. */
-let last: Tab = "summary";
+const last: Record<Role, Tab> = { race: "timeline", hoard: "summary" };
 
 interface Shown {
   row: Torrent;
+  role: Role;
   /** Change its trackers. */
   edit: () => void;
 }
 
-function Parts({ row, detail, engine, edit }: Shown & { detail: Detail | null; engine: string | null }) {
+function Parts({ row, role, detail, engine, edit }: Shown & { detail: Detail | null; engine: string | null }) {
   if (!detail || engine === null) return <Where row={row} detail={detail} />;
-  return <Known row={row} detail={detail} engine={engine} edit={edit} />;
+  return <Known row={row} role={role} detail={detail} engine={engine} edit={edit} />;
 }
 
-function Known({ row, detail, engine, edit }: Shown & { detail: Detail; engine: string }) {
+function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; engine: string }) {
   const id = useId();
-  const tab = useSignal<Tab>(last);
+  const tab = useSignal<Tab>(last[role]);
   const few = phone.value || huge.value;
   const moving = row.state === "downloading" || row.state === "checking_files";
   const list = useMemo(() => torrentFiles(row.info_hash, engine), []);
@@ -233,7 +239,9 @@ function Known({ row, detail, engine, edit }: Shown & { detail: Detail; engine: 
   }, [seen, moving]);
   const where = <Where row={row} detail={detail} />;
   const stopped = row.state === "stopped";
+  const tabs: readonly Tab[] = TABS[role];
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
+    timeline: <Timeline hash={row.info_hash} engine={engine} downloading={row.progress < 1 && !row.seed_only} />,
     peers: <Peers peers={detail.peers} first={few ? FEW : MANY} />,
     files: <Files list={list} downloads={!detail.seed_only} first={few ? FEW : MANY} />,
     trackers: <Trackers trackers={detail.trackers} stopped={stopped} edit={edit} />,
@@ -241,6 +249,7 @@ function Known({ row, detail, engine, edit }: Shown & { detail: Detail; engine: 
   if (few)
     return (
       <>
+        {role === "race" && <Section title={t("panel.timeline")}>{parts.timeline}</Section>}
         <Section title={t("panel.trackers")}>{parts.trackers}</Section>
         <Section title={t("panel.peers")} n={detail.peers.length}>
           {parts.peers}
@@ -257,10 +266,10 @@ function Known({ row, detail, engine, edit }: Shown & { detail: Detail; engine: 
     files: list.read.value?.files.length,
     trackers: detail.trackers.length,
   };
-  const show = (next: Tab) => (tab.value = last = next);
+  const show = (next: Tab) => (tab.value = last[role] = next);
   const keys = (e: KeyboardEvent) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-    const next = TABS[(TABS.indexOf(tab.value) + step + TABS.length) % TABS.length];
+    const next = tabs[(tabs.indexOf(tab.value) + step + tabs.length) % tabs.length];
     if (!step || !next) return;
     e.preventDefault();
     show(next);
@@ -269,7 +278,7 @@ function Known({ row, detail, engine, edit }: Shown & { detail: Detail; engine: 
   return (
     <>
       <div role="tablist" onKeyDown={keys} class="flex shrink-0 gap-4.5 border-b border-line">
-        {TABS.map((name) => (
+        {tabs.map((name) => (
           <button
             key={name}
             id={`${id}-${name}`}
