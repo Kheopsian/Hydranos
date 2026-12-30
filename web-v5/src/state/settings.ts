@@ -27,7 +27,10 @@ export function receive(all: Settings): void {
   saved.value = all;
 }
 
-/** Shown at once, taken back if the server refuses it. */
+/**
+ * Shown at once, taken back if the server refuses it. Fails only for the last
+ * choice of a setting: the refusal of one already replaced changes nothing.
+ */
 export function save(name: string, value: unknown): Promise<void> {
   const change: Change = { name, value };
   pending.value = { ...pending.value, [name]: change };
@@ -37,6 +40,8 @@ export function save(name: string, value: unknown): Promise<void> {
       await api("/api/ui/settings", { method: "PATCH", body: JSON.stringify({ [name]: value }) });
       // Only this one: the answer may be older than what the stream gave.
       saved.value = { ...saved.value, [name]: value };
+    } catch (e) {
+      if (isLast()) throw e;
     } finally {
       if (isLast()) {
         const { [name]: _, ...rest } = pending.value;

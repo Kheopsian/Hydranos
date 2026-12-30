@@ -6,13 +6,14 @@ import { Card, CardTitle } from "../ui/card";
 import { Select } from "../ui/select";
 
 export function Config() {
-  const refused = useSignal(false);
+  /** The settings whose last choice was not saved. */
+  const refused = useSignal<readonly string[]>([]);
   const change = async (name: string, value: string) => {
-    refused.value = false;
+    refused.value = refused.value.filter((n) => n !== name);
     try {
       await save(name, value);
     } catch {
-      refused.value = true;
+      refused.value = [...refused.value, name];
     }
   };
   return (
@@ -33,7 +34,7 @@ export function Config() {
           onChange={(v) => change("language", v)}
         />
         <p role="alert" class="text-bad empty:hidden">
-          {refused.value && t("config.not_saved")}
+          {refused.value.length > 0 && t("config.not_saved")}
         </p>
       </Card>
       <p class="text-muted">

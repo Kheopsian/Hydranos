@@ -67,3 +67,13 @@ test("going back to an earlier choice never shows the one in between", async () 
     expect(settings.value.theme).toBe("daylight");
   }
 });
+
+test("only the last choice of a setting reports a refusal", async () => {
+  api.mockRejectedValueOnce(new Error("no")).mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("no"));
+  const replaced = save("theme", "daylight");
+  const kept = save("theme", "abyss");
+  const other = save("language", "fr");
+  await expect(replaced).resolves.toBeUndefined();
+  await expect(kept).resolves.toBeUndefined();
+  await expect(other).rejects.toThrow("no");
+});
