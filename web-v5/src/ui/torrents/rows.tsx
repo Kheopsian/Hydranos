@@ -448,8 +448,8 @@ export function TorrentRows(props: {
       {/* Always there, or a screen reader would not say what appears in it. */}
       <p class="text-xs text-muted empty:-mt-3" role="status">
         {list.failed.value
-          ? t("hoard.not_fresh")
-          : known > REACH && t("hoard.reach", { n: count(REACH) })}
+          ? t("torrents.not_fresh")
+          : known > REACH && t("torrents.reach", { n: count(REACH) })}
       </p>
     </>
   );
@@ -467,7 +467,7 @@ function Loading() {
 function Unread({ list }: { list: TorrentList }) {
   return (
     <div class="flex flex-col items-center gap-3 py-20 text-center">
-      <p class="text-muted">{t("hoard.error")}</p>
+      <p class="text-muted">{t("torrents.error")}</p>
       <button
         type="button"
         onClick={list.retry}

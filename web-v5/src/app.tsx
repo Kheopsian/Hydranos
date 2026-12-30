@@ -5,12 +5,12 @@ import { access, api, ApiError, heldKey, open } from "./api/client";
 import { follow } from "./api/stream";
 import type { Startup } from "./api/types";
 import { Config } from "./pages/config";
-import { Hoard } from "./pages/hoard";
 import { More } from "./pages/more";
 import { Overview } from "./pages/overview";
 import { SignIn } from "./pages/sign-in";
 import { Starting, Unreachable } from "./pages/starting";
 import { Todo } from "./pages/todo";
+import { Hoard, Race } from "./pages/torrents";
 import { Header } from "./shell/header";
 import { SideMenu } from "./shell/menu";
 import { TabBar } from "./shell/tabbar";
@@ -20,7 +20,7 @@ import { phone } from "./state/screen";
 import { AddWindow } from "./ui/add";
 import { DropAnywhere } from "./ui/add/drop";
 
-const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, hoard: Hoard, config: Config, more: More };
+const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, config: Config, more: More };
 
 function Shell() {
   useEffect(follow, []);

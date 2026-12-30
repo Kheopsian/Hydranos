@@ -2,36 +2,36 @@ import { useSignal } from "@preact/signals";
 import { ChevronLeft, Search as Glass, SearchX, X } from "lucide-preact";
 import { useEffect, useId, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api/client";
-import type { Torrent, TorrentPage } from "../api/types";
+import type { Role, Torrent, TorrentPage } from "../api/types";
 import { bytes, count, decimal } from "../format";
 import { t } from "../i18n";
 import { activity } from "../state/activity";
-import { hoard } from "../state/hoard";
+import { libraries } from "../state/libraries";
 import { linkTo, openTorrent, page } from "../state/route";
+import { ROLES } from "../state/roles";
 import { torrentSearch } from "../state/search";
 import { MarkIcon } from "../ui/torrents/mark";
 
 const search = torrentSearch((role, query) => api<TorrentPage>(`/api/${role}/page?${query}`));
 
-type Hit = { role: "race" | "hoard"; row: Torrent } | { role: "hoard"; row?: undefined };
+/** Without a row, all the matches of the role. */
+type Hit = { role: Role; row?: Torrent };
 
 /** What the arrow keys walk through, in the order it is drawn. */
 function hits(): Hit[] {
   const found = search.found.value;
   if (!found) return [];
-  const { race, hoard } = found;
-  return [
-    ...race.rows.map((row): Hit => ({ role: "race", row })),
-    ...hoard.rows.map((row): Hit => ({ role: "hoard", row })),
-    ...(hoard.filtered > hoard.rows.length ? [{ role: "hoard" } as const] : []),
-  ];
+  return ROLES.flatMap((role) => {
+    const { rows, filtered } = found[role];
+    return [...rows.map((row): Hit => ({ role, row })), ...(filtered > rows.length ? [{ role }] : [])];
+  });
 }
 
 /** Open the torrent, or list every match. */
 function go({ role, row }: Hit) {
-  if (role === "hoard" && !row) hoard.filterBy([{ field: "search", value: search.found.value?.text ?? "" }]);
-  const torrent = role === "hoard" && row ? { hash: row.info_hash, agent: row.agent } : undefined;
-  if (torrent && page.peek() === "hoard") openTorrent(torrent);
+  if (!row) libraries[role].list.filterBy([{ field: "search", value: search.found.value?.text ?? "" }]);
+  const torrent = row && { hash: row.info_hash, agent: row.agent };
+  if (torrent && page.peek() === role) openTorrent(torrent);
   else location.hash = linkTo(role, torrent);
 }
 
@@ -74,7 +74,7 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
     }
   };
 
-  const group = (role: "race" | "hoard") => {
+  const group = (role: Role) => {
     const page = found?.[role];
     if (!page?.rows.length) return null;
     const some = page.filtered > page.rows.length;
@@ -117,7 +117,7 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
                 </>
               ) : (
                 <span class="text-[0.8125rem] font-semibold text-accent">
-                  {t("search.all_hoard", { n: count(page.filtered) })}
+                  {t(role === "race" ? "search.all_race" : "search.all_hoard", { n: count(page.filtered) })}
                 </span>
               )}
             </div>

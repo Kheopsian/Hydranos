@@ -31,7 +31,7 @@ addEventListener("hashchange", () => {
 
 export const page = computed(() => pageOf(hash.value));
 /** The torrent whose panel is open on this page. */
-export const opened = computed(() => (page.value === "hoard" ? placeIn(hash.value) : null));
+export const opened = computed(() => (page.value === "race" || page.value === "hoard" ? placeIn(hash.value) : null));
 export const linkTo = (to: Page, torrent?: Place) =>
   torrent ? `#/${to}/${torrent.hash}/${encodeURIComponent(torrent.agent)}` : `#/${to}`;
 

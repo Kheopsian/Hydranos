@@ -1,5 +1,5 @@
 import { computed, effect, signal, untracked } from "@preact/signals";
-import type { Torrent } from "../api/types";
+import type { Role, Torrent } from "../api/types";
 import { asQuery, type Filters } from "./filters";
 import { REACH, type TorrentList } from "./list";
 
@@ -103,7 +103,7 @@ function labelled(value: Selection, changed: Selection, label: Label): Selection
 }
 
 /** The selection as the daemon reads it. `expect` is the count the user saw. */
-export function asBody(s: Selection, view: string) {
+export function asBody(s: Selection, view: Role) {
   const items = (rows: Rows) => [...rows.values()].map(({ hash, agent }) => ({ hash, agent }));
   if (s.by === "rows") return { items: items(s.rows) };
   return {
@@ -122,7 +122,7 @@ interface Spot {
 }
 
 /** What is selected in a list, and the row the keyboard is on. `view` is the list's name for the daemon. */
-export function torrentPicks(list: TorrentList, view: string) {
+export function torrentPicks(list: TorrentList, view: Role) {
   const now = signal<Selection>(NOTHING);
   const spot = signal<Spot | null>(null);
   /** The place of the keyboard, or null before it or a press reached the list. */

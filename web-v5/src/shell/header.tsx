@@ -3,7 +3,7 @@ import { live, status } from "../api/stream";
 import { bytes, count, speed, uptime } from "../format";
 import { languageFailed, t } from "../i18n";
 import { addFiles } from "../state/add";
-import { hoard } from "../state/hoard";
+import { libraries } from "../state/libraries";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
@@ -35,9 +35,10 @@ export function Header() {
   const s = status.value;
   const roles = s && byRole(s.engines);
   const role = ROLES.find((r) => r === page.value);
-  // The engines are those of this instance; the Hoard list has the other nodes too.
-  const torrents = role && roles && ((role === "hoard" ? hoard.total.value : null) ?? roles[role].torrents);
-  const kept = role === "hoard" && hoard.filters.value.length && !hoard.stale.value ? hoard.filtered.value : null;
+  const list = role && libraries[role].list;
+  // The engines are those of this instance; the lists have the other nodes too.
+  const torrents = role && roles && (list?.total.value ?? roles[role].torrents);
+  const kept = list?.filters.value.length && !list.stale.value ? list.filtered.value : null;
   return (
     <>
       <header class="flex h-14 shrink-0 items-center gap-3.5 border-b border-line px-4 wide:h-16 wide:px-5">
