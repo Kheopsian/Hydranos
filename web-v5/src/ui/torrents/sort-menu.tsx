@@ -17,7 +17,7 @@ export function SortMenu({ list }: { list: TorrentList }) {
   const { key, ascending } = list.sort.value;
   const now = CHOICES.findIndex((c) => c.key === key && c.ascending === ascending);
   return (
-    <div class="relative self-start">
+    <div class="relative min-w-0 self-start">
       <select
         aria-label={t("sort.by")}
         value={now}
@@ -25,7 +25,7 @@ export function SortMenu({ list }: { list: TorrentList }) {
           const next = CHOICES[Number(e.currentTarget.value)];
           if (next) list.sortBy({ key: next.key, ascending: next.ascending });
         }}
-        class="h-9 cursor-pointer appearance-none rounded-full border border-line-strong bg-page pr-9 pl-3.5 text-[0.8125rem] font-semibold text-muted"
+        class="h-9 max-w-full cursor-pointer appearance-none text-ellipsis rounded-full border border-line-strong bg-page pr-9 pl-3.5 text-[0.8125rem] font-semibold text-muted"
       >
         {/* An order chosen on a wider screen that this menu does not offer. */}
         {now < 0 && <option value={-1}>{t("sort.by")}</option>}
