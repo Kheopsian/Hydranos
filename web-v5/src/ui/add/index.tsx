@@ -23,6 +23,7 @@ import {
 import { categories, readLabels, unread } from "../../state/labels";
 import { Dialog, DialogButton } from "../dialog";
 import { dragging } from "./drop";
+import { Magnets } from "./magnets";
 import { Switch } from "../switch";
 import { TextInput } from "../text-input";
 
@@ -158,6 +159,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
         {/* Several fields: Enter only sends a form that has a button. */}
         <button type="submit" hidden />
       </form>
+      <Magnets />
     </Dialog>
   );
 }
