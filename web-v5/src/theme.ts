@@ -1,5 +1,5 @@
 import { effect, signal } from "@preact/signals";
-import { settings } from "./state/settings";
+import { saved, settings } from "./state/settings";
 
 export const themes = { abyss: "Abyss", daylight: "Daylight" } as const;
 export type Theme = keyof typeof themes;
@@ -22,6 +22,7 @@ export function followTheme(): void {
   effect(() => {
     theme.value = themeFrom(settings.value.theme, first);
     document.documentElement.dataset.theme = theme.value;
-    if (isTheme(settings.value.theme)) localStorage.setItem(SEEN, theme.value);
+    // Not a choice still being saved: the server may refuse it.
+    if (isTheme(saved.value.theme)) localStorage.setItem(SEEN, saved.value.theme);
   });
 }

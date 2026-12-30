@@ -1,7 +1,7 @@
 import { effect, signal } from "@preact/signals";
 import i18next from "i18next";
 import en from "./locales/en.json";
-import { settings } from "./state/settings";
+import { saved, settings } from "./state/settings";
 
 /** Every language Hydranos ships, by its own name. */
 export const languages = {
@@ -77,11 +77,11 @@ export async function followLanguage(): Promise<void> {
   // A language file that does not load leaves the page in English.
   await loadLanguage(first).catch(() => loadLanguage("en"));
   effect(() => {
-    const wanted = settings.value.language;
-    const code = languageFrom(wanted, first);
-    if (code === wanted) localStorage.setItem(SEEN, code);
+    const held = saved.value.language;
+    // Not a choice still being saved: the server may refuse it.
+    if (typeof held === "string" && isLanguage(held)) localStorage.setItem(SEEN, held);
     // Asked again even for the language on screen: another may be loading.
-    loadLanguage(code).catch(() => {});
+    loadLanguage(languageFrom(settings.value.language, first)).catch(() => {});
   });
 }
 

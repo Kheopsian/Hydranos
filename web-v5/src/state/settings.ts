@@ -4,7 +4,7 @@ import { api } from "../api/client";
 type Settings = Readonly<Record<string, unknown>>;
 
 /** What the server holds. It gives all of it on the live stream. */
-const saved = signal<Settings>({});
+export const saved = signal<Settings>({});
 /** Changes on their way there, already shown. */
 const pending = signal<Settings>({});
 
