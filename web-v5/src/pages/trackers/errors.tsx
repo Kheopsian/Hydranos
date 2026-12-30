@@ -3,20 +3,14 @@ import { useEffect } from "preact/hooks";
 import { count, uptime } from "../../format";
 import { t } from "../../i18n";
 import { type Faults, readFaults } from "../../state/announce";
-import { cleaned } from "../../state/detail";
+import { cleaned, once } from "../../state/detail";
 import { libraries } from "../../state/libraries";
 import { linkTo } from "../../state/route";
 import { Dialog } from "../../ui/dialog";
 import { faultWords, nameOf, roleOf } from ".";
 
-/** Both address families often fail the same way: said once. */
-export function once(message: string): string {
-  const [, v4, v6] = /^v4: (.*) \| v6: (.*)$/s.exec(message) ?? [];
-  return v4 !== undefined && v4 === v6 ? v4 : message;
-}
-
 /** What a tracker answered in the last hour, in its own words. */
-export function ErrorsDialog({ host, onClose }: { host: string; onClose: () => void }) {
+export function ErrorsDialog({ host, name, onClose }: { host: string; name: string; onClose: () => void }) {
   const read = useSignal<Faults | "failed" | null>(null);
   const ask = () => {
     read.value = null;
@@ -27,7 +21,10 @@ export function ErrorsDialog({ host, onClose }: { host: string; onClose: () => v
   };
   useEffect(ask, []);
   const now = read.value;
-  /** The list of the engine, with only the torrents that got these errors. */
+  /**
+   * The list its engine is in, with the torrents whose last announce failed that
+   * way. The daemon filters on the first tracker of each one.
+   */
   const show = (engine: string, classes: readonly string[]) => {
     const role = roleOf(engine);
     libraries[role].list.filterBy([
@@ -37,7 +34,7 @@ export function ErrorsDialog({ host, onClose }: { host: string; onClose: () => v
     location.hash = linkTo(role);
   };
   return (
-    <Dialog title={t("trackers.errors_title", { host })} onClose={onClose}>
+    <Dialog title={t("trackers.errors_title", { host: name })} onClose={onClose}>
       <div class="flex flex-col gap-4 text-[0.8125rem]">
         {now === null ? (
           <p class="text-muted">{t("add.reading")}</p>
@@ -73,7 +70,7 @@ export function ErrorsDialog({ host, onClose }: { host: string; onClose: () => v
                   <ul class="pt-1">
                     {kind.samples.map((s, i) => (
                       <li key={i} class="border-t border-line py-1.5 first:border-t-0">
-                        <p class="wrap-anywhere">{cleaned(once(s.message))}</p>
+                        <p class="wrap-anywhere">{once(cleaned(s.message))}</p>
                         <p class="truncate text-xs text-muted" title={s.name}>
                           {[
                             t("trackers.times", { count: s.count, n: count(s.count) }),
@@ -91,6 +88,7 @@ export function ErrorsDialog({ host, onClose }: { host: string; onClose: () => v
             }),
           )
         )}
+        {now && now !== "failed" && now.engines.length > 0 && <p class="text-xs text-muted">{t("trackers.show_note")}</p>}
       </div>
     </Dialog>
   );

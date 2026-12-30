@@ -1,9 +1,9 @@
 import { useSignal } from "@preact/signals";
 import { ArrowDown, ArrowUp, ChevronRight } from "lucide-preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { status } from "../../api/stream";
 import type { Role } from "../../api/types";
-import { bytes, count, NONE, speed } from "../../format";
+import { bytes, count, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import {
   readTrackers,
@@ -48,7 +48,7 @@ export const TONE: Record<Standing, { dot: string; label: Key }> = {
   muted: { dot: "bg-muted", label: "trackers.muted" },
 };
 
-const CLASSES = ["rate_limited", "timeout", "invalid_passkey", "unknown_torrent", "dns", "connect", "http_error", "udp_proxied"] as const;
+const CLASSES = ["rate_limited", "timeout", "invalid_passkey", "unknown_torrent", "dns", "connect", "http_error", "udp_proxied", "refused"] as const;
 /** What went wrong, and how often. */
 export function faultWords(kind: string, n: number): string {
   const known = CLASSES.find((c) => c === kind);
@@ -56,13 +56,15 @@ export function faultWords(kind: string, n: number): string {
 }
 
 /** The line under its name: what it does wrong, or that it is fine. */
-function told({ standing, faults, ip_mode }: Tracker): string {
+function told({ standing, faults, errors, unlisted, ip_mode }: Tracker): string {
+  if (errors === null) return t("trackers.errors_unknown");
   const words = faults.map(({ engine, classes }) =>
     t("trackers.on_engine", {
       what: classes.slice(0, 2).map((c) => faultWords(c.class, c.count)).join(", "),
       engine: nameOf(engine),
     }),
   );
+  if (unlisted) words.unshift(t(`trackers.lists_no_${unlisted.family}`, { engine: nameOf(unlisted.engine) }));
   if (!words.length) words.push(t(standing === "never" ? "trackers.never_hint" : "trackers.no_alert"));
   if (ip_mode === "v4" || ip_mode === "v6") words.push(t(`trackers.only_${ip_mode}`));
   return words.join(". ");
@@ -73,6 +75,16 @@ export function Trackers() {
   const sort = useSignal<{ key: SortKey; up: boolean }>({ key: "torrents", up: false });
   const open = useSignal<string | null>(null);
   const page = useRef<HTMLDivElement>(null);
+  // A tracker that changes group is drawn anew, and would lose the focus.
+  const had = document.activeElement;
+  useLayoutEffect(() => {
+    // A dialog gives it back by itself.
+    if (!(had instanceof HTMLElement) || had.isConnected || had.closest("dialog") || document.activeElement !== document.body) return;
+    const row = had.dataset.host && rowOf(had.dataset.host);
+    (row || page.current?.querySelector<HTMLElement>("aside"))?.focus({ preventScroll: true });
+  });
+  const rowOf = (host: string) =>
+    [...(page.current?.querySelectorAll<HTMLElement>("[data-host]") ?? [])].find((b) => b.dataset.host === host);
   const all = trackers.value;
   if (!all)
     return trackersFailed.value ? (
@@ -84,7 +96,7 @@ export function Trackers() {
   const shown = all
     .filter((x) => !x.hidden)
     .sort((a, b) => {
-      const by = key === "host" ? a.host.localeCompare(b.host) : a[key] - b[key];
+      const by = key === "host" ? a.host.localeCompare(b.host) : (a[key] ?? -1) - (b[key] ?? -1);
       return (up ? by : -by) || a.host.localeCompare(b.host);
     });
   const hidden = all.length - shown.length;
@@ -92,9 +104,7 @@ export function Trackers() {
   const close = () => {
     const host = open.value;
     open.value = null;
-    queueMicrotask(() =>
-      [...(page.current?.querySelectorAll<HTMLElement>("[data-host]") ?? [])].find((b) => b.dataset.host === host)?.focus(),
-    );
+    if (host) queueMicrotask(() => rowOf(host)?.focus());
   };
   const sortBy = (next: SortKey) =>
     (sort.value = next === key ? { key, up: !up } : { key: next, up: next === "host" });
@@ -190,7 +200,7 @@ function Line({ tracker, here, onOpen }: { tracker: Tracker; here: boolean; onOp
           aria-current={here || undefined}
           class="block w-full cursor-pointer truncate text-left text-sm font-semibold"
         >
-          {tracker.host}
+          {tracker.name}
         </button>
         <p class="truncate text-xs text-muted" title={told(tracker)}>
           {told(tracker)}
@@ -212,7 +222,7 @@ const FEW = 8;
 /** What each one was sent since the first day, by role. */
 function Totals({ trackers }: { trackers: readonly Tracker[] }) {
   const all = useSignal(false);
-  const list = trackers.filter((x) => x.uploaded > 0).sort((a, b) => b.uploaded - a.uploaded);
+  const list = trackers.flatMap(({ uploaded, ...x }) => (uploaded ? [{ ...x, uploaded }] : [])).sort((a, b) => b.uploaded - a.uploaded);
   const most = list[0]?.uploaded;
   if (!most) return null;
   const shown = all.value ? list : list.slice(0, FEW);
@@ -237,12 +247,12 @@ function Totals({ trackers }: { trackers: readonly Tracker[] }) {
               title={`${t("nav.hoard")} ${bytes(hoard)}, ${t("nav.race")} ${bytes(race)}`}
               class="flex items-center gap-3 py-1"
             >
-              <span class="w-2/5 max-w-60 truncate">{x.host}</span>
+              <span class="w-2/5 max-w-60 truncate">{x.name}</span>
               <svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true" class="h-3 min-w-0 flex-1">
                 <rect width={(hoard / most) * 1000} height="12" class="fill-hoard" />
                 <rect x={(hoard / most) * 1000} width={(race / most) * 1000} height="12" class="fill-race" />
               </svg>
-              <span class="w-20 text-right font-semibold tabular-nums">{x.uploaded ? bytes(x.uploaded) : NONE}</span>
+              <span class="w-20 text-right font-semibold tabular-nums">{bytes(x.uploaded)}</span>
             </li>
           );
         })}
@@ -257,6 +267,7 @@ function Totals({ trackers }: { trackers: readonly Tracker[] }) {
           {all.value ? t("race.fewer") : t("panel.show_more", { n: count(list.length - FEW) })}
         </button>
       )}
+      <p class="pt-2 text-xs text-muted">{t("trackers.first_only")}</p>
     </section>
   );
 }

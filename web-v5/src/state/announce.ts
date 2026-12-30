@@ -15,6 +15,9 @@ export interface TrackerRow {
   passkey_set: boolean;
   passkey_unplaced: boolean;
   hidden: boolean;
+  muted: boolean;
+  /** When it last answered. `status` forgets it once another tracker of the same torrents has answered. */
+  interval_seen_at: number | null;
 }
 interface HostHealth {
   errors?: { class: string; count: number }[];
@@ -33,38 +36,43 @@ export interface TrackerFigures {
 }
 
 export const STANDINGS = ["red", "amber", "failing", "ok", "never", "muted"] as const;
-/** How a tracker does. `failing`: no answer yet, for a reason the daemon gives no weight. */
+/** How a tracker does. `failing`: no answer yet, for a reason the daemon gives no weight. `never`: nothing to tell. */
 export type Standing = (typeof STANDINGS)[number];
 
 export interface Tracker extends TrackerRow {
+  /** Its host, without the user part it can have, which can be a passkey. */
+  name: string;
   standing: Standing;
+  answered: boolean;
   /** Errors of the last hour, by engine, the most frequent first. */
   faults: readonly { engine: string; classes: readonly { class: string; count: number }[] }[];
-  errors: number;
-  /** The address family it does not list us under. */
-  unlisted: "v4" | "v6" | null;
+  /** Null when they could not be read. */
+  errors: number | null;
+  /** The address family it does not list an engine under. */
+  unlisted: { engine: string; family: "v4" | "v6" } | null;
   figures: readonly TrackerFigures[];
-  upload: number;
-  download: number;
-  uploaded: number;
-  downloaded: number;
-  seedSize: number;
+  /** Null when they could not be read, and so the four others. */
+  upload: number | null;
+  download: number | null;
+  uploaded: number | null;
+  downloaded: number | null;
+  seedSize: number | null;
 }
 
 export type Health = Record<string, { hosts?: Record<string, HostHealth> }>;
 
 const WEIGHT = ["red", "amber", "muted"] as const;
 
-/** One tracker for all the engines: the worst they say of it holds. */
+/** One tracker for all the engines: the worst they say of it holds. Null for what could not be read. */
 export function trackersOf(
   rows: readonly TrackerRow[],
-  health: Health,
-  figures: readonly TrackerFigures[],
+  health: Health | null,
+  figures: readonly TrackerFigures[] | null,
 ): Tracker[] {
   const mine = new Map<string, TrackerFigures[]>();
-  for (const f of figures) mine.set(f.tracker, [...(mine.get(f.tracker) ?? []), f]);
+  for (const f of figures ?? []) mine.set(f.tracker, [...(mine.get(f.tracker) ?? []), f]);
   return rows.map((row) => {
-    const seen = Object.entries(health).flatMap(([engine, { hosts }]) => {
+    const seen = Object.entries(health ?? {}).flatMap(([engine, { hosts }]) => {
       const at = hosts?.[row.host];
       return at ? [{ engine, ...at }] : [];
     });
@@ -72,15 +80,21 @@ export function trackersOf(
       errors.length ? [{ engine, classes: errors.toSorted((a, b) => b.count - a.count) }] : [],
     );
     const worst = WEIGHT.find((w) => seen.some((s) => s.severity === w));
-    const missing = seen.map((s) => /^(v[46])_missing$/.exec(s.verify?.verdict ?? "")?.[1]).find((v) => v);
+    const unlisted = seen.flatMap(({ engine, verify }) => {
+      const family = /^(v[46])_missing$/.exec(verify?.verdict ?? "")?.[1] as "v4" | "v6" | undefined;
+      return family ? [{ engine, family }] : [];
+    });
+    const answered = row.status === "ok" || row.interval_seen_at !== null;
     const own = mine.get(row.host) ?? [];
-    const sum = (pick: (f: TrackerFigures) => number) => own.reduce((n, f) => n + pick(f), 0);
+    const sum = (pick: (f: TrackerFigures) => number) => (figures ? own.reduce((n, f) => n + pick(f), 0) : null);
     return {
       ...row,
-      standing: worst ?? (row.status === "error" ? "failing" : row.status),
+      name: row.host.replace(/^.*@/, ""),
+      answered,
+      standing: worst ?? (row.muted ? "muted" : answered ? "ok" : row.status === "error" ? "failing" : "never"),
       faults,
-      errors: faults.reduce((n, f) => n + f.classes.reduce((m, c) => m + c.count, 0), 0),
-      unlisted: (missing as "v4" | "v6" | undefined) ?? null,
+      errors: health && faults.reduce((n, f) => n + f.classes.reduce((m, c) => m + c.count, 0), 0),
+      unlisted: unlisted[0] ?? null,
       figures: own,
       upload: sum((f) => f.upload_rate),
       download: sum((f) => f.download_rate),
@@ -96,17 +110,14 @@ export const trackers = signal<readonly Tracker[] | null>(null);
 export const trackersFailed = signal(false);
 
 export async function readTrackers(): Promise<void> {
-  try {
-    const [rows, health, figures] = await Promise.all([
-      api<TrackerRow[]>("/api/trackers"),
-      api<Health>("/api/announce/health"),
-      api<TrackerFigures[]>("/api/benchmark/trackers/current"),
-    ]);
-    trackers.value = trackersOf(rows, health, figures);
-    trackersFailed.value = false;
-  } catch {
-    trackersFailed.value = true;
-  }
+  // Without its errors or its figures, a tracker can still be told of.
+  const [rows, health, figures] = await Promise.all([
+    api<TrackerRow[]>("/api/trackers").catch(() => null),
+    api<Health>("/api/announce/health").catch(() => null),
+    api<TrackerFigures[]>("/api/benchmark/trackers/current").catch(() => null),
+  ]);
+  trackersFailed.value = !rows || !health || !figures;
+  if (rows) trackers.value = trackersOf(rows, health, figures);
 }
 
 /** Seen and accepted: out of the alerts, still announced to. */

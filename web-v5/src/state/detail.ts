@@ -63,8 +63,22 @@ export function rowOf({ hash, agent }: Place, detail: Detail | null, held?: Torr
 /** Its host. The rest of the address can hold a passkey, and is never shown. */
 export const hostOf = (url: string) => /^\w+:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^/:?#]+)/.exec(url)?.[1] ?? "?";
 
-/** What a tracker answered, without the addresses it may repeat. */
-export const cleaned = (message: string) => message.replace(/\b\w+:\/\/[^\s)]+/g, "…").trim();
+/**
+ * What a tracker answered, without the addresses it may repeat. The daemon has
+ * masked most of them, and leaves "<url>): " in front of what was said.
+ */
+export const cleaned = (message: string) =>
+  message
+    .replace(/<url>\)?:?\s*/g, "")
+    .replace(/\b\w+:\/\/[^\s)]+/g, "…")
+    .replace(/[\s:]+$/, "")
+    .trim();
+
+/** Both address families often fail the same way: said once. */
+export function once(message: string): string {
+  const [, v4, v6] = /^v4: (.*) \| v6: (.*)$/s.exec(message) ?? [];
+  return v4 !== undefined && v4 === v6 ? v4 : message;
+}
 
 /** How the announces of a torrent go, in a few words. */
 export function announces(trackers: readonly TrackerState[], stopped: boolean) {

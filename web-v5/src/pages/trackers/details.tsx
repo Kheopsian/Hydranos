@@ -20,11 +20,11 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
     [t("header.download"), speed(tracker.download)],
     [t("trackers.uploaded"), bytes(uploaded)],
     // Without a download there is nothing to divide by.
-    [t("torrent.ratio"), downloaded ? decimal(uploaded / downloaded) : NONE],
+    [t("torrent.ratio"), uploaded !== null && downloaded ? decimal(uploaded / downloaded) : NONE],
   ];
   return (
     <Side
-      title={host}
+      title={tracker.name}
       about={[
         t("header.torrents", { count: torrents, n: count(torrents) }),
         ...(seedSize ? [t("trackers.seeding", { size: bytes(seedSize) })] : []),
@@ -40,8 +40,9 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
               <dd class="text-sm font-semibold tabular-nums">{value}</dd>
             </div>
           ))}
+          <p class="col-span-full -mt-1 text-xs text-muted">{t("trackers.first_only")}</p>
         </dl>
-        <Upload host={host} />
+        <Upload host={host} name={tracker.name} />
         {tracker.figures.length > 1 && <ByEngine tracker={tracker} />}
         <dl class="border-t border-line">
           <Setting label={t("trackers.min_seed_long")} hint={t(minSeedHint(tracker.min_seed_hours))}>
@@ -53,7 +54,7 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
           </Setting>
         </dl>
       </div>
-      {reading.value && <ErrorsDialog host={host} onClose={() => (reading.value = false)} />}
+      {reading.value && <ErrorsDialog host={host} name={tracker.name} onClose={() => (reading.value = false)} />}
     </Side>
   );
 }
@@ -80,7 +81,7 @@ function Standing({ tracker, onRead }: { tracker: Tracker; onRead: () => void })
   const busy = useSignal(false);
   const failed = useSignal(false);
   const alert = standing === "red" || standing === "amber";
-  if (!errors && !alert && standing !== "muted") return null;
+  if (!errors && !alert && standing !== "muted" && !unlisted) return null;
   const press = async () => {
     busy.value = true;
     failed.value = false;
@@ -96,9 +97,15 @@ function Standing({ tracker, onRead }: { tracker: Tracker; onRead: () => void })
   return (
     <section class={`rounded-lg border p-3.5 ${standing === "red" ? "border-bad/60" : alert ? "border-warn/60" : "border-line-strong"}`}>
       <h3 class="text-sm font-semibold">{t(standing === "ok" || standing === "never" ? "trackers.some_errors" : `trackers.${standing}_title`)}</h3>
-      {unlisted && standing === "red" && <p class="pt-1">{t(`trackers.unlisted_${unlisted}`)}</p>}
+      {unlisted && (
+        <p class="pt-1">
+          {(tracker.ip_mode === "v4" || tracker.ip_mode === "v6") && tracker.ip_mode !== unlisted.family
+            ? t(`trackers.pinned_${tracker.ip_mode}`)
+            : t(`trackers.unlisted_${unlisted.family}`, { engine: nameOf(unlisted.engine) })}
+        </p>
+      )}
       {refused && standing === "red" && <p class="pt-1">{t("trackers.refused")}</p>}
-      {errors > 0 && (
+      {!!errors && (
         <ul class="pt-1">
           {faults.map(({ engine, classes }) => (
             <li key={engine}>
@@ -111,11 +118,11 @@ function Standing({ tracker, onRead }: { tracker: Tracker; onRead: () => void })
         </ul>
       )}
       {(standing === "amber" || standing === "failing") && (
-        <p class="pt-1 text-muted">{t(tracker.status === "error" ? "trackers.silent_hint" : "trackers.amber_hint")}</p>
+        <p class="pt-1 text-muted">{t(!tracker.answered ? "trackers.silent_hint" : "trackers.amber_hint")}</p>
       )}
       {standing === "muted" && <p class="pt-1 text-muted">{t("trackers.muted_hint")}</p>}
       <div class="flex flex-wrap gap-2 pt-3">
-        {errors > 0 && (
+        {!!errors && (
           <button type="button" onClick={onRead} class={button}>
             {t("trackers.read")}
           </button>
@@ -137,7 +144,7 @@ function Standing({ tracker, onRead }: { tracker: Tracker; onRead: () => void })
 
 const SPANS = { hour: 3600, day: 86_400 } as const;
 
-function Upload({ host }: { host: string }) {
+function Upload({ host, name }: { host: string; name: string }) {
   const span = useSignal<keyof typeof SPANS>("hour");
   const read = useSignal<{ points: Point[]; to: number; span: number } | null>(null);
   const failed = useSignal(false);
@@ -159,32 +166,34 @@ function Upload({ host }: { host: string }) {
       stop();
     };
   }, [seconds]);
-  const now = read.value;
+  // Not the one of the other span, while this one is read.
+  const now = read.value?.span === seconds ? read.value : null;
   return (
     <section>
       <div class="flex items-center gap-2 pb-1">
         <h3 class="flex-1 font-semibold">{t("header.upload")}</h3>
-        {(["hour", "day"] as const).map((name) => (
+        {(["hour", "day"] as const).map((of) => (
           <button
-            key={name}
+            key={of}
             type="button"
-            aria-pressed={span.value === name}
-            onClick={() => (span.value = name)}
+            aria-pressed={span.value === of}
+            onClick={() => (span.value = of)}
             class="h-11 cursor-pointer rounded-md px-2.5 text-xs text-muted aria-pressed:bg-raised aria-pressed:font-semibold aria-pressed:text-text md:h-7"
           >
-            {t(`trackers.span_${name}`)}
+            {t(`trackers.span_${of}`)}
           </button>
         ))}
       </div>
       <div class="relative h-16">
         {now && now.points.length > 1 ? (
-          <UploadGraph points={now.points} to={now.to} span={now.span} label={t("trackers.graph", { host })} />
+          <UploadGraph points={now.points} to={now.to} span={now.span} label={t("trackers.graph", { host: name })} />
         ) : (
           <p class="pt-5 text-center text-muted">
             {failed.value ? t("trackers.graph_failed") : now ? t("trackers.graph_empty") : ""}
           </p>
         )}
       </div>
+      {failed.value && now && now.points.length > 1 && <p class="pt-1 text-xs text-bad">{t("trackers.graph_stale")}</p>}
     </section>
   );
 }

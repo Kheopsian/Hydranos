@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
+import { cleaned, once } from "../src/state/detail";
 import { stacked, type TrackerFigures, type TrackerRow, trackersOf } from "../src/state/announce";
 
-const row = (host: string, more: Partial<TrackerRow> = {}) => ({ host, torrents: 1, status: "ok", ...more }) as TrackerRow;
+const row = (host: string, more: Partial<TrackerRow> = {}) => ({ host, torrents: 1, status: "ok", interval_seen_at: null, ...more }) as TrackerRow;
 const figures = (engine: string, tracker: string, n: number) =>
   ({ engine, tracker, upload_rate: n, download_rate: 0, cum_uploaded: n * 10, cum_downloaded: n, seed_size: n }) as TrackerFigures;
 
@@ -16,7 +17,7 @@ test("the worst an engine says of a tracker holds, and its errors add up", () =>
     },
     [figures("hoard", "a", 3), figures("race", "a", 4), figures("race", "b", 9)],
   );
-  expect(one).toMatchObject({ standing: "red", errors: 6, unlisted: "v6", upload: 7, uploaded: 70, downloaded: 7 });
+  expect(one).toMatchObject({ standing: "red", errors: 6, unlisted: { engine: "race", family: "v6" }, upload: 7, uploaded: 70, downloaded: 7 });
   expect(one?.faults).toEqual([{ engine: "hoard", classes: [{ class: "timeout", count: 5 }, { class: "dns", count: 1 }] }]);
 });
 
@@ -34,4 +35,20 @@ test("the engines of a role are added up in the graph", () => {
     { ts: 1, race: 0, hoard: 3 },
     { ts: 2, race: 7, hoard: 9 },
   ]);
+});
+
+test("a tracker that answered once is not one that never did", () => {
+  const rows = [row("a", { status: "error", interval_seen_at: 5 }), row("b", { status: "never", interval_seen_at: 5 }), row("c", { status: "never", muted: true })];
+  expect(trackersOf(rows, {}, []).map((x) => x.standing)).toEqual(["ok", "ok", "muted"]);
+});
+
+test("what could not be read is not taken for nothing", () => {
+  const [one] = trackersOf([row("SECRET@a.example.org")], null, null);
+  expect(one).toMatchObject({ errors: null, upload: null, uploaded: null, name: "a.example.org" });
+});
+
+test("the daemon's marks are left out of what a tracker said", () => {
+  expect(once(cleaned("v4: <url>): operation timed out | v6: <url>): operation timed out"))).toBe("operation timed out");
+  expect(cleaned("<url> 429 Too Many Requests:")).toBe("429 Too Many Requests");
+  expect(once("v4: a | v6: b")).toBe("v4: a | v6: b");
 });
