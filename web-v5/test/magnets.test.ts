@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const asked = vi.hoisted(() => vi.fn());
-vi.mock("../src/api/client", () => ({ api: asked }));
-const { forgetMagnet, magnets, magnetTrouble, retryMagnet, waitOf, watchMagnets } = await import("../src/state/magnets");
+vi.mock("../src/api/client", () => ({
+  api: asked,
+  ApiError: class extends Error {
+    constructor(
+      readonly status: number,
+      readonly reason?: string,
+    ) {
+      super(reason);
+    }
+  },
+}));
+const { ApiError } = await import("../src/api/client");
+const { forgetMagnet, magnets, magnetsUnread, magnetTrouble, retryMagnet, waitOf, watchMagnets } = await import("../src/state/magnets");
 
 const magnet = (more = {}) => ({
   info_hash: "ab",
@@ -36,6 +47,7 @@ test("they are read for as long as they are shown, also after a failure", async 
   expect(magnets.value).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(3000);
   expect(magnets.value).toHaveLength(1);
+  expect(magnetsUnread.value).toBe(true);
   await vi.advanceTimersByTimeAsync(3000);
   expect(magnets.value).toHaveLength(0);
   stop();
@@ -54,6 +66,13 @@ test("an answer from before a change does not bring a magnet back", async () => 
   expect(magnets.value).toHaveLength(0);
   expect(asked).toHaveBeenCalledWith("/api/magnets/ab", { method: "DELETE" });
   stop();
+});
+
+test("a second press, or one too late, is no trouble", async () => {
+  asked.mockRejectedValueOnce(new ApiError(404, "no such magnet")).mockResolvedValue({ magnets: [] });
+  await Promise.all([forgetMagnet(magnet()), forgetMagnet(magnet())]);
+  expect(asked.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+  expect(magnetTrouble.value).toBeNull();
 });
 
 test("a refusal is said", async () => {

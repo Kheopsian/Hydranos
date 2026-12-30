@@ -237,12 +237,13 @@ async function sendFiles(files: readonly AddedFile[], fields: Fields, { say, los
 
 async function sendLink(link: string, fields: Fields, { say, lost }: Report): Promise<void> {
   try {
-    const got = await api<{ status?: string }>("/api/torrents", {
+    const got = await api<{ status?: string; node?: string }>("/api/torrents", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...fields, ...sourceOf(link) }),
     });
-    say(got.status === "resolving" ? "resolving" : "ok");
+    // A magnet given to a node waits there, out of the list here.
+    say(got.status !== "resolving" ? "ok" : got.node ? "resolving_node" : "resolving");
   } catch (e) {
     if (e instanceof ApiError && e.status === 409 && e.message.includes("already added")) return say("present");
     lost([nameOf(link)], e);

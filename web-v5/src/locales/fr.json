@@ -553,14 +553,18 @@
   "add.large": "Plus gros que ce que Hydranos accepte, il sera laissé de côté",
   "add.private": "Torrent privé.",
   "add.gone": "{{name}} : n'est plus sur cet appareil, ou a changé depuis",
-  "magnet.title": "En attente de leurs détails",
-  "magnet.asking": "Demande ses détails aux pairs…",
+  "magnet.title": "Magnets pas encore ajoutés",
+  "magnet.asking": "Cherche ses détails…",
   "magnet.again_one": "Nouvel essai dans {{n}} minute : {{why}}",
   "magnet.again_many": "Nouvel essai dans {{n}} minutes : {{why}}",
   "magnet.again_other": "Nouvel essai dans {{n}} minutes : {{why}}",
   "magnet.failed": "Échec : {{why}}",
   "magnet.retry": "Réessayer {{name}}",
   "magnet.retry_short": "Réessayer",
-  "magnet.forget": "Abandonner {{name}}",
-  "magnet.forget_short": "Abandonner"
+  "magnet.forget": "Retirer {{name}}",
+  "magnet.forget_short": "Retirer",
+  "magnet.unread": "Cette liste n'a pas pu être relue.",
+  "task.resolving_node_one": "{{n}} magnet accepté par un autre nœud, qui cherche ses détails",
+  "task.resolving_node_many": "{{n}} magnets acceptés par un autre nœud, qui cherche leurs détails",
+  "task.resolving_node_other": "{{n}} magnets acceptés par un autre nœud, qui cherche leurs détails"
 }

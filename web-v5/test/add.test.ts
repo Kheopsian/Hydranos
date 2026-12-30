@@ -171,6 +171,12 @@ test("a file gone from the disk does not stop the others", async () => {
   expect(tasks.value[0]).toMatchObject({ finished: true, done: 2, tally: { ok: 1, failed: 1 } });
 });
 
+test("a magnet given to a node is not said to be listed here", async () => {
+  asked.mockResolvedValue({ status: "resolving", node: "nas" });
+  await addAll([], ["magnet:?xt=1"], PLAIN);
+  expect(tasks.value[0]?.tally).toEqual({ resolving_node: 1 });
+});
+
 test("nothing more is sent once the session ended", async () => {
   asked.mockRejectedValue(new ApiError(401, "no key"));
   await addAll([], ["magnet:?xt=1", "magnet:?xt=2", "magnet:?xt=3"], PLAIN);

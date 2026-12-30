@@ -159,7 +159,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
         {/* Several fields: Enter only sends a form that has a button. */}
         <button type="submit" hidden />
       </form>
-      <Magnets />
+      <Magnets spare={`${id}-link`} />
     </Dialog>
   );
 }
