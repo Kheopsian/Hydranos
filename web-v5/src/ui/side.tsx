@@ -10,16 +10,18 @@ export function Side(props: {
   title: string;
   about?: string;
   onClose: () => void;
+  /** It is there to be filled in: its first field takes the focus. */
+  form?: boolean;
   footer?: ComponentChildren;
   children: ComponentChildren;
 }) {
   const { about, onClose } = props;
   const box = useRef<HTMLElement>(null);
   const title = useId();
-  // Beside the list nothing else moves the focus: to its first field, or to itself.
+  // Beside the list nothing else moves the focus.
   // Again when the window grows, as the dialog that had it is gone.
   const over = narrow.value;
-  useEffect(() => (box.current?.querySelector("input") ?? box.current)?.focus({ preventScroll: true }), [over]);
+  useEffect(() => ((props.form && box.current?.querySelector("input")) || box.current)?.focus({ preventScroll: true }), [over]);
   if (over)
     return (
       <Dialog title={props.title} onClose={onClose} footer={props.footer}>

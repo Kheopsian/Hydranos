@@ -89,7 +89,7 @@ export function trackersOf(
     const sum = (pick: (f: TrackerFigures) => number) => (figures ? own.reduce((n, f) => n + pick(f), 0) : null);
     return {
       ...row,
-      name: row.host.replace(/^.*@/, ""),
+      name: bareHost(row.host),
       answered,
       standing: worst ?? (row.muted ? "muted" : answered ? "ok" : row.status === "error" ? "failing" : "never"),
       faults,
@@ -120,14 +120,40 @@ export async function readTrackers(): Promise<void> {
   if (rows) trackers.value = trackersOf(rows, health, figures);
 }
 
-/** Seen and accepted: out of the alerts, still announced to. */
-export async function acknowledge(host: string, muted: boolean): Promise<void> {
-  const { persisted } = await api<{ persisted: boolean }>("/api/announce/mute", {
-    method: "POST",
-    body: JSON.stringify({ host, muted }),
-  });
-  if (!persisted) throw new Error();
+const post = <T>(what: string, body: object) =>
+  api<T>(`/api/announce/${what}`, { method: "POST", body: JSON.stringify(body) });
+/** The daemon answers 200 even when it could not write its settings. */
+async function keep(what: string, body: object): Promise<void> {
+  const { persisted } = await post<{ persisted: boolean }>(what, body);
+  if (!persisted) throw new Error("not written");
   await readTrackers();
+}
+/** Seen and accepted: out of the alerts, still announced to. */
+export const acknowledge = (host: string, muted: boolean) => keep("mute", { host, muted });
+/** Null takes the declaration back, which is not 0. */
+export const setMinSeed = (host: string, hours: number | null) =>
+  keep("min-seed", hours === null ? { host, clear: true } : { host, hours });
+export const setFamily = (host: string, mode: string) => keep("ip-modes", { host, mode });
+/** Empty to use the one of each torrent again. */
+export const setPasskey = (host: string, passkey: string) => keep("passkeys", { host, passkey });
+/** Out of the list, still announced to. */
+export async function hide(hosts: readonly string[], hidden: boolean): Promise<void> {
+  const { changed } = await post<{ changed: number }>("hidden", { hosts, hidden });
+  await readTrackers();
+  if (changed < hosts.length) throw new Error("not written");
+}
+
+/** The host without its user part, which can be a passkey. */
+export const bareHost = (host: string) => host.replace(/^.*@/, "");
+
+/** Those a list can do without: few torrents, and nothing set by hand. */
+export const smallOnes = (all: readonly Tracker[], below: number) =>
+  all.filter((x) => !x.hidden && x.torrents < below && !x.passkey_set && x.ip_mode === "auto").map((x) => x.host);
+
+/** The host in what was typed or pasted, which can be a whole address with a passkey. Empty for none. */
+export function hostTyped(text: string): string {
+  const bare = text.trim().toLowerCase().replace(/^\w+:\/\//, "").replace(/[/?#].*$/, "").replace(/^.*@/, "").replace(/:\d+$/, "");
+  return /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(bare) ? bare : "";
 }
 
 /** The upload of a tracker over the last `span` seconds, by role. */

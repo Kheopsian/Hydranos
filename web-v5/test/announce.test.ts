@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { cleaned, once } from "../src/state/detail";
-import { stacked, type TrackerFigures, type TrackerRow, trackersOf } from "../src/state/announce";
+import { hostTyped, smallOnes, stacked, type TrackerFigures, type TrackerRow, trackersOf } from "../src/state/announce";
 
 const row = (host: string, more: Partial<TrackerRow> = {}) => ({ host, torrents: 1, status: "ok", interval_seen_at: null, ...more }) as TrackerRow;
 const figures = (engine: string, tracker: string, n: number) =>
@@ -51,4 +51,26 @@ test("the daemon's marks are left out of what a tracker said", () => {
   expect(once(cleaned("v4: <url>): operation timed out | v6: <url>): operation timed out"))).toBe("operation timed out");
   expect(cleaned("<url> 429 Too Many Requests:")).toBe("429 Too Many Requests");
   expect(once("v4: a | v6: b")).toBe("v4: a | v6: b");
+});
+
+test("only small trackers with nothing set by hand are offered for hiding", () => {
+  const plain = { ip_mode: "auto", passkey_set: false, hidden: false };
+  const all = trackersOf(
+    [
+      row("a", plain),
+      row("b", { ...plain, passkey_set: true }),
+      row("c", { ...plain, ip_mode: "v4" }),
+      row("d", { ...plain, hidden: true }),
+      row("e", { ...plain, torrents: 2 }),
+    ],
+    {},
+    [],
+  );
+  expect(smallOnes(all, 2)).toEqual(["a"]);
+});
+
+test("a host is read from an address, and nothing else of it is kept", () => {
+  expect(hostTyped("https://user:pw@Tracker.Example.org:443/SECRET/announce?passkey=x")).toBe("tracker.example.org");
+  expect(hostTyped(" tracker.example.org ")).toBe("tracker.example.org");
+  for (const wrong of ["", "a b", "https://", "-x"]) expect(hostTyped(wrong), wrong).toBe("");
 });
