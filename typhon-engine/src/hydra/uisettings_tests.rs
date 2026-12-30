@@ -15,7 +15,7 @@ async fn patch(s: &TestState, body: &str) -> (StatusCode, Value) {
         State(s.state.clone()),
         RawQuery(None),
         keyed(KEY),
-        body.to_string(),
+        Ok(body.to_string()),
     )
     .await;
     (r.status(), body_json(r).await)
@@ -50,9 +50,9 @@ async fn changes_made_at_once_are_all_kept() {
     let changes = (0..200).map(|i| {
         let state = s.state.clone();
         let body = format!(r#"{{"k{i}":{i}}}"#);
-        tokio::spawn(
-            async move { patch_route(State(state), RawQuery(None), keyed(KEY), body).await },
-        )
+        tokio::spawn(async move {
+            patch_route(State(state), RawQuery(None), keyed(KEY), Ok(body)).await
+        })
     });
     for r in futures::future::join_all(changes).await {
         assert_eq!(r.unwrap().status(), StatusCode::OK);
@@ -71,7 +71,7 @@ async fn both_routes_want_the_key() {
         State(s.state.clone()),
         RawQuery(None),
         none,
-        r#"{"theme":"abyss"}"#.into(),
+        Ok(r#"{"theme":"abyss"}"#.into()),
     )
     .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
@@ -104,6 +104,35 @@ async fn a_refused_change_leaves_everything_as_it_was() {
     assert_eq!(code, StatusCode::PAYLOAD_TOO_LARGE);
 
     assert_eq!(get(&s).await, json!({"theme": "abyss", "a": half}));
+}
+
+/// Through the real router: a body over the limit gets the answer of settings
+/// over the limit, and is not read to its end.
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused_like_settings_over_it() {
+    const CHUNK: usize = 16 * 1024;
+    let s = st("ui-body");
+    for chunks in [MAX_BYTES / CHUNK + 1, 1024] {
+        let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = taken.clone();
+        let body = futures::stream::iter(0..chunks).map(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, std::convert::Infallible>(vec![b' '; CHUNK])
+        });
+        let ask = axum::http::Request::patch("/api/ui/settings")
+            .header("x-api-key", KEY)
+            .body(axum::body::Body::from_stream(body))
+            .unwrap();
+        let r = crate::api::router(s.state.clone())
+            .oneshot(ask)
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let wanted = format!("the settings would take more than {MAX_BYTES} bytes");
+        assert_eq!(body_json(r).await, json!({"error": wanted}));
+        assert_eq!(taken.load(Ordering::Relaxed), MAX_BYTES / CHUNK + 1);
+    }
+    assert_eq!(get(&s).await, json!({}));
 }
 
 #[tokio::test]

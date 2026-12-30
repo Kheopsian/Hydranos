@@ -12,6 +12,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use axum::extract::rejection::StringRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -69,6 +70,13 @@ fn refuse(code: StatusCode, why: impl std::fmt::Display) -> Response {
     (code, Json(serde_json::json!({"error": why.to_string()}))).into_response()
 }
 
+fn too_large() -> Response {
+    refuse(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("the settings would take more than {MAX_BYTES} bytes"),
+    )
+}
+
 fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -96,9 +104,14 @@ async fn patch_route(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-    body: String,
+    body: Result<String, StringRejection>,
 ) -> Response {
     guard!(state, headers, query.unwrap_or_default());
+    let body = match body {
+        Ok(body) => body,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return too_large(),
+        Err(e) => return refuse(e.status(), e.body_text()),
+    };
     let changes: Map<String, Value> = match serde_json::from_str(&body) {
         Ok(changes) => changes,
         Err(e) => {
@@ -134,10 +147,7 @@ async fn patch_route(
     if settings != before {
         let text = Value::Object(settings.clone()).to_string();
         if text.len() > MAX_BYTES {
-            return refuse(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("the settings would take more than {MAX_BYTES} bytes"),
-            );
+            return too_large();
         }
         if let Err(e) = store.put_setting(SETTINGS_KEY, &text) {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
