@@ -132,7 +132,7 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Categories: list and form | todo | | |
+| Categories: list and form | doing | https://github.com/Kheopsian/Hydranos/pull/342 | Beside the list. Folders are suggested as you type |
 | Workflows: list, editor, preview, activity | todo | | |
 | RSS: feeds, articles, rules | todo | | |
 | Trackers: figures, chart, errors | todo | | |
