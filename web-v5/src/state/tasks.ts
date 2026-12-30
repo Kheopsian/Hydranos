@@ -22,7 +22,8 @@ export type Action =
   | "move-engine"
   | "handoff"
   | "node-fetch"
-  | "node-move";
+  | "node-move"
+  | "replace-announce";
 
 /** The daemon's account of an action on several torrents. */
 export interface Progress {
@@ -62,6 +63,9 @@ export interface Params {
   from_engine?: string;
   /** What becomes of the copy here once the node has it. */
   then?: "keep" | "remove";
+  /** An announce address and its new one. They hold passkeys: never shown. */
+  from?: string;
+  to?: string;
 }
 export interface Task extends Progress {
   id: number;
@@ -268,6 +272,7 @@ const GONE: readonly Action[] = ["remove", "move-engine", "node-move"];
 const QUIET: Partial<Record<Action, Field | null>> = {
   tags: "tag",
   category: "category",
+  "replace-announce": "tracker",
   limits: null,
   share_limits: null,
   download_order: null,

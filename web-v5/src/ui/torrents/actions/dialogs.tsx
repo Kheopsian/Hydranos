@@ -9,6 +9,7 @@ import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice, LimitDialog } from "./limits";
 import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
+import { AnnounceDialog, TrackerChoice, TrackersDialog } from "./trackers";
 import { LeaveDialog, SendChoice } from "./send";
 
 /**
@@ -16,7 +17,20 @@ import { LeaveDialog, SendChoice } from "./send";
  * act on that one; the lists stay open, and follow what is selected now.
  */
 export interface Asking {
-  about: "category" | "tags" | "order" | "engine" | "copy" | "limits" | "share_limits" | "move" | "leave" | "remove";
+  about:
+    | "category"
+    | "tags"
+    | "order"
+    | "engine"
+    | "tracker"
+    | "trackers"
+    | "announce"
+    | "copy"
+    | "limits"
+    | "share_limits"
+    | "move"
+    | "leave"
+    | "remove";
   selection: Selection;
   /** The engine to leave for. */
   target?: Target;
@@ -38,6 +52,7 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
   }, [gone]);
   if (!about || !selection || gone) return null;
   const close = () => (asking.value = null);
+  const [row] = selection.by === "rows" ? selection.rows.values() : [];
   switch (about) {
     case "category":
       return (
@@ -71,8 +86,21 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
       );
     case "leave":
       return target && <LeaveDialog picks={picks} selection={selection} target={target} onClose={close} />;
-    case "copy": {
-      const [row] = selection.by === "rows" ? selection.rows.values() : [];
+    case "tracker":
+      return (
+        row && (
+          <Dialog key="tracker" title={t("torrent.tracker")} onClose={close}>
+            <div class="flex flex-col gap-2">
+              <TrackerChoice row={row} close={close} edit={() => (asking.value = { about: "trackers", selection })} />
+            </div>
+          </Dialog>
+        )
+      );
+    case "trackers":
+      return row && <TrackersDialog key="trackers" row={row} picks={picks} onClose={close} />;
+    case "announce":
+      return <AnnounceDialog picks={picks} selection={selection} onClose={close} />;
+    case "copy":
       return (
         row && (
           <Dialog key="copy" title={t("copy.menu")} onClose={close}>
@@ -80,7 +108,6 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
           </Dialog>
         )
       );
-    }
     case "limits":
     case "share_limits":
       return <LimitDialog key={about} kind={about} picks={picks} selection={selection} onClose={close} />;

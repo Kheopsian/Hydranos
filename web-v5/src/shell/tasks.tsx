@@ -24,6 +24,7 @@ const NAMES: Record<Action, Key> = {
   handoff: "task.handoff",
   "node-fetch": "send.bring",
   "node-move": "task.move_engine",
+  "replace-announce": "task.announce_url",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",

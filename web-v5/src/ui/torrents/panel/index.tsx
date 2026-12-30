@@ -125,7 +125,12 @@ function Inside({ picks, at, onClose }: Props) {
         {row ? (
           <>
             <Top row={row} detail={detail} />
-            <Parts row={row} detail={detail} engine={engine} />
+            <Parts
+              row={row}
+              detail={detail}
+              engine={engine}
+              edit={() => (asking.value = { about: "trackers", selection: one.now.value })}
+            />
           </>
         ) : (
           !words && <div aria-busy="true" class="h-40 shrink-0 animate-pulse rounded-lg bg-raised" />
@@ -201,12 +206,18 @@ type Tab = (typeof TABS)[number];
 /** Kept from one torrent to the next. */
 let last: Tab = "summary";
 
-function Parts({ row, detail, engine }: { row: Torrent; detail: Detail | null; engine: string | null }) {
-  if (!detail || engine === null) return <Where row={row} detail={detail} />;
-  return <Known row={row} detail={detail} engine={engine} />;
+interface Shown {
+  row: Torrent;
+  /** Change its trackers. */
+  edit: () => void;
 }
 
-function Known({ row, detail, engine }: { row: Torrent; detail: Detail; engine: string }) {
+function Parts({ row, detail, engine, edit }: Shown & { detail: Detail | null; engine: string | null }) {
+  if (!detail || engine === null) return <Where row={row} detail={detail} />;
+  return <Known row={row} detail={detail} engine={engine} edit={edit} />;
+}
+
+function Known({ row, detail, engine, edit }: Shown & { detail: Detail; engine: string }) {
   const id = useId();
   const tab = useSignal<Tab>(last);
   const few = phone.value || huge.value;
@@ -225,7 +236,7 @@ function Known({ row, detail, engine }: { row: Torrent; detail: Detail; engine: 
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
     peers: <Peers peers={detail.peers} first={few ? FEW : MANY} />,
     files: <Files list={list} downloads={!detail.seed_only} first={few ? FEW : MANY} />,
-    trackers: <Trackers trackers={detail.trackers} stopped={stopped} />,
+    trackers: <Trackers trackers={detail.trackers} stopped={stopped} edit={edit} />,
   };
   if (few)
     return (

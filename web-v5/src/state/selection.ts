@@ -22,6 +22,16 @@ type Rows = ReadonlyMap<string, Picked>;
 /** Its engine here, or null when another node holds it. */
 export const engineOf = ({ agent }: Pick<Picked, "agent">) => (agent.startsWith("local-") ? agent.slice(6) : null);
 
+/**
+ * What can be done with the trackers of a selection: edit those of one torrent,
+ * or change an address in several. Addresses are not sent to other nodes.
+ */
+export function trackersOf(s: Selection): "one" | "several" | null {
+  if (s.by === "filters") return "several";
+  const here = [...s.rows.values()].some((r) => engineOf(r) !== null);
+  return !here ? null : s.rows.size === 1 ? "one" : "several";
+}
+
 export type Selection =
   | { by: "rows"; rows: Rows }
   /** Every torrent the filters match, seen or not, but those taken out. */
