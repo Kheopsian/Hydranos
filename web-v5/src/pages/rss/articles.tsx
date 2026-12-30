@@ -133,7 +133,7 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
   );
 }
 
-function became({ rule, at, outcome }: NonNullable<Article["taken"]>): { text: string; bad?: boolean } {
+export function became({ rule, at, outcome }: NonNullable<Article["taken"]>): { text: string; bad?: boolean } {
   const time = moment(at);
   const byHand = rule === "(manual)";
   const refused = /^refused: (.*)$/s.exec(outcome)?.[1];
