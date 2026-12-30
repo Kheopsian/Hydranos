@@ -45,13 +45,18 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   const link = useSignal("");
   const choice = useSignal<Choice>({ category: last, engine: "", folder: "", subfolder: null, skip: false, stopped: false });
   const more = useSignal(false);
+  const ready = useSignal(false);
   const volumes = useSignal<readonly Volume[]>([]);
   const set = (next: Partial<Choice>) => (choice.value = { ...choice.value, ...next });
   useEffect(() => {
     void readLabels();
     void api<{ create_subfolder: boolean }>("/api/torrents/add-defaults").then(
-      (d) => set({ subfolder: d.create_subfolder }),
-      () => {},
+      (d) => {
+        set({ subfolder: d.create_subfolder });
+        ready.value = true;
+      },
+      // It can still be said, and the daemon does as set up if it is not.
+      () => (ready.value = true),
     );
     void api<{ volumes: Volume[] }>("/api/storage/volumes").then(
       (got) => (volumes.value = got.volumes),
@@ -68,6 +73,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   const good = files.filter((f) => f.meta);
   const reading = files.some((f) => !f.meta && !f.wrong);
   const n = good.length + links.length;
+  const all = files.length + links.length;
   const place = placeOf(chosen, known, engines);
   const close = () => (adding.value = null);
   const go = () => {
@@ -78,7 +84,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   };
   return (
     <Dialog
-      title={files.length > 1 ? t("add.title_many", { count: files.length, n: count(files.length) }) : t("add.title")}
+      title={all > 1 ? t("add.title_many", { count: all, n: count(all) }) : t("add.title")}
       onClose={close}
       footer={
         <>
@@ -126,7 +132,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
             onChange={(e) => set({ category: e.currentTarget.value })}
             class={FIELD}
           >
-            <option value="">{t("add.no_category")}</option>
+            <option value="">{t(categories.value || unread.value ? "add.no_category" : "add.reading")}</option>
             {known.map(({ name }) => (
               <option key={name} value={name}>
                 {name}
@@ -147,7 +153,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
             {t("add.more")}
             {!more.value && <span class="text-xs font-normal text-muted">{t("add.more_hint")}</span>}
           </button>
-          {more.value && <Options choice={chosen} set={set} />}
+          {more.value && <Options choice={chosen} ready={ready.value} set={set} />}
         </div>
         {/* Several fields: Enter only sends a form that has a button. */}
         <button type="submit" hidden />
@@ -195,13 +201,22 @@ function Choose() {
 function FileList({ files }: { files: readonly AddedFile[] }) {
   const all = useSignal(false);
   const open = useSignal<number | null>(null);
+  const box = useRef<HTMLUListElement>(null);
+  /** The row the focus goes to once what had it is gone. */
+  const next = useRef<number | null>(null);
+  useEffect(() => {
+    if (next.current === null) return;
+    const rows = box.current?.querySelectorAll<HTMLElement>("[data-out]");
+    rows?.[Math.min(next.current, rows.length - 1)]?.focus();
+    next.current = null;
+  });
   if (!files.length) return null;
   const bad = files.filter((f) => f.wrong);
   const sorted = [...bad, ...files.filter((f) => !f.wrong)];
   const shown = all.value ? sorted : sorted.slice(0, Math.max(FEW, bad.length));
   return (
-    <ul class="overflow-hidden rounded-lg border border-line">
-      {shown.map(({ id, file, meta, wrong }) => (
+    <ul ref={box} class="overflow-hidden rounded-lg border border-line">
+      {shown.map(({ id, file, meta, wrong }, i) => (
         <li key={id} class="border-t border-line first:border-t-0">
           <div class="flex items-center">
             <button
@@ -231,7 +246,11 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
             <button
               type="button"
               aria-label={t("add.leave_out", { name: meta?.name ?? file.name })}
-              onClick={() => dropFile(id)}
+              data-out
+              onClick={() => {
+                next.current = i;
+                dropFile(id);
+              }}
               class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center text-muted hover:text-text"
             >
               <X size={15} aria-hidden="true" />
@@ -240,8 +259,8 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
           {meta && open.value === id && (
             <div class="max-h-48 overflow-y-auto border-t border-line bg-page px-3 py-2 text-xs">
               <ul>
-                {meta.files.slice(0, LISTED).map((f, i) => (
-                  <li key={i} class="flex gap-3 py-0.5">
+                {meta.files.slice(0, LISTED).map((f, at) => (
+                  <li key={at} class="flex gap-3 py-0.5">
                     <span class="min-w-0 flex-1 wrap-anywhere">{f.path}</span>
                     <span class="shrink-0 text-muted tabular-nums">{bytes(f.size)}</span>
                   </li>
@@ -262,7 +281,10 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
         <li class="border-t border-line">
           <button
             type="button"
-            onClick={() => (all.value = true)}
+            onClick={() => {
+              next.current = shown.length;
+              all.value = true;
+            }}
             class="h-11 w-full cursor-pointer px-3 text-left text-[0.8125rem] font-semibold text-accent hover:underline md:h-8.5"
           >
             {t("add.show_more", { n: count(sorted.length - shown.length) })}
@@ -320,7 +342,8 @@ function Where(props: {
   );
 }
 
-function Options({ choice, set }: { choice: Choice; set: (next: Partial<Choice>) => void }) {
+function Options(props: { choice: Choice; ready: boolean; set: (next: Partial<Choice>) => void }) {
+  const { choice, set } = props;
   const id = useId();
   const engines = status.value?.engines ?? [];
   const fallback = choice.category ? undefined : engines.find((e) => e.id === choice.engine)?.default_save_path;
@@ -363,7 +386,7 @@ function Options({ choice, set }: { choice: Choice; set: (next: Partial<Choice>)
           label={t("add.subfolder")}
           hint={t("add.subfolder_hint")}
           on={choice.subfolder === true}
-          disabled={choice.subfolder === null}
+          disabled={!props.ready}
           onChange={(subfolder) => set({ subfolder })}
         />
         <Switch label={t("add.skip")} hint={t("add.skip_hint")} on={choice.skip} onChange={(skip) => set({ skip })} />

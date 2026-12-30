@@ -60,14 +60,15 @@ export const dropFile = (id: number) => {
 /** What a link is to the daemon. Null when it is none. */
 export function sourceOf(link: string): Record<string, string> | null {
   if (/^magnet:\?\S+$/i.test(link)) return { magnet_uri: link };
-  if (/^https?:\/\/\S+$/i.test(link)) return { torrent_url: link };
+  // Two addresses pasted as one would send the second to the host of the first.
+  if (/^https?:\/\/\S+$/i.test(link) && !/[^=/?&]https?:\/\//i.test(link)) return { torrent_url: link };
   if (/^(\/|[a-z]:[\\/])./i.test(link)) return { torrent_path: link };
   return null;
 }
 /** A field of one line joins the lines pasted in it. */
 export const linksIn = (text: string) =>
   text
-    .split(/(?=magnet:\?)/i)
+    .split(/(?=magnet:\?)|\s+(?=https?:\/\/)/i)
     .map((link) => link.trim())
     .filter(Boolean);
 
@@ -128,7 +129,7 @@ export function freeAt(folder: string, volumes: readonly Volume[]): number | nul
 }
 
 /** What goes with every torrent. A category places on its own; without one, the engine's folder is said. */
-function options(choice: Choice, engines: readonly Engine[]): Record<string, string | boolean> {
+function options(choice: Choice, engines: readonly Engine[]): Fields {
   const folder =
     choice.folder.trim() || (choice.category ? "" : (engines.find((e) => e.id === choice.engine)?.default_save_path ?? ""));
   return {
@@ -161,7 +162,7 @@ export function groupsOf<T extends { file: { size: number } }>(files: readonly T
   return groups;
 }
 
-const ENDS = { added: "ok", present: "present", refused: "failed" };
+const ENDS = { added: "ok", present: "present" };
 /** A node may have taken it before it went silent. */
 const unanswered = (error = "") => error.includes("did not answer");
 
@@ -170,60 +171,103 @@ interface Outcome {
   error?: string;
 }
 
-/** Send them. What became of each shows where the tasks are. */
-export async function addAll(files: readonly AddedFile[], links: readonly string[], choice: Choice): Promise<void> {
-  const total = files.length + links.length;
+/** What became of them, shown where the tasks are. */
+function report(total: number) {
   const change = watch("add", total);
-  const fields = options(choice, status.value?.engines ?? []);
   const tally: Record<string, number> = {};
   const errors: string[] = [];
   let done = 0;
-  const count = (key: string, n = 1) => (tally[key] = (tally[key] ?? 0) + n);
-  const tell = () => change({ done, tally: { ...tally }, failed: tally.failed ?? 0, errors: [...errors] });
-  /** Refused, or lost on the way: then nobody knows. */
-  const lost = (names: readonly string[], e: unknown) => {
-    const refused = e instanceof ApiError && !!e.reason && !unanswered(e.reason);
-    count(refused ? "failed" : "unsure", names.length);
-    const why = e instanceof Error ? e.message : String(e);
-    errors.push(names.length === 1 ? `${names[0]}: ${why}` : why);
+  const say = (end: string, n = 1, error?: string) => {
+    tally[end] = (tally[end] ?? 0) + n;
+    if (error) errors.push(error);
+    done += n;
   };
+  const tell = () => change({ done, tally: { ...tally }, failed: tally.failed ?? 0, errors: [...errors] });
+  return {
+    say,
+    tell,
+    /** Refused, or lost on the way: then nobody knows. */
+    lost(names: readonly string[], e: unknown) {
+      const refused = e instanceof ApiError && (e.status < 500 || (!!e.reason && !unanswered(e.reason)));
+      const why = e instanceof Error ? e.message : String(e);
+      say(refused ? "failed" : "unsure", names.length, names.length === 1 ? `${names[0]}: ${why}` : why);
+    },
+    /** What was not sent did not make it. */
+    finish() {
+      if (done < total) say("failed", total - done);
+      tell();
+      change({ finished: true });
+    },
+  };
+}
+type Report = ReturnType<typeof report>;
+type Fields = Record<string, string | boolean>;
 
-  for (const group of groupsOf(files, limit())) {
-    const form = new FormData();
-    for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
-    form.append("batch", "true");
-    for (const { file } of group) form.append("torrents", file, file.name);
-    const names = group.map(({ file, meta }) => meta?.name ?? file.name);
-    try {
-      const { results } = await api<{ results: Outcome[] }>("/api/torrents/upload", { method: "POST", body: form });
-      results.forEach(({ status: end, error }, i) => {
-        count(end === "refused" && unanswered(error) ? "unsure" : ENDS[end]);
-        if (end === "refused") errors.push(`${names[i]}: ${error}`);
-      });
-    } catch (e) {
-      lost(names, e);
-    }
-    done += group.length;
-    tell();
+const isThere = ({ file }: AddedFile) =>
+  file
+    .slice(0, 1)
+    .arrayBuffer()
+    .then(
+      () => true,
+      () => false,
+    );
+
+async function sendFiles(files: readonly AddedFile[], fields: Fields, { say, lost }: Report): Promise<void> {
+  // One that is gone from the disk would take the others with it.
+  const there = await Promise.all(files.map(isThere));
+  const group = files.filter((_, i) => there[i]);
+  for (const { file } of files.filter((_, i) => !there[i])) say("failed", 1, t("add.gone", { name: file.name }));
+  if (!group.length) return;
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+  form.append("batch", "true");
+  for (const { file } of group) form.append("torrents", file, file.name);
+  const names = group.map(({ file, meta }) => meta?.name ?? file.name);
+  try {
+    const { results } = await api<{ results: Outcome[] }>("/api/torrents/upload", { method: "POST", body: form });
+    results.forEach(({ status: end, error }, i) => {
+      if (end === "refused") say(unanswered(error) ? "unsure" : "failed", 1, `${names[i]}: ${error}`);
+      else say(ENDS[end]);
+    });
+  } catch (e) {
+    lost(names, e);
+    throw e;
   }
-  for (const link of links) {
-    const source = sourceOf(link);
-    try {
-      const got = await api<{ status?: string }>("/api/torrents", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fields, ...source }),
-      });
-      count(got.status === "resolving" ? "resolving" : "ok");
-    } catch (e) {
-      const there = e instanceof ApiError && e.status === 409 && e.message.includes("already added");
-      if (there) count("present");
-      else lost([nameOf(link)], e);
-    }
-    done++;
-    tell();
+}
+
+async function sendLink(link: string, fields: Fields, { say, lost }: Report): Promise<void> {
+  try {
+    const got = await api<{ status?: string }>("/api/torrents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, ...sourceOf(link) }),
+    });
+    say(got.status === "resolving" ? "resolving" : "ok");
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.message.includes("already added")) return say("present");
+    lost([nameOf(link)], e);
+    throw e;
   }
-  change({ finished: true });
+}
+
+/** Send them, one request after the other. */
+export async function addAll(files: readonly AddedFile[], links: readonly string[], choice: Choice): Promise<void> {
+  const told = report(files.length + links.length);
+  const fields = options(choice, status.value?.engines ?? []);
+  const steps = [
+    ...groupsOf(files, limit()).map((group) => () => sendFiles(group, fields, told)),
+    ...links.map((link) => () => sendLink(link, fields, told)),
+  ];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (e) {
+      // The session ended, and the page asks to sign in.
+      if (e instanceof ApiError && e.status === 401) break;
+    }
+    told.tell();
+  }
+  told.finish();
 }
 
 /** Without what can hold a passkey. */

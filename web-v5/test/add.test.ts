@@ -60,6 +60,9 @@ test("a link is one the daemon can take", () => {
   for (const bad of ["a.torrent", "etc/passwd", "ftp://a", "magnet:"]) expect(sourceOf(bad)).toBeNull();
   expect(linksIn(" magnet:?xt=1magnet:?xt=2 ")).toEqual(["magnet:?xt=1", "magnet:?xt=2"]);
   expect(linksIn(" ")).toEqual([]);
+  expect(linksIn("https://a/1 https://b/2?u=http://c")).toEqual(["https://a/1", "https://b/2?u=http://c"]);
+  expect(sourceOf("https://b/2?u=http://c")).not.toBeNull();
+  expect(sourceOf("https://a/1https://b/2")).toBeNull();
 });
 
 const engine = (id: string, role: string, folder = "") => ({ id, role, default_save_path: folder }) as Engine;
@@ -153,4 +156,24 @@ test("what became of each torrent is told, without the addresses", async () => {
     tally: { ok: 1, present: 2, failed: 2, resolving: 1, unsure: 1 },
     errors: ["a.iso: disk full", "t.example.org: nope", "/x/y.torrent: node nas: the node did not answer"],
   });
+});
+
+const PLAIN = { category: "films", engine: "", folder: "", subfolder: null, skip: false, stopped: false };
+
+test("a file gone from the disk does not stop the others", async () => {
+  await addFiles([file("a.torrent", ONE), file("b.torrent", TWO)]);
+  const files = adding.value ?? [];
+  const gone = files[0]?.file;
+  if (gone) gone.slice = () => ({ arrayBuffer: () => Promise.reject(new Error("gone")) }) as unknown as Blob;
+  asked.mockResolvedValueOnce({ results: [{ status: "added" }] });
+  await addAll(files, [], PLAIN);
+  expect((asked.mock.calls[0]?.[1].body as FormData).getAll("torrents")).toHaveLength(1);
+  expect(tasks.value[0]).toMatchObject({ finished: true, done: 2, tally: { ok: 1, failed: 1 } });
+});
+
+test("nothing more is sent once the session ended", async () => {
+  asked.mockRejectedValue(new ApiError(401, "no key"));
+  await addAll([], ["magnet:?xt=1", "magnet:?xt=2", "magnet:?xt=3"], PLAIN);
+  expect(asked).toHaveBeenCalledTimes(1);
+  expect(tasks.value[0]).toMatchObject({ finished: true, failed: 3 });
 });

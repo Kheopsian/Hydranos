@@ -524,7 +524,7 @@
   "add.goes_node": "Va dans {{engine}}, dans le dossier de la catégorie là-bas",
   "add.goes_one_of": "Chacun va dans l'un de {{engines}}, dossier {{folder}}",
   "add.goes_one_of_nodes": "Chacun va dans l'un de {{engines}}, dans le dossier de la catégorie là-bas",
-  "add.then": "Après la course, il peut passer dans {{category}}.",
+  "add.then": "Après la course, il peut passer dans {{category}} ou être supprimé.",
   "add.free": "{{free}} libres.",
   "add.size_free": "{{size}} en tout, {{free}} libres.",
   "add.short": "Il faut {{size}}, il ne reste que {{free}}.",
@@ -537,7 +537,7 @@
   "add.subfolder": "Le mettre dans son propre sous-dossier",
   "add.subfolder_hint": "Pour les fichiers .torrent d'un seul fichier. Les magnets et les autres nœuds l'ignorent.",
   "add.skip": "Sauter la vérification",
-  "add.skip_hint": "Les données sont déjà sur le disque. Refusé si un fichier manque ou n'a pas la bonne taille.",
+  "add.skip_hint": "Les données sont déjà sur le disque. Si un fichier manque ou n'a pas la bonne taille, le torrent est ajouté avec une erreur.",
   "add.stopped": "Ajouter sans démarrer",
   "add.stopped_hint": "Il ne s'annonce jamais avant que vous le démarriez. Un magnet demande quand même ses détails à ses trackers.",
   "add.magnet": "Lien magnet",
@@ -551,5 +551,6 @@
   "task.lost_many": "{{n}} sans réponse, peut-être ajoutés",
   "task.lost_other": "{{n}} sans réponse, peut-être ajoutés",
   "add.large": "Plus gros que ce que Hydranos accepte, il sera laissé de côté",
-  "add.private": "Torrent privé."
+  "add.private": "Torrent privé.",
+  "add.gone": "{{name}} : n'est plus sur cet appareil, ou a changé depuis"
 }

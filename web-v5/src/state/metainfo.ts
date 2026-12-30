@@ -10,10 +10,14 @@ export interface Metainfo {
 
 type Value = number | Uint8Array | Value[] | Map<string, Value>;
 
+/** The daemon refuses more. */
+const MOST_VALUES = 4_000_000;
+
 /** Throws when it is not well formed. */
 function decode(data: Uint8Array): Value {
   const text = new TextDecoder();
   let at = 0;
+  let values = 0;
   const number = (end: string) => {
     const stop = data.indexOf(end.charCodeAt(0), at);
     const digits = stop < 0 ? "" : text.decode(data.subarray(at, stop));
@@ -35,7 +39,7 @@ function decode(data: Uint8Array): Value {
     return got;
   };
   const value = (depth: number): Value => {
-    if (depth > 100) throw new Error("too deep");
+    if (depth > 100 || ++values > MOST_VALUES) throw new Error("too much");
     switch (data[at]) {
       case 0x69: // i
         at++;
