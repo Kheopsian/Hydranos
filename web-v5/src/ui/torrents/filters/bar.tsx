@@ -1,16 +1,12 @@
-import { useSignal } from "@preact/signals";
 import { ChevronDown, TriangleAlert, X } from "lucide-preact";
-import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { count } from "../../../format";
 import { t } from "../../../i18n";
 import { without } from "../../../state/filters";
 import type { TorrentList } from "../../../state/list";
+import { Menu } from "../../menu";
 import { Choices, Groups } from "./choices";
 import { ABOUT, type Group, type GroupId, groups, said, sum } from "./groups";
-
-/** A menu's width, w-72, and the margin of the page. */
-const WIDTH = 288 + 16;
 
 /** Keep the keyboard in `box` when the filter button it was on goes away. */
 export function useKeptFocus<E extends HTMLElement>(list: TorrentList) {
@@ -22,57 +18,6 @@ export function useKeptFocus<E extends HTMLElement>(list: TorrentList) {
     opened.current = true;
   }, [list.filters.value]);
   return box;
-}
-
-/** A button that opens a small panel, closed by Escape or a press outside. */
-function Menu(props: { label: ComponentChildren; children: ComponentChildren }) {
-  const open = useSignal(false);
-  /** Opens towards the left where the right has no room. */
-  const back = useSignal(false);
-  const box = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open.value) return;
-    const outside = (e: Event) => {
-      if (!box.current?.contains(e.target as Node)) open.value = false;
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [open.value]);
-  useLayoutEffect(() => {
-    const left = box.current?.getBoundingClientRect().left ?? 0;
-    back.value = left + WIDTH > innerWidth;
-  }, [open.value]);
-  return (
-    <div
-      ref={box}
-      class="relative"
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || !open.value) return;
-        open.value = false;
-        button.current?.focus();
-      }}
-    >
-      <button
-        ref={button}
-        type="button"
-        aria-expanded={open.value}
-        onClick={() => (open.value = !open.value)}
-        class="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-line-strong bg-surface px-3 text-[0.8125rem] whitespace-nowrap text-muted hover:text-text"
-      >
-        {props.label}
-      </button>
-      {open.value && (
-        <div class={`absolute top-full z-20 mt-1 flex max-h-[min(28rem,60dvh)] w-72 flex-col gap-3 overflow-y-auto rounded-xl border border-line-strong bg-surface p-2 shadow-lg ${back.value ? "right-0" : "left-0"}`}>
-          {props.children}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function Chips({ list }: { list: TorrentList }) {
@@ -131,7 +76,7 @@ export function FilterBar({ list }: { list: TorrentList }) {
             </>
           }
         >
-          <Groups list={list} groups={all} />
+          {() => <Groups list={list} groups={all} />}
         </Menu>
         <ClearAll list={list} />
       </div>
@@ -156,9 +101,11 @@ export function FilterBar({ list }: { list: TorrentList }) {
               </>
             }
           >
-            <div>
-              <Choices list={list} group={g} whole />
-            </div>
+            {() => (
+              <div>
+                <Choices list={list} group={g} whole />
+              </div>
+            )}
           </Menu>
         ))}
       {(need > 0 || sum(clears) > 0) && (
@@ -172,7 +119,7 @@ export function FilterBar({ list }: { list: TorrentList }) {
             </>
           }
         >
-          <Groups list={list} groups={faults} />
+          {() => <Groups list={list} groups={faults} />}
         </Menu>
       )}
     </div>

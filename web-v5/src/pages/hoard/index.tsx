@@ -2,9 +2,11 @@ import { useEffect } from "preact/hooks";
 import { status } from "../../api/stream";
 import { count } from "../../format";
 import { type Key, t } from "../../i18n";
-import { hoard, watchHoard } from "../../state/hoard";
+import { hoard, hoardPicks, watchHoard } from "../../state/hoard";
+import { countOf } from "../../state/selection";
 import { byRole } from "../../state/roles";
 import { phone, wide } from "../../state/screen";
+import { ActionBar, PhoneActions, PhoneSummary } from "../../ui/torrents/actions/bar";
 import { Chips, ClearAll, FilterBar, useKeptFocus } from "../../ui/torrents/filters/bar";
 import { FilterPanel } from "../../ui/torrents/filters/panel";
 import { FilterSheet } from "../../ui/torrents/filters/sheet";
@@ -39,6 +41,13 @@ function PhoneBar() {
       <div class="flex gap-2">
         <FilterSheet list={hoard} />
         <SortMenu list={hoard} />
+        <button
+          type="button"
+          onClick={() => (hoardPicks.picking.value = true)}
+          class="h-9 shrink-0 cursor-pointer rounded-full border border-line-strong px-3.5 text-[0.8125rem] font-semibold text-muted"
+        >
+          {t("selection.start")}
+        </button>
       </div>
       {hoard.filters.value.length > 0 && (
         <div class="-mx-4 flex shrink-0 gap-2 overflow-x-auto px-4">
@@ -59,14 +68,23 @@ function Empty() {
   );
 }
 
+function Bar({ picking }: { picking: boolean }) {
+  const mine = { list: hoard, picks: hoardPicks };
+  if (phone.value) return picking ? <PhoneSummary {...mine} /> : <PhoneBar />;
+  if (picking) return <ActionBar {...mine} />;
+  return wide.value ? <Figures /> : <FilterBar list={hoard} />;
+}
+
 export function Hoard() {
   useEffect(watchHoard, []);
+  const picking = hoardPicks.picking.value || countOf(hoardPicks.now.value) > 0;
   return (
     <div class="flex h-full gap-5">
       {wide.value && <FilterPanel list={hoard} />}
       <div class="flex min-w-0 flex-1 flex-col gap-3">
-        {phone.value ? <PhoneBar /> : wide.value ? <Figures /> : <FilterBar list={hoard} />}
-        <TorrentRows list={hoard} label={t("nav.hoard")} empty={<Empty />} />
+        <Bar picking={picking} />
+        <TorrentRows list={hoard} picks={hoardPicks} picking={picking} label={t("nav.hoard")} empty={<Empty />} />
+        {phone.value && picking && <PhoneActions list={hoard} picks={hoardPicks} />}
       </div>
     </div>
   );

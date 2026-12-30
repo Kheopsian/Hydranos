@@ -1,11 +1,12 @@
 import { useSignal } from "@preact/signals";
 import { ArrowDown, ArrowUp } from "lucide-preact";
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef } from "preact/hooks";
 import type { Torrent } from "../../api/types";
 import { bytes, count, decimal, moment, percent, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import { activity } from "../../state/activity";
+import { has, type TorrentPicks } from "../../state/selection";
 import { REACH, type SortKey, type TorrentList } from "../../state/list";
 import { full, phone, wide } from "../../state/screen";
 import { MarkIcon, tone } from "./mark";
@@ -165,8 +166,16 @@ const rowHeight = () => (phone.value ? 56 : full.value ? 40 : wide.value ? 38 : 
  * The rows of a list. Only those on screen exist: two spacers stand for the
  * others, so the scrollbar is right without a million elements.
  */
-export function TorrentRows(props: { list: TorrentList; label: string; empty: ComponentChildren }) {
-  const { list } = props;
+export function TorrentRows(props: {
+  list: TorrentList;
+  picks: TorrentPicks;
+  /** On a phone, each row is a box to tick. */
+  picking: boolean;
+  label: string;
+  empty: ComponentChildren;
+}) {
+  const { list, picks } = props;
+  const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
   const height = useSignal(0);
@@ -206,6 +215,62 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: Co
   if (known === null) return list.failed.value ? <Unread list={list} /> : <Loading />;
   if (known === 0) return <div class={`py-20 text-center text-muted ${list.stale.value ? "opacity-50" : ""}`}>{props.empty}</div>;
 
+  const chosen = picks.now.value;
+  const cursor = picks.cursor.value;
+  const press = (e: MouseEvent, place: number, row: Torrent) => {
+    // The user marks some text to copy it.
+    if (!e.shiftKey && getSelection()?.type === "Range") return;
+    (e.currentTarget as Element).closest("table")?.focus({ preventScroll: true });
+    if (e.shiftKey) void picks.to(place);
+    else if (e.ctrlKey || e.metaKey) picks.flip(place, row);
+    else picks.only(place, row);
+  };
+  /** Bring a row between the titles and the bottom edge. */
+  const reveal = (place: number) => {
+    const node = box.current;
+    const head = node?.querySelector("thead")?.offsetHeight ?? 0;
+    if (!node) return;
+    if (place * each < node.scrollTop) node.scrollTop = place * each;
+    else if ((place + 1) * each + head > node.scrollTop + node.clientHeight)
+      node.scrollTop = (place + 1) * each + head - node.clientHeight;
+  };
+  const keys = (e: KeyboardEvent) => {
+    // The titles are buttons of their own.
+    if (e.target !== e.currentTarget || !length) return;
+    if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      picks.all();
+      return;
+    }
+    if (e.key === "Escape") {
+      picks.clear();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === " ") {
+      e.preventDefault();
+      picks.flipCursor();
+      return;
+    }
+    const now = cursor ?? -1;
+    const page = Math.max(1, Math.floor(height.value / each) - 2);
+    const goal: Record<string, number> = {
+      ArrowDown: now + 1,
+      ArrowUp: now - 1,
+      PageDown: now + page,
+      PageUp: now - page,
+      Home: 0,
+      End: length - 1,
+    };
+    const next = goal[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    const place = Math.min(Math.max(0, next), length - 1);
+    if (e.shiftKey) void picks.to(place);
+    else picks.move(place);
+    reveal(place);
+  };
+
   const shown = Array.from({ length: last - first }, (_, i) => {
     const place = first + i;
     return { place, row: list.rows.value[place - list.offset.value] };
@@ -217,15 +282,12 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: Co
     <>
       <div
         ref={box}
-        tabIndex={0}
-        role="region"
-        aria-label={props.label}
         aria-busy={list.stale.value}
         onScroll={(e) => (top.value = e.currentTarget.scrollTop)}
-        class="min-h-0 overflow-y-auto rounded-xl border border-line bg-surface"
+        class="min-h-0 overflow-y-auto rounded-xl border border-line bg-surface has-[table:focus-visible]:outline-2 has-[table:focus-visible]:outline-accent"
       >
         {phone.value ? (
-          <ul class={dim}>
+          <ul class={dim} aria-label={props.label}>
             <li aria-hidden="true" style={{ height: px(above) }} />
             {shown.map(({ place, row }) => (
               <li
@@ -233,17 +295,38 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: Co
                 aria-setsize={length}
                 aria-posinset={place + 1}
                 style={{ height: px(each) }}
-                class={`flex items-center gap-3 px-3.5 ${place ? "border-t border-line" : ""}`}
+                class={`${place ? "border-t border-line" : ""} ${row && has(chosen, row) ? "bg-accent/20" : ""}`}
               >
-                {row && <PhoneRow row={row} />}
+                {row &&
+                  (props.picking ? (
+                    <label class="flex h-full cursor-pointer items-center gap-3 px-3.5">
+                      <input
+                        type="checkbox"
+                        checked={has(chosen, row)}
+                        onChange={() => picks.flip(place, row)}
+                        class="size-5 shrink-0 accent-accent"
+                      />
+                      <PhoneRow row={row} />
+                    </label>
+                  ) : (
+                    <div class="flex h-full items-center gap-3 px-3.5">
+                      <PhoneRow row={row} />
+                    </div>
+                  ))}
               </li>
             ))}
             <li aria-hidden="true" style={{ height: px(below) }} />
           </ul>
         ) : (
           <table
+            role="grid"
+            tabIndex={0}
+            aria-label={props.label}
+            aria-multiselectable="true"
+            aria-activedescendant={cursor === null ? undefined : `${id}-${cursor}`}
             aria-rowcount={length + 1}
-            class="w-full table-fixed border-separate border-spacing-0"
+            onKeyDown={keys}
+            class="w-full outline-none table-fixed border-separate border-spacing-0"
           >
             <thead>
               <tr aria-rowindex={1}>
@@ -255,11 +338,23 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: Co
             <tbody class={`text-[0.8125rem] text-muted ${dim}`}>
               <tr aria-hidden="true" style={{ height: px(above) }} />
               {shown.map(({ place, row }) => (
-                <tr key={place} aria-rowindex={place + 2} style={{ height: px(each) }}>
+                <tr
+                  key={place}
+                  id={`${id}-${place}`}
+                  aria-rowindex={place + 2}
+                  aria-selected={row !== undefined && has(chosen, row)}
+                  style={{ height: px(each) }}
+                  onMouseDown={(e) => {
+                    // Shift would select the text in between.
+                    if (e.shiftKey) e.preventDefault();
+                  }}
+                  onClick={(e) => row && press(e, place, row)}
+                  class={`cursor-default ${row && has(chosen, row) ? "bg-accent/20" : "hover:bg-raised/50"} ${place === cursor ? "in-focus-visible:outline-2 in-focus-visible:-outline-offset-2 in-focus-visible:outline-accent" : ""}`}
+                >
                   {COLUMNS.map((c) => (
                     <td
                       key={c.label}
-                      class={`truncate border-t border-line px-2 py-0 first:pl-4 last:pr-4 ${c.class}`}
+                      class={`truncate border-t border-line px-2 py-0 first:pl-4 last:pr-4 ${row && has(chosen, row) ? "first:shadow-[inset_4px_0_var(--color-accent)]" : ""} ${c.class}`}
                     >
                       {row && c.cell(row)}
                     </td>
