@@ -38,6 +38,17 @@ test("what needs a person is said first, what clears on its own is not", () => {
   expect(said({ state: "queued", files_absent: true }).text).toBe("Disk not mounted");
 });
 
+test("a fault the daemon does not recognise is not passed off as idle", () => {
+  expect(said({ tracker_error_class: "other" })).toEqual({ mark: "error", text: "Tracker error" });
+  expect(said({ tracker_error_class: "other", upload_rate: 9 }).mark).toBe("up");
+});
+
+test("a torrent that is not complete says so", () => {
+  expect(said({ state: "stopped", progress: 0.4 }).text).toBe("Stopped, 40.0%");
+  expect(said({ state: "queued", progress: 0.4 }).text).toBe("Queued, 40.0%");
+  expect(said({ state: "seed_only", progress: 0.4 }).text).toBe("Seed only");
+});
+
 test("a torrent the user stopped reads stopped, except while it is checked", () => {
   expect(said({ state: "stopped", torrent_error: true }).mark).toBe("stopped");
   expect(said({ state: "checking_files", checking_progress: 0.25 }).text).toBe("Checking, 25.0%");

@@ -49,6 +49,7 @@
   "torrent.checking": "Prüfung",
   "torrent.check_waiting": "Wartet auf Prüfung",
   "torrent.error": "Fehler",
+  "torrent.seed_only": "Nur seeden",
   "sign_in.username": "Benutzername",
   "sign_in.password": "Passwort",
   "setup.code": "Einrichtungscode",

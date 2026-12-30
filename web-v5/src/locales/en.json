@@ -102,6 +102,8 @@
   "torrent.refused": "Refused by tracker",
   "torrent.error": "Error",
   "torrent.disk_absent": "Disk not mounted",
+  "torrent.tracker_error": "Tracker error",
+  "torrent.seed_only": "Seed only",
   "torrent.size_ratio": "{{size}}, ratio {{ratio}}",
   "torrent.done_of": "{{percent}} of {{size}}",
   "hoard.uploading": "uploading",

@@ -102,6 +102,8 @@
   "torrent.refused": "Refusé par le tracker",
   "torrent.error": "Erreur",
   "torrent.disk_absent": "Disque non monté",
+  "torrent.tracker_error": "Erreur du tracker",
+  "torrent.seed_only": "Partage seul",
   "torrent.size_ratio": "{{size}}, ratio {{ratio}}",
   "torrent.done_of": "{{percent}} sur {{size}}",
   "hoard.uploading": "en envoi",
