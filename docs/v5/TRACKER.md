@@ -79,9 +79,9 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Hoard table, paged by the server | todo | | Test with a very large catalogue |
+| Hoard table, paged by the server | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Stops at 5,000 rows. Seen with a made-up million; still to try on a real daemon that large |
 | Race table | todo | | |
-| Columns: sort, order, show or hide, width | todo | | |
+| Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Sorting done, not kept after a reload |
 | Filters: state, tracker, category, tag, error | todo | | |
 | Select several, select all matching | todo | | |
 | Bulk action progress | todo | | |
