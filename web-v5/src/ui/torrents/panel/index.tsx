@@ -241,7 +241,7 @@ function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; en
   const stopped = row.state === "stopped";
   const tabs: readonly Tab[] = TABS[role];
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
-    timeline: <Timeline hash={row.info_hash} engine={engine} downloading={row.progress < 1 && !row.seed_only} />,
+    timeline: <Timeline engine={engine} torrent={row} />,
     peers: <Peers peers={detail.peers} first={few ? FEW : MANY} />,
     files: <Files list={list} downloads={!detail.seed_only} first={few ? FEW : MANY} />,
     trackers: <Trackers trackers={detail.trackers} stopped={stopped} edit={edit} />,

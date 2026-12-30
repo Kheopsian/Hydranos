@@ -1,5 +1,6 @@
 import { useSignal } from "@preact/signals";
 import { useEffect, useMemo } from "preact/hooks";
+import type { Torrent } from "../../../api/types";
 import { count, decimal, lap, percent, speed } from "../../../format";
 import { t } from "../../../i18n";
 import { momentAt, type Race, raceOf, readTimeline, RECORDED, type Timeline as Read, thin } from "../../../state/timeline";
@@ -8,20 +9,27 @@ import { Line, Note } from "./parts";
 const LOOK_MS = 5000;
 /** The answer holds the whole race: a slow one is asked for less often. */
 const REST = 10;
+/** For each snapshot: a race of a day is 25 MB to read. */
+const REST_EACH_MS = 5;
 /** Looks at a torrent just finished, for the daemon to write it down. */
 const LATE = 3;
 
 const nth = (n: number) => t("race.nth", { count: n, ordinal: true });
 
 /** How a race went, or goes. */
-export function Timeline(props: { hash: string; engine: string; downloading: boolean }) {
-  const { hash, engine, downloading } = props;
+export function Timeline({ torrent, engine }: { torrent: Torrent; engine: string }) {
+  const { info_hash: hash, added_time: added, state } = torrent;
+  const stopped = state === "stopped";
+  const downloading = torrent.progress < 1 && !torrent.seed_only;
   const read = useSignal<Read | null>(null);
   const failed = useSignal(false);
+  /** Nothing more is expected. */
+  const settled = useSignal(false);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     let looks = 0;
+    settled.value = false;
     const look = async () => {
       let wait = LOOK_MS;
       if (!document.hidden) {
@@ -32,12 +40,15 @@ export function Timeline(props: { hash: string; engine: string; downloading: boo
           read.value = answer;
           failed.value = false;
           looks++;
-          if (!downloading && (raceOf(answer)?.finish || looks >= LATE)) return;
+          if (downloading ? stopped : raceOf(answer, added)?.finish || looks >= LATE) {
+            settled.value = true;
+            return;
+          }
         } catch {
           if (stopped) return;
           failed.value = true;
         }
-        wait = Math.max(LOOK_MS, (Date.now() - from) * REST);
+        wait = Math.max(LOOK_MS, (Date.now() - from) * REST, (read.value?.snapshots.length ?? 0) * REST_EACH_MS);
       }
       timer = setTimeout(look, wait);
     };
@@ -46,8 +57,8 @@ export function Timeline(props: { hash: string; engine: string; downloading: boo
       stopped = true;
       clearTimeout(timer);
     };
-  }, [downloading]);
-  const race = useMemo(() => read.value && raceOf(read.value), [read.value]);
+  }, [downloading, stopped]);
+  const race = useMemo(() => read.value && raceOf(read.value, added), [read.value]);
 
   const unread = failed.value && (
     <p role="status" class="py-2 text-muted">
@@ -59,34 +70,43 @@ export function Timeline(props: { hash: string; engine: string; downloading: boo
     <div class="flex flex-col gap-3 pt-3">
       {unread}
       {race ? (
-        <Told race={race} downloading={downloading} />
+        <Told race={race} at={!downloading ? (settled.value ? "over" : "ending") : stopped ? "stopped" : "on"} />
       ) : (
-        <Note>{engine === RECORDED ? t("race.nothing") : t("race.other_engine", { engine: RECORDED })}</Note>
+        <Note>
+          {engine !== RECORDED
+            ? t("race.other_engine", { engine: RECORDED })
+            : // Events without a race: it was whole at the first look.
+              t(read.value.events.length ? "race.too_quick" : "race.nothing")}
+        </Note>
       )}
     </div>
   );
 }
 
-function Told({ race, downloading }: { race: Race; downloading: boolean }) {
+/** `ending`: whole, and the daemon has not written it down yet. */
+type At = "on" | "stopped" | "ending" | "over";
+
+function Told({ race, at }: { race: Race; at: At }) {
   const { finish, moments } = race;
   return (
     <>
-      <Result race={race} downloading={downloading} />
+      <Result race={race} at={at} />
       {finish && <Figures race={race} />}
       {moments.length > 1 ? <Graph race={race} /> : finish && <Note>{t("race.too_quick")}</Note>}
       <dl>
         {race.first_peer !== null && <Line label={t("race.first_peer")}>{lap(race.first_peer)}</Line>}
         {race.first_upload !== null && <Line label={t("race.first_upload")}>{lap(race.first_upload)}</Line>}
       </dl>
-      {race.place && <p class="text-xs text-muted">{t("race.estimate")}</p>}
+      {moments.length > 0 && <p class="text-xs text-muted">{t("race.estimate")}</p>}
     </>
   );
 }
 
-function Result({ race, downloading }: { race: Race; downloading: boolean }) {
-  const { finish, place, first, before, moments, others } = race;
+function Result({ race, at }: { race: Race; at: At }) {
+  const { finish, found, place, first, before, moments, others } = race;
+  if (found) return <Note>{t("race.found")}</Note>;
   if (!finish) {
-    if (!downloading) return <Note>{t("race.unseen_end")}</Note>;
+    if (at !== "on") return <Note>{t(`race.${at === "over" ? "unseen_end" : at}`)}</Note>;
     return <p class="text-muted">{t("race.running", { count: others, time: lap(moments.at(-1)?.at ?? 0) })}</p>;
   }
   const time = lap(finish.took);
@@ -138,9 +158,9 @@ const POINTS = 400;
 function Graph({ race }: { race: Race }) {
   const { finish, moments, drawn, peak } = race;
   const end = finish?.took || moments.at(-1)?.at || 1;
-  // Until one is picked, the middle: the race is on, and most peers send.
+  // Until one is picked: the latest, or the middle of one that is over, when most peers send.
   const picked = useSignal<number | null>(null);
-  const moment = momentAt(moments, picked.value ?? end / 2);
+  const moment = momentAt(moments, picked.value ?? (finish ? end / 2 : end));
   const paths = useMemo(() => {
     const top = Math.max(1, peak);
     const line = (points: readonly { at: number; share: number }[]) =>
@@ -200,7 +220,8 @@ function Graph({ race }: { race: Race }) {
             min={0}
             max={Math.ceil(end)}
             step={Math.max(1, Math.round(end / Math.min(moments.length, 200)))}
-            value={moment.at}
+            // Not the moment shown: the keys must go on where nothing was noted.
+            value={picked.value ?? moment.at}
             onInput={(e) => (picked.value = Number(e.currentTarget.value))}
             class="absolute inset-0 m-0 size-full cursor-crosshair appearance-none opacity-0 [&::-moz-range-thumb]:w-px [&::-webkit-slider-thumb]:h-45 [&::-webkit-slider-thumb]:w-px [&::-webkit-slider-thumb]:appearance-none"
           />

@@ -5,7 +5,6 @@ export interface Snapshot {
   ts: number;
   progress: number;
   download_rate: number;
-  peers: number;
   /** The ten peers that sent the most then, as JSON. Absent without any. */
   peers_json?: string;
 }
@@ -35,11 +34,9 @@ export interface Moment {
   at: number;
   progress: number;
   rate: number;
-  peers: number;
   senders: readonly Sender[];
 }
 export interface Racer {
-  ip: string;
   points: { at: number; progress: number }[];
   /** When it was first seen whole. */
   finished: number | null;
@@ -67,27 +64,34 @@ function peersOf(snapshot: Snapshot): Sender[] {
   }
 }
 
-/** The last race of a torrent, or null when nothing was recorded of it. */
-export function raceOf({ events, snapshots }: Timeline) {
+/** Seconds a race may seem to start before its torrent was added. */
+const SLACK = 60;
+
+/** The race of a torrent added at `addedAt`, or null when nothing was recorded of it. */
+export function raceOf({ events, snapshots }: Timeline, addedAt: number) {
   // Added again after a removal, it keeps what was recorded the first time.
   const added = events.findLast((e) => e.event === "added");
   const since = added?.ts ?? 0;
   // The first one: a file fetched again later completes it once more.
   const completed = events.find((e) => e.event === "completed" && e.ts >= since);
   const seen = snapshots.filter((s) => s.ts >= since && (!completed || s.ts <= completed.ts));
-  // Exact when it is over: "added" is only written at the daemon's next look.
+  // "added" is only written at the daemon's next look; this one is when it was added.
   const exact = completed && completed.download_time > 0 ? completed.ts - completed.download_time : undefined;
   const start = exact ?? added?.ts ?? seen[0]?.ts;
-  if (start === undefined) return null;
+  // An earlier race of the same torrent: this one was over before the first look.
+  if (start === undefined || start < addedAt - SLACK) return null;
 
   const racers = new Map<string, Racer>();
   const moments = seen.map((s): Moment => {
     const at = Math.max(0, s.ts - start);
     const peers = peersOf(s);
-    for (const { ip, progress } of peers) {
-      let racer = racers.get(ip);
-      // Whole from the start, it seeds. At 0 it may not have said what it has.
-      if (!racer && progress > 0 && progress < 1) racers.set(ip, (racer = { ip, points: [], finished: null }));
+    for (const { ip, client, progress } of peers) {
+      // At 0 it has not said yet what it has, also when it comes back.
+      if (progress <= 0) continue;
+      const who = `${ip} ${client}`;
+      let racer = racers.get(who);
+      // Whole from the start, it seeds.
+      if (!racer && progress < 1) racers.set(who, (racer = { points: [], finished: null }));
       if (!racer || racer.finished !== null) continue;
       racer.points.push({ at, progress });
       if (progress >= 1) racer.finished = at;
@@ -96,7 +100,6 @@ export function raceOf({ events, snapshots }: Timeline) {
       at,
       progress: s.progress,
       rate: s.download_rate,
-      peers: s.peers,
       senders: peers.filter((p) => p.dl_speed > 0).sort((a, b) => b.dl_speed - a.dl_speed),
     };
   });
@@ -107,23 +110,26 @@ export function raceOf({ events, snapshots }: Timeline) {
     .filter((r): r is Racer & { finished: number } => r.finished !== null)
     .sort((a, b) => a.finished - b.finished);
   const behind = all.filter((r) => r.finished === null).sort((a, b) => reached(b) - reached(a));
+  /** All of it was on the disk already: a check is no race. */
+  const found = completed !== undefined && completed.download_total === 0;
   const took = completed ? completed.ts - start : null;
   const first = ahead[0];
   const before = ahead.at(-1);
   const after = (name: string) => {
-    const found = events.find((e) => e.event === name && e.ts >= since);
-    return found ? Math.max(0, found.ts - start) : null;
+    const event = events.find((e) => e.event === name && e.ts >= since);
+    return event ? Math.max(0, event.ts - start) : null;
   };
   const finish: Finish | null =
-    completed && took !== null
+    completed && took !== null && !found
       ? {
           took,
           average: took > 0 ? completed.size / took : 0,
-          ratio: completed.download_total > 0 ? completed.upload_total / completed.download_total : 0,
+          ratio: completed.upload_total / completed.download_total,
         }
       : null;
   return {
     finish,
+    found,
     /** An estimate: only the peers in the snapshots count. */
     place: finish && all.length ? { n: ahead.length + 1, of: all.length + 1 } : null,
     /** When the first racer and the one just before this torrent finished. */
