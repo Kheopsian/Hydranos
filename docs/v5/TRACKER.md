@@ -82,7 +82,7 @@ find something missing.
 | Hoard table, paged by the server | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Stops at 5,000 rows. Seen with a made-up million; still to try on a real daemon that large |
 | Race table | todo | | |
 | Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Sorting done, not kept after a reload |
-| Filters: state, tracker, category, tag, error | todo | | |
+| Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Hoard done, Race to do. Not kept after a reload |
 | Select several, select all matching | todo | | |
 | Bulk action progress | todo | | |
 | Storage volumes | todo | | |

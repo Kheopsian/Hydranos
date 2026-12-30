@@ -57,7 +57,8 @@ const COLUMNS: readonly Column[] = [
     label: "torrent.category",
     sort: "category",
     ascending: true,
-    class: "w-28 hidden lg:table-cell",
+    // The filter panel takes its room between the two widths.
+    class: "w-28 hidden lg:table-cell wide:hidden full:table-cell",
     cell: (row) => row.category,
   },
   {
@@ -164,7 +165,7 @@ const rowHeight = () => (phone.value ? 56 : full.value ? 40 : wide.value ? 38 : 
  * The rows of a list. Only those on screen exist: two spacers stand for the
  * others, so the scrollbar is right without a million elements.
  */
-export function TorrentRows(props: { list: TorrentList; label: string; empty: string }) {
+export function TorrentRows(props: { list: TorrentList; label: string; empty: ComponentChildren }) {
   const { list } = props;
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
@@ -198,12 +199,12 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: st
     was.current = each;
   }, [each]);
 
-  // Another order starts from its top.
+  // Another order or other filters start from the top.
   const { key, ascending } = list.sort.value;
-  useLayoutEffect(() => box.current?.scrollTo(0, 0), [key, ascending]);
+  useLayoutEffect(() => box.current?.scrollTo(0, 0), [key, ascending, list.filters.value]);
 
   if (known === null) return list.failed.value ? <Unread list={list} /> : <Loading />;
-  if (known === 0) return <p class="py-20 text-center text-muted">{props.empty}</p>;
+  if (known === 0) return <div class={`py-20 text-center text-muted ${list.stale.value ? "opacity-50" : ""}`}>{props.empty}</div>;
 
   const shown = Array.from({ length: last - first }, (_, i) => {
     const place = first + i;

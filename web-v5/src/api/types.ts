@@ -111,6 +111,28 @@ export interface TorrentPage {
   total: number;
   filtered: number;
   rows: Torrent[];
+  /** Only when asked for. */
+  facets: Facets | null;
+}
+
+/**
+ * How many torrents have each value. Each family is counted with the filters of
+ * the others applied, so a count says what a press would show.
+ */
+export interface Facets {
+  all: number;
+  /** Uploaded within the last moments. */
+  active: number;
+  torrent_error: number;
+  pinned: number;
+  uncategorized: number;
+  untagged: number;
+  no_tracker: number;
+  state: Record<string, number>;
+  category: Record<string, number>;
+  tracker: Record<string, number>;
+  tag: Record<string, number>;
+  error_class: Record<string, number>;
 }
 
 /** The figures of a torrent that moved, in a `stats_snapshot` frame. */
