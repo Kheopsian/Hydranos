@@ -80,7 +80,7 @@ find something missing.
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
 | Hoard table, paged by the server | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Stops at 5,000 rows. Seen with a made-up million; still to try on a real daemon that large |
-| Race table | doing | https://github.com/Kheopsian/Hydranos/pull/338 | Same table as Hoard. Still to do: running races on top, the columns v4 has only there (progress, download speed, completed, leechers) and its totals (ratio, peers, announced, grabbed, average share) |
+| Race table | doing | https://github.com/Kheopsian/Hydranos/pull/338 | Same table as Hoard. Running races on top: https://github.com/Kheopsian/Hydranos/pull/341. Still to do: the place during a race, the columns v4 has only there (progress, download speed, completed, leechers) and its totals (ratio, peers, announced, grabbed, average share) |
 | Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Sorting done, not kept after a reload |
 | Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Not kept after a reload |
 | Select several, select all matching | doing | https://github.com/Kheopsian/Hydranos/pull/328 | |
