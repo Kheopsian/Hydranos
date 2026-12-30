@@ -1,8 +1,9 @@
 import { ArrowDown, ArrowUp } from "lucide-preact";
 import { live, status } from "../api/stream";
-import { bytes, speed, uptime } from "../format";
+import { bytes, count, speed, uptime } from "../format";
 import { languageFailed, t } from "../i18n";
-import { byRole } from "../state/roles";
+import { hoard } from "../state/hoard";
+import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
 
@@ -31,6 +32,9 @@ function Traffic(props: { up: boolean; rate: number; today: number; total: numbe
 export function Header() {
   const s = status.value;
   const roles = s && byRole(s.engines);
+  const role = ROLES.find((r) => r === page.value);
+  // The engines are those of this instance; the Hoard list has the other nodes too.
+  const torrents = role && roles && ((role === "hoard" ? hoard.total.value : null) ?? roles[role].torrents);
   return (
     <>
       <header class="flex h-14 shrink-0 items-center gap-3.5 border-b border-line px-4 wide:h-16 wide:px-5">
@@ -38,9 +42,11 @@ export function Header() {
           <h1 class="truncate text-lg leading-6 font-semibold md:text-xl">
             {t(labels.get(page.value) ?? "nav.more")}
           </h1>
-          {s && (
+          {s && roles && (
             <p class="truncate text-xs text-muted md:text-[0.8125rem]">
-              {t("header.uptime", { time: uptime(s.uptime) })}
+              {typeof torrents === "number"
+                ? t("header.torrents", { count: torrents, n: count(torrents) })
+                : t("header.uptime", { time: uptime(s.uptime) })}
             </p>
           )}
         </div>

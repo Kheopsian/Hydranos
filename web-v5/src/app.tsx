@@ -1,9 +1,11 @@
 import { useSignal } from "@preact/signals";
+import type { VNode } from "preact";
 import { useEffect } from "preact/hooks";
 import { access, api, ApiError, heldKey, open } from "./api/client";
 import { follow } from "./api/stream";
 import type { Startup } from "./api/types";
 import { Config } from "./pages/config";
+import { Hoard } from "./pages/hoard";
 import { More } from "./pages/more";
 import { Overview } from "./pages/overview";
 import { SignIn } from "./pages/sign-in";
@@ -12,30 +14,20 @@ import { Todo } from "./pages/todo";
 import { Header } from "./shell/header";
 import { SideMenu } from "./shell/menu";
 import { TabBar } from "./shell/tabbar";
-import { page } from "./state/route";
+import { type Page, page } from "./state/route";
 
-function Page() {
-  switch (page.value) {
-    case "overview":
-      return <Overview />;
-    case "config":
-      return <Config />;
-    case "more":
-      return <More />;
-    default:
-      return <Todo />;
-  }
-}
+const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, hoard: Hoard, config: Config, more: More };
 
 function Shell() {
   useEffect(follow, []);
+  const Shown = BUILT[page.value] ?? Todo;
   return (
     <div class="flex h-dvh">
       <SideMenu />
       <div class="flex min-w-0 flex-1 flex-col">
         <Header />
         <main key={page.value} class="min-h-0 flex-1 overflow-y-auto p-4 wide:p-5">
-          <Page />
+          <Shown />
         </main>
         <TabBar />
       </div>

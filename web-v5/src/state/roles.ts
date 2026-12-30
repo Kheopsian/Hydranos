@@ -6,6 +6,7 @@ export interface RoleFigures {
   engines: number;
   torrents: number;
   withPeers: number;
+  uploading: number;
   upload: number;
   download: number;
   peers: number;
@@ -34,6 +35,7 @@ export function byRole(engines: readonly Engine[]): ByRole {
       engines: mine.length,
       torrents: add((e) => e.stats.torrents),
       withPeers: add((e) => e.stats.with_peers),
+      uploading: add((e) => e.stats.uploading),
       upload: add((e) => e.stats.upload_rate),
       download: add((e) => e.stats.download_rate),
       peers: add((e) => e.stats.peers),
