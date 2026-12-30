@@ -36,6 +36,8 @@ export function languageFrom(...tags: unknown[]): Language {
 }
 
 export const language = signal<Language>("en");
+/** The language asked for did not load: the page stays in the one before. */
+export const languageFailed = signal(false);
 
 let latest = 0;
 
@@ -55,13 +57,19 @@ export async function loadLanguage(code: Language): Promise<void> {
   }
   const file = files[`./locales/${code}.json`];
   if (file && !i18next.hasResourceBundle(code, "translation")) {
-    i18next.addResourceBundle(code, "translation", (await file()).default);
+    try {
+      i18next.addResourceBundle(code, "translation", (await file()).default);
+    } catch (e) {
+      if (mine === latest) languageFailed.value = true;
+      throw e;
+    }
   }
   // Another language was asked for while this one loaded.
   if (mine !== latest) return;
   await i18next.changeLanguage(code);
   document.documentElement.lang = code;
   language.value = code;
+  languageFailed.value = false;
 }
 
 /** For the pages before sign-in, where the server's settings cannot be read. */
@@ -81,6 +89,7 @@ export async function followLanguage(): Promise<void> {
     // Not a choice still being saved: the server may refuse it.
     if (typeof held === "string" && isLanguage(held)) localStorage.setItem(SEEN, held);
     // Asked again even for the language on screen: another may be loading.
+    // `languageFailed` tells of a failure.
     loadLanguage(languageFrom(settings.value.language, first)).catch(() => {});
   });
 }

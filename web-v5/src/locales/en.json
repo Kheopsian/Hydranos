@@ -112,6 +112,7 @@
   "config.not_saved": "Not saved, try again.",
   "config.rest": "The other settings are still in the current interface.",
   "config.rest_open": "Open them there",
+  "language.failed": "The language could not be loaded. Reload the page.",
   "todo.title": "{{page}} is not in the new interface yet",
   "todo.body": "It still works in the current interface.",
   "todo.open": "Open it there"

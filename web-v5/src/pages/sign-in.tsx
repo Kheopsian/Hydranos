@@ -1,7 +1,7 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { ApiError, keepKey, open } from "../api/client";
-import { t } from "../i18n";
+import { languageFailed, t } from "../i18n";
 import { Button } from "../ui/button";
 import { Field } from "../ui/field";
 import logo from "../ui/logo.svg";
@@ -15,6 +15,9 @@ export function Door({ children, note }: { children: ComponentChildren; note?: s
       </div>
       <div class="w-full max-w-105 rounded-2xl border border-line bg-surface p-7">{children}</div>
       {note && <p class="max-w-105 text-center text-[0.8125rem] text-muted">{note}</p>}
+      <p role="status" class="text-center text-[0.8125rem] text-bad empty:hidden">
+        {languageFailed.value && t("language.failed")}
+      </p>
     </main>
   );
 }

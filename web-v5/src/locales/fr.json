@@ -112,6 +112,7 @@
   "config.not_saved": "Non enregistré, réessayez.",
   "config.rest": "Les autres réglages sont encore dans l'interface actuelle.",
   "config.rest_open": "Les ouvrir là-bas",
+  "language.failed": "La langue n'a pas pu être chargée. Rechargez la page.",
   "todo.title": "{{page}} n'est pas encore dans la nouvelle interface",
   "todo.body": "La page fonctionne toujours dans l'interface actuelle.",
   "todo.open": "L'ouvrir là-bas"

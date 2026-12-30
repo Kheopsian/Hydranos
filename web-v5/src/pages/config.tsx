@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
-import { language, languages, t } from "../i18n";
-import { save } from "../state/settings";
+import { language, languageFrom, languages, t } from "../i18n";
+import { save, settings } from "../state/settings";
 import { theme, themes } from "../theme";
 import { Card, CardTitle } from "../ui/card";
 import { Select } from "../ui/select";
@@ -29,7 +29,8 @@ export function Config() {
         />
         <Select
           label={t("config.language")}
-          value={language.value}
+          // The choice, even when its texts did not load.
+          value={languageFrom(settings.value.language, language.value)}
           options={languages}
           onChange={(v) => change("language", v)}
         />

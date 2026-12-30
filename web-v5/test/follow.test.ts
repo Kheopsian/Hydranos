@@ -1,3 +1,4 @@
+import i18next from "i18next";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 // What a browser keeps from one page load to the next.
@@ -47,6 +48,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -79,4 +81,34 @@ test("a refused choice does not come back at the next load", async () => {
   await Promise.allSettled([save("theme", "daylight"), save("language", "fr")]);
   await load();
   expect([theme(), lang()]).toEqual(["abyss", "en"]);
+});
+
+/** A file that does not arrive, after a new version replaced it for example. */
+function lose(code: string) {
+  const add = i18next.addResourceBundle.bind(i18next);
+  vi.spyOn(i18next, "addResourceBundle").mockImplementation((lang, ...rest) => {
+    if (lang === code) throw new Error("404");
+    return add(lang, ...rest);
+  });
+}
+
+test("a language that does not load says so until one does", async () => {
+  lose("es");
+  const { languageFailed, receive } = await load();
+  receive({ language: "es" });
+  await vi.waitFor(() => expect(languageFailed.value).toBe(true));
+  expect(lang()).toBe("en");
+  receive({ language: "fr" });
+  await vi.waitFor(() => expect(lang()).toBe("fr"));
+  expect(languageFailed.value).toBe(false);
+});
+
+test("a language given up before it failed to load says nothing", async () => {
+  lose("es");
+  const { languageFailed, loadLanguage } = await load();
+  const spanish = loadLanguage("es");
+  const french = loadLanguage("fr");
+  await expect(spanish).rejects.toThrow("404");
+  await french;
+  expect(languageFailed.value).toBe(false);
 });
