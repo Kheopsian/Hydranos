@@ -1,4 +1,4 @@
-import { ensureSession } from "../api/client";
+import { ApiError, ensureSession } from "../api/client";
 import { t } from "../i18n";
 import { asBody, type Selection } from "./selection";
 import { complain } from "./tasks";
@@ -14,16 +14,15 @@ export function exportFields(selection: Selection, view: string, format: Format,
   return { format, selection: JSON.stringify(body), ...(bare && { strip_trackers: "1" }) };
 }
 
-/** A refusal is shown in the frame, a download is not. */
-function refusal(frame: HTMLIFrameElement): string | null {
-  const text = frame.contentDocument?.body?.textContent?.trim();
-  // Out of reach: the browser's own error page.
-  if (text === undefined) return t("export.failed");
+/** Why it failed, from what the frame shows: a download shows nothing there. Undefined is out of reach. */
+export function refusal(shown: string | undefined): string {
+  const text = shown?.trim();
+  if (!text) return t("export.failed");
   try {
     const { error } = JSON.parse(text) as { error?: unknown };
     return typeof error === "string" ? error : text;
   } catch {
-    return text || null;
+    return text;
   }
 }
 
@@ -33,7 +32,8 @@ export async function download(selection: Selection, view: string, format: Forma
     // A form cannot send the key.
     await ensureSession();
   } catch (e) {
-    complain("export", e instanceof Error ? e.message : String(e));
+    // Out of reach: the browser says it in its own language.
+    complain("export", e instanceof ApiError ? e.message : t("export.failed"));
     return;
   }
   // One each, and it stays: a second export would stop one that has not started.
@@ -42,9 +42,10 @@ export async function download(selection: Selection, view: string, format: Forma
   frame.hidden = true;
   document.body.append(frame);
   frame.addEventListener("load", () => {
-    const trouble = refusal(frame);
-    if (!trouble) return;
-    complain("export", trouble);
+    const shown = frame.contentDocument;
+    // Some browsers tell of the empty page it starts with.
+    if (shown?.URL === "about:blank") return;
+    complain("export", refusal(shown?.body?.textContent ?? undefined));
     frame.remove();
   });
   const form = document.createElement("form");
