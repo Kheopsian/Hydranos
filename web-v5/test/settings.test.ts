@@ -55,3 +55,15 @@ test("another device's change does not undo a choice being saved", async () => {
   await done;
   expect(settings.value).toEqual({ theme: "daylight", language: "de" });
 });
+
+test("going back to an earlier choice never shows the one in between", async () => {
+  const answers: (() => void)[] = [];
+  api.mockImplementation(() => new Promise<void>((done) => answers.push(done)));
+  const choices = ["daylight", "abyss", "daylight"].map((theme) => save("theme", theme));
+  for (const [i, choice] of choices.entries()) {
+    await vi.waitFor(() => expect(answers).toHaveLength(i + 1));
+    answers[i]?.();
+    await choice;
+    expect(settings.value.theme).toBe("daylight");
+  }
+});
