@@ -476,5 +476,19 @@
   "tracker.replace_go": "Remplacer",
   "task.announce_url": "Remplacer une adresse d'annonce",
   "tracker.reading": "Lecture des trackers…",
-  "tracker.changed": "Les trackers ont changé depuis l'ouverture. Fermez et rouvrez pour les voir."
+  "tracker.changed": "Les trackers ont changé depuis l'ouverture. Fermez et rouvrez pour les voir.",
+  "export.menu": "Exporter",
+  "export.name": "Export",
+  "export.zip": "Fichiers .torrent…",
+  "export.txt": "Liste des hashs",
+  "export.csv": "Tableau (CSV)",
+  "export.zip_title_one": "Exporter le fichier .torrent de {{n}} torrent",
+  "export.zip_title_many": "Exporter les fichiers .torrent de {{n}} torrents",
+  "export.zip_title_other": "Exporter les fichiers .torrent de {{n}} torrents",
+  "export.passkey": "Un tracker privé met votre passkey dans son adresse : qui a le fichier peut annoncer à votre place.",
+  "export.bare": "Sans trackers, le hash reste le même. Les web seeds et les commentaires sont retirés aussi.",
+  "export.away": "Un torrent qui n'est que sur un autre nœud n'a pas de fichier ici : missing.txt, dans l'archive, le cite.",
+  "export.with": "Avec trackers",
+  "export.without": "Sans trackers",
+  "export.failed": "Hydranos n'a pas répondu, ou le navigateur a bloqué l'export."
 }

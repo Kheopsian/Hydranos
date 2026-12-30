@@ -11,9 +11,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 static FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/web_v5_files.rs"));
 
 /// Tighter than v4's: the page loads nothing from elsewhere, and writes no
-/// `style=""` attribute, so everything is limited to this origin.
+/// `style=""` attribute, so everything is limited to this origin. An export
+/// goes through a frame, so that the browser writes it to disk as it comes.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-     font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'self'; \
+     font-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'self'; \
      object-src 'none'; frame-ancestors 'none'";
 
 const NOT_BUILT: &str = "The v5 interface is not in this build. Run `bun install` then \
@@ -97,6 +98,8 @@ mod tests {
             "default-src 'none'",
             "script-src 'self';",
             "connect-src 'self';",
+            "frame-src 'self';",
+            "form-action 'self';",
             "frame-ancestors 'none'",
         ] {
             assert!(policy.contains(wanted), "lacks {wanted}: {policy}");
