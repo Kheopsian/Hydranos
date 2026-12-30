@@ -4,19 +4,20 @@ import { count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import type { Ticked } from "../../../state/labels";
 import {
+  changesOf,
   KEEP,
   KEYS,
   type Limit,
   type LimitKey,
   type LimitKind,
-  numberOf,
+  type Limits,
   ORDER,
   ORDER_REACH,
   type OrderKey,
   readLimits,
   readOrder,
 } from "../../../state/limits";
-import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
+import { countOf, engineOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { run, tasks } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
 import { MENU_ITEM } from "../../menu";
@@ -30,10 +31,20 @@ const UNIT: Record<LimitKey, Key | null> = {
   seeding_time_limit: "limit.minutes",
   inactive_seeding_time_limit: "limit.minutes",
 };
-const MODES: Record<LimitKind, readonly Limit["mode"][]> = {
-  limits: ["none", "own"],
-  share_limits: ["engine", "none", "own"],
-};
+const KINDS = {
+  limits: {
+    title: "limit.rate",
+    ask: "limit.rate_ask",
+    hint: "limit.rate_hint",
+    modes: { none: "limit.no_own", own: "limit.mode_own" },
+  },
+  share_limits: {
+    title: "limit.share",
+    ask: "limit.share_ask",
+    hint: "limit.share_hint",
+    modes: { engine: "limit.mode_engine", none: "limit.mode_none", own: "limit.mode_own" },
+  },
+} as const satisfies Record<LimitKind, { title: Key; ask: Key; hint: Key; modes: Partial<Record<Limit["mode"], Key>> }>;
 
 function LimitLine(props: {
   kind: LimitKind;
@@ -41,12 +52,13 @@ function LimitLine(props: {
   value: Limit;
   /** What it has now is known: there is nothing to keep blindly. */
   known: boolean;
+  /** Changed to something that cannot be sent. */
+  wrong: boolean;
   onChange: (next: Limit) => void;
 }) {
-  const { kind, name, value, onChange } = props;
+  const { kind, name, value, wrong, onChange } = props;
   const id = useId();
   const unit = UNIT[name];
-  const wrong = value.mode === "own" && value.amount.trim() !== "" && numberOf(name, value) === null;
   return (
     <div>
       <label for={id} class="mb-1 block text-[0.8125rem] font-semibold">
@@ -60,9 +72,9 @@ function LimitLine(props: {
           class="h-11 rounded-md border border-line-strong bg-page px-2 text-base md:h-8 md:text-[0.8125rem]"
         >
           {!props.known && <option value="keep">{t("limit.keep")}</option>}
-          {MODES[kind].map((mode) => (
+          {Object.entries(KINDS[kind].modes).map(([mode, label]) => (
             <option key={mode} value={mode}>
-              {t(kind === "limits" && mode === "none" ? "limit.no_own" : `limit.mode_${mode as "engine" | "none" | "own"}`)}
+              {t(label)}
             </option>
           ))}
         </select>
@@ -70,7 +82,7 @@ function LimitLine(props: {
           <>
             <TextInput
               value={value.amount}
-              onInput={(amount) => onChange({ mode: "own", amount: amount.replace(",", ".") })}
+              onInput={(amount) => onChange({ mode: "own", amount })}
               name={t(`limit.${name}`)}
               decimal
               class="w-28 tabular-nums"
@@ -81,7 +93,7 @@ function LimitLine(props: {
       </div>
       {wrong && (
         <p role="alert" class="mt-1 text-[0.8125rem] text-bad">
-          {t(kind === "limits" ? "limit.wrong" : "limit.wrong_share")}
+          {t(name === "ratio_limit" ? "limit.wrong" : "limit.wrong_whole")}
         </p>
       )}
     </div>
@@ -99,30 +111,30 @@ export function LimitDialog(props: {
   const keys = KEYS[kind];
   const n = countOf(selection);
   const one = selection.by === "rows" && n === 1 ? [...selection.rows.values()][0] : undefined;
-  const values = useSignal<Partial<Record<LimitKey, Limit>>>({});
-  const known = useSignal(false);
+  const values = useSignal<Limits>({});
+  /** What it has, once read. */
+  const was = useSignal<Limits | null>(null);
   const reading = useSignal(one !== undefined);
   useEffect(() => {
     if (!one) return;
     void readLimits(kind, one).then((now) => {
       reading.value = false;
       if (!now) return;
-      known.value = true;
+      was.value = now;
       values.value = now;
     });
   }, []);
-  const numbers = keys.map((key) => [key, numberOf(key, values.value[key] ?? KEEP)] as const);
-  const ready =
-    !reading.value && numbers.every(([, v]) => v !== null) && numbers.some(([, v]) => v !== undefined);
+  const changes = changesOf(was.value ?? {}, values.value);
+  const ready = !reading.value && changes !== null && Object.keys(changes).length > 0;
   const go = () => {
-    if (!ready) return;
+    if (!ready || !changes) return;
     onClose();
-    void run(kind, selection, props.picks, Object.fromEntries(numbers.filter(([, v]) => v !== undefined)));
+    void run(kind, selection, props.picks, changes);
   };
   return (
     <Dialog
       title={t("task.about", {
-        action: t(kind === "limits" ? "limit.rate" : "limit.share"),
+        action: t(KINDS[kind].title),
         about: one?.name ?? t("limit.torrents", { count: n, n: count(n) }),
       })}
       onClose={onClose}
@@ -143,6 +155,9 @@ export function LimitDialog(props: {
           go();
         }}
       >
+        {one && !reading.value && !was.value && (
+          <p class="mb-3 text-[0.8125rem] text-muted">{t("limit.not_read")}</p>
+        )}
         <fieldset disabled={reading.value} aria-busy={reading.value} class="flex flex-col gap-4 disabled:opacity-60">
           {keys.map((key) => (
             <LimitLine
@@ -150,7 +165,12 @@ export function LimitDialog(props: {
               kind={kind}
               name={key}
               value={values.value[key] ?? KEEP}
-              known={known.value}
+              known={was.value !== null}
+              wrong={
+                values.value[key]?.mode === "own" &&
+                values.value[key].amount.trim() !== "" &&
+                changesOf(was.value ?? {}, { [key]: values.value[key] }) === null
+              }
               onChange={(next) => (values.value = { ...values.value, [key]: next })}
             />
           ))}
@@ -158,17 +178,18 @@ export function LimitDialog(props: {
         {/* Enter sends the form, with several fields in it. */}
         <button type="submit" hidden />
       </form>
-      <p class="mt-4 text-[0.8125rem] text-muted">{t(kind === "limits" ? "limit.rate_hint" : "limit.share_hint")}</p>
+      <p class="mt-4 text-[0.8125rem] text-muted">{t(KINDS[kind].hint)}</p>
     </Dialog>
   );
 }
 
 /** The two questions, and the settings that are only on or off. */
-export function LimitChoice(props: { picks: TorrentPicks; ask: (kind: "limits" | "share_limits") => void }) {
+export function LimitChoice(props: { picks: TorrentPicks; ask: (kind: LimitKind) => void }) {
   const { picks } = props;
   const now = picks.now.value;
+  /** Null when it cannot be told, undefined until it is read. */
   const read = useSignal<Record<OrderKey, Ticked> | null | undefined>(undefined);
-  /** Pressed here, where what the torrents have cannot be read. */
+  /** Pressed, and not read again yet. */
   const pressed = useSignal<Partial<Record<OrderKey, boolean>>>({});
   const running = tasks.value.filter(
     (task) => !task.finished && (task.action === "download_order" || task.action === "seed_only"),
@@ -179,50 +200,82 @@ export function LimitChoice(props: { picks: TorrentPicks; ask: (kind: "limits" |
     if (running.length) return;
     let mine = true;
     void readOrder(now.by === "rows" ? [...now.rows.values()] : []).then((got) => {
-      if (mine) read.value = got;
+      if (!mine) return;
+      read.value = got;
+      pressed.value = {};
     });
     return () => {
       mine = false;
     };
   }, [who, now.by, running.length]);
 
-  const busy = (key: OrderKey) => running.find((task) => task.params[key] !== undefined);
-  const state = (key: OrderKey): Ticked => busy(key)?.params[key] ?? read.value?.[key] ?? pressed.value[key] ?? false;
-  const press = (key: OrderKey) => {
-    if (busy(key) || read.value === undefined) return;
-    const on = state(key) !== true;
+  const busy = (key: OrderKey) =>
+    read.value === undefined ||
+    pressed.value[key] !== undefined ||
+    running.some((task) => task.params[key] !== undefined);
+  const state = (key: OrderKey): Ticked => pressed.value[key] ?? read.value?.[key] ?? false;
+  const set = async (key: OrderKey, on: boolean) => {
+    if (busy(key)) return;
     pressed.value = { ...pressed.value, [key]: on };
     const action = key === "seed_only" ? "seed_only" : "download_order";
-    void run(action, picks.now.value, picks, { [key]: on }, t(on ? "limit.turned_on" : "limit.turned_off", { name: t(`limit.${key}`) }));
+    const about = t(on ? "limit.turned_on" : "limit.turned_off", { name: t(`limit.${key}`) });
+    if (!(await run(action, picks.now.value, picks, { [key]: on }, about)))
+      pressed.value = { ...pressed.value, [key]: undefined };
   };
+  // The daemon keeps the share limits of its own torrents only.
+  const away = now.by === "rows" && [...now.rows.values()].every((row) => engineOf(row) === null);
   return (
     <>
       <ul>
         {(["limits", "share_limits"] as const).map((kind) => (
           <li key={kind}>
-            <button type="button" onClick={() => props.ask(kind)} class={MENU_ITEM}>
+            <button
+              type="button"
+              disabled={kind === "share_limits" && away}
+              onClick={() => props.ask(kind)}
+              class={MENU_ITEM}
+            >
               <span class="w-4 shrink-0" />
-              {t(kind === "limits" ? "limit.rate_ask" : "limit.share_ask")}
+              {t(KINDS[kind].ask)}
             </button>
           </li>
         ))}
       </ul>
       <ul class="border-t border-line pt-2">
-        {ORDER.map((key) => (
-          <li key={key}>
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={state(key)}
-              aria-disabled={!!busy(key) || read.value === undefined}
-              onClick={() => press(key)}
-              class={MENU_ITEM}
-            >
-              <Tick on={state(key)} />
-              {t(`limit.${key}`)}
-            </button>
-          </li>
-        ))}
+        {ORDER.map((key) =>
+          read.value === null ? (
+            // Nobody knows what they have: a tick would lie, and one press could not turn it off.
+            <li key={key} class="flex min-h-11 items-center gap-1 px-2 text-[0.8125rem] font-semibold md:min-h-8">
+              <span class="min-w-0 flex-1">{t(`limit.${key}`)}</span>
+              {[true, false].map((on) => (
+                <button
+                  key={String(on)}
+                  type="button"
+                  aria-label={t(on ? "limit.turned_on" : "limit.turned_off", { name: t(`limit.${key}`) })}
+                  aria-disabled={busy(key)}
+                  onClick={() => void set(key, on)}
+                  class="h-11 cursor-pointer rounded-md px-2 text-accent hover:bg-raised aria-disabled:opacity-60 md:h-7"
+                >
+                  {t(on ? "limit.on" : "limit.off")}
+                </button>
+              ))}
+            </li>
+          ) : (
+            <li key={key}>
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={state(key)}
+                aria-disabled={busy(key)}
+                onClick={() => void set(key, state(key) !== true)}
+                class={MENU_ITEM}
+              >
+                <Tick on={state(key)} />
+                {t(`limit.${key}`)}
+              </button>
+            </li>
+          ),
+        )}
       </ul>
       {read.value === null && (
         <p class="px-2 pb-1 text-xs text-muted">{t("limit.unread", { n: count(ORDER_REACH) })}</p>

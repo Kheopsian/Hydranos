@@ -29,6 +29,8 @@ const MORE: readonly { action: Action; label: Key }[] = [
 
 function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
   const none = countOf(picks.now.value) === 0;
+  const { value } = picks.now;
+  const one = value.by === "rows" && value.rows.size === 1;
   const button = (action: Action, label: Key) => (
     <button
       type="button"
@@ -107,6 +109,11 @@ function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
               close();
               ask("order");
             })}
+            {one &&
+              entry("copy.menu", () => {
+                close();
+                ask("copy");
+              })}
             {MORE.map(({ action, label }) =>
               entry(label, () => {
                 close();

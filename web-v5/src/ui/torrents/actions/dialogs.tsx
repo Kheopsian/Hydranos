@@ -3,14 +3,18 @@ import { useEffect } from "preact/hooks";
 import { t } from "../../../i18n";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { Dialog } from "../../dialog";
+import { CopyChoice } from "./copy";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice, LimitDialog } from "./limits";
 import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
 
-/** What is asked about a selection, taken as it was when the question opened. */
+/**
+ * What is asked, and the selection it was asked for. Limits, a move and a removal
+ * act on that one; the lists stay open, and follow what is selected now.
+ */
 export interface Asking {
-  about: "category" | "tags" | "order" | "limits" | "share_limits" | "move" | "remove";
+  about: "category" | "tags" | "order" | "copy" | "limits" | "share_limits" | "move" | "remove";
   selection: Selection;
 }
 
@@ -47,6 +51,16 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
           <LimitChoice picks={picks} ask={(kind) => (asking.value = { about: kind, selection: picks.now.value })} />
         </Dialog>
       );
+    case "copy": {
+      const [row] = selection.by === "rows" ? selection.rows.values() : [];
+      return (
+        row && (
+          <Dialog key="copy" title={t("copy.menu")} onClose={close}>
+            <CopyChoice row={row} close={close} />
+          </Dialog>
+        )
+      );
+    }
     case "limits":
     case "share_limits":
       return <LimitDialog key={about} kind={about} picks={picks} selection={selection} onClose={close} />;

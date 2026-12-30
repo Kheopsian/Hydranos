@@ -318,12 +318,15 @@
   "limit.mode_own": "Limit to",
   "limit.wrong": "Enter a number above 0.",
   "limit.rate_hint": "Its engine's limit still applies above this one.",
-  "limit.share_hint": "Past any of these, the engine does what it is set to do: stop the torrent or remove it. Never before the time its tracker asks for.",
+  "limit.share_hint": "Past any of these, the engine stops the torrent or removes it, with its files if it is set that way. It waits for the minimum seeding time of the tracker, and does nothing while that time is not set. Every copy on this node gets the same limits.",
   "limit.sequential": "Sequential download",
   "limit.first_last_piece": "First and last piece first",
   "limit.seed_only": "Seed only, never download",
   "limit.turned_on": "{{name}}, on",
   "limit.turned_off": "{{name}}, off",
   "limit.unread": "What these torrents have now is not shown: read for {{n}} at most, on this node.",
-  "limit.wrong_share": "Enter a number, 0 or more."
+  "limit.wrong_whole": "Enter a whole number above 0, without separators.",
+  "limit.on": "On",
+  "limit.off": "Off",
+  "limit.not_read": "Its current limits could not be read."
 }

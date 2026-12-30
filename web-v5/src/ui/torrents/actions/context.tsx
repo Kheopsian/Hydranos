@@ -1,6 +1,5 @@
 import { type Signal, useSignal } from "@preact/signals";
 import {
-  Check,
   ChevronRight,
   Copy,
   FolderInput,
@@ -19,13 +18,13 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { count } from "../../../format";
-import { type Key, t } from "../../../i18n";
+import { t } from "../../../i18n";
 import type { Ticked } from "../../../state/labels";
 import { readForced } from "../../../state/limits";
-import { countOf, type Picked, type TorrentPicks } from "../../../state/selection";
+import { countOf, engineOf, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
-import { copy } from "../../copy";
-import { MENU_ITEM } from "../../menu";
+import { MENU_ITEM, useOutside } from "../../menu";
+import { CopyChoice } from "./copy";
 import type { Asking } from "./dialogs";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice } from "./limits";
@@ -82,43 +81,6 @@ function Floating(props: {
   );
 }
 
-function CopyChoice({ row, close }: { row: Picked; close: () => void }) {
-  const done = useSignal<{ label: Key; ok: boolean } | null>(null);
-  const lines: readonly [Key, string][] = [
-    ["torrent.name", row.name],
-    ["copy.hash", row.hash],
-    ["copy.magnet", `magnet:?xt=urn:btih:${row.hash}&dn=${encodeURIComponent(row.name)}`],
-    ["copy.folder", row.folder],
-  ];
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const press = async (label: Key, text: string) => {
-    const ok = await copy(text);
-    done.value = { label, ok };
-    clearTimeout(timer.current);
-    if (ok) timer.current = setTimeout(close, 700);
-  };
-  return (
-    <>
-      <ul>
-        {lines.map(([label, text]) => (
-          <li key={label}>
-            <button type="button" title={text} onClick={() => void press(label, text)} class={MENU_ITEM}>
-              <span class="flex-1">{t(label)}</span>
-              {done.value?.ok && done.value.label === label && (
-                <Check size={15} class="text-accent" aria-hidden="true" />
-              )}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <p role="status" class={done.value?.ok === false ? "px-2 pb-1 text-xs text-bad" : "sr-only"}>
-        {done.value && t(done.value.ok ? "copy.done" : "copy.failed")}
-      </p>
-    </>
-  );
-}
-
 /** What a right-click on the selected torrents offers. */
 export function ContextMenu(props: {
   picks: TorrentPicks;
@@ -143,7 +105,8 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
   const box = useRef<HTMLDivElement>(null);
   const sub = useSignal<{ which: Sub; at: Point; otherwise: number; line: HTMLElement } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const forced = useSignal<Ticked | null>(null);
+  /** Undefined until it is read. */
+  const forced = useSignal<Ticked | null | undefined>(undefined);
 
   const close = () => {
     props.close();
@@ -151,22 +114,22 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
   };
   useEffect(() => {
     box.current?.querySelector<HTMLElement>("[data-panel]")?.focus({ preventScroll: true });
-    const outside = (e: Event) => {
-      if (!box.current?.contains(e.target as Node)) props.close();
-    };
     const gone = () => props.close();
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
     addEventListener("resize", gone);
     return () => {
       clearTimeout(timer.current);
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
       removeEventListener("resize", gone);
     };
   }, []);
 
-  const partial = rows?.filter((r) => !r.done) ?? [];
+  useOutside(box, true, props.close);
+  // What had the focus can leave: the keys must still reach the menu.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body)
+      box.current?.querySelector<HTMLElement>("[data-panel]")?.focus({ preventScroll: true });
+  });
+
+  const partial = rows?.filter((r) => !r.done && engineOf(r) !== null) ?? [];
   useEffect(() => {
     void readForced(partial).then((got) => (forced.value = got));
   }, []);
@@ -193,12 +156,15 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
   };
   const later = (then: () => void) => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(then, HOVER_MS);
+    timer.current = setTimeout(() => {
+      // A pointer that passes by must not take a text being typed.
+      if (!document.activeElement?.closest("[data-panel]")?.querySelector("input[type=text]:focus")) then();
+    }, HOVER_MS);
   };
 
-  const line = (Icon: LucideIcon, label: string, onClick: () => void, end?: string, tone = "") => (
+  const line = (Icon: LucideIcon, label: string, onClick: () => void, { end, tone = "", off = false }: { end?: string; tone?: string; off?: boolean } = {}) => (
     <li key={label} onPointerEnter={() => later(() => (sub.value = null))}>
-      <button type="button" onClick={onClick} class={`${MENU_ITEM} ${tone}`}>
+      <button type="button" disabled={off} onClick={onClick} class={`${MENU_ITEM} ${tone}`}>
         <Icon size={15} class={`shrink-0 ${tone || "text-muted"}`} aria-hidden="true" />
         <span class="flex-1">{label}</span>
         {end && <kbd class="font-sans text-xs font-normal text-muted">{end}</kbd>}
@@ -248,14 +214,16 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
     } else if (e.key === "ArrowRight" && from.matches("[data-opens]")) {
       from.click();
     } else if (e.key === "ArrowLeft" && inside && !typing) leave();
+    else if (e.key === "Delete" && !typing) ask("remove")();
     else return;
     e.preventDefault();
     e.stopPropagation();
   };
 
   // By filters, nobody knows: the daemon leaves out those it does not apply to.
-  const stopped = !rows || rows.some((r) => r.stopped);
-  const running = !rows || rows.some((r) => !r.stopped);
+  const stopped = !rows || rows.some((r) => r.stopped !== false);
+  const running = !rows || rows.some((r) => r.stopped !== true);
+  const downloads = !rows || partial.length > 0;
   const one = rows?.length === 1 ? rows[0] : undefined;
   const which = sub.value?.which;
   const LABELS: Record<Sub, string> = {
@@ -273,8 +241,9 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
         <ul>
           {stopped && line(Play, t("action.start"), act("start"))}
           {running && line(Pause, t("action.stop"), act("stop"))}
-          {(!rows || partial.length > 0) && forced.value !== true && line(Zap, t("action.pin"), act("pin"))}
-          {(!rows || partial.length > 0) && forced.value !== false && line(ZapOff, t("action.unpin"), act("unpin"))}
+          {/* Both stay, or the lines under them would move while they are read. */}
+          {downloads && line(Zap, t("action.pin"), act("pin"), { off: rows !== null && (forced.value === undefined || forced.value === true) })}
+          {downloads && line(ZapOff, t("action.unpin"), act("unpin"), { off: rows !== null && (forced.value === undefined || forced.value === false) })}
           {line(Megaphone, t("action.announce"), act("reannounce"))}
           {line(ShieldCheck, t("action.recheck"), act("recheck"))}
         </ul>
@@ -286,7 +255,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {one && opens(Copy, LABELS.copy, "copy")}
         </ul>
         <ul class="border-t border-line pt-2">
-          {line(Trash2, t("action.remove"), ask("remove"), t("action.delete_key"), "text-bad")}
+          {line(Trash2, t("action.remove"), ask("remove"), { end: t("action.delete_key"), tone: "text-bad" })}
         </ul>
       </Floating>
       {sub.value && which && (

@@ -99,6 +99,8 @@ export interface Torrent {
   category: string;
   tags: string[] | null;
   save_path: string;
+  /** Serves what it has and never downloads. An older node does not say. */
+  seed_only?: boolean;
   num_seeds: number;
   num_peers: number;
   added_time: number;

@@ -181,6 +181,8 @@ export function TorrentRows(props: {
   const { list } = picks;
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
+  /** Some text was marked before the last press. */
+  const marked = useRef(false);
   const top = useSignal(0);
   const height = useSignal(0);
   const each = rowHeight();
@@ -219,7 +221,7 @@ export function TorrentRows(props: {
   // Wherever the focus is on the page, but in a field or a question.
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || (e.target as Element).closest("input:not([type=checkbox]), select, textarea, dialog"))
+      if (e.defaultPrevented || (e.target as Element).closest("input:not([type=checkbox]), select, textarea, dialog, [data-panel]"))
         return;
       if (e.key === "Escape") picks.clear();
       else if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey) && !e.altKey && !phone.value) {
@@ -253,14 +255,16 @@ export function TorrentRows(props: {
   };
   const menu = (e: MouseEvent) => {
     const line = (e.target as Element).closest<HTMLElement>("tr[id]");
-    // The user marks some text to copy it.
-    if (!line || getSelection()?.type === "Range") return;
+    // The user marked some text to copy it.
+    if (!line || (marked.current && getSelection()?.containsNode(e.target as Node, true))) return;
+    // On a Mac, the press itself marks a word.
+    if (!marked.current) getSelection()?.removeAllRanges();
     e.preventDefault();
     if (pickFor(Number(line.id.slice(id.length + 1)))) props.onMenu({ x: e.clientX, y: e.clientY });
   };
-  /** Under the row the keyboard is on, or at the top of the list. */
+  /** For what is selected, else the row the keyboard is on. Under that row, or at the top of the list. */
   const menuByKey = () => {
-    if (!pickFor(cursor)) return;
+    if (countOf(picks.now.value) === 0 && !pickFor(cursor)) return;
     const node = box.current?.getBoundingClientRect();
     const line = cursor === null ? null : document.getElementById(`${id}-${cursor}`)?.getBoundingClientRect();
     if (!node) return;
@@ -291,7 +295,7 @@ export function TorrentRows(props: {
       return;
     }
     if (e.key === "Delete") {
-      if (countOf(picks.now.value) > 0) props.onRemove();
+      if (countOf(picks.now.value) > 0 || pickFor(cursor)) props.onRemove();
       return;
     }
     const now = cursor ?? -1;
@@ -389,6 +393,7 @@ export function TorrentRows(props: {
                   aria-selected={row !== undefined && has(chosen, row)}
                   style={{ height: px(each) }}
                   onMouseDown={(e) => {
+                    marked.current = getSelection()?.type === "Range";
                     // Shift would select the text in between.
                     if (e.shiftKey) e.preventDefault();
                   }}

@@ -340,12 +340,15 @@
   "limit.mode_own": "Limiter à",
   "limit.wrong": "Entrez un nombre supérieur à 0.",
   "limit.rate_hint": "La limite de son moteur s'applique toujours en plus de celle-ci.",
-  "limit.share_hint": "Au-delà d'une de ces limites, le moteur fait ce qui est réglé : arrêter le torrent ou le retirer. Jamais avant la durée demandée par son tracker.",
+  "limit.share_hint": "Au-delà d'une de ces limites, le moteur arrête le torrent ou le retire, avec ses fichiers s'il est réglé ainsi. Il attend la durée minimale de partage du tracker, et ne fait rien tant qu'elle n'est pas réglée. Toutes les copies sur ce nœud reçoivent les mêmes limites.",
   "limit.sequential": "Téléchargement séquentiel",
   "limit.first_last_piece": "Première et dernière pièce en premier",
   "limit.seed_only": "Partage seul, ne jamais télécharger",
   "limit.turned_on": "{{name}}, activé",
   "limit.turned_off": "{{name}}, désactivé",
   "limit.unread": "L'état actuel de ces torrents n'est pas affiché : il est lu pour {{n}} au plus, sur ce nœud.",
-  "limit.wrong_share": "Entrez un nombre, 0 ou plus."
+  "limit.wrong_whole": "Entrez un nombre entier supérieur à 0, sans séparateur.",
+  "limit.on": "Oui",
+  "limit.off": "Non",
+  "limit.not_read": "Ses limites actuelles n'ont pas pu être lues."
 }
