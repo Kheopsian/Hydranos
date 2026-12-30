@@ -9,10 +9,11 @@ export const access = signal<Access>("unknown");
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    message: string,
+    /** The daemon's words, when it gave any. */
+    readonly reason?: string,
     readonly retryAfter?: number,
   ) {
-    super(message);
+    super(reason ?? `HTTP ${status}`);
   }
 }
 
@@ -33,16 +34,16 @@ function forgetKey(): void {
 
 async function read<T>(res: Response): Promise<T> {
   if (res.ok) return (await res.json()) as T;
-  let message = `HTTP ${res.status}`;
+  let reason: string | undefined;
   let retryAfter: number | undefined;
   try {
     const body = (await res.json()) as { error?: unknown; retry_after?: unknown };
-    if (typeof body.error === "string") message = body.error;
+    if (typeof body.error === "string") reason = body.error;
     if (typeof body.retry_after === "number") retryAfter = body.retry_after;
   } catch {
     // Not JSON, a proxy's error page for example: the status says enough.
   }
-  throw new ApiError(res.status, message, retryAfter);
+  throw new ApiError(res.status, reason, retryAfter);
 }
 
 /** A request that needs no key: setup, sign-in, startup. */

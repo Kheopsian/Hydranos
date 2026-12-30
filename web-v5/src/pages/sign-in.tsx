@@ -22,8 +22,10 @@ export function Door({ children, note }: { children: ComponentChildren; note?: s
   );
 }
 
-function explain(e: unknown): string {
+export function explain(e: unknown, setup: boolean): string {
   if (!(e instanceof ApiError)) return t("sign_in.unreachable");
+  // Setup's refusals say what is wrong with the code or the name.
+  if (setup) return (e.status < 500 && e.reason) || t("sign_in.failed");
   if (e.status === 401) return t("sign_in.refused");
   if (e.status === 429 && e.retryAfter) return t("sign_in.blocked", { count: e.retryAfter });
   return t("sign_in.failed");
@@ -54,9 +56,7 @@ export function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }
       keepKey(api_key, stay.value);
       onDone();
     } catch (e) {
-      // Setup's refusals say what is wrong with the code or the name.
-      const refusal = setup && e instanceof ApiError && e.status < 500;
-      problem.value = refusal ? e.message : explain(e);
+      problem.value = explain(e, setup);
     } finally {
       busy.value = false;
     }
