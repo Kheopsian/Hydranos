@@ -6,6 +6,7 @@ import { hoard } from "../state/hoard";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
+import { Search } from "./search";
 
 const labels = new Map(GROUPS.flatMap((g) => g.items).map((i) => [i.page, i.label]));
 
@@ -53,6 +54,7 @@ export function Header() {
             </p>
           )}
         </div>
+        <Search />
         {s && roles && (
           <div class="hidden gap-5 md:flex">
             <Traffic
