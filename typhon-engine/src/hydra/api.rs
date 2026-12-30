@@ -6877,6 +6877,9 @@ struct TrackerRow {
     /// Kept out of the tab by the operator. A view decision, not a mute:
     /// see Config::announce_hidden.
     hidden: bool,
+    /// Acknowledged by the operator. `/api/announce/health` only says it of a
+    /// host with a recent error, so an old acknowledgement was out of reach.
+    muted: bool,
     /// Hours this tracker requires. -1 = nothing declared, 0 = declared as
     /// requiring nothing.
     min_seed_hours: i64,
@@ -7043,6 +7046,7 @@ async fn get_trackers(
                 passkey_unplaced: cfg.announce_passkeys.contains_key(&host)
                     && crate::announce::policy::passkey_unplaced(&host),
                 hidden: cfg.announce_hidden.contains_key(&host),
+                muted: cfg.announce_muted.contains_key(&host),
                 // -1 = nothing declared, which is NOT 0. The drain protects
                 // the first and releases the second, so a row that cannot tell
                 // them apart cannot show which trackers are still unguarded.
