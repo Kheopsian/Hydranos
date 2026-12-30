@@ -23,9 +23,10 @@ export function layer(
   return { line, area: `${line}L${end},${H}L${start},${H}Z` };
 }
 
-/** Upload over the last hour, race stacked on hoard. */
-export function UploadGraph({ points, to }: { points: readonly Point[]; to: number }) {
-  const from = to - 3600;
+/** Upload over the last hour, or another span in seconds, race stacked on hoard. */
+export function UploadGraph(props: { points: readonly Point[]; to: number; span?: number; label?: string }) {
+  const { points, to } = props;
+  const from = to - (props.span ?? 3600);
   const shown = points.filter((p) => p.ts >= from && p.ts <= to);
   // Room above the highest point, and a flat line rather than 0/0 when idle.
   const top = Math.max(1, ...shown.map((p) => p.race + p.hoard)) * 1.15;
@@ -34,7 +35,7 @@ export function UploadGraph({ points, to }: { points: readonly Point[]; to: numb
   return (
     <svg
       role="img"
-      aria-label={t("overview.graph")}
+      aria-label={props.label ?? t("overview.graph")}
       viewBox={`0 0 ${W} ${H}`}
       preserveAspectRatio="none"
       class="absolute inset-0 size-full"
