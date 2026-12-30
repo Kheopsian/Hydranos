@@ -370,7 +370,7 @@ One Hydranos key extends the document, written only when set and ignored by a qB
 
 **Network.** A feed and its `.torrent`s are fetched by the way out of the engine the torrent will go to (the first enabled rule's category, else the engine an add without category goes to): its WireGuard tunnel, interface or SOCKS5 proxy, and its `announce_proxy` when it has one -- the route its announces take, so the tracker sees one address. An engine the kill switch keeps off the network fetches nothing: the feed's `last_error` (and `blocked` in the list) says why. 30 s timeout, 5 MiB per feed, 10 MiB per `.torrent`, the client's User-Agent. URLs are logged with the query and any key-like path segment replaced by `***`.
 
-**Config** (`[rss]`, optional): `enabled` (default true; false = no automatic refresh and no rule runs, feeds kept; the manual Refresh and Download still work), `max_articles` per feed (default 200, the newest kept), `refresh_minutes` (default 30, minimum 5; each feed has its own `refresh_secs`). With no feed, the worker reads one empty table every 30 s.
+**Config** (`[rss]`, optional): `enabled` (default true; false = nothing is fetched or added, by hand either: feeds kept, 409), `max_articles` per feed (default 200, the newest kept), `refresh_minutes` (default 30, minimum 5; each feed has its own `refresh_secs`). With no feed, the worker reads one empty table every 30 s.
 
 ## Network and IP filter
 
