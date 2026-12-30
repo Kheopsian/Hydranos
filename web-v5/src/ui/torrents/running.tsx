@@ -7,6 +7,7 @@ import type { TorrentList } from "../../state/list";
 import { opened, openTorrent } from "../../state/route";
 import { phone } from "../../state/screen";
 import { secondsLeft, underWay } from "../../state/running";
+import { useListAfter } from "./focus";
 
 /** Shown at first. The list under them needs the rest of a phone. */
 const FEW = { phone: 2, other: 5 };
@@ -19,7 +20,9 @@ export function Running({ list }: { list: TorrentList }) {
   if (!rows.length) return null;
   const few = phone.value ? FEW.phone : FEW.other;
   const shown = all.value ? rows : rows.slice(0, few);
-  const total = Math.max(rows.length, list.filtered.value ?? 0);
+  const known = list.filtered.value ?? 0;
+  // One that just ended is still counted, until the next read.
+  const total = known > list.rows.value.length ? known : rows.length;
   return (
     <section
       aria-labelledby={id}
@@ -52,20 +55,31 @@ export function Running({ list }: { list: TorrentList }) {
         </tbody>
       </table>
       {rows.length > few && (
-        <button
-          type="button"
-          aria-expanded={all.value}
-          onClick={() => (all.value = !all.value)}
-          class="h-11 cursor-pointer px-3.5 font-semibold text-accent hover:underline md:h-8"
-        >
-          {all.value ? t("race.fewer") : t("panel.show_more", { n: count(rows.length - few) })}
-        </button>
+        <Fold open={all.value} more={rows.length - few} onPress={() => (all.value = !all.value)} />
+      )}
+      {all.value && total > rows.length && (
+        <p class="px-3.5 pb-2 text-muted">{t("add.more_files", { n: count(total - rows.length) })}</p>
       )}
     </section>
   );
 }
 
+function Fold({ open, more, onPress }: { open: boolean; more: number; onPress: () => void }) {
+  useListAfter();
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onPress}
+      class="h-11 cursor-pointer px-3.5 font-semibold text-accent hover:underline md:h-8"
+    >
+      {open ? t("race.fewer") : t("panel.show_more", { n: count(more) })}
+    </button>
+  );
+}
+
 function Line({ row }: { row: Torrent }) {
+  useListAfter();
   const at = { hash: row.info_hash, agent: row.agent };
   const here = opened.value?.hash === at.hash && opened.value.agent === at.agent;
   const left = secondsLeft(row);

@@ -13,12 +13,8 @@ function library(role: Role) {
   const ask = (query: URLSearchParams) => api<TorrentPage>(`/api/${role}/page?${query}`);
   const list = torrentList(ask);
   /** The races still downloading, whatever the list shows. */
-  const running = role === "race" ? torrentList(ask) : null;
-  if (running) {
-    running.filters.value = [{ field: "state", value: "downloading" }];
-    // An order that moves is read again more often, which speeds need with several engines.
-    running.sort.value = { key: "upload_rate", ascending: false };
-  }
+  const running =
+    role === "race" ? torrentList(ask, { kept: [{ field: "state", value: "downloading" }], brief: true }) : null;
   const lists = running ? [list, running] : [list];
   return {
     role,

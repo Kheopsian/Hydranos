@@ -152,7 +152,7 @@
   "race.now": "En cours",
   "race.progress": "Avancement",
   "race.left": "Reste",
-  "race.fewer": "En montrer moins",
+  "race.fewer": "Afficher moins",
   "race.start": "Départ",
   "race.moment": "Moment de la course",
   "race.then": "{{time}} : {{done}} fait, {{rate}}",
