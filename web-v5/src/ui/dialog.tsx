@@ -8,7 +8,7 @@ export function Dialog(props: {
   title: string;
   onClose: () => void;
   children: ComponentChildren;
-  footer: ComponentChildren;
+  footer?: ComponentChildren;
 }) {
   const box = useRef<HTMLDialogElement>(null);
   const title = useId();
@@ -39,9 +39,11 @@ export function Dialog(props: {
         </button>
       </header>
       <div class="px-5 pb-5">{props.children}</div>
-      <footer class="flex flex-wrap justify-end gap-2 border-t border-line bg-raised px-5 py-3">
-        {props.footer}
-      </footer>
+      {props.footer && (
+        <footer class="flex flex-wrap justify-end gap-2 border-t border-line bg-raised px-5 py-3">
+          {props.footer}
+        </footer>
+      )}
     </dialog>
   );
 }

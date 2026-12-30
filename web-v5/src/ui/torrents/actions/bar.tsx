@@ -6,7 +6,10 @@ import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
+import { Dialog } from "../../dialog";
 import { Menu } from "../../menu";
+import { CategoryChoice, TagChoice } from "./labels";
+import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
 
 interface Props {
@@ -25,6 +28,9 @@ const MORE: readonly { action: Action; label: Key }[] = [
 
 function Buttons({ picks, up }: Props & { up?: boolean }) {
   const removing = useSignal<Selection | null>(null);
+  const moving = useSignal<Selection | null>(null);
+  /** On a phone, the labels get a sheet of their own. */
+  const sheet = useSignal<"category" | "tags" | null>(null);
   const none = countOf(picks.now.value) === 0;
   const button = (action: Action, label: Key) => (
     <button
@@ -36,10 +42,42 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
       {t(label)}
     </button>
   );
+  const move = () => (moving.value = picks.now.value);
+  const entry = (label: Key, onClick: () => void, shown = "") => (
+    <li key={label} class={shown}>
+      <button
+        type="button"
+        disabled={none}
+        onClick={onClick}
+        class="h-11 w-full cursor-pointer rounded-md px-2 text-left text-[0.8125rem] font-semibold hover:bg-raised md:h-8"
+      >
+        {t(label)}
+      </button>
+    </li>
+  );
+  const opens = (label: Key) => (
+    <>
+      {t(label)}
+      <ChevronDown size={14} aria-hidden="true" />
+    </>
+  );
   return (
     <>
       {button("stop", "action.stop")}
       {button("reannounce", "action.announce")}
+      {!up && (
+        <>
+          <Menu class={BUTTON} label={opens("torrent.category")}>
+            {(close) => <CategoryChoice picks={picks} close={close} />}
+          </Menu>
+          <Menu class={BUTTON} label={opens("torrent.tags")}>
+            {() => <TagChoice picks={picks} />}
+          </Menu>
+          <button type="button" disabled={none} onClick={move} class={`${BUTTON} @max-[62rem]/bar:hidden`}>
+            {t("action.move")}
+          </button>
+        </>
+      )}
       <Menu
         up={up}
         class={`${BUTTON} w-full`}
@@ -52,21 +90,38 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
       >
         {(close) => (
           <ul>
-            {MORE.map(({ action, label }) => (
-              <li key={action}>
-                <button
-                  type="button"
-                  disabled={none}
-                  onClick={() => {
-                    close();
-                    void run(action, picks.now.value, picks);
-                  }}
-                  class="h-11 w-full cursor-pointer rounded-md px-2 text-left text-[0.8125rem] font-semibold hover:bg-raised md:h-8"
-                >
-                  {t(label)}
-                </button>
-              </li>
-            ))}
+            {up && (
+              <>
+                {entry("torrent.category", () => {
+                  close();
+                  sheet.value = "category";
+                })}
+                {entry("torrent.tags", () => {
+                  close();
+                  sheet.value = "tags";
+                })}
+                {entry("action.move", () => {
+                  close();
+                  move();
+                })}
+              </>
+            )}
+            {/* The bar has no room for it beside the filter panel. */}
+            {!up &&
+              entry(
+                "action.move",
+                () => {
+                  close();
+                  move();
+                },
+                "hidden @max-[62rem]/bar:block",
+              )}
+            {MORE.map(({ action, label }) =>
+              entry(label, () => {
+                close();
+                void run(action, picks.now.value, picks);
+              }),
+            )}
           </ul>
         )}
       </Menu>
@@ -78,6 +133,21 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
       >
         {t("action.remove")}
       </button>
+      {sheet.value && (
+        <Dialog
+          title={t(sheet.value === "category" ? "torrent.category" : "torrent.tags")}
+          onClose={() => (sheet.value = null)}
+        >
+          {sheet.value === "category" ? (
+            <CategoryChoice picks={picks} close={() => (sheet.value = null)} />
+          ) : (
+            <TagChoice picks={picks} />
+          )}
+        </Dialog>
+      )}
+      {moving.value && (
+        <MoveDialog picks={picks} selection={moving.value} onClose={() => (moving.value = null)} />
+      )}
       {removing.value && (
         <RemoveDialog
           picks={picks}
@@ -102,7 +172,7 @@ function Summary({ picks, children }: Props & { children?: ComponentChildren }) 
         <span class="font-semibold whitespace-nowrap">
           {t("selection.count", { count: n, n: count(n) })}
         </span>
-        <span class="text-[0.8125rem] whitespace-nowrap text-muted">
+        <span class="text-[0.8125rem] whitespace-nowrap text-muted @max-[62rem]/bar:hidden">
           {size === null
             ? t(now.by === "filters" && now.filters.length ? "selection.matching" : "selection.everything")
             : bytes(size)}
@@ -148,11 +218,13 @@ export function ActionBar(props: Props) {
     [],
   );
   return (
-    <div class="-my-1 flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-accent bg-accent/20 py-1 pr-1 pl-3.5">
-      <Summary {...props} />
-      <div class="ml-auto flex flex-wrap items-center gap-2">
-        <Buttons {...props} />
-        <Leave picks={props.picks} />
+    <div class="@container/bar relative z-20 -my-1 shrink-0">
+      <div class="flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-accent bg-accent/20 py-1 pr-1 pl-3.5">
+        <Summary {...props} />
+        <div class="ml-auto flex flex-wrap items-center gap-2">
+          <Buttons {...props} />
+          <Leave picks={props.picks} />
+        </div>
       </div>
     </div>
   );

@@ -4,7 +4,7 @@ import { torrentList } from "../src/state/list";
 import { asBody, countOf, has, torrentPicks } from "../src/state/selection";
 
 const row = (n: number, agent = "local-hoard") =>
-  ({ info_hash: `h${n}`, agent, name: `torrent ${n}`, total_size: n }) as Torrent;
+  ({ info_hash: `h${n}`, agent, name: `torrent ${n}`, total_size: n, category: "", tags: null }) as Torrent;
 
 function setup(size: number) {
   const ask = vi.fn(async (q: URLSearchParams): Promise<TorrentPage> => {
@@ -153,4 +153,19 @@ test("what was acted on goes, even when the user took rows in or out since", () 
   picks.all();
   picks.drop(one);
   expect(countOf(picks.now.value)).toBe(61);
+});
+
+test("labels put on at the same time are all kept, on those still selected", () => {
+  const { picks } = setup(10);
+  picks.only(1, row(1));
+  picks.flip(2, row(2));
+  const before = picks.now.value;
+  picks.flip(2, row(2));
+  picks.flip(3, row(3));
+  for (const tag of ["a", "b"]) picks.relabel(before, (r) => ({ tags: [...r.tags, tag] }));
+  const now = picks.now.value;
+  expect(now.by === "rows" && [...now.rows.values()].map((r) => [r.hash, r.tags])).toEqual([
+    ["h1", ["a", "b"]],
+    ["h3", []],
+  ]);
 });

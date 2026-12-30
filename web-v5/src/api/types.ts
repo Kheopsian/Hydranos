@@ -98,6 +98,7 @@ export interface Torrent {
   tracker_host: string;
   category: string;
   tags: string[] | null;
+  save_path: string;
   num_seeds: number;
   num_peers: number;
   added_time: number;

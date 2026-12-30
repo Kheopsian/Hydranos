@@ -9,6 +9,9 @@ export interface Picked {
   agent: string;
   name: string;
   size: number;
+  category: string;
+  tags: readonly string[];
+  folder: string;
 }
 type Rows = ReadonlyMap<string, Picked>;
 
@@ -25,6 +28,9 @@ const picked = (row: Torrent): Picked => ({
   agent: row.agent,
   name: row.name,
   size: row.total_size,
+  category: row.category,
+  tags: row.tags ?? [],
+  folder: row.save_path,
 });
 const asRows = (rows: readonly Torrent[]): Rows => new Map(rows.map((r) => [idOf(r), picked(r)]));
 
@@ -165,6 +171,16 @@ export function torrentPicks(list: TorrentList, view: string) {
       const rows = new Map([...value.rows].filter(([id]) => !selection.rows.has(id)));
       if (!rows.size) clear();
       else if (rows.size < value.rows.size) now.value = { by: "rows", rows };
+    },
+
+    /** The labels of these torrents changed: the next menu must say so for those still selected. */
+    relabel(changed: Selection, next: (row: Picked) => Partial<Picked>) {
+      const { value } = now;
+      if (value.by !== "rows" || changed.by !== "rows") return;
+      const rows = [...value.rows].map(
+        ([id, row]) => [id, changed.rows.has(id) ? { ...row, ...next(row) } : row] as const,
+      );
+      now.value = { by: "rows", rows: new Map(rows) };
     },
 
     only(place: number, row: Torrent) {
