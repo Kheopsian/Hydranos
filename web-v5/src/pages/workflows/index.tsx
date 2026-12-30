@@ -8,10 +8,10 @@ import { asksLinks, type Deed, deeds, MAX_DEEDS, readWorkflows, turn, type Workf
 import { useSaving } from "../../ui/saving";
 import { Toggle } from "../../ui/switch";
 import { useUnsaved } from "../../ui/unsaved";
+import { does, runs, told } from "../../ui/workflow-words";
 import { DeleteDialog } from "./ask";
 import { Editor } from "./editor";
 import { Linked } from "./linked";
-import { does, runs, told } from "./words";
 
 const BUTTON =
   "h-11 cursor-pointer rounded-lg border border-line-strong px-3 text-[0.8125rem] font-semibold hover:bg-raised md:h-8.5";

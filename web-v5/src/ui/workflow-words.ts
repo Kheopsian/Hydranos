@@ -1,6 +1,6 @@
-import { moment } from "../../format";
-import { named, t } from "../../i18n";
-import { type Action, amountOf, type Deed, DURATIONS, lengthOf, type Workflow } from "../../state/workflows";
+import { bytes, figure, lap, moment, NONE, percent, speed } from "../format";
+import { named, t } from "../i18n";
+import { type Action, amountOf, type Deed, DURATIONS, lengthOf, type Stand, type Workflow } from "../state/workflows";
 
 /** "15 min": a length of time as the daemon writes it. */
 export function spell(value: string): string {
@@ -35,4 +35,36 @@ export function told(deed: Deed): string {
     .map((a) => named(`wf.did_${a}`, a))
     .join(", ");
   return deed.detail ? t("wf.about", { name: done, about: deed.detail }) : done;
+}
+
+const amount = (value: string) => {
+  const [n, unit] = amountOf(value, "size");
+  return `${n} ${unit}`;
+};
+/** "Ratio is at least 1" */
+export function condition({ field, op, value, tag, kind }: Stand): string {
+  const about = named(`wf.field_${field}`, field) + (tag ? ` (${tag})` : "");
+  const than =
+    kind === "duration"
+      ? spell(value)
+      : kind === "size"
+        ? amount(value)
+        : kind === "percent"
+          ? percent(Number(value) / 100)
+          : said(value, kind);
+  return `${about} ${named(`wf.op_${op}`, op)} ${than}`;
+}
+/** What it is on the torrent now. */
+export function current({ field, current: is, kind }: Stand): string {
+  if (is === null) return NONE;
+  if (typeof is === "number") {
+    if (kind === "duration") return lap(is);
+    if (kind === "size") return field.endsWith("_rate") ? speed(is) : bytes(is);
+    return kind === "percent" ? percent(is / 100) : figure(is);
+  }
+  return said(Array.isArray(is) ? is.join(", ") : String(is), kind);
+}
+function said(value: string, kind: Stand["kind"]): string {
+  if (kind === "bool") return t(value === "true" ? "wf.yes" : "wf.no");
+  return value ? named(`wf.value.${value}`, value) : t("wf.none_of_it");
 }

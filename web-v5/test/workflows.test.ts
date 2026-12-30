@@ -1,5 +1,7 @@
-import { expect, test } from "vitest";
-import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, nextTo, type Node, put, type Rule, secondsOf, type Workflow, wrongIn } from "../src/state/workflows";
+import { beforeAll, describe, expect, it, test } from "vitest";
+import { loadLanguage } from "../src/i18n";
+import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, nextTo, type Node, put, type Rule, secondsOf, type Stand, type Workflow, wrongIn } from "../src/state/workflows";
+import { condition, current } from "../src/ui/workflow-words";
 
 const cond = (field: string, op: string, value: string, more = {}): Node => ({ kind: "cond", field, op, value, ...more });
 const stored: Workflow = {
@@ -138,4 +140,22 @@ test("a folder of either system", () => {
   };
   expect([wrong("/data"), wrong("D:\\data"), wrong("\\\\nas\\x")]).toEqual([[], [], []]);
   expect([wrong("data"), wrong("/a/../b")]).toEqual([["folder"], ["folder"]]);
+});
+
+describe("what waits on a torrent", () => {
+  beforeAll(async () => {
+    (globalThis as { document?: unknown }).document = { documentElement: {} };
+    await loadLanguage("en");
+  });
+  const stand = (over: Partial<Stand>): Stand => ({ field: "ratio", op: "ge", value: "1", kind: "number", holds: false, current: 0.4, ...over });
+
+  it("says a condition and its value in the words of its kind", () => {
+    const said = (over: Partial<Stand>) => [condition(stand(over)), current(stand(over))];
+    expect(said({})).toEqual(["Ratio is at least 1", "0.4"]);
+    expect(said({ field: "seeding_time", kind: "duration", value: "3d", current: 90_000 })).toEqual(["Time spent seeding is at least 3 d", "1 d 1 h"]);
+    expect(said({ field: "user_paused", op: "eq", kind: "bool", value: "true", current: false })).toEqual(["Stopped by hand is yes", "no"]);
+    expect(said({ field: "category", op: "eq", kind: "text", value: "", current: "films" })).toEqual(["Category is None", "films"]);
+    expect(said({ field: "progress", kind: "percent", value: "50", current: 100 })).toEqual(["Progress is at least 50.0%", "100%"]);
+    expect(said({ field: "tag_age", op: "gt", kind: "duration", value: "36h", tag: "old", current: null })).toEqual(["Time since tagged (old) is more than 36 h", "–"]);
+  });
 });

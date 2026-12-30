@@ -468,3 +468,31 @@ export async function runNow(was: Workflow): Promise<Ran> {
   if ("error" in ran) throw new Error(ran.error);
   return ran;
 }
+
+// ---- What waits on one torrent
+
+/** A condition, as one torrent stands against it. */
+export interface Stand {
+  field: string;
+  op: string;
+  value: string;
+  tag?: string;
+  kind: Field["kind"];
+  holds: boolean;
+  current: string | number | boolean | string[] | null;
+  /** On one that has to hold for some time, once it does. `since` is null until a run has seen it. */
+  for_secs?: number;
+  since?: number | null;
+  due?: number;
+}
+export interface Wait {
+  id: string;
+  name: string;
+  then: Action[];
+  ready: boolean;
+  /** Null when something else than time is in its way. */
+  fires_at: number | null;
+  conditions: Stand[];
+}
+export const readWaits = (hash: string, engine: string) =>
+  api<{ computed_at: number; workflows: Wait[] }>(`/api/workflows/for/${hash}?engine=${encodeURIComponent(engine)}`);

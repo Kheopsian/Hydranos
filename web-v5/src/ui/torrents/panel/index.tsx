@@ -18,6 +18,7 @@ import { useListAfter } from "../focus";
 import { MarkIcon, tone } from "../mark";
 import { Figures, Files, Peers, TrackerLines, Trackers, Where } from "./parts";
 import { Timeline } from "./timeline";
+import { Waits } from "./waits";
 
 interface Props {
   picks: TorrentPicks;
@@ -238,6 +239,11 @@ function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; en
     return () => clearInterval(timer);
   }, [seen, moving]);
   const where = <Where row={row} detail={detail} />;
+  const waits = (
+    <Section title={t("wf.wait")}>
+      <Waits hash={row.info_hash} engine={engine} />
+    </Section>
+  );
   const stopped = row.state === "stopped";
   const tabs: readonly Tab[] = TABS[role];
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
@@ -256,6 +262,7 @@ function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; en
         </Section>
         <Section title={t("panel.files")} n={list.read.value?.files.length}>{parts.files}</Section>
         <Section title={t("panel.where")}>{where}</Section>
+        {waits}
         <Section title={t("panel.more")}>
           <Figures hash={row.info_hash} detail={detail} />
         </Section>
@@ -300,6 +307,7 @@ function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; en
           <>
             {where}
             <TrackerLines trackers={detail.trackers} stopped={stopped} />
+            {waits}
             <Figures hash={row.info_hash} detail={detail} />
           </>
         ) : (
