@@ -35,8 +35,9 @@ fn read(store: &Store) -> anyhow::Result<Map<String, Value>> {
     let Some(text) = store.setting(SETTINGS_KEY)? else {
         return Ok(Map::new());
     };
-    // Only `patch_route` writes it. Were it damaged all the same, starting
-    // again from nothing beats an interface that can never save.
+    // Only `patch_route` writes it. Were the JSON damaged all the same,
+    // starting again from nothing beats refusing every change. A value that
+    // SQLite cannot give as text is an error above, for a change too.
     Ok(serde_json::from_str(&text).unwrap_or_else(|e| {
         tracing::warn!("the saved interface settings are unreadable, using none: {e}");
         Map::new()
