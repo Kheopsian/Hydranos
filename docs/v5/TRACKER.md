@@ -53,7 +53,7 @@ find something missing.
 | Version and update badge | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Uptime and ratio | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
-| Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its list until the torrent panel exists |
+| Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its torrent; in Race, once that page exists |
 | Add torrent button | todo | | Not in the header until it works |
 | Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |
 | Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
@@ -108,13 +108,13 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| General, speed and connections | todo | | |
-| Pieces map | todo | | |
-| Peers | todo | | |
-| Trackers | todo | | |
-| Files | todo | | |
-| Workflows that apply | todo | | |
-| Race timeline | todo | | |
+| General, speed and connections | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Hoard only for now |
+| Pieces map | doing | https://github.com/Kheopsian/Hydranos/pull/332 | The daemon gives a count, drawn as a bar |
+| Peers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
+| Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Editing still to do |
+| Files | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Priority and recheck of one file |
+| Workflows that apply | todo | | With the Workflows page |
+| Race timeline | todo | | With the Race page |
 
 ## Adding torrents
 
