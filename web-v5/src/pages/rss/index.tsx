@@ -10,7 +10,7 @@ import { Articles } from "./articles";
 import { DeleteFeed, FeedDialog } from "./feed";
 
 const BUTTON =
-  "h-11 cursor-pointer rounded-lg border border-line-strong px-3 text-[0.8125rem] font-semibold hover:bg-raised aria-disabled:opacity-60 md:h-8.5";
+  "h-11 cursor-pointer rounded-lg border border-line-strong px-3 text-[0.8125rem] font-semibold hover:bg-raised aria-disabled:cursor-default aria-disabled:opacity-60 md:h-8.5";
 const LOOK_MS = 15_000;
 /** While a feed is being fetched. */
 const SOON_MS = 1500;
@@ -19,6 +19,7 @@ export function Rss() {
   useEffect(() => every(readRss, LOOK_MS), []);
   useEffect(() => void readLabels(), []);
   const known = rss.value;
+  const unread = known?.feeds.reduce((sum, f) => sum + f.unread, 0) ?? 0;
   const loading = known?.feeds.some((f) => f.loading);
   useEffect(() => {
     if (loading) return every(readRss, SOON_MS);
@@ -41,7 +42,7 @@ export function Rss() {
       <div class={`flex min-w-0 flex-1 flex-col gap-3 ${feed ? "lg:max-w-88 wide:max-w-92" : ""}`}>
         <div class="flex flex-wrap items-center gap-2">
           <p class="min-w-0 flex-1 text-[0.8125rem] text-muted">
-            {known && t("rss.count", { count: known.feeds.length, n: count(known.feeds.length), unread: count(known.feeds.reduce((sum, f) => sum + f.unread, 0)) })}
+            {known && [t("rss.count", { count: known.feeds.length, n: count(known.feeds.length) }), unread > 0 && t("rss.unread_n", { count: unread, n: count(unread) })].filter(Boolean).join(", ")}
           </p>
           {known?.enabled && known.feeds.length > 0 && (
             <button type="button" aria-disabled={all.busy.value} onClick={() => void all.run(refreshAll)} class={BUTTON}>
@@ -129,8 +130,11 @@ function Feeds({ feeds, here, onOpen }: { feeds: readonly Feed[]; here: number |
 export function state(feed: Feed): { text: string; bad?: boolean } {
   if (feed.loading) return { text: t("rss.loading") };
   if (feed.blocked) return { text: t("rss.blocked", { reason: feed.blocked }), bad: true };
-  if (feed.last_error) return { text: t("rss.failed", { reason: feed.last_error }), bad: true };
-  return { text: feed.last_refresh ? t("rss.fetched", { time: moment(feed.last_refresh) }) : t("rss.never") };
+  // Its address changed: an error is about the one before.
+  if (!feed.last_refresh) return { text: t("rss.never") };
+  const time = moment(feed.last_refresh);
+  if (feed.last_error) return { text: t("rss.failed", { time, reason: feed.last_error }), bad: true };
+  return { text: t("rss.fetched", { time }) };
 }
 
 function Line({ feed, here, onOpen }: { feed: Feed; here: boolean; onOpen: () => void }) {
@@ -149,7 +153,7 @@ function Line({ feed, here, onOpen }: { feed: Feed; here: boolean; onOpen: () =>
           <span class={`line-clamp-2 wrap-anywhere ${now.bad ? "text-bad" : ""}`}>{now.text}</span>
         </span>
         <span class={`shrink-0 tabular-nums ${feed.unread ? "font-semibold text-text" : ""}`}>
-          {feed.unread ? t("rss.unread_n", { count: feed.unread, n: count(feed.unread) }) : t("rss.all_read")}
+          {feed.unread ? t("rss.unread_n", { count: feed.unread, n: count(feed.unread) }) : t(feed.articles ? "rss.all_read" : "rss.no_article")}
         </span>
       </button>
     </li>

@@ -53,6 +53,12 @@ export function FeedDialog({ feed, onClose }: { feed: Feed | null; onClose: (sav
         <Row id={`${id}-url`} label={t("rss.url")} hint={t(wrong === "url" ? "rss.wrong_url" : "rss.url_hint")} bad={wrong === "url"}>
           <TextInput {...field("url")} autofocus value={url} onInput={(url) => set({ url })} />
         </Row>
+        <p class="-mt-2 text-xs text-muted">
+          {t("rss.torznab")}{" "}
+          <a href="https://github.com/Kheopsian/Hydranos/blob/main/docs/RSS-FEEDS.md" target="_blank" rel="noopener noreferrer" class="py-2 font-semibold text-accent hover:underline">
+            {t("rss.guide")}
+          </a>
+        </p>
         <div class="grid gap-4 md:grid-cols-2">
           <Row id={`${id}-name`} label={t("cat.name")} hint={t(wrong === "name" ? "rss.wrong_name" : feed ? "rss.name_hint" : "rss.name_hint_new")} bad={wrong === "name"}>
             <TextInput {...field("name")} value={name} onInput={(name) => set({ name })} />

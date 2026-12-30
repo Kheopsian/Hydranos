@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { byFolder, type Feed, feedDraft, shownPath, splitPath, webLink, wrongFeed } from "../src/state/rss";
+import { expect, test, vi } from "vitest";
+import { byFolder, type Feed, feedDraft, saveFeed, shownPath, splitPath, webLink, wrongFeed } from "../src/state/rss";
 
 const feed = (path: string) => ({ id: 1, path, url: "https://a.example/rss", refresh_secs: 900 }) as Feed;
 
@@ -30,4 +30,20 @@ test("what the daemon would refuse is told before", () => {
 test("a link of a feed goes to a page or nowhere", () => {
   expect(webLink("https://a.example/t/1")).toBe("https://a.example/t/1");
   expect(webLink("javascript:alert(1)")).toBeUndefined();
+});
+
+test("only what was changed is sent", async () => {
+  const sent: unknown[] = [];
+  for (const store of ["localStorage", "sessionStorage"]) vi.stubGlobal(store, { getItem: () => null });
+  vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+    if (init?.method === "PATCH") sent.push(JSON.parse(String(init.body)));
+    return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  });
+  // 330 seconds read as 6 minutes: another name must not make it that.
+  const was = { ...feed("a\\Name"), refresh_secs: 330 };
+  await saveFeed({ ...feedDraft(was, 0), name: "Other" }, was);
+  await saveFeed({ ...feedDraft(was, 0), every: "10" }, was);
+  expect(await saveFeed(feedDraft(was, 0), was)).toBe(was);
+  expect(sent).toEqual([{ path: "a\\Other" }, { refresh_secs: 600 }]);
+  vi.unstubAllGlobals();
 });

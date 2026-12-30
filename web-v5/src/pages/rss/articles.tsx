@@ -4,7 +4,7 @@ import { bytes, count, moment } from "../../format";
 import { t } from "../../i18n";
 import { categories } from "../../state/labels";
 import { inOrder } from "../../state/order";
-import { addArticle, type Article, type Feed, markRead, readArticles, refresh, shownPath, webLink } from "../../state/rss";
+import { addArticle, type Article, type Feed, markRead, readArticles, refresh, rss, shownPath, webLink } from "../../state/rss";
 import { useSaving } from "../../ui/saving";
 import { Side } from "../../ui/side";
 import { state } from "./index";
@@ -22,6 +22,8 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
   /** Where one added by hand goes. */
   const category = useSignal("");
   const only = useSignal(false);
+  /** Acted on here: they stay in sight once they are read. */
+  const touched = useRef(new Set<string>()).current;
   const doing = useSaving();
   const order = useRef(inOrder()).current;
   const read = async () => {
@@ -37,9 +39,13 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
   };
   // Anything that changes one of its articles changes one of these.
   useEffect(() => void read(), [feed.last_refresh, feed.articles, feed.unread, feed.loading]);
+  // One that failed is tried again with the feeds.
+  useEffect(() => {
+    if (unread.peek()) void read();
+  }, [rss.value]);
 
   const now = state(feed);
-  const shown = known.value?.filter((a) => !only.value || !a.read) ?? [];
+  const shown = known.value?.filter((a) => !only.value || !a.read || touched.has(a.guid)) ?? [];
   return (
     <Side
       title={shownPath(feed.path)}
@@ -68,7 +74,7 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
     >
       <div class="flex flex-col gap-3 text-[0.8125rem]">
         <p class={`wrap-anywhere ${now.bad ? "text-bad" : "text-muted"}`}>
-          {now.text} {t("rss.checked_every", { n: count(Math.round(feed.refresh_secs / 60)) })}
+          {now.text} {enabled && t("rss.checked_every", { n: count(Math.round(feed.refresh_secs / 60)) })}
         </p>
         {doing.failed.value && (
           <p role="alert" class="text-bad wrap-anywhere">
@@ -79,7 +85,10 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
         {known.value && known.value.length > 0 && (
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
             <label class="flex h-11 cursor-pointer items-center gap-2 md:h-8">
-              <input type="checkbox" checked={only.value} onChange={(e) => (only.value = e.currentTarget.checked)} class="size-4 accent-accent" />
+              <input type="checkbox" checked={only.value} onChange={(e) => {
+                  touched.clear();
+                  only.value = e.currentTarget.checked;
+                }} class="size-4 accent-accent" />
               {t("rss.only_unread")}
             </label>
             {enabled && (
@@ -105,7 +114,7 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
           shown.length ? (
             <ul class="border-b border-line">
               {shown.slice(0, most.value).map((article) => (
-                <Line key={article.guid} feed={feed} article={article} category={enabled ? category.value : null} onDone={read} />
+                <Line key={article.guid} feed={feed} article={article} category={enabled ? category.value : null} onTry={() => touched.add(article.guid)} onDone={read} />
               ))}
             </ul>
           ) : (
@@ -134,17 +143,25 @@ function became({ rule, at, outcome }: NonNullable<Article["taken"]>): { text: s
 }
 
 /** `category` is null when nothing can be added. */
-function Line({ feed, article, category, onDone }: { feed: Feed; article: Article; category: string | null; onDone: () => Promise<void> }) {
+function Line(props: { feed: Feed; article: Article; category: string | null; onTry: () => void; onDone: () => Promise<void> }) {
+  const { feed, article, category } = props;
   const { busy, failed, reason, run } = useSaving();
   const { title, taken } = article;
   const link = webLink(article.link);
   const about = [moment(article.date), article.size > 0 && bytes(article.size), article.category, article.author].filter(Boolean);
   const after = taken && became(taken);
+  /** The last try from here, and what the article said of itself before it. */
+  const tried = useSignal<{ already?: boolean; before?: number } | null>(null);
+  const isNew = taken?.at !== tried.value?.before;
   const add = async () => {
-    await run(() => addArticle(feed.id, article.guid, category ?? ""));
-    // Refused for good, it says so itself from now on.
-    await onDone();
+    props.onTry();
+    const before = taken?.at;
+    tried.value = null;
+    if (await run(async () => (tried.value = { ...(await addArticle(feed.id, article.guid, category ?? "")), before }))) return props.onDone();
+    tried.value = { before };
+    await props.onDone();
   };
+  const done = tried.value?.already !== undefined && !busy.value;
   return (
     <li class="flex items-start gap-3 border-t border-line py-2.5">
       <div class="min-w-0 flex-1">
@@ -159,8 +176,15 @@ function Line({ feed, article, category, onDone }: { feed: Feed; article: Articl
           )}
         </p>
         <p class="text-xs text-muted wrap-anywhere tabular-nums">{about.join(" · ")}</p>
-        {after && <p class={`text-xs wrap-anywhere ${after.bad ? "text-bad" : "text-muted"}`}>{after.text}</p>}
-        {failed.value && !after?.bad && (
+        {/* One taken before keeps the time of that. */}
+        {after && (!done || isNew) && <p class={`text-xs wrap-anywhere ${after.bad ? "text-bad" : "text-muted"}`}>{after.text}</p>}
+        {done && !isNew && (
+          <p role="status" class="text-xs text-muted">
+            {t(tried.value?.already ? "rss.already_now" : "rss.added_now")}
+          </p>
+        )}
+        {/* Refused for good, it says so itself from then on. */}
+        {failed.value && !(after?.bad && isNew) && (
           <p role="alert" class="text-xs text-bad wrap-anywhere">
             {t("rss.not_added", { reason: reason.value })}
           </p>

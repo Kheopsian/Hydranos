@@ -118,12 +118,20 @@ export function wrongFeed(draft: FeedDraft, isNew: boolean, least: number): Feed
   if (!name.trim() && (!isNew || folder.trim())) return "name";
   if (name.includes("\\")) return "name";
   if (folder.trim() && folder.split("\\").some((part) => !part.trim())) return "path";
-  return /^\d+$/.test(every.trim()) && Number(every) * 60 >= least ? null : "every";
+  return /^\d{1,6}$/.test(every.trim()) && Number(every) * 60 >= least ? null : "every";
 }
 export function saveFeed(draft: FeedDraft, was: Feed | null) {
   const path = [draft.folder.trim(), draft.name.trim()].filter(Boolean).join("\\");
   const body = { url: draft.url.trim(), path, refresh_secs: Number(draft.every) * 60 };
-  return changing(was ? send<Feed>("PATCH", `feeds/${was.id}`, body) : send<Feed>("POST", "feeds", body));
+  if (!was) return changing(send<Feed>("POST", "feeds", body));
+  // Only what was changed here: the rest may have moved since, or be no whole number of minutes.
+  const kept = feedDraft(was, 0);
+  const part = {
+    ...(body.url !== was.url && { url: body.url }),
+    ...(path !== was.path && { path }),
+    ...(draft.every !== kept.every && { refresh_secs: body.refresh_secs }),
+  };
+  return Object.keys(part).length ? changing(send<Feed>("PATCH", `feeds/${was.id}`, part)) : Promise.resolve(was);
 }
 
 /** Feeds by the folder they are in, those in none first. */
