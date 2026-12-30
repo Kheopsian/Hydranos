@@ -1,0 +1,367 @@
+import { useSignal } from "@preact/signals";
+import { ArrowRight, ChevronDown, ChevronRight, File as FileIcon, FileX, Upload, X } from "lucide-preact";
+import { useEffect, useId, useRef } from "preact/hooks";
+import { api } from "../../api/client";
+import { status } from "../../api/stream";
+import { bytes, count } from "../../format";
+import { t } from "../../i18n";
+import {
+  addAll,
+  type AddedFile,
+  addFiles,
+  adding,
+  type Choice,
+  dropFile,
+  freeAt,
+  linksIn,
+  type Place,
+  placeOf,
+  sourceOf,
+  type Volume,
+} from "../../state/add";
+import { categories, readLabels, unread } from "../../state/labels";
+import { Dialog, DialogButton } from "../dialog";
+import { dragging } from "./drop";
+import { Switch } from "../switch";
+import { TextInput } from "../text-input";
+
+const FIELD = "h-11 w-full min-w-0 rounded-md border border-line-strong bg-page px-2 text-base md:h-9 md:text-[0.8125rem]";
+/** Shown before the rest is asked for. */
+const FEW = 5;
+/** Files listed of one torrent. */
+const LISTED = 200;
+
+/** Kept from one time to the next: torrents often come in the same category. */
+let last = { category: "", engine: "", folder: "" };
+
+/** The window that adds torrents. It is open for as long as `adding` holds files, or none. */
+export function AddWindow() {
+  return adding.value && <Open files={adding.value} />;
+}
+
+function Open({ files }: { files: readonly AddedFile[] }) {
+  const id = useId();
+  const link = useSignal("");
+  const choice = useSignal<Choice>({ ...last, subfolder: null, skip: false, stopped: false });
+  const more = useSignal(!!last.engine || !!last.folder);
+  const volumes = useSignal<readonly Volume[]>([]);
+  const set = (next: Partial<Choice>) => (choice.value = { ...choice.value, ...next });
+  useEffect(() => {
+    void readLabels();
+    void api<{ create_subfolder: boolean }>("/api/torrents/add-defaults").then(
+      (d) => set({ subfolder: d.create_subfolder }),
+      () => {},
+    );
+    void api<{ volumes: Volume[] }>("/api/storage/volumes").then(
+      (got) => (volumes.value = got.volumes),
+      () => {},
+    );
+  }, []);
+
+  const engines = status.value?.engines ?? [];
+  const known = categories.value ?? [];
+  const links = linksIn(link.value);
+  const wrong = links.some((one) => !sourceOf(one));
+  const good = files.filter((f) => f.meta);
+  const reading = files.some((f) => f.meta === undefined);
+  const n = good.length + links.length;
+  const place = placeOf(choice.value, known, engines);
+  const close = () => (adding.value = null);
+  const go = () => {
+    if (!n || wrong || reading || !place) return;
+    const { category, engine, folder } = choice.value;
+    last = { category, engine, folder };
+    close();
+    void addAll(good, links, choice.value);
+  };
+  return (
+    <Dialog
+      title={files.length > 1 ? t("add.title_many", { count: files.length, n: count(files.length) }) : t("add.title")}
+      onClose={close}
+      footer={
+        <>
+          <DialogButton tone="plain" onClick={close}>
+            {t("common.cancel")}
+          </DialogButton>
+          <DialogButton tone="main" disabled={!n || wrong || reading || !place} onClick={go}>
+            {n > 1 ? t("add.go_many", { count: n, n: count(n) }) : t("add.go")}
+          </DialogButton>
+        </>
+      }
+    >
+      <form
+        class="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          go();
+        }}
+      >
+        <Choose />
+        <FileList files={files} />
+        <div>
+          <label for={`${id}-link`} class="mb-1 block text-xs font-semibold text-muted">
+            {t("add.link")}
+          </label>
+          <TextInput
+            id={`${id}-link`}
+            value={link.value}
+            onInput={(text) => (link.value = text)}
+            placeholder="magnet:?xt=urn:btih:"
+            describedby={`${id}-link-hint`}
+            invalid={wrong}
+          />
+          <p id={`${id}-link-hint`} class={`mt-1 text-xs ${wrong ? "text-bad" : "text-muted"}`}>
+            {t(wrong ? "add.link_wrong" : "add.link_hint")}
+          </p>
+        </div>
+        <div>
+          <label for={`${id}-category`} class="mb-1 block text-xs font-semibold text-muted">
+            {t("torrent.category")}
+          </label>
+          <select
+            id={`${id}-category`}
+            value={choice.value.category}
+            onChange={(e) => set({ category: e.currentTarget.value })}
+            class={FIELD}
+          >
+            <option value="">{t("add.no_category")}</option>
+            {known.map(({ name }) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          {unread.value && <p class="mt-1 text-xs text-bad">{t("add.unread")}</p>}
+        </div>
+        <Where place={place} files={good} links={links.length} volumes={volumes.value} />
+        <div>
+          <button
+            type="button"
+            aria-expanded={more.value}
+            onClick={() => (more.value = !more.value)}
+            class="flex h-11 cursor-pointer items-center gap-1.5 text-[0.8125rem] font-semibold md:h-6"
+          >
+            {more.value ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+            {t("add.more")}
+            {!more.value && <span class="text-xs font-normal text-muted">{t("add.more_hint")}</span>}
+          </button>
+          {more.value && <Options choice={choice.value} set={set} />}
+        </div>
+        {/* Several fields: Enter only sends a form that has a button. */}
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
+  );
+}
+
+function Choose() {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div
+      class={`flex min-h-15 flex-wrap items-center justify-center gap-x-2.5 rounded-lg border border-dashed px-3 py-2 text-[0.8125rem] font-semibold ${dragging.value ? "border-accent bg-accent/20" : "border-line-strong bg-page"}`}
+    >
+      <Upload size={18} class="text-muted" aria-hidden="true" />
+      {/* A phone has nothing to drop. */}
+      <span class="max-md:hidden">{t("add.drop")}</span>
+      <button
+        type="button"
+        autofocus
+        onClick={() => input.current?.click()}
+        class="h-11 cursor-pointer text-accent hover:underline md:h-7"
+      >
+        <span class="max-md:hidden">{t("add.choose")}</span>
+        <span class="md:hidden">{t("add.choose_only")}</span>
+      </button>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        // Phones know no type for .torrent, and would grey every file out.
+        accept={matchMedia("(pointer: coarse)").matches ? undefined : ".torrent"}
+        onChange={(e) => {
+          void addFiles(e.currentTarget.files ?? []);
+          // The same one can be chosen again.
+          e.currentTarget.value = "";
+        }}
+      />
+    </div>
+  );
+}
+
+/** Those that cannot be read come first. */
+function FileList({ files }: { files: readonly AddedFile[] }) {
+  const all = useSignal(false);
+  const open = useSignal<number | null>(null);
+  if (!files.length) return null;
+  const sorted = [...files.filter((f) => f.meta === null), ...files.filter((f) => f.meta !== null)];
+  const shown = all.value ? sorted : sorted.slice(0, FEW);
+  return (
+    <ul class="overflow-hidden rounded-lg border border-line">
+      {shown.map(({ id, file, meta }) => (
+        <li key={id} class="border-t border-line first:border-t-0">
+          <div class="flex items-center">
+            <button
+              type="button"
+              disabled={!meta}
+              aria-expanded={meta ? open.value === id : undefined}
+              title={meta ? t("add.content") : undefined}
+              onClick={() => (open.value = open.value === id ? null : id)}
+              class="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1 pl-3 text-left disabled:cursor-default"
+            >
+              {meta === null ? (
+                <FileX size={16} class="shrink-0 text-bad" aria-hidden="true" />
+              ) : (
+                <FileIcon size={16} class="shrink-0 text-muted" aria-hidden="true" />
+              )}
+              <span class="min-w-0">
+                <span class="block truncate text-[0.8125rem] font-semibold">{meta?.name ?? file.name}</span>
+                <span class={`block text-xs ${meta === null ? "text-bad" : "text-muted"}`}>
+                  {meta === undefined
+                    ? t("add.reading")
+                    : meta === null
+                      ? t("add.unreadable")
+                      : t("add.size_files", { count: meta.files.length, n: count(meta.files.length), size: bytes(meta.size) })}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={t("add.leave_out", { name: meta?.name ?? file.name })}
+              onClick={() => dropFile(id)}
+              class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center text-muted hover:text-text"
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+          {meta && open.value === id && (
+            <div class="max-h-48 overflow-y-auto border-t border-line bg-page px-3 py-2 text-xs">
+              <ul>
+                {meta.files.slice(0, LISTED).map((f, i) => (
+                  <li key={i} class="flex gap-3 py-0.5">
+                    <span class="min-w-0 flex-1 wrap-anywhere">{f.path}</span>
+                    <span class="shrink-0 text-muted tabular-nums">{bytes(f.size)}</span>
+                  </li>
+                ))}
+              </ul>
+              {meta.files.length > LISTED && (
+                <p class="py-0.5 text-muted">{t("add.more_files", { n: count(meta.files.length - LISTED) })}</p>
+              )}
+              <p class="pt-1 wrap-anywhere text-muted">
+                {meta.trackers.length ? t("add.trackers", { hosts: meta.trackers.join(", ") }) : t("add.no_trackers")}
+              </p>
+            </div>
+          )}
+        </li>
+      ))}
+      {sorted.length > shown.length && (
+        <li class="border-t border-line">
+          <button
+            type="button"
+            onClick={() => (all.value = true)}
+            class="h-11 w-full cursor-pointer px-3 text-left text-[0.8125rem] font-semibold text-accent hover:underline md:h-8.5"
+          >
+            {t("add.show_more", { n: count(sorted.length - shown.length) })}
+          </button>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+const nameOf = (engine: string) =>
+  engine === "race" ? t("nav.race") : engine === "hoard" ? t("nav.hoard") : engine.replace(":", ": ");
+
+/** Said before Add is pressed. */
+function Where(props: { place: Place | null; files: readonly AddedFile[]; links: number; volumes: readonly Volume[] }) {
+  const { place, files, volumes } = props;
+  if (!place)
+    return (
+      <p role="status" class="rounded-lg bg-raised px-3.5 py-2.5 text-[0.8125rem]">
+        {t("add.nowhere")}
+      </p>
+    );
+  const { engines, folder, then } = place;
+  const [only = ""] = engines;
+  const names = engines.map(nameOf).join(", ");
+  const size = files.reduce((sum, f) => sum + (f.meta?.size ?? 0), 0);
+  const free = folder === null ? null : freeAt(folder, volumes);
+  const short = free !== null && size > free;
+  const words = [
+    then && t("add.then", { category: then }),
+    short
+      ? t("add.short", { size: bytes(size), free: bytes(free) })
+      : free !== null && t(files.length > 1 ? "add.size_free" : "add.free", { size: bytes(size), free: bytes(free) }),
+  ];
+  return (
+    <div role="status" class="flex items-center gap-2.5 rounded-lg bg-accent/20 px-3.5 py-2.5">
+      <ArrowRight size={16} class="shrink-0" aria-hidden="true" />
+      <div class="min-w-0 wrap-anywhere">
+        <p class="text-[0.8125rem] font-semibold">
+          {folder === null
+            ? t(engines.length > 1 ? "add.goes_one_of_nodes" : "add.goes_node", { engine: nameOf(only), engines: names })
+            : t(engines.length > 1 ? "add.goes_one_of" : "add.goes", { engine: nameOf(only), engines: names, folder })}
+        </p>
+        <p class={`text-xs empty:hidden ${short ? "text-bad" : "text-muted"}`}>{words.filter(Boolean).join(" ")}</p>
+      </div>
+    </div>
+  );
+}
+
+function Options({ choice, set }: { choice: Choice; set: (next: Partial<Choice>) => void }) {
+  const id = useId();
+  const engines = status.value?.engines ?? [];
+  const fallback = choice.category ? undefined : engines.find((e) => e.id === choice.engine)?.default_save_path;
+  return (
+    <div class="mt-2 flex flex-col gap-2">
+      <div class="grid gap-3 md:grid-cols-2">
+        <div>
+          <label for={`${id}-engine`} class="mb-1 block text-xs font-semibold text-muted">
+            {t("add.engine")}
+          </label>
+          <select
+            id={`${id}-engine`}
+            value={choice.engine}
+            onChange={(e) => set({ engine: e.currentTarget.value })}
+            class={FIELD}
+          >
+            <option value="">{t("add.from_category")}</option>
+            {engines.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.id === e.role ? e.id : t("add.engine_role", { engine: e.id, role: e.role })}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label for={`${id}-folder`} class="mb-1 block text-xs font-semibold text-muted">
+            {t("add.folder")}
+          </label>
+          <TextInput
+            id={`${id}-folder`}
+            value={choice.folder}
+            onInput={(folder) => set({ folder })}
+            placeholder={fallback || t("add.from_category")}
+            class="w-full md:h-9"
+          />
+        </div>
+      </div>
+      <div>
+        <Switch
+          label={t("add.subfolder")}
+          hint={t("add.subfolder_hint")}
+          on={choice.subfolder === true}
+          disabled={choice.subfolder === null}
+          onChange={(subfolder) => set({ subfolder })}
+        />
+        <Switch label={t("add.skip")} hint={t("add.skip_hint")} on={choice.skip} onChange={(skip) => set({ skip })} />
+        <Switch
+          label={t("add.stopped")}
+          hint={t("add.stopped_hint")}
+          on={choice.stopped}
+          onChange={(stopped) => set({ stopped })}
+        />
+      </div>
+    </div>
+  );
+}

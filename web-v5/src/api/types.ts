@@ -16,6 +16,8 @@ export interface EngineStats {
 export interface Engine {
   id: string;
   role: string;
+  /** Where it puts torrents without a category. "" when it has none. */
+  default_save_path?: string;
   network?: "standard" | "i2p";
   listening: boolean;
   stats: EngineStats;
@@ -27,6 +29,8 @@ export interface Status {
   version: string;
   uptime: number;
   engines: Engine[];
+  /** The most one request with .torrent files can hold. */
+  upload_limit_bytes?: number;
   day_uploaded: number;
   day_downloaded: number;
   baseline: { global_uploaded: number; global_downloaded: number };

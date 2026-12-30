@@ -7,6 +7,12 @@ export interface Category {
   name: string;
   save_path: string;
   mode: "race" | "hoard";
+  /** The category it moves to after the race. */
+  graduate_to?: string;
+  /** With any of these, each new torrent goes to one of several engines. */
+  targets?: string[];
+  spread?: string;
+  reserve_bytes?: number;
 }
 
 /** Null until they are read. The last ones stay while they are read again. */

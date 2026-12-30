@@ -27,6 +27,7 @@ const NAMES: Record<Task["action"], Key> = {
   "replace-announce": "task.announce_url",
   trackers: "panel.trackers",
   export: "export.name",
+  add: "add.title",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",
@@ -37,6 +38,9 @@ const OUTCOMES: Record<string, Key> = {
   skipped: "task.skipped",
   not_here: "task.not_here",
   failed: "task.failed",
+  present: "task.present",
+  resolving: "task.resolving",
+  unsure: "task.lost",
   moving: "task.moving",
   graduating: "task.graduating",
   waiting_node: "task.waiting_node",

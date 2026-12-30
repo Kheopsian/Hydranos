@@ -1,0 +1,222 @@
+import { signal } from "@preact/signals";
+import { api, ApiError } from "../api/client";
+import type { Engine } from "../api/types";
+import { status } from "../api/stream";
+import { t } from "../i18n";
+import type { Category } from "./labels";
+import { type Metainfo, metainfo } from "./metainfo";
+import { watch } from "./tasks";
+
+export interface AddedFile {
+  id: number;
+  file: File;
+  /** Undefined until it is read, null when it is not a .torrent file. */
+  meta: Metainfo | null | undefined;
+}
+/** Where the torrents go and how they start. "" is what the category says. */
+export interface Choice {
+  category: string;
+  engine: string;
+  folder: string;
+  /** Null until the daemon's own setting is known: it is not overruled by a guess. */
+  subfolder: boolean | null;
+  skip: boolean;
+  stopped: boolean;
+}
+
+/** The daemon says it; this is what it has been since it does. */
+const LIMIT = 64 * 1024 * 1024;
+const limit = () => status.value?.upload_limit_bytes ?? LIMIT;
+/** What the form around the files takes. */
+const ENVELOPE = 512;
+
+/** The files of the open window, null when it is closed. */
+export const adding = signal<readonly AddedFile[] | null>(null);
+
+let last = 0;
+/** Open the window, or put more files in it. */
+export async function addFiles(files: Iterable<File> = []): Promise<void> {
+  const has = adding.value ?? [];
+  const same = (a: File, b: File) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+  const fresh = [...files]
+    .filter((file) => !has.some((f) => same(f.file, file)))
+    .map((file): AddedFile => ({ id: ++last, file, meta: undefined }));
+  adding.value = [...has, ...fresh];
+  for (const { id, file } of fresh) {
+    // Too large for the daemon, and maybe a film dropped by mistake.
+    const read = file.size + ENVELOPE > limit() ? null : await file.arrayBuffer().then((b) => metainfo(new Uint8Array(b)), () => null);
+    if (!adding.value) return;
+    adding.value = adding.value.map((f) => (f.id === id ? { ...f, meta: read } : f));
+  }
+}
+export const dropFile = (id: number) => {
+  adding.value = adding.value?.filter((f) => f.id !== id) ?? null;
+};
+
+/** What a link is to the daemon. Null when it is none. */
+export function sourceOf(link: string): Record<string, string> | null {
+  if (/^magnet:\?\S+$/i.test(link)) return { magnet_uri: link };
+  if (/^https?:\/\/\S+$/i.test(link)) return { torrent_url: link };
+  if (/^(\/|[a-z]:[\\/]).+\.torrent$/i.test(link)) return { torrent_path: link };
+  return null;
+}
+/** A field of one line joins the lines pasted in it. */
+export const linksIn = (text: string) =>
+  text
+    .split(/(?=magnet:\?)/i)
+    .map((link) => link.trim())
+    .filter(Boolean);
+
+export interface Place {
+  /** The engine, or those one of which is chosen for each torrent. */
+  engines: readonly string[];
+  /** Null when each engine has its own. */
+  folder: string | null;
+  /** The category it moves to after the race. */
+  then?: string;
+}
+/** Where the daemon will put them, or null when nothing says it. */
+export function placeOf(choice: Choice, categories: readonly Category[], engines: readonly Engine[]): Place | null {
+  const { engine } = choice;
+  const typed = choice.folder.trim();
+  const category = categories.find((c) => c.name === choice.category);
+  if (!category) {
+    const folder = typed || engines.find((e) => e.id === engine)?.default_save_path;
+    return folder ? { engines: [engine || "race"], folder } : null;
+  }
+  const folder = typed || category.save_path;
+  if (engine) return folder ? { engines: [engine], folder } : null;
+  const then = (category.mode === "race" && category.graduate_to) || undefined;
+  const spread = !!category.targets?.length || !!category.spread || !!category.reserve_bytes;
+  if (!spread) return folder ? { engines: [category.mode], folder, then } : null;
+  const among = category.targets?.length
+    ? category.targets
+    : engines.filter((e) => e.role === category.mode).map((e) => e.id);
+  // A node has a folder of its own for the category.
+  const away = !typed && among.some((target) => target.includes(":"));
+  return { engines: among, folder: away ? null : folder, then };
+}
+
+export interface Volume {
+  paths: string[];
+  available: boolean;
+  free?: number;
+}
+/** The space left where a folder is, or null when nobody knows. */
+export function freeAt(folder: string, volumes: readonly Volume[]): number | null {
+  let best = { length: -1, free: null as number | null };
+  for (const { paths, available, free } of volumes)
+    for (const path of paths) {
+      const root = path.replace(/[\\/]+$/, "");
+      const inside = folder === root || folder.startsWith(`${root}/`) || folder.startsWith(`${root}\\`);
+      if (inside && root.length > best.length) best = { length: root.length, free: available ? (free ?? null) : null };
+    }
+  return best.free;
+}
+
+/** What goes with every torrent. A category places on its own; without one, the engine's folder is said. */
+function options(choice: Choice, engines: readonly Engine[]): Record<string, string | boolean> {
+  const folder =
+    choice.folder.trim() || (choice.category ? "" : (engines.find((e) => e.id === choice.engine)?.default_save_path ?? ""));
+  return {
+    ...(choice.category && { category: choice.category }),
+    ...(choice.engine && { engine: choice.engine }),
+    ...(folder && { save_path: folder }),
+    ...(choice.subfolder !== null && { create_subfolder: choice.subfolder }),
+    ...(choice.skip && { skip_recheck: true }),
+    ...(choice.stopped && { stopped: true }),
+  };
+}
+
+/** So the progress moves, and one lost answer leaves few in doubt. */
+const GROUP = 50;
+/** Files that go in one request, under what the daemon takes. */
+export function groupsOf<T extends { file: { size: number } }>(files: readonly T[], most: number): T[][] {
+  const groups: T[][] = [];
+  let size = 0;
+  for (const file of files) {
+    const own = file.file.size + ENVELOPE;
+    const group = groups.at(-1);
+    if (group && group.length < GROUP && size + own <= most - ENVELOPE * 4) {
+      group.push(file);
+      size += own;
+    } else {
+      groups.push([file]);
+      size = own;
+    }
+  }
+  return groups;
+}
+
+interface Outcome {
+  status: "added" | "present" | "refused";
+  error?: string;
+}
+
+/** Send them. What became of each shows where the tasks are. */
+export async function addAll(files: readonly AddedFile[], links: readonly string[], choice: Choice): Promise<void> {
+  const total = files.length + links.length;
+  const change = watch("add", total);
+  const fields = options(choice, status.value?.engines ?? []);
+  const tally: Record<string, number> = {};
+  const errors: string[] = [];
+  let done = 0;
+  const count = (key: string, n = 1) => (tally[key] = (tally[key] ?? 0) + n);
+  const tell = () => change({ done, tally: { ...tally }, failed: tally.failed ?? 0, errors: [...errors] });
+  /** Refused, or lost on the way: then nobody knows. */
+  const lost = (names: readonly string[], e: unknown) => {
+    const refused = e instanceof ApiError && e.status < 500;
+    count(refused ? "failed" : "unsure", names.length);
+    const why = e instanceof Error ? e.message : String(e);
+    errors.push(names.length === 1 ? `${names[0]}: ${why}` : why);
+  };
+
+  for (const group of groupsOf(files, limit())) {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+    form.append("batch", "true");
+    for (const { file } of group) form.append("torrents", file, file.name);
+    const names = group.map(({ file, meta }) => meta?.name ?? file.name);
+    try {
+      const { results } = await api<{ results: Outcome[] }>("/api/torrents/upload", { method: "POST", body: form });
+      results.forEach(({ status: end, error }, i) => {
+        count({ added: "ok", present: "present", refused: "failed" }[end]);
+        if (end === "refused") errors.push(`${names[i]}: ${error}`);
+      });
+    } catch (e) {
+      lost(names, e);
+    }
+    done += group.length;
+    tell();
+  }
+  for (const link of links) {
+    const source = sourceOf(link);
+    try {
+      const got = await api<{ status?: string }>("/api/torrents", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...fields, ...source }),
+      });
+      count(got.status === "resolving" ? "resolving" : "ok");
+    } catch (e) {
+      const there = e instanceof ApiError && e.status === 409 && e.message.includes("already added");
+      if (there) count("present");
+      else lost([nameOf(link)], e);
+    }
+    done++;
+    tell();
+  }
+  change({ finished: true });
+}
+
+/** Without what can hold a passkey. */
+function nameOf(link: string): string {
+  const name = /[?&]dn=([^&]*)/i.exec(link)?.[1];
+  try {
+    if (name) return decodeURIComponent(name.replace(/\+/g, " "));
+  } catch {
+    // Not well formed: the rest will do.
+  }
+  if (/^magnet:/i.test(link)) return t("add.magnet");
+  return /^https?:\/\/([^/?#]*)/i.exec(link)?.[1]?.replace(/^.*@/, "") ?? link;
+}
