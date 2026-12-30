@@ -1,9 +1,11 @@
 import type { Signal } from "@preact/signals";
 import { ChevronDown, X } from "lucide-preact";
 import type { ComponentChildren } from "preact";
+import { status } from "../../../api/stream";
 import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import { countOf, type TorrentPicks } from "../../../state/selection";
+import { elsewhere } from "../../../state/send";
 import { type Action, run } from "../../../state/tasks";
 import { Menu, MENU_ITEM } from "../../menu";
 import { useListAfter } from "../focus";
@@ -122,6 +124,11 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
               close();
               ask("order");
             })}
+            {elsewhere(status.value?.engines ?? []) &&
+              entry("send.menu", () => {
+                close();
+                ask("engine");
+              })}
             {one &&
               entry("copy.menu", () => {
                 close();

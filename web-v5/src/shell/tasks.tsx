@@ -19,6 +19,11 @@ const NAMES: Record<Action, Key> = {
   share_limits: "limit.share",
   download_order: "limit.order",
   seed_only: "limit.order",
+  copy: "task.copy",
+  "move-engine": "task.move_engine",
+  handoff: "task.handoff",
+  "node-fetch": "task.copy",
+  "node-move": "task.move_engine",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",
@@ -31,6 +36,7 @@ const OUTCOMES: Record<string, Key> = {
   failed: "task.failed",
   moving: "task.moving",
   graduating: "task.graduating",
+  waiting_node: "task.waiting_node",
   needs_consent: "task.needs_consent",
   left_in_place: "task.left_in_place",
 };

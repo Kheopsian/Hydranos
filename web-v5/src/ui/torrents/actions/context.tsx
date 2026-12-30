@@ -8,6 +8,7 @@ import {
   type LucideIcon,
   Megaphone,
   PanelRight,
+  Server,
   Pause,
   Play,
   ShieldCheck,
@@ -18,11 +19,13 @@ import {
 } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { status } from "../../../api/stream";
 import { count } from "../../../format";
 import { t } from "../../../i18n";
 import type { Ticked } from "../../../state/labels";
 import { readForced } from "../../../state/limits";
 import { countOf, engineOf, type Picked, type TorrentPicks } from "../../../state/selection";
+import { elsewhere, type Target } from "../../../state/send";
 import { type Action, run } from "../../../state/tasks";
 import { MENU_ITEM, useOutside } from "../../menu";
 import { toList } from "../focus";
@@ -30,13 +33,14 @@ import { CopyChoice } from "./copy";
 import type { Asking } from "./dialogs";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice } from "./limits";
+import { SendChoice } from "./send";
 
 /** Where the pointer, or the row the keyboard is on, was. */
 export interface Point {
   x: number;
   y: number;
 }
-type Sub = "category" | "tags" | "limits" | "copy";
+type Sub = "category" | "tags" | "limits" | "engine" | "copy";
 
 const EDGE = 8;
 /** So a pointer on its way to a submenu can cross the lines in between. */
@@ -141,9 +145,9 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
     close();
     void run(action, now, picks);
   };
-  const ask = (about: Asking["about"]) => () => {
+  const ask = (about: Asking["about"], target?: Target) => () => {
     close();
-    props.asking.value = { about, selection: picks.now.value };
+    props.asking.value = { about, selection: picks.now.value, target };
   };
   const open = (which: Sub, line: HTMLElement) => {
     clearTimeout(timer.current);
@@ -233,6 +237,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
     category: t("torrent.category"),
     tags: t("torrent.tags"),
     limits: t("limit.menu"),
+    engine: t("send.menu"),
     copy: t("copy.menu"),
   };
   return (
@@ -263,6 +268,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {opens(Tag, LABELS.tags, "tags")}
           {line(FolderInput, t("action.move"), ask("move"))}
           {opens(Gauge, LABELS.limits, "limits")}
+          {elsewhere(status.value?.engines ?? []) && opens(Server, LABELS.engine, "engine")}
           {one && opens(Copy, LABELS.copy, "copy")}
         </ul>
         <ul class="border-t border-line pt-2">
@@ -281,6 +287,9 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {which === "category" && <CategoryChoice picks={picks} close={close} />}
           {which === "tags" && <TagChoice picks={picks} />}
           {which === "limits" && <LimitChoice picks={picks} ask={(kind) => ask(kind)()} />}
+          {which === "engine" && (
+            <SendChoice picks={picks} close={close} ask={(target) => ask("leave", target)()} />
+          )}
           {which === "copy" && one && <CopyChoice row={one} close={close} />}
         </Floating>
       )}
