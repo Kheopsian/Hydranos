@@ -2,6 +2,7 @@ import { type Signal, useSignal } from "@preact/signals";
 import {
   ChevronRight,
   Copy,
+  Download,
   FolderInput,
   Folder,
   Gauge,
@@ -32,6 +33,7 @@ import { MENU_ITEM, useOutside } from "../../menu";
 import { toList } from "../focus";
 import { CopyChoice } from "./copy";
 import type { Asking } from "./dialogs";
+import { ExportChoice } from "./export";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice } from "./limits";
 import { SendChoice } from "./send";
@@ -42,7 +44,7 @@ export interface Point {
   x: number;
   y: number;
 }
-type Sub = "category" | "tags" | "limits" | "tracker" | "engine" | "copy";
+type Sub = "category" | "tags" | "limits" | "tracker" | "engine" | "copy" | "export";
 
 const EDGE = 8;
 /** So a pointer on its way to a submenu can cross the lines in between. */
@@ -243,6 +245,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
     tracker: t("torrent.tracker"),
     engine: t("send.menu"),
     copy: t("copy.menu"),
+    export: t("export.menu"),
   };
   return (
     <div ref={box} onKeyDown={keys} onContextMenu={(e) => e.preventDefault()}>
@@ -276,6 +279,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {trackers === "several" && line(RadioTower, t("tracker.replace"), ask("announce"))}
           {elsewhere(status.value?.engines ?? []) && opens(Server, LABELS.engine, "engine")}
           {one && opens(Copy, LABELS.copy, "copy")}
+          {opens(Download, LABELS.export, "export")}
         </ul>
         <ul class="border-t border-line pt-2">
           {line(Trash2, t("action.remove"), ask("remove"), { end: t("action.delete_key"), tone: "text-bad" })}
@@ -298,6 +302,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
             <SendChoice picks={picks} close={close} ask={(target) => ask("leave", target)()} />
           )}
           {which === "copy" && one && <CopyChoice row={one} close={close} />}
+          {which === "export" && <ExportChoice picks={picks} close={close} ask={ask("torrent_files")} />}
         </Floating>
       )}
     </div>

@@ -71,8 +71,8 @@ export interface Task extends Progress {
   id: number;
   /** The daemon's name for it, once it has started. */
   job?: string;
-  /** An edit of the trackers only shows up here when it fails once its dialog is closed. */
-  action: Action | "trackers";
+  /** The last two only show up here when they fail: an edit of the trackers, once its dialog is closed. */
+  action: Action | "trackers" | "export";
   params: Params;
   /** The tag, the category, the folder or the setting. */
   about?: string;

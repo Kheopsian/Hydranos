@@ -145,6 +145,10 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
                 close();
                 ask("copy");
               })}
+            {entry("export.menu", () => {
+              close();
+              ask("export");
+            })}
             {MORE.filter((action) => !shown.includes(action)).map((action) =>
               entry(LABELS[action], () => {
                 close();

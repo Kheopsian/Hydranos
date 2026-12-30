@@ -26,6 +26,7 @@ const NAMES: Record<Task["action"], Key> = {
   "node-move": "task.move_engine",
   "replace-announce": "task.announce_url",
   trackers: "panel.trackers",
+  export: "export.name",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",

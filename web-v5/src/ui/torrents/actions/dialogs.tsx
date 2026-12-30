@@ -5,6 +5,7 @@ import { countOf, type Selection, type TorrentPicks } from "../../../state/selec
 import type { Target } from "../../../state/send";
 import { Dialog } from "../../dialog";
 import { CopyChoice } from "./copy";
+import { ExportChoice, TorrentFilesDialog } from "./export";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice, LimitDialog } from "./limits";
 import { MoveDialog } from "./move";
@@ -26,6 +27,8 @@ export interface Asking {
     | "edit_trackers"
     | "announce"
     | "copy"
+    | "export"
+    | "torrent_files"
     | "limits"
     | "share_limits"
     | "move"
@@ -36,7 +39,7 @@ export interface Asking {
   target?: Target;
 }
 
-const LIVE: readonly (Asking["about"] | undefined)[] = ["category", "tags", "order", "engine"];
+const LIVE: readonly (Asking["about"] | undefined)[] = ["category", "tags", "order", "engine", "export"];
 
 /** The questions the bar, the menu and the keyboard open. */
 export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: Signal<Asking | null> }) {
@@ -108,6 +111,18 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
           </Dialog>
         )
       );
+    case "export":
+      return (
+        <Dialog key="export" title={t("export.menu")} onClose={close}>
+          <ExportChoice
+            picks={picks}
+            close={close}
+            ask={() => (asking.value = { about: "torrent_files", selection: picks.now.value })}
+          />
+        </Dialog>
+      );
+    case "torrent_files":
+      return <TorrentFilesDialog key="torrent_files" picks={picks} selection={selection} onClose={close} />;
     case "limits":
     case "share_limits":
       return <LimitDialog key={about} kind={about} picks={picks} selection={selection} onClose={close} />;
