@@ -13,7 +13,11 @@ export type Action =
   | "remove"
   | "category"
   | "tags"
-  | "location";
+  | "location"
+  | "limits"
+  | "share_limits"
+  | "download_order"
+  | "seed_only";
 
 /** The daemon's account of an action on several torrents. */
 export interface Progress {
@@ -37,6 +41,16 @@ export interface Params {
   move_files?: boolean;
   location?: string;
   allow_breaking_hardlinks?: boolean;
+  /** KiB/s. 0 is none of its own. */
+  up_kib?: number;
+  down_kib?: number;
+  /** Times in minutes. -2 is the engine's, -1 is none. */
+  ratio_limit?: number;
+  seeding_time_limit?: number;
+  inactive_seeding_time_limit?: number;
+  sequential?: boolean;
+  first_last_piece?: boolean;
+  seed_only?: boolean;
 }
 export interface Task extends Progress {
   id: number;
@@ -44,7 +58,7 @@ export interface Task extends Progress {
   job?: string;
   action: Action;
   params: Params;
-  /** The tag, the category or the folder. */
+  /** The tag, the category, the folder or the setting. */
   about?: string;
   /** The daemon refused it, no longer knows it, or does not answer. */
   trouble?: string;
@@ -233,6 +247,16 @@ async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
 /** Filters whose answer only a label or another tracker changes. The others move by themselves. */
 const STEADY: readonly Field[] = ["tracker", "category", "tag"];
 
+/** Actions that change nothing the steady filters look at, but their own field. */
+const QUIET: Partial<Record<Action, Field | null>> = {
+  tags: "tag",
+  category: "category",
+  limits: null,
+  share_limits: null,
+  download_order: null,
+  seed_only: null,
+};
+
 /**
  * Whether what is selected is still what the user saw once the action started.
  * If the filters can match others by then, the next one would reach torrents
@@ -240,8 +264,9 @@ const STEADY: readonly Field[] = ["tracker", "category", "tag"];
  */
 function lasts(action: Action, selection: Selection, params: Params): boolean {
   if (selection.by === "rows") return action !== "remove";
-  const touched = action === "tags" ? "tag" : action === "category" && !params.move_files ? action : null;
-  return touched !== null && selection.filters.every((f) => STEADY.includes(f.field) && f.field !== touched);
+  const touched = QUIET[action];
+  if (touched === undefined || params.move_files) return false;
+  return selection.filters.every((f) => STEADY.includes(f.field) && f.field !== touched);
 }
 
 /** Start an action on a selection. False when it did not start. */

@@ -12,6 +12,9 @@ export interface Picked {
   category: string;
   tags: readonly string[];
   folder: string;
+  stopped: boolean;
+  /** Nothing left to download. */
+  done: boolean;
 }
 type Rows = ReadonlyMap<string, Picked>;
 
@@ -39,6 +42,8 @@ const picked = (row: Torrent): Picked => ({
   category: row.category,
   tags: row.tags ?? [],
   folder: row.save_path,
+  stopped: row.state === "stopped",
+  done: row.progress >= 1,
 });
 const asRows = (rows: readonly Torrent[]): Rows => new Map(rows.map((r) => [idOf(r), picked(r)]));
 

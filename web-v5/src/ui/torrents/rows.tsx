@@ -6,7 +6,7 @@ import type { Torrent } from "../../api/types";
 import { bytes, count, decimal, moment, percent, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import { activity } from "../../state/activity";
-import { has, type TorrentPicks } from "../../state/selection";
+import { countOf, has, type TorrentPicks } from "../../state/selection";
 import { REACH, type SortKey, type TorrentList } from "../../state/list";
 import { full, phone, wide } from "../../state/screen";
 import { MarkIcon, tone } from "./mark";
@@ -172,6 +172,10 @@ export function TorrentRows(props: {
   picking: boolean;
   label: string;
   empty: ComponentChildren;
+  /** A right-click on what is selected, or the key for it. */
+  onMenu: (at: { x: number; y: number }) => void;
+  /** The key to remove what is selected. */
+  onRemove: () => void;
 }) {
   const { picks } = props;
   const { list } = picks;
@@ -240,6 +244,29 @@ export function TorrentRows(props: {
     else if (e.ctrlKey || e.metaKey) picks.flip(place, row);
     else picks.only(place, row);
   };
+  /** Take the row in when it is not selected. False when there is nothing to act on. */
+  const pickFor = (place: number | null) => {
+    const row = place === null ? undefined : list.rows.value[place - list.offset.value];
+    if (place !== null && row && !has(picks.now.value, row)) picks.only(place, row);
+    const now = picks.now.value;
+    return countOf(now) > 0 && (!row || has(now, row));
+  };
+  const menu = (e: MouseEvent) => {
+    const line = (e.target as Element).closest<HTMLElement>("tr[id]");
+    // The user marks some text to copy it.
+    if (!line || getSelection()?.type === "Range") return;
+    e.preventDefault();
+    if (pickFor(Number(line.id.slice(id.length + 1)))) props.onMenu({ x: e.clientX, y: e.clientY });
+  };
+  /** Under the row the keyboard is on, or at the top of the list. */
+  const menuByKey = () => {
+    if (!pickFor(cursor)) return;
+    const node = box.current?.getBoundingClientRect();
+    const line = cursor === null ? null : document.getElementById(`${id}-${cursor}`)?.getBoundingClientRect();
+    if (!node) return;
+    const y = line ? line.bottom : node.top + each;
+    props.onMenu({ x: node.left + 32, y: Math.min(Math.max(y, node.top + each), node.bottom) });
+  };
   /** Bring a row between the titles and the bottom edge. */
   const reveal = (place: number) => {
     const node = box.current;
@@ -256,6 +283,15 @@ export function TorrentRows(props: {
     if (e.key === " ") {
       e.preventDefault();
       picks.flipCursor();
+      return;
+    }
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      menuByKey();
+      return;
+    }
+    if (e.key === "Delete") {
+      if (countOf(picks.now.value) > 0) props.onRemove();
       return;
     }
     const now = cursor ?? -1;
@@ -333,6 +369,7 @@ export function TorrentRows(props: {
             aria-activedescendant={cursor === null ? undefined : `${id}-${cursor}`}
             aria-rowcount={length + 1}
             onKeyDown={keys}
+            onContextMenu={menu}
             class="w-full outline-none table-fixed border-separate border-spacing-0"
           >
             <thead>

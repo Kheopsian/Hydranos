@@ -1,0 +1,58 @@
+import type { Signal } from "@preact/signals";
+import { useEffect } from "preact/hooks";
+import { t } from "../../../i18n";
+import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
+import { Dialog } from "../../dialog";
+import { CategoryChoice, TagChoice } from "./labels";
+import { LimitChoice, LimitDialog } from "./limits";
+import { MoveDialog } from "./move";
+import { RemoveDialog } from "./remove";
+
+/** What is asked about a selection, taken as it was when the question opened. */
+export interface Asking {
+  about: "category" | "tags" | "order" | "limits" | "share_limits" | "move" | "remove";
+  selection: Selection;
+}
+
+/** The questions the bar, the menu and the keyboard open. */
+export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: Signal<Asking | null> }) {
+  const now = picks.now.value;
+  const { about, selection } = asking.value ?? {};
+  // What was selected by filters was acted on meanwhile: they may match others by now.
+  const gone =
+    selection?.by === "filters"
+      ? now.by !== "filters" || now.filters !== selection.filters
+      : (about === "category" || about === "tags" || about === "order") && countOf(now) === 0;
+  useEffect(() => {
+    if (gone) asking.value = null;
+  }, [gone]);
+  if (!about || !selection || gone) return null;
+  const close = () => (asking.value = null);
+  switch (about) {
+    case "category":
+      return (
+        <Dialog title={t("torrent.category")} onClose={close}>
+          <CategoryChoice picks={picks} close={close} />
+        </Dialog>
+      );
+    case "tags":
+      return (
+        <Dialog title={t("torrent.tags")} onClose={close}>
+          <TagChoice picks={picks} />
+        </Dialog>
+      );
+    case "order":
+      return (
+        <Dialog key="order" title={t("limit.menu")} onClose={close}>
+          <LimitChoice picks={picks} ask={(kind) => (asking.value = { about: kind, selection: picks.now.value })} />
+        </Dialog>
+      );
+    case "limits":
+    case "share_limits":
+      return <LimitDialog key={about} kind={about} picks={picks} selection={selection} onClose={close} />;
+    case "move":
+      return <MoveDialog picks={picks} selection={selection} onClose={close} />;
+    case "remove":
+      return <RemoveDialog picks={picks} selection={selection} onClose={close} />;
+  }
+}

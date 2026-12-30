@@ -1,19 +1,20 @@
-import { useSignal } from "@preact/signals";
+import type { Signal } from "@preact/signals";
 import { ChevronDown, X } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
-import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
+import { countOf, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
-import { Dialog } from "../../dialog";
 import { Menu, MENU_ITEM } from "../../menu";
+import type { Asking } from "./dialogs";
 import { CategoryChoice, TagChoice } from "./labels";
-import { MoveDialog } from "./move";
-import { RemoveDialog } from "./remove";
 
 interface Props {
   picks: TorrentPicks;
+}
+interface Asked extends Props {
+  asking: Signal<Asking | null>;
 }
 
 const BUTTON =
@@ -26,11 +27,7 @@ const MORE: readonly { action: Action; label: Key }[] = [
   { action: "recheck", label: "action.recheck" },
 ];
 
-function Buttons({ picks, phone }: Props & { phone?: boolean }) {
-  const removing = useSignal<Selection | null>(null);
-  const moving = useSignal<Selection | null>(null);
-  /** On a phone, the labels get a sheet of their own. */
-  const sheet = useSignal<"category" | "tags" | null>(null);
+function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
   const none = countOf(picks.now.value) === 0;
   const button = (action: Action, label: Key) => (
     <button
@@ -42,7 +39,7 @@ function Buttons({ picks, phone }: Props & { phone?: boolean }) {
       {t(label)}
     </button>
   );
-  const move = () => (moving.value = picks.now.value);
+  const ask = (about: Asking["about"]) => (asking.value = { about, selection: picks.now.value });
   const entry = (label: Key, onClick: () => void, shown = "") => (
     <li key={label} class={shown}>
       <button
@@ -73,7 +70,7 @@ function Buttons({ picks, phone }: Props & { phone?: boolean }) {
           <Menu class={BUTTON} label={opens("torrent.tags")}>
             {() => <TagChoice picks={picks} />}
           </Menu>
-          <button type="button" disabled={none} onClick={move} class={`${BUTTON} @max-[62rem]/bar:hidden`}>
+          <button type="button" disabled={none} onClick={() => ask("move")} class={`${BUTTON} @max-[62rem]/bar:hidden`}>
             {t("action.move")}
           </button>
         </>
@@ -94,7 +91,7 @@ function Buttons({ picks, phone }: Props & { phone?: boolean }) {
               (["category", "tags"] as const).map((which) =>
                 entry(`torrent.${which}`, () => {
                   close();
-                  sheet.value = which;
+                  ask(which);
                 }),
               )}
             {/* The bar has no room for it on a phone, or beside the filter panel. */}
@@ -102,10 +99,14 @@ function Buttons({ picks, phone }: Props & { phone?: boolean }) {
               "action.move",
               () => {
                 close();
-                move();
+                ask("move");
               },
               phone ? "" : "hidden @max-[62rem]/bar:block",
             )}
+            {entry("limit.menu", () => {
+              close();
+              ask("order");
+            })}
             {MORE.map(({ action, label }) =>
               entry(label, () => {
                 close();
@@ -118,33 +119,11 @@ function Buttons({ picks, phone }: Props & { phone?: boolean }) {
       <button
         type="button"
         disabled={none}
-        onClick={() => (removing.value = picks.now.value)}
+        onClick={() => ask("remove")}
         class={`${BUTTON} text-bad`}
       >
         {t("action.remove")}
       </button>
-      {sheet.value && (
-        <Dialog
-          title={t(`torrent.${sheet.value}`)}
-          onClose={() => (sheet.value = null)}
-        >
-          {sheet.value === "category" ? (
-            <CategoryChoice picks={picks} close={() => (sheet.value = null)} />
-          ) : (
-            <TagChoice picks={picks} />
-          )}
-        </Dialog>
-      )}
-      {moving.value && (
-        <MoveDialog picks={picks} selection={moving.value} onClose={() => (moving.value = null)} />
-      )}
-      {removing.value && (
-        <RemoveDialog
-          picks={picks}
-          selection={removing.value}
-          onClose={() => (removing.value = null)}
-        />
-      )}
     </>
   );
 }
@@ -197,7 +176,7 @@ function Leave({ picks }: Props) {
 }
 
 /** In the place of the filters, so the table does not move when a row is pressed. */
-export function ActionBar(props: Props) {
+export function ActionBar(props: Asked) {
   // It leaves with its buttons: the keyboard goes on in the table.
   useEffect(
     () => () =>
@@ -231,7 +210,7 @@ export function PhoneSummary(props: Props) {
     </div>
   );
 }
-export function PhoneActions(props: Props) {
+export function PhoneActions(props: Asked) {
   return (
     <div class="grid shrink-0 grid-cols-4 gap-2 *:min-w-0">
       <Buttons {...props} phone />

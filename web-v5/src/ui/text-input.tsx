@@ -11,6 +11,8 @@ export function TextInput(props: {
   placeholder?: string;
   describedby?: string;
   autofocus?: boolean;
+  /** A phone shows its keys for figures. */
+  decimal?: boolean;
   box?: Ref<HTMLInputElement>;
   class?: string;
 }) {
@@ -23,6 +25,7 @@ export function TextInput(props: {
       aria-describedby={props.describedby}
       placeholder={props.placeholder}
       autofocus={props.autofocus}
+      inputMode={props.decimal ? "decimal" : undefined}
       autocomplete="off"
       spellcheck={false}
       value={props.value}
