@@ -53,7 +53,7 @@ find something missing.
 | Version and update badge | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Uptime and ratio | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
-| Search from any page | todo | | New in v5. Not in the header until it works |
+| Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its list until the torrent panel exists |
 | Add torrent button | todo | | Not in the header until it works |
 | Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |
 | Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |

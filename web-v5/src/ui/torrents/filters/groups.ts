@@ -74,7 +74,9 @@ function nameOf(field: Field, value: string): string {
   const fixed = FIXED.find((f) => f.field === field && f.value === value);
   if (fixed) return t(fixed.label);
   const none = value === NONE && field in NAMES ? NAMES[field as Family].none : undefined;
-  return none ? t(none) : value;
+  if (none) return t(none);
+  // A whole hash says nothing more than its start.
+  return field === "search" && /^[0-9a-f]{40,}$/i.test(value) ? `${value.slice(0, 12)}…` : value;
 }
 
 /** A filter in words, for its chip. */
