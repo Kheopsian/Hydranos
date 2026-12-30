@@ -18,6 +18,7 @@ import { Chips, ClearAll, FilterBar, useKeptFocus } from "../ui/torrents/filters
 import { FilterPanel } from "../ui/torrents/filters/panel";
 import { FilterSheet } from "../ui/torrents/filters/sheet";
 import { TorrentPanel } from "../ui/torrents/panel";
+import { Running } from "../ui/torrents/running";
 import { TorrentRows } from "../ui/torrents/rows";
 import { SortMenu } from "../ui/torrents/sort-menu";
 
@@ -109,7 +110,7 @@ function useFollowed(picks: TorrentPicks) {
 }
 
 function Torrents({ library }: { library: Library }) {
-  const { role, list, picks } = library;
+  const { role, list, running, picks } = library;
   useEffect(library.watch, []);
   // Whether there are any decides what the menus offer.
   useEffect(() => void readNodes(), []);
@@ -124,6 +125,7 @@ function Torrents({ library }: { library: Library }) {
         {wide.value && <FilterPanel list={list} />}
         <div inert={phone.value && torrent !== null} class="flex min-w-0 flex-1 flex-col gap-3">
           {role === "race" && !(phone.value && picking) && <RaceDisks />}
+          {running && !(phone.value && picking) && !list.filters.value.length && <Running list={running} />}
           <Bar library={library} picking={picking} asking={asking} />
           <TorrentRows
             picks={picks}
