@@ -13,6 +13,7 @@ import {
   type Choice,
   dropFile,
   freeAt,
+  isAway,
   linksIn,
   type Place,
   placeOf,
@@ -32,7 +33,7 @@ const FEW = 5;
 const LISTED = 200;
 
 /** Kept from one time to the next: torrents often come in the same category. */
-let last = { category: "", engine: "", folder: "" };
+let last = "";
 
 /** The window that adds torrents. It is open for as long as `adding` holds files, or none. */
 export function AddWindow() {
@@ -42,8 +43,8 @@ export function AddWindow() {
 function Open({ files }: { files: readonly AddedFile[] }) {
   const id = useId();
   const link = useSignal("");
-  const choice = useSignal<Choice>({ ...last, subfolder: null, skip: false, stopped: false });
-  const more = useSignal(!!last.engine || !!last.folder);
+  const choice = useSignal<Choice>({ category: last, engine: "", folder: "", subfolder: null, skip: false, stopped: false });
+  const more = useSignal(false);
   const volumes = useSignal<readonly Volume[]>([]);
   const set = (next: Partial<Choice>) => (choice.value = { ...choice.value, ...next });
   useEffect(() => {
@@ -61,18 +62,19 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   const engines = status.value?.engines ?? [];
   const known = categories.value ?? [];
   const links = linksIn(link.value);
+  // It may be gone since it was chosen.
+  const chosen = known.some((c) => c.name === choice.value.category) ? choice.value : { ...choice.value, category: "" };
   const wrong = links.some((one) => !sourceOf(one));
   const good = files.filter((f) => f.meta);
-  const reading = files.some((f) => f.meta === undefined);
+  const reading = files.some((f) => !f.meta && !f.wrong);
   const n = good.length + links.length;
-  const place = placeOf(choice.value, known, engines);
+  const place = placeOf(chosen, known, engines);
   const close = () => (adding.value = null);
   const go = () => {
     if (!n || wrong || reading || !place) return;
-    const { category, engine, folder } = choice.value;
-    last = { category, engine, folder };
+    last = chosen.category;
     close();
-    void addAll(good, links, choice.value);
+    void addAll(good, links, chosen);
   };
   return (
     <Dialog
@@ -120,7 +122,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
           </label>
           <select
             id={`${id}-category`}
-            value={choice.value.category}
+            value={chosen.category}
             onChange={(e) => set({ category: e.currentTarget.value })}
             class={FIELD}
           >
@@ -133,7 +135,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
           </select>
           {unread.value && <p class="mt-1 text-xs text-bad">{t("add.unread")}</p>}
         </div>
-        <Where place={place} files={good} links={links.length} volumes={volumes.value} />
+        <Where place={place} files={good} known={!links.length} there={chosen.skip} volumes={volumes.value} />
         <div>
           <button
             type="button"
@@ -145,7 +147,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
             {t("add.more")}
             {!more.value && <span class="text-xs font-normal text-muted">{t("add.more_hint")}</span>}
           </button>
-          {more.value && <Options choice={choice.value} set={set} />}
+          {more.value && <Options choice={chosen} set={set} />}
         </div>
         {/* Several fields: Enter only sends a form that has a button. */}
         <button type="submit" hidden />
@@ -194,11 +196,12 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
   const all = useSignal(false);
   const open = useSignal<number | null>(null);
   if (!files.length) return null;
-  const sorted = [...files.filter((f) => f.meta === null), ...files.filter((f) => f.meta !== null)];
-  const shown = all.value ? sorted : sorted.slice(0, FEW);
+  const bad = files.filter((f) => f.wrong);
+  const sorted = [...bad, ...files.filter((f) => !f.wrong)];
+  const shown = all.value ? sorted : sorted.slice(0, Math.max(FEW, bad.length));
   return (
     <ul class="overflow-hidden rounded-lg border border-line">
-      {shown.map(({ id, file, meta }) => (
+      {shown.map(({ id, file, meta, wrong }) => (
         <li key={id} class="border-t border-line first:border-t-0">
           <div class="flex items-center">
             <button
@@ -209,18 +212,18 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
               onClick={() => (open.value = open.value === id ? null : id)}
               class="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1 pl-3 text-left disabled:cursor-default"
             >
-              {meta === null ? (
+              {wrong ? (
                 <FileX size={16} class="shrink-0 text-bad" aria-hidden="true" />
               ) : (
                 <FileIcon size={16} class="shrink-0 text-muted" aria-hidden="true" />
               )}
               <span class="min-w-0">
                 <span class="block truncate text-[0.8125rem] font-semibold">{meta?.name ?? file.name}</span>
-                <span class={`block text-xs ${meta === null ? "text-bad" : "text-muted"}`}>
-                  {meta === undefined
-                    ? t("add.reading")
-                    : meta === null
-                      ? t("add.unreadable")
+                <span class={`block text-xs ${wrong ? "text-bad" : "text-muted"}`}>
+                  {wrong
+                    ? t(`add.${wrong}`)
+                    : !meta
+                      ? t("add.reading")
                       : t("add.size_files", { count: meta.files.length, n: count(meta.files.length), size: bytes(meta.size) })}
                 </span>
               </span>
@@ -248,6 +251,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
                 <p class="py-0.5 text-muted">{t("add.more_files", { n: count(meta.files.length - LISTED) })}</p>
               )}
               <p class="pt-1 wrap-anywhere text-muted">
+                {meta.private && `${t("add.private")} `}
                 {meta.trackers.length ? t("add.trackers", { hosts: meta.trackers.join(", ") }) : t("add.no_trackers")}
               </p>
             </div>
@@ -273,7 +277,15 @@ const nameOf = (engine: string) =>
   engine === "race" ? t("nav.race") : engine === "hoard" ? t("nav.hoard") : engine.replace(":", ": ");
 
 /** Said before Add is pressed. */
-function Where(props: { place: Place | null; files: readonly AddedFile[]; links: number; volumes: readonly Volume[] }) {
+function Where(props: {
+  place: Place | null;
+  files: readonly AddedFile[];
+  /** The size of all of them is. */
+  known: boolean;
+  /** The data is on the disk already. */
+  there: boolean;
+  volumes: readonly Volume[];
+}) {
   const { place, files, volumes } = props;
   if (!place)
     return (
@@ -285,13 +297,13 @@ function Where(props: { place: Place | null; files: readonly AddedFile[]; links:
   const [only = ""] = engines;
   const names = engines.map(nameOf).join(", ");
   const size = files.reduce((sum, f) => sum + (f.meta?.size ?? 0), 0);
-  const free = folder === null ? null : freeAt(folder, volumes);
-  const short = free !== null && size > free;
+  const free = folder === null || engines.some(isAway) ? null : freeAt(folder, volumes);
+  const short = !props.there && free !== null && size > free;
   const words = [
     then && t("add.then", { category: then }),
     short
       ? t("add.short", { size: bytes(size), free: bytes(free) })
-      : free !== null && t(files.length > 1 ? "add.size_free" : "add.free", { size: bytes(size), free: bytes(free) }),
+      : free !== null && t(files.length > 1 && props.known ? "add.size_free" : "add.free", { size: bytes(size), free: bytes(free) }),
   ];
   return (
     <div role="status" class="flex items-center gap-2.5 rounded-lg bg-accent/20 px-3.5 py-2.5">

@@ -121,7 +121,9 @@ function Card({ task }: { task: Task }) {
           {task.errors.slice(0, SHOWN).map((e, i) => (
             <li key={i}>{e}</li>
           ))}
-          {task.failed > SHOWN && <li>{t("task.more", { n: count(task.failed - SHOWN) })}</li>}
+          {Math.max(task.failed, task.errors.length) > SHOWN && (
+            <li>{t("task.more", { n: count(Math.max(task.failed, task.errors.length) - SHOWN) })}</li>
+          )}
         </ul>
       )}
     </li>

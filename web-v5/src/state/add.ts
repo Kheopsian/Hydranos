@@ -10,8 +10,10 @@ import { watch } from "./tasks";
 export interface AddedFile {
   id: number;
   file: File;
-  /** Undefined until it is read, null when it is not a .torrent file. */
-  meta: Metainfo | null | undefined;
+  /** Undefined until it is read. */
+  meta?: Metainfo;
+  /** Why it cannot be added. */
+  wrong?: "unreadable" | "large";
 }
 /** Where the torrents go and how they start. "" is what the category says. */
 export interface Choice {
@@ -40,13 +42,15 @@ export async function addFiles(files: Iterable<File> = []): Promise<void> {
   const same = (a: File, b: File) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
   const fresh = [...files]
     .filter((file) => !has.some((f) => same(f.file, file)))
-    .map((file): AddedFile => ({ id: ++last, file, meta: undefined }));
+    .map((file): AddedFile => ({ id: ++last, file }));
   adding.value = [...has, ...fresh];
   for (const { id, file } of fresh) {
     // Too large for the daemon, and maybe a film dropped by mistake.
-    const read = file.size + ENVELOPE > limit() ? null : await file.arrayBuffer().then((b) => metainfo(new Uint8Array(b)), () => null);
+    const large = file.size + ENVELOPE > limit();
+    const meta = large ? null : await file.arrayBuffer().then((b) => metainfo(new Uint8Array(b)), () => null);
     if (!adding.value) return;
-    adding.value = adding.value.map((f) => (f.id === id ? { ...f, meta: read } : f));
+    const read = meta ? { meta } : { wrong: large ? ("large" as const) : ("unreadable" as const) };
+    adding.value = adding.value.map((f) => (f.id === id ? { ...f, ...read } : f));
   }
 }
 export const dropFile = (id: number) => {
@@ -57,7 +61,7 @@ export const dropFile = (id: number) => {
 export function sourceOf(link: string): Record<string, string> | null {
   if (/^magnet:\?\S+$/i.test(link)) return { magnet_uri: link };
   if (/^https?:\/\/\S+$/i.test(link)) return { torrent_url: link };
-  if (/^(\/|[a-z]:[\\/]).+\.torrent$/i.test(link)) return { torrent_path: link };
+  if (/^(\/|[a-z]:[\\/])./i.test(link)) return { torrent_path: link };
   return null;
 }
 /** A field of one line joins the lines pasted in it. */
@@ -72,7 +76,7 @@ export interface Place {
   engines: readonly string[];
   /** Null when each engine has its own. */
   folder: string | null;
-  /** The category it moves to after the race. */
+  /** The category it can move to after the race. */
   then?: string;
 }
 /** Where the daemon will put them, or null when nothing says it. */
@@ -85,17 +89,26 @@ export function placeOf(choice: Choice, categories: readonly Category[], engines
     return folder ? { engines: [engine || "race"], folder } : null;
   }
   const folder = typed || category.save_path;
-  if (engine) return folder ? { engines: [engine], folder } : null;
-  const then = (category.mode === "race" && category.graduate_to) || undefined;
+  const next = categories.find((c) => c.name === category.graduate_to);
+  const leaves = next?.save_path && next.mode === "hoard" ? next.name : undefined;
+  if (engine) {
+    const races = engines.some((e) => e.id === engine && e.role === "race");
+    return folder ? { engines: [engine], folder, then: races ? leaves : undefined } : null;
+  }
+  const then = category.mode === "race" ? leaves : undefined;
   const spread = !!category.targets?.length || !!category.spread || !!category.reserve_bytes;
   if (!spread) return folder ? { engines: [category.mode], folder, then } : null;
   const among = category.targets?.length
     ? category.targets
-    : engines.filter((e) => e.role === category.mode).map((e) => e.id);
+    : engines.filter((e) => e.role === category.mode && e.network !== "i2p").map((e) => e.id);
   // A node has a folder of its own for the category.
-  const away = !typed && among.some((target) => target.includes(":"));
+  const away = !typed && among.some(isAway);
+  if (!away && !folder) return null;
   return { engines: among, folder: away ? null : folder, then };
 }
+
+/** An engine of another node. */
+export const isAway = (target: string) => target.includes(":");
 
 export interface Volume {
   paths: string[];
@@ -148,6 +161,10 @@ export function groupsOf<T extends { file: { size: number } }>(files: readonly T
   return groups;
 }
 
+const ENDS = { added: "ok", present: "present", refused: "failed" };
+/** A node may have taken it before it went silent. */
+const unanswered = (error = "") => error.includes("did not answer");
+
 interface Outcome {
   status: "added" | "present" | "refused";
   error?: string;
@@ -165,7 +182,7 @@ export async function addAll(files: readonly AddedFile[], links: readonly string
   const tell = () => change({ done, tally: { ...tally }, failed: tally.failed ?? 0, errors: [...errors] });
   /** Refused, or lost on the way: then nobody knows. */
   const lost = (names: readonly string[], e: unknown) => {
-    const refused = e instanceof ApiError && e.status < 500;
+    const refused = e instanceof ApiError && !!e.reason && !unanswered(e.reason);
     count(refused ? "failed" : "unsure", names.length);
     const why = e instanceof Error ? e.message : String(e);
     errors.push(names.length === 1 ? `${names[0]}: ${why}` : why);
@@ -180,7 +197,7 @@ export async function addAll(files: readonly AddedFile[], links: readonly string
     try {
       const { results } = await api<{ results: Outcome[] }>("/api/torrents/upload", { method: "POST", body: form });
       results.forEach(({ status: end, error }, i) => {
-        count({ added: "ok", present: "present", refused: "failed" }[end]);
+        count(end === "refused" && unanswered(error) ? "unsure" : ENDS[end]);
         if (end === "refused") errors.push(`${names[i]}: ${error}`);
       });
     } catch (e) {

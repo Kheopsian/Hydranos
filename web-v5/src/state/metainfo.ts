@@ -5,6 +5,7 @@ export interface Metainfo {
   files: readonly { path: string; size: number }[];
   /** The hosts only: an address can hold a passkey. */
   trackers: readonly string[];
+  private: boolean;
 }
 
 type Value = number | Uint8Array | Value[] | Map<string, Value>;
@@ -65,6 +66,17 @@ const asNumber = (v: Value | undefined) => (typeof v === "number" ? v : 0);
 const asList = (v: Value | undefined) => (Array.isArray(v) ? v : []);
 const hostIn = (url: string) => /^\w+:\/\/([^/?#]*)/.exec(url)?.[1]?.replace(/^.*@/, "");
 
+/** The files a version 2 torrent names, folder by folder. */
+function inTree(tree: Value | undefined, folder: string): { path: string; size: number }[] {
+  if (!(tree instanceof Map)) return [];
+  return [...tree].flatMap(([name, below]) => {
+    const file = below instanceof Map ? below.get("") : undefined;
+    return file instanceof Map ? [{ path: folder + name, size: asNumber(file.get("length")) }] : inTree(below, `${folder}${name}/`);
+  });
+}
+/** Filler between the files, never written to disk. */
+const isPadding = (f: Map<string, Value>) => asText(f.get("attr")).includes("p");
+
 /** Null when it is not a .torrent file. */
 export function metainfo(data: Uint8Array): Metainfo | null {
   try {
@@ -75,17 +87,21 @@ export function metainfo(data: Uint8Array): Metainfo | null {
     if (!name) return null;
     const files = info.has("files")
       ? asList(info.get("files")).flatMap((f) =>
-          f instanceof Map
+          f instanceof Map && !isPadding(f)
             ? [{ path: asList(f.get("path.utf-8") ?? f.get("path")).map(asText).join("/"), size: asNumber(f.get("length")) }]
             : [],
         )
-      : [{ path: name, size: asNumber(info.get("length")) }];
+      : info.has("length")
+        ? [{ path: name, size: asNumber(info.get("length")) }]
+        : inTree(info.get("file tree"), "");
+    if (!files.length) return null;
     const urls = [all.get("announce"), ...asList(all.get("announce-list")).flatMap(asList)].map(asText);
     return {
       name,
       files,
       size: files.reduce((sum, f) => sum + f.size, 0),
       trackers: [...new Set(urls.map(hostIn).filter((host) => host !== undefined))],
+      private: asNumber(info.get("private")) === 1,
     };
   } catch {
     return null;

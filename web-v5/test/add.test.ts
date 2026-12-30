@@ -9,9 +9,9 @@ vi.mock("../src/api/client", () => ({
   ApiError: class extends Error {
     constructor(
       readonly status: number,
-      message: string,
+      readonly reason?: string,
     ) {
-      super(message);
+      super(reason);
     }
   },
 }));
@@ -36,7 +36,18 @@ test("a .torrent file is read, and anything else is not", () => {
     size: 7,
     files: [{ path: "a.iso", size: 7 }],
     trackers: ["t.example.org"],
+    private: false,
   });
+  const v2 = "d4:infod9:file treed1:dd1:xd0:d6:lengthi4eeee1:yd0:d6:lengthi5eeee4:name1:n7:privatei1eee";
+  expect(metainfo(raw(v2))).toEqual({
+    name: "n",
+    size: 9,
+    files: [{ path: "d/x", size: 4 }, { path: "y", size: 5 }],
+    trackers: [],
+    private: true,
+  });
+  const padded = "d4:infod5:filesld4:attr1:p6:lengthi9e4:pathl1:peed6:lengthi2e4:pathl1:yeee4:name1:nee";
+  expect(metainfo(raw(padded))?.files).toEqual([{ path: "y", size: 2 }]);
   expect(metainfo(raw(TWO))).toMatchObject({ name: "n", size: 3, files: [{ path: "d/x" }, { path: "y" }] });
   for (const bad of ["", "hello", "d4:info", "i5e", "d4:infodee", "99:x", "l".repeat(5000), ONE.slice(0, -3)])
     expect(metainfo(raw(bad))).toBeNull();
@@ -46,16 +57,21 @@ test("a link is one the daemon can take", () => {
   expect(sourceOf("magnet:?xt=urn:btih:a")).toEqual({ magnet_uri: "magnet:?xt=urn:btih:a" });
   expect(sourceOf("https://a/b")).toEqual({ torrent_url: "https://a/b" });
   expect(sourceOf("/data/my file.torrent")).toEqual({ torrent_path: "/data/my file.torrent" });
-  for (const bad of ["a.torrent", "/etc/passwd", "ftp://a", "magnet:"]) expect(sourceOf(bad)).toBeNull();
+  for (const bad of ["a.torrent", "etc/passwd", "ftp://a", "magnet:"]) expect(sourceOf(bad)).toBeNull();
   expect(linksIn(" magnet:?xt=1magnet:?xt=2 ")).toEqual(["magnet:?xt=1", "magnet:?xt=2"]);
   expect(linksIn(" ")).toEqual([]);
 });
 
 const engine = (id: string, role: string, folder = "") => ({ id, role, default_save_path: folder }) as Engine;
-const ENGINES = [engine("race", "race"), engine("hoard", "hoard", "/data/hoard"), engine("vpn2", "hoard")];
+const ENGINES = [
+  engine("race", "race"),
+  { ...engine("i2p", "hoard"), network: "i2p" } as Engine,
+  engine("hoard", "hoard", "/data/hoard"), engine("vpn2", "hoard")];
 const category = (name: string, more: Partial<Category> = {}): Category => ({ name, save_path: `/c/${name}`, mode: "race", ...more });
 const CATEGORIES = [
-  category("films", { graduate_to: "old" }),
+  category("films", { graduate_to: "wide" }),
+  category("loop", { graduate_to: "films" }),
+  category("nowhere", { save_path: "", spread: "bytes" }),
   category("bare", { save_path: "" }),
   category("wide", { mode: "hoard", spread: "bytes" }),
   category("far", { mode: "hoard", targets: ["hoard", "nas:hoard"] }),
@@ -68,10 +84,14 @@ test("where it goes is said as the daemon decides it", () => {
   expect(place({ folder: "/x" })).toEqual({ engines: ["race"], folder: "/x" });
   expect(place({ engine: "hoard" })).toEqual({ engines: ["hoard"], folder: "/data/hoard" });
   expect(place({ engine: "vpn2" })).toBeNull();
-  expect(place({ category: "films" })).toEqual({ engines: ["race"], folder: "/c/films", then: "old" });
+  expect(place({ category: "films" })).toEqual({ engines: ["race"], folder: "/c/films", then: "wide" });
+  expect(place({ category: "films", engine: "race" })?.then).toBe("wide");
+  expect(place({ category: "loop" })?.then).toBeUndefined();
+  expect(place({ category: "nowhere" })).toBeNull();
   expect(place({ category: "films", engine: "vpn2" })).toEqual({ engines: ["vpn2"], folder: "/c/films" });
   expect(place({ category: "bare" })).toBeNull();
   expect(place({ category: "wide" })).toMatchObject({ engines: ["hoard", "vpn2"], folder: "/c/wide" });
+  expect(place({ category: "far", folder: "/x" })).toMatchObject({ folder: "/x" });
   expect(place({ category: "far" })).toMatchObject({ engines: ["hoard", "nas:hoard"], folder: null });
 });
 
@@ -99,7 +119,7 @@ const file = (name: string, text: string) => new File([text], name, { lastModifi
 test("files are read when they come, once each", async () => {
   await addFiles([file("a.torrent", ONE), file("b.torrent", "no")]);
   await addFiles([file("a.torrent", ONE)]);
-  expect(adding.value?.map((f) => f.meta?.name ?? f.meta)).toEqual(["a.iso", null]);
+  expect(adding.value?.map((f) => f.meta?.name ?? f.wrong)).toEqual(["a.iso", "unreadable"]);
   dropFile(adding.value?.[1]?.id ?? 0);
   expect(adding.value).toHaveLength(1);
 });
@@ -114,7 +134,7 @@ test("what became of each torrent is told, without the addresses", async () => {
     .mockResolvedValueOnce({ status: "resolving" })
     .mockRejectedValueOnce(new ApiError(409, "torrent already added"))
     .mockRejectedValueOnce(new ApiError(400, "nope"))
-    .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    .mockRejectedValueOnce(new ApiError(502, "node nas: the node did not answer"));
   const links = ["magnet:?xt=1", "magnet:?xt=2", "https://t.example.org/get?passkey=SECRET", "/x/y.torrent"];
   await addAll(files, links, { category: "films", engine: "", folder: "", subfolder: true, skip: false, stopped: true });
   const form = asked.mock.calls[0]?.[1].body as FormData;
@@ -131,6 +151,6 @@ test("what became of each torrent is told, without the addresses", async () => {
     total: 7,
     done: 7,
     tally: { ok: 1, present: 2, failed: 2, resolving: 1, unsure: 1 },
-    errors: ["a.iso: disk full", "t.example.org: nope", "/x/y.torrent: Failed to fetch"],
+    errors: ["a.iso: disk full", "t.example.org: nope", "/x/y.torrent: node nas: the node did not answer"],
   });
 });
