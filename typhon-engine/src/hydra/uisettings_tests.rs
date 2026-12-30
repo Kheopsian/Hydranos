@@ -1,6 +1,8 @@
 use super::*;
 use crate::api::testing::{body_json, keyed, state_from, TestState};
+use futures::{Stream, StreamExt};
 use serde_json::json;
+use tower::ServiceExt;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 
@@ -39,6 +41,24 @@ async fn a_change_touches_only_the_settings_it_names() {
 
     patch(&s, r#"{"columns.hoard":null}"#).await;
     assert_eq!(get(&s).await, json!({"theme": "daylight"}));
+}
+
+/// Two devices saving at the same moment: neither undoes the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn changes_made_at_once_are_all_kept() {
+    let s = st("ui-at-once");
+    let changes = (0..200).map(|i| {
+        let state = s.state.clone();
+        let body = format!(r#"{{"k{i}":{i}}}"#);
+        tokio::spawn(
+            async move { patch_route(State(state), RawQuery(None), keyed(KEY), body).await },
+        )
+    });
+    for r in futures::future::join_all(changes).await {
+        assert_eq!(r.unwrap().status(), StatusCode::OK);
+    }
+    let all: Map<String, Value> = (0..200).map(|i| (format!("k{i}"), json!(i))).collect();
+    assert_eq!(get(&s).await, Value::Object(all));
 }
 
 #[tokio::test]
@@ -122,6 +142,48 @@ async fn saving_the_same_value_tells_nobody() {
     pages.mark_unchanged();
     patch(&s, r#"{"theme":"abyss"}"#).await;
     assert!(!pages.has_changed().unwrap());
+}
+
+/// The live stream of a page, through the real router.
+async fn open_page(s: &TestState) -> impl Stream<Item = String> + Unpin + Send + 'static {
+    let ask = axum::http::Request::get("/api/events?hydrate=0")
+        .header("x-api-key", KEY)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let r = crate::api::router(s.state.clone())
+        .oneshot(ask)
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    r.into_body()
+        .into_data_stream()
+        .map(|chunk| String::from_utf8_lossy(&chunk.unwrap()).into_owned())
+}
+
+/// A change made while a page connects is not missed: the page listens before
+/// it reads. The read is held here, and the page is listening all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_listens_before_it_reads() {
+    let s = st("ui-listen");
+    let mut page = open_page(&s).await;
+    // The two frames sent before the settings.
+    page.next().await.unwrap();
+    page.next().await.unwrap();
+    assert_eq!(s.state.ui_settings.receiver_count(), 0);
+
+    let state = s.state.clone();
+    let listening = tokio::task::spawn_blocking(move || {
+        let _held = state.store.read().unwrap();
+        let next = tokio::spawn(async move { page.next().await });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.ui_settings.receiver_count() == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let listening = state.ui_settings.receiver_count();
+        assert!(!next.is_finished(), "the read was not held");
+        listening
+    });
+    assert_eq!(listening.await.unwrap(), 1);
 }
 
 /// Through the real router: the stream gives the settings when a page
