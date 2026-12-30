@@ -390,6 +390,7 @@ pub async fn start(
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             tm_rate.update_rates();
+            crate::torrent::piece_bytes::trim_spare_blocks();
         }
     });
 

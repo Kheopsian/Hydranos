@@ -64,6 +64,8 @@ fn a_block_is_copied_before_the_picker_is_locked() {
     let data = vec![5u8; PIECE];
     let (t, mut dl) = download(&data, "/nowhere".as_ref());
     let (index, begin, len) = dl.get_requests()[0];
+    // None left from another test, whose memory the copy would take.
+    (0..2).for_each(|_| typhon_engine::torrent::piece_bytes::trim_spare_blocks());
     let picker = t.picker.get().unwrap().lock().unwrap();
     let before = BLOCKS.load(Ordering::Relaxed);
     let copied = std::thread::scope(|s| {

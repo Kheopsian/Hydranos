@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::disk::DiskManager;
 use crate::torrent::meta::{PeerStats, TorrentState, TorrentStatus};
-use crate::torrent::piece_bytes::PieceBytes;
+use crate::torrent::piece_bytes::{self, PieceBytes};
 use crate::torrent::piece_picker::{self, Block, Owner};
 
 const BLOCK_SIZE: u32 = 16384;
@@ -965,7 +965,7 @@ impl DownloadState {
         // session's read buffer, and holding it would pin the whole buffer
         // (64 KiB and up) for every 16 KiB block waiting on its piece. Before
         // the lock, for which every session of the torrent waits.
-        let data: Box<[u8]> = data.into();
+        let data = piece_bytes::copy_block(data);
         // Stored and, if it was the last block, taken in the same lock: two
         // peers finishing the same endgame piece cannot both hand it over.
         let (outcome, piece_data, still_owed) = {

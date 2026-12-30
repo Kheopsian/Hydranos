@@ -1385,10 +1385,8 @@ impl PiecePicker {
     /// The assembled piece, once every block is in; `None` before that, so a
     /// piece with a hole in it can never be handed to the disk.
     ///
-    /// The one piece-sized buffer left on the download path: `write_piece`
-    /// checks the hash and writes from a contiguous piece, and that path is
-    /// shared with the webseed and deliberately left as it is. It lives from
-    /// here to the end of the write, for the one piece being committed.
+    /// Joined in one buffer, for the tests: a download writes a piece from its
+    /// blocks (`take_piece`).
     pub fn take_piece_data(&mut self, piece: u32) -> Option<Vec<u8>> {
         self.take_piece(piece).map(|t| t.data.to_vec())
     }

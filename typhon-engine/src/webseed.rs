@@ -1089,7 +1089,7 @@ async fn drive_runs(
             // Copied before the lock, which every peer's block waits for.
             let blocks: Vec<Box<[u8]>> = piece_bytes
                 .chunks(BLOCK_SIZE as usize)
-                .map(Box::from)
+                .map(crate::torrent::piece_bytes::copy_block)
                 .collect();
             let complete = {
                 let mut p = picker.lock().unwrap();

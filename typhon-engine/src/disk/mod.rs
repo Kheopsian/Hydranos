@@ -2470,8 +2470,8 @@ fn write_slices(
 const WRITE_STEP: u64 = 128 << 10;
 
 /// The same for ZFS, which has no folios to find: a record rewritten in parts
-/// is first read back from the disk when it is not cached, so no part may end
-/// inside one.
+/// is first read back from the disk when it is not cached, so no part ends
+/// inside one of up to 8 MiB.
 #[cfg(unix)]
 const ZFS_WRITE_STEP: u64 = 8 << 20;
 
