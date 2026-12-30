@@ -61,6 +61,36 @@ export function uptime(seconds: number): string {
 /** English writes the day first, as the design does. */
 const dates = () => (language.value === "en" ? "en-GB" : language.value);
 
+// Kept: making one costs more than the row it is for.
+const dateCache = new Map<string, Intl.DateTimeFormat>();
+function dateFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const id = dates() + JSON.stringify(options);
+  let found = dateCache.get(id);
+  if (!found) dateCache.set(id, (found = new Intl.DateTimeFormat(dates(), options)));
+  return found;
+}
+
+/** "20 Dec, 14:10", or "20 Dec 2025" for another year. Seconds since 1970. */
+export function moment(seconds: number, now = new Date()): string {
+  if (seconds <= 0) return NONE;
+  const day = new Date(seconds * 1000);
+  const rest: Intl.DateTimeFormatOptions =
+    day.getFullYear() === now.getFullYear()
+      ? { hour: "2-digit", minute: "2-digit" }
+      : { year: "numeric" };
+  return dateFormat({ day: "numeric", month: "short", ...rest }).format(day);
+}
+
+/** A share of 1 as "70.9%". Rounded down, so that only a whole thing reads 100%. */
+export function percent(share: number): string {
+  const digits = share >= 1 ? 0 : 1;
+  return numbers({
+    style: "percent",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(Math.floor(share * 1000) / 1000);
+}
+
 /** A day the daemon wrote as "2027-01-31", which names no time zone. */
 export function longDate(iso: string): string {
   const day = new Date(`${iso}T00:00:00Z`);

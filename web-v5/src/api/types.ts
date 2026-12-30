@@ -6,6 +6,7 @@ export type Role = "race" | "hoard";
 export interface EngineStats {
   torrents: number;
   with_peers: number;
+  uploading: number;
   upload_rate: number;
   download_rate: number;
   peers: number;
@@ -74,4 +75,53 @@ export interface Startup {
   phase?: string;
   total: number;
   restored: number;
+}
+
+/** One row of /api/hoard/page. The daemon sends more fields than these. */
+export interface Torrent {
+  info_hash: string;
+  /** The copy: `local-<engine>` here, `<node>-<engine>` on another node. */
+  agent: string;
+  name: string;
+  state: string;
+  total_size: number;
+  /** 0 to 1. */
+  progress: number;
+  /** How far a running check has read, 0 to 1. Null when none runs. */
+  checking_progress: number | null;
+  /** The check waits for its turn on the disk. */
+  check_queued: boolean;
+  /** Its disk is not mounted. */
+  files_absent: boolean;
+  torrent_error: boolean;
+  tracker_error_class: string;
+  tracker_host: string;
+  category: string;
+  tags: string[] | null;
+  num_seeds: number;
+  num_peers: number;
+  added_time: number;
+  upload_rate: number;
+  download_rate: number;
+  ratio: number;
+}
+
+export interface TorrentPage {
+  /** Torrents in the library, and those the filters keep. */
+  total: number;
+  filtered: number;
+  rows: Torrent[];
+}
+
+/** The figures of a torrent that moved, in a `stats_snapshot` frame. */
+export interface TorrentStats {
+  info_hash: string;
+  /** 0 halted, 1 checking, 2 downloading, 3 seeding. */
+  status: number;
+  upload_rate: number;
+  download_rate: number;
+  peers_connected: number;
+  progress: number;
+  checking_progress: number | null;
+  check_queued: boolean;
 }

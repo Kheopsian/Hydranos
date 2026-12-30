@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "vitest";
-import { bytes, count, decimal, longDate, NONE, shortCount, shortDate, speed, uptime } from "../src/format";
+import { bytes, count, decimal, longDate, moment, NONE, percent, shortCount, shortDate, speed, uptime } from "../src/format";
 import { loadLanguage } from "../src/i18n";
 
 beforeAll(async () => {
@@ -41,6 +41,20 @@ test("days the daemon wrote do not move with the time zone", () => {
   expect(shortDate("Nov 14")).toBe("14 Nov");
   expect(shortDate("Feb 29")).toBe("29 Feb");
   expect(shortDate("soon")).toBe("soon");
+});
+
+test("a moment has its time this year, and its year before", () => {
+  const now = new Date(2026, 11, 30);
+  const at = (...when: [number, number, number, number, number]) => new Date(...when).getTime() / 1000;
+  expect(moment(at(2026, 11, 20, 14, 10), now)).toBe("20 Dec, 14:10");
+  expect(moment(at(2025, 0, 2, 9, 5), now)).toBe("2 Jan 2025");
+  expect(moment(0, now)).toBe(NONE);
+});
+
+test("only a whole thing reads 100%", () => {
+  expect(percent(0.99996)).toBe("99.9%");
+  expect(percent(1)).toBe("100%");
+  expect(percent(0)).toBe("0.0%");
 });
 
 test("numbers and words follow the language", async () => {

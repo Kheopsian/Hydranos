@@ -7,6 +7,16 @@ export const status = signal<Status | null>(null);
 /** False once frames stop coming: the figures on screen are old. */
 export const live = signal(true);
 
+type Listener = (data: never) => void;
+const listeners = new Map<string, Set<Listener>>();
+
+/** Call `listener` with the data of each `event` frame. Returns the way to stop. */
+export function onFrame<T>(event: string, listener: (data: T) => void): () => void {
+  const mine = listeners.get(event) ?? new Set();
+  listeners.set(event, mine.add(listener as Listener));
+  return () => void mine.delete(listener as Listener);
+}
+
 const RETRY_MS = 3000;
 /** The daemon sends a status every second. */
 const SILENT_MS = 6000;
@@ -55,6 +65,7 @@ export function follow(): () => void {
     source.onmessage = (event: MessageEvent<string>) => {
       const frame = JSON.parse(event.data) as { event: string; data: unknown };
       if (frame.event === "ui_settings") receive(frame.data as Record<string, unknown>);
+      for (const listener of listeners.get(frame.event) ?? []) listener(frame.data as never);
       if (frame.event !== "status_snapshot") return;
       heard();
       status.value = frame.data as Status;

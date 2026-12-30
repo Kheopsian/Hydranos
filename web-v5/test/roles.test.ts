@@ -11,6 +11,7 @@ function engine(id: string, role: string, upload: number, ratio: [number, number
     stats: {
       torrents: 10,
       with_peers: 1,
+      uploading: 1,
       upload_rate: upload,
       download_rate: 1,
       peers: 2,
