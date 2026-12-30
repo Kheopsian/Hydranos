@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp } from "lucide-preact";
 import { live, status } from "../api/stream";
 import { bytes, count, speed, uptime } from "../format";
 import { languageFailed, t } from "../i18n";
+import { hoard } from "../state/hoard";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
@@ -32,6 +33,8 @@ export function Header() {
   const s = status.value;
   const roles = s && byRole(s.engines);
   const role = ROLES.find((r) => r === page.value);
+  // The engines are those of this instance; the Hoard list has the other nodes too.
+  const torrents = role && roles && ((role === "hoard" ? hoard.total.value : null) ?? roles[role].torrents);
   return (
     <>
       <header class="flex h-14 shrink-0 items-center gap-3.5 border-b border-line px-4 wide:h-16 wide:px-5">
@@ -41,11 +44,8 @@ export function Header() {
           </h1>
           {s && roles && (
             <p class="truncate text-xs text-muted md:text-[0.8125rem]">
-              {role
-                ? t("header.torrents", {
-                    count: roles[role].torrents,
-                    n: count(roles[role].torrents),
-                  })
+              {typeof torrents === "number"
+                ? t("header.torrents", { count: torrents, n: count(torrents) })
                 : t("header.uptime", { time: uptime(s.uptime) })}
             </p>
           )}
