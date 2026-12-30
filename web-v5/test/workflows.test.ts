@@ -75,7 +75,7 @@ test("what the daemon would refuse is told before", () => {
   expect(wrong(when(cond("tag_age", "gt", "2d")))).toEqual(["needed"]);
   expect(wrong(when(cond("name", "eq", "a", { for: "d" })))).toEqual(["hold"]);
   expect(wrong({ trigger: "completed" })).toEqual(["timer_only", "timer_only"]);
-  expect(wrong({ then: [] })).toEqual(["empty"]);
+  expect(wrong({ then: [] })).toEqual(["no_action"]);
   expect(wrong({ then: [{ type: "delete" }, { type: "pause" }] })).toEqual(["alone"]);
   expect(wrong({ then: [{ type: "webhook", url: "https://example.org" }] })).toEqual(["timer_webhook"]);
   expect(wrong({ then: [{ type: "set_location", to: "/a/../b" }, { type: "add_trackers", urls: ["a.example.org"] }] })).toEqual(["folder", "announce"]);

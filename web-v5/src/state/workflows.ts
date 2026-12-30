@@ -275,7 +275,7 @@ export const MAX_CAP = 5000;
 export const canBeNone = (rule: Rule) =>
   (rule.op === "eq" || rule.op === "ne") && ["category", "tracker_host", "tracker_error_msg", "tracker_error_class"].includes(rule.field);
 
-export type Wrong = "needed" | "number" | "empty" | "hold" | "timer_only" | "alone" | "timer_webhook" | "url" | "folder" | "announce" | "interval" | "cap" | "percent";
+export type Wrong = "no_action" | "needed" | "number" | "empty" | "hold" | "timer_only" | "alone" | "timer_webhook" | "url" | "folder" | "announce" | "interval" | "cap" | "percent";
 /** By the id of a rule, group or action, or the name of a field of the form. */
 export function wrongIn(draft: Draft, fields: readonly Field[]): ReadonlyMap<number | string, Wrong> {
   const wrong = new Map<number | string, Wrong>();
@@ -295,7 +295,7 @@ export function wrongIn(draft: Draft, fields: readonly Field[]): ReadonlyMap<num
     if (found) wrong.set(item.id, found);
   };
   look(draft.when);
-  if (!draft.then.length) wrong.set("then", "empty");
+  if (!draft.then.length) wrong.set("then", "no_action");
   for (const d of draft.then) {
     const found = wrongDoing(d, draft, timed);
     if (found) wrong.set(d.id, found);

@@ -3,7 +3,7 @@ import { useEffect } from "preact/hooks";
 import { foldersUnder } from "../state/categories";
 
 /** A path on the server, with the folders that are there to choose from. Its hint is `id`-hint. */
-export function Folder(props: { id: string; value: string; invalid: boolean; onInput: (value: string) => void }) {
+export function Folder(props: { id: string; /** Where it has no label on screen. */ name?: string; value: string; invalid: boolean; onInput: (value: string) => void }) {
   const { id, value } = props;
   const there = useSignal<readonly string[]>([]);
   const parent = value.slice(0, value.lastIndexOf("/") + 1);
@@ -22,6 +22,7 @@ export function Folder(props: { id: string; value: string; invalid: boolean; onI
         id={id}
         list={`${id}-there`}
         value={value}
+        aria-label={props.name}
         aria-invalid={props.invalid}
         aria-describedby={`${id}-hint`}
         autocomplete="off"
