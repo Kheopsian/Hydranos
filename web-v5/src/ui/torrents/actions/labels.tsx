@@ -9,7 +9,7 @@ import { run, tasks } from "../../../state/tasks";
 import { MENU_ITEM } from "../../menu";
 import { TextInput } from "../../text-input";
 
-function Tick({ on }: { on: Ticked }) {
+export function Tick({ on }: { on: Ticked }) {
   const Icon = on === "mixed" ? Minus : Check;
   return (
     <span class="flex w-4 shrink-0 justify-center text-accent">

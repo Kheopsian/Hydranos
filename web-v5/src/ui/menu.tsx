@@ -1,5 +1,5 @@
 import { useSignal } from "@preact/signals";
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 
 /** A line to press in a menu. */
@@ -9,6 +9,22 @@ export const MENU_ITEM =
 /** The panel's width, w-72, and the margin of the page. */
 const WIDTH = 288;
 const MARGIN = 16;
+
+/** Told of a press outside, or when the focus goes elsewhere. */
+export function useOutside(box: RefObject<HTMLElement | null>, on: boolean, then: () => void) {
+  useEffect(() => {
+    if (!on) return;
+    const outside = (e: Event) => {
+      if (!box.current?.contains(e.target as Node)) then();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [on]);
+}
 
 /** A button that opens a small panel, closed by Escape or a press outside. */
 export function Menu(props: {
@@ -23,18 +39,7 @@ export function Menu(props: {
   const shift = useSignal(0);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open.value) return;
-    const outside = (e: Event) => {
-      if (!box.current?.contains(e.target as Node)) open.value = false;
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [open.value]);
+  useOutside(box, open.value, () => (open.value = false));
   useLayoutEffect(() => {
     const at = box.current?.getBoundingClientRect();
     if (!at) return;

@@ -15,6 +15,10 @@ const NAMES: Record<Action, Key> = {
   category: "torrent.category",
   tags: "torrent.tags",
   location: "task.move",
+  limits: "limit.rate",
+  share_limits: "limit.share",
+  download_order: "limit.order",
+  seed_only: "limit.order",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",

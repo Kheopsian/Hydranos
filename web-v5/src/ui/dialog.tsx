@@ -15,8 +15,12 @@ export function Dialog(props: {
   useEffect(() => {
     const before = document.activeElement;
     box.current?.showModal();
-    // Taken off the page, it does not give the focus back by itself.
-    return () => queueMicrotask(() => before instanceof HTMLElement && before.focus());
+    // Taken off the page, it does not give the focus back by itself. Something
+    // opened since may have it already.
+    return () =>
+      queueMicrotask(() => {
+        if (document.activeElement === document.body && before instanceof HTMLElement) before.focus();
+      });
   }, []);
   return (
     <dialog

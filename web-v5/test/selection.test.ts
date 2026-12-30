@@ -209,3 +209,17 @@ test("a tick says all, some or none, for rows and for filters", () => {
   picks.all();
   expect(["a", "b"].map((x) => worn(picks.now.value, facets, "tag", x))).toEqual(["mixed", true]);
 });
+
+test("a checked torrent may be stopped, and one that only seeds has nothing to download", () => {
+  const { picks } = setup(5);
+  const of = (over: Partial<Torrent>) => {
+    picks.only(1, { ...row(1), progress: 0.5, state: "downloading", ...over });
+    const now = picks.now.value;
+    const [one] = now.by === "rows" ? now.rows.values() : [];
+    return [one?.stopped, one?.done];
+  };
+  expect(of({})).toEqual([false, false]);
+  expect(of({ state: "stopped" })).toEqual([true, false]);
+  expect(of({ state: "checking_files" })).toEqual([null, false]);
+  expect(of({ state: "stopped", seed_only: true })).toEqual([true, true]);
+});

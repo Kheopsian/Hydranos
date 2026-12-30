@@ -1,3 +1,4 @@
+import { type Signal, useSignal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import { status } from "../../api/stream";
 import { count } from "../../format";
@@ -6,6 +7,8 @@ import { hoard, hoardPicks, watchHoard } from "../../state/hoard";
 import { countOf } from "../../state/selection";
 import { byRole } from "../../state/roles";
 import { phone, wide } from "../../state/screen";
+import { ContextMenu, type Point } from "../../ui/torrents/actions/context";
+import { ActionDialogs, type Asking } from "../../ui/torrents/actions/dialogs";
 import { ActionBar, PhoneActions, PhoneSummary } from "../../ui/torrents/actions/bar";
 import { Chips, ClearAll, FilterBar, useKeptFocus } from "../../ui/torrents/filters/bar";
 import { FilterPanel } from "../../ui/torrents/filters/panel";
@@ -68,23 +71,36 @@ function Empty() {
   );
 }
 
-function Bar({ picking }: { picking: boolean }) {
+function Bar({ picking, asking }: { picking: boolean; asking: Signal<Asking | null> }) {
   if (phone.value) return picking ? <PhoneSummary picks={hoardPicks} /> : <PhoneBar />;
-  if (picking) return <ActionBar picks={hoardPicks} />;
+  if (picking) return <ActionBar picks={hoardPicks} asking={asking} />;
   return wide.value ? <Figures /> : <FilterBar list={hoard} />;
 }
 
 export function Hoard() {
   useEffect(watchHoard, []);
   const picking = hoardPicks.picking.value || countOf(hoardPicks.now.value) > 0;
+  const asking = useSignal<Asking | null>(null);
+  const menu = useSignal<Point | null>(null);
   return (
-    <div class="flex h-full gap-5">
-      {wide.value && <FilterPanel list={hoard} />}
-      <div class="flex min-w-0 flex-1 flex-col gap-3">
-        <Bar picking={picking} />
-        <TorrentRows picks={hoardPicks} picking={picking} label={t("nav.hoard")} empty={<Empty />} />
-        {phone.value && picking && <PhoneActions picks={hoardPicks} />}
+    <>
+      <div class="flex h-full gap-5">
+        {wide.value && <FilterPanel list={hoard} />}
+        <div class="flex min-w-0 flex-1 flex-col gap-3">
+          <Bar picking={picking} asking={asking} />
+          <TorrentRows
+            picks={hoardPicks}
+            picking={picking}
+            label={t("nav.hoard")}
+            empty={<Empty />}
+            onMenu={(at) => (menu.value = at)}
+            onRemove={() => (asking.value = { about: "remove", selection: hoardPicks.now.value })}
+          />
+          {phone.value && picking && <PhoneActions picks={hoardPicks} asking={asking} />}
+        </div>
       </div>
-    </div>
+      <ContextMenu picks={hoardPicks} at={menu} asking={asking} />
+      <ActionDialogs picks={hoardPicks} asking={asking} />
+    </>
   );
 }

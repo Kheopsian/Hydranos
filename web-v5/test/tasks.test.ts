@@ -141,12 +141,15 @@ test("labels keep the selection unless its filters look at them", async () => {
   const tag = { tags: ["keep"], op: "add" as const };
   await run("tags", by("tracker"), picks, tag, "keep");
   await run("category", by("tag"), picks, { category: "a" }, "a");
+  for (const action of ["limits", "share_limits", "download_order", "seed_only"] as const)
+    await run(action, by("category"), picks);
   expect(picks.drop).not.toHaveBeenCalled();
   // Torrents enter and leave a state by themselves.
   for (const field of ["tag", "search", "state", "error_class"] as const)
     await run("tags", by(field), picks, tag, "keep");
   await run("category", by("tracker"), picks, { category: "a", move_files: true }, "a");
-  expect(picks.drop).toHaveBeenCalledTimes(5);
+  await run("seed_only", by("state"), picks, { seed_only: true });
+  expect(picks.drop).toHaveBeenCalledTimes(6);
 });
 
 test("a label is shown once every torrent has it", async () => {

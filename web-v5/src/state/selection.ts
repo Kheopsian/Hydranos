@@ -12,8 +12,15 @@ export interface Picked {
   category: string;
   tags: readonly string[];
   folder: string;
+  /** Null while it is checked: its row does not say. */
+  stopped: boolean | null;
+  /** Nothing to download, or it never will. */
+  done: boolean;
 }
 type Rows = ReadonlyMap<string, Picked>;
+
+/** Its engine here, or null when another node holds it. */
+export const engineOf = ({ agent }: Picked) => (agent.startsWith("local-") ? agent.slice(6) : null);
 
 export type Selection =
   | { by: "rows"; rows: Rows }
@@ -39,6 +46,8 @@ const picked = (row: Torrent): Picked => ({
   category: row.category,
   tags: row.tags ?? [],
   folder: row.save_path,
+  stopped: row.state === "checking_files" ? null : row.state === "stopped",
+  done: row.progress >= 1 || row.seed_only === true || row.state === "seed_only",
 });
 const asRows = (rows: readonly Torrent[]): Rows => new Map(rows.map((r) => [idOf(r), picked(r)]));
 
