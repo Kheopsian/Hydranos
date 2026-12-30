@@ -455,12 +455,12 @@
   "export.zip": ".torrent files…",
   "export.txt": "List of hashes",
   "export.csv": "Table (CSV)",
-  "export.zip_title_one": "Export {{n}} .torrent file",
-  "export.zip_title_other": "Export {{n}} .torrent files",
+  "export.zip_title_one": "Export the .torrent file of {{n}} torrent",
+  "export.zip_title_other": "Export the .torrent files of {{n}} torrents",
   "export.passkey": "A private tracker puts your passkey in its address: whoever gets the file can announce as you.",
   "export.bare": "Without trackers, the hash stays the same. Web seeds and comments are left out too.",
-  "export.away": "The files of torrents on other nodes are not here: missing.txt in the archive lists them.",
+  "export.away": "A torrent that is only on another node has no file here: missing.txt in the archive lists it.",
   "export.with": "With trackers",
   "export.without": "Without trackers",
-  "export.failed": "The browser could not reach Hydranos."
+  "export.failed": "Hydranos did not answer, or the browser blocked the export."
 }

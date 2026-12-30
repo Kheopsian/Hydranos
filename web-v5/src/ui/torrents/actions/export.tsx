@@ -2,7 +2,7 @@ import { count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import { download, type Format } from "../../../state/export";
 import { countOf, engineOf, type Selection, type TorrentPicks } from "../../../state/selection";
-import { nodes } from "../../../state/send";
+import { nodes, nodesUnread } from "../../../state/send";
 import { Dialog, DialogButton } from "../../dialog";
 import { MENU_ITEM } from "../../menu";
 
@@ -39,7 +39,7 @@ export function TorrentFilesDialog(props: { picks: TorrentPicks; selection: Sele
   const away =
     selection.by === "rows"
       ? [...selection.rows.values()].some((r) => engineOf(r) === null)
-      : !!nodes.value?.some((node) => node.enabled);
+      : nodesUnread.value || !!nodes.value?.some((node) => node.enabled);
   const go = (bare: boolean) => {
     onClose();
     void download(selection, picks.view, "zip", bare);
