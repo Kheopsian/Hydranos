@@ -1,5 +1,5 @@
 import { useSignal } from "@preact/signals";
-import { ChevronDown, ChevronUp, X } from "lucide-preact";
+import { ChevronDown, ChevronUp } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef } from "preact/hooks";
 import type { Role } from "../../api/types";
@@ -21,8 +21,8 @@ import {
 } from "../../state/categories";
 import { categories, homesIn } from "../../state/labels";
 import { ROLES } from "../../state/roles";
-import { narrow } from "../../state/screen";
-import { Dialog, DialogButton } from "../../ui/dialog";
+import { DialogButton } from "../../ui/dialog";
+import { Side } from "../../ui/side";
 import { Switch } from "../../ui/switch";
 import { TextInput } from "../../ui/text-input";
 import type { Subject } from ".";
@@ -46,15 +46,11 @@ export function Editor(props: {
   const saving = useSignal(false);
   const failed = useSignal("");
   const tried = useSignal(false);
-  const box = useRef<HTMLElement>(null);
   const fields = useRef<HTMLFormElement>(null);
-  const title = useId();
   const put: Put = (next) => {
     draft.value = { ...draft.value, ...next };
     props.onChanged(JSON.stringify(draft.value) !== JSON.stringify(start));
   };
-  // Beside the list nothing else moves the focus. The first field is the name.
-  useEffect(() => box.current?.querySelector("input")?.focus(), []);
 
   const save = async () => {
     tried.value = true;
@@ -117,39 +113,10 @@ export function Editor(props: {
       </DialogButton>
     </>
   );
-  if (narrow.value)
-    return (
-      <Dialog title={heading} onClose={() => onClose()} footer={buttons}>
-        {about && <p class="-mt-2 pb-4 text-[0.8125rem] text-muted tabular-nums">{about}</p>}
-        {form}
-      </Dialog>
-    );
   return (
-    <aside
-      ref={box}
-      aria-labelledby={title}
-      onKeyDown={(e) => e.key === "Escape" && onClose()}
-      class="sticky top-0 flex max-h-[calc(100dvh-7rem)] w-111 shrink-0 flex-col overflow-hidden rounded-xl border border-line-strong bg-surface"
-    >
-      <header class="flex items-start gap-2 pt-4 pr-2 pb-3 pl-5">
-        <div class="min-w-0 flex-1">
-          <h2 id={title} class="text-lg leading-6 font-semibold wrap-anywhere">
-            {heading}
-          </h2>
-          {about && <p class="text-[0.8125rem] text-muted tabular-nums">{about}</p>}
-        </div>
-        <button
-          type="button"
-          aria-label={t("common.close")}
-          onClick={() => onClose()}
-          class="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted hover:text-text"
-        >
-          <X size={18} aria-hidden="true" />
-        </button>
-      </header>
-      <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{form}</div>
-      <footer class="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-raised px-5 py-3">{buttons}</footer>
-    </aside>
+    <Side title={heading} about={about || undefined} onClose={() => onClose()} footer={buttons}>
+      {form}
+    </Side>
   );
 }
 
