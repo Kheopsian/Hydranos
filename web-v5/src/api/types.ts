@@ -116,7 +116,7 @@ export interface TorrentPage {
 /** The figures of a torrent that moved, in a `stats_snapshot` frame. */
 export interface TorrentStats {
   info_hash: string;
-  /** 0 halted, 1 checking, 2 downloading, 3 seeding. */
+  /** 0 halted, 1 checking, 2 downloading, 3 seeding, 4 in error. */
   status: number;
   upload_rate: number;
   download_rate: number;

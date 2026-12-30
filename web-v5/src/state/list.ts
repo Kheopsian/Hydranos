@@ -40,6 +40,7 @@ export function spanFor(first: number, last: number): number {
   return Math.min(Math.max(0, start), REACH - SPAN);
 }
 
+const ERROR = 4;
 const STATES: Record<number, string> = { 1: "checking_files", 2: "downloading", 3: "seeding" };
 
 /**
@@ -54,6 +55,8 @@ export function moved(row: Torrent, now: TorrentStats): Torrent {
   return {
     ...row,
     state,
+    torrent_error: now.status === ERROR,
+    files_absent: row.files_absent && !(now.status in STATES),
     upload_rate: now.upload_rate,
     download_rate: now.download_rate,
     num_peers: now.peers_connected,
@@ -68,7 +71,9 @@ const halted = (row: Torrent, now: TorrentStats) =>
   !(now.status in STATES) &&
   now.checking_progress === null &&
   !now.check_queued &&
-  (row.state === "seed_only" || Object.values(STATES).includes(row.state));
+  (row.state === "error"
+    ? now.status !== ERROR
+    : row.state === "seed_only" || Object.values(STATES).includes(row.state));
 
 type Ask = (query: URLSearchParams) => Promise<TorrentPage>;
 
@@ -84,6 +89,8 @@ export function torrentList(ask: Ask) {
   const offset = signal(0);
   /** Null until the first answer. */
   const filtered = signal<number | null>(null);
+  /** The whole library, other nodes included. Null until the first answer. */
+  const total = signal<number | null>(null);
   const failed = signal(false);
   /** The rows are still those of the previous order. */
   const stale = signal(false);
@@ -92,7 +99,11 @@ export function torrentList(ask: Ask) {
   let watched = false;
   let busy = false;
   let again = false;
-  let askedAt = 0;
+  /** The library changed while the daemon was answering. */
+  let missed = false;
+  let doneAt = 0;
+  /** Live figures newer than the page on its way, which would undo them. */
+  let late: [agent: string, stats: readonly TorrentStats[]][] = [];
   let answered = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -122,8 +133,9 @@ export function torrentList(ask: Ask) {
     }
     busy = true;
     again = false;
+    missed = false;
     clearTimeout(timer);
-    askedAt = Date.now();
+    late = [];
     const query = question();
     const asked = query.toString();
     const from = spanFor(screen.first, screen.last);
@@ -138,17 +150,42 @@ export function torrentList(ask: Ask) {
           rows.value = page.rows;
           offset.value = from;
           filtered.value = page.filtered;
+          total.value = page.total;
           failed.value = false;
           stale.value = false;
+          for (const [agent, stats] of late) apply(agent, stats);
         });
       }
     } catch {
       failed.value = true;
     } finally {
       busy = false;
+      doneAt = Date.now();
     }
     if (again || (!failed.value && !inHand())) void load();
+    else if (missed && !failed.value) plan(CHANGED_MS);
     else plan(failed.value || MOVING.includes(sort.value.key) ? REFRESH_SOON_MS : REFRESH_MS);
+  };
+
+  /** The library changed: ask soon, but not for each change. */
+  const changed = () => {
+    if (busy) missed = true;
+    else plan(Math.max(0, doneAt + CHANGED_MS - Date.now()));
+  };
+
+  const apply = (agent: string, stats: readonly TorrentStats[]) => {
+    const now = new Map(stats.map((s) => [s.info_hash, s]));
+    let touched = false;
+    let ask = false;
+    const next = rows.value.map((row) => {
+      const figures = row.agent === agent ? now.get(row.info_hash) : undefined;
+      if (!figures) return row;
+      touched = true;
+      ask ||= halted(row, figures);
+      return moved(row, figures);
+    });
+    if (touched) rows.value = next;
+    if (ask) changed();
   };
 
   return {
@@ -156,6 +193,7 @@ export function torrentList(ask: Ask) {
     rows,
     offset,
     filtered,
+    total,
     failed,
     stale,
 
@@ -174,24 +212,11 @@ export function torrentList(ask: Ask) {
 
     retry: () => void load(),
 
-    /** The library changed: ask soon, but not for each change. */
-    changed() {
-      plan(Math.max(0, askedAt + CHANGED_MS - Date.now()));
-    },
+    changed,
 
     apply(agent: string, stats: readonly TorrentStats[]) {
-      const now = new Map(stats.map((s) => [s.info_hash, s]));
-      let touched = false;
-      let ask = false;
-      const next = rows.value.map((row) => {
-        const figures = row.agent === agent ? now.get(row.info_hash) : undefined;
-        if (!figures) return row;
-        touched = true;
-        ask ||= halted(row, figures);
-        return moved(row, figures);
-      });
-      if (touched) rows.value = next;
-      if (ask) this.changed();
+      if (busy) late.push([agent, stats]);
+      apply(agent, stats);
     },
 
     /** Keep the list fresh while a page shows it. Returns the way to stop. */

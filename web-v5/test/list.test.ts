@@ -174,6 +174,40 @@ test("many changes in a row ask once, and a hidden or closed page never", async 
   expect(d.asked).toHaveLength(2);
 });
 
+test("a change during a request is asked for soon after it", async () => {
+  const d = daemon(10);
+  const list = torrentList(d.ask);
+  const stop = list.watch();
+  await vi.advanceTimersByTimeAsync(300);
+  list.changed();
+  await d.last().answer();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(d.asked).toHaveLength(2);
+  stop();
+});
+
+test("a page does not undo live figures newer than it", async () => {
+  const d = daemon(3);
+  const list = torrentList(d.ask);
+  const stop = list.watch();
+  await d.last().answer();
+  list.retry();
+  list.apply("local-hoard", [figures(1)]);
+  await d.last().answer();
+  expect(list.rows.value[1]?.upload_rate).toBe(7);
+  stop();
+});
+
+test("a torrent that works again is no longer in error", () => {
+  const failed = row(1, { state: "error", torrent_error: true, files_absent: true });
+  expect(moved(failed, figures(1))).toMatchObject({
+    state: "seeding",
+    torrent_error: false,
+    files_absent: false,
+  });
+  expect(moved(row(1), figures(1, { status: 4 })).torrent_error).toBe(true);
+});
+
 test("live figures reach the copy they are about", async () => {
   const d = daemon(3);
   const list = torrentList(d.ask);
