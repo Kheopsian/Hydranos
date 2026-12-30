@@ -2,6 +2,10 @@ import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 
+/** A line to press in a menu. */
+export const MENU_ITEM =
+  "flex h-11 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] font-semibold hover:bg-raised disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent aria-disabled:opacity-60 md:h-8";
+
 /** The panel's width, w-72, and the margin of the page. */
 const WIDTH = 288;
 const MARGIN = 16;

@@ -7,7 +7,7 @@ import { type Key, t } from "../../../i18n";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
 import { Dialog } from "../../dialog";
-import { Menu } from "../../menu";
+import { Menu, MENU_ITEM } from "../../menu";
 import { CategoryChoice, TagChoice } from "./labels";
 import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
@@ -26,7 +26,7 @@ const MORE: readonly { action: Action; label: Key }[] = [
   { action: "recheck", label: "action.recheck" },
 ];
 
-function Buttons({ picks, up }: Props & { up?: boolean }) {
+function Buttons({ picks, phone }: Props & { phone?: boolean }) {
   const removing = useSignal<Selection | null>(null);
   const moving = useSignal<Selection | null>(null);
   /** On a phone, the labels get a sheet of their own. */
@@ -49,7 +49,7 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
         type="button"
         disabled={none}
         onClick={onClick}
-        class="h-11 w-full cursor-pointer rounded-md px-2 text-left text-[0.8125rem] font-semibold hover:bg-raised md:h-8"
+        class={MENU_ITEM}
       >
         {t(label)}
       </button>
@@ -65,7 +65,7 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
     <>
       {button("stop", "action.stop")}
       {button("reannounce", "action.announce")}
-      {!up && (
+      {!phone && (
         <>
           <Menu class={BUTTON} label={opens("torrent.category")}>
             {(close) => <CategoryChoice picks={picks} close={close} />}
@@ -79,43 +79,33 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
         </>
       )}
       <Menu
-        up={up}
+        up={phone}
         class={`${BUTTON} w-full`}
         label={
           <>
             {t("action.more")}
-            <ChevronDown size={14} class={up ? "rotate-180" : ""} aria-hidden="true" />
+            <ChevronDown size={14} class={phone ? "rotate-180" : ""} aria-hidden="true" />
           </>
         }
       >
         {(close) => (
           <ul>
-            {up && (
-              <>
-                {entry("torrent.category", () => {
+            {phone &&
+              (["category", "tags"] as const).map((which) =>
+                entry(`torrent.${which}`, () => {
                   close();
-                  sheet.value = "category";
-                })}
-                {entry("torrent.tags", () => {
-                  close();
-                  sheet.value = "tags";
-                })}
-                {entry("action.move", () => {
-                  close();
-                  move();
-                })}
-              </>
-            )}
-            {/* The bar has no room for it beside the filter panel. */}
-            {!up &&
-              entry(
-                "action.move",
-                () => {
-                  close();
-                  move();
-                },
-                "hidden @max-[62rem]/bar:block",
+                  sheet.value = which;
+                }),
               )}
+            {/* The bar has no room for it on a phone, or beside the filter panel. */}
+            {entry(
+              "action.move",
+              () => {
+                close();
+                move();
+              },
+              phone ? "" : "hidden @max-[62rem]/bar:block",
+            )}
             {MORE.map(({ action, label }) =>
               entry(label, () => {
                 close();
@@ -135,7 +125,7 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
       </button>
       {sheet.value && (
         <Dialog
-          title={t(sheet.value === "category" ? "torrent.category" : "torrent.tags")}
+          title={t(`torrent.${sheet.value}`)}
           onClose={() => (sheet.value = null)}
         >
           {sheet.value === "category" ? (
@@ -244,7 +234,7 @@ export function PhoneSummary(props: Props) {
 export function PhoneActions(props: Props) {
   return (
     <div class="grid shrink-0 grid-cols-4 gap-2 *:min-w-0">
-      <Buttons {...props} up />
+      <Buttons {...props} phone />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { held, toggled } from "../../../state/filters";
 import type { TorrentList } from "../../../state/list";
 import { MarkIcon } from "../mark";
 import type { Choice, Group } from "./groups";
+import { TextInput } from "../../text-input";
 
 function Line({ list, choice }: { list: TorrentList; choice: Choice }) {
   const { field, value, name } = choice;
@@ -68,13 +69,13 @@ export function Choices({ list, group, whole }: { list: TorrentList; group: Grou
   return (
     <>
       {all && choices.length >= MANY && (
-        <input
+        <TextInput
           type="search"
-          aria-label={t("filter.find")}
+          name={t("filter.find")}
           placeholder={t("filter.find")}
           value={find.value}
-          onInput={(e) => (find.value = e.currentTarget.value)}
-          class="mb-1 h-11 w-full rounded-md border border-line-strong bg-page px-2.5 text-base md:h-8 md:text-[0.8125rem]"
+          onInput={(value) => (find.value = value)}
+          class="mb-1 w-full"
         />
       )}
       <ul class="text-[0.8125rem]">

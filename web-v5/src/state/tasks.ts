@@ -1,7 +1,7 @@
 import { signal } from "@preact/signals";
 import { api, ApiError } from "../api/client";
 import type { Field } from "./filters";
-import { asBody, countOf, type Selection, type TorrentPicks } from "./selection";
+import { asBody, countOf, type Label, type Selection, type TorrentPicks } from "./selection";
 
 export type Action =
   | "stop"
@@ -43,6 +43,7 @@ export interface Task extends Progress {
   /** The daemon's name for it, once it has started. */
   job?: string;
   action: Action;
+  params: Params;
   /** The tag, the category or the folder. */
   about?: string;
   /** The daemon refused it, no longer knows it, or does not answer. */
@@ -57,7 +58,7 @@ type Question =
   /** The filters match more torrents than the user was told. */
   | { kind: "grown"; action: Action; deletes: boolean; count: number }
   /** A move to another disk leaves the other names of the files behind. */
-  | { kind: "links"; count: number; files: number; bytes: number };
+  | { kind: "links"; action: Action; about?: string; count: number; files: number; bytes: number };
 export type Asked = Question & { answer: (go: boolean) => void };
 
 export const tasks = signal<readonly Task[]>([]);
@@ -106,6 +107,8 @@ interface Order {
   params: Params;
   total: number;
   about?: string;
+  /** What it was asked for, unless it is a second go. */
+  selection?: Selection;
 }
 
 async function follow(id: number, job: string, order: Order, picks: TorrentPicks) {
@@ -117,7 +120,10 @@ async function follow(id: number, job: string, order: Order, picks: TorrentPicks
       misses = 0;
       // Its id is the daemon's: the task keeps its own.
       change(id, { ...now, id, trouble: undefined });
-      if (now.finished) break;
+      if (now.finished) {
+        relabel(order, now, picks);
+        break;
+      }
     } catch (e) {
       // Refused for good, or only out of reach for now.
       const over = e instanceof ApiError && e.status < 500;
@@ -134,19 +140,36 @@ async function follow(id: number, job: string, order: Order, picks: TorrentPicks
   }
 }
 
+/** Show the new label on what is selected, once every torrent has it. */
+function relabel({ action, params, selection }: Order, end: Progress, picks: TorrentPicks) {
+  const { ok = 0, unchanged = 0 } = end.tally;
+  // Otherwise nobody knows which: the list says it when it is read again.
+  if (!selection || end.cancelled || ok + unchanged < end.total) return;
+  const labels: Label[] =
+    action === "tags"
+      ? (params.tags ?? []).map((tag) => ({ tag, on: params.op === "add" }))
+      : action === "category" && !params.move_files
+        ? [{ category: params.category ?? "" }]
+        : [];
+  for (const label of labels) picks.relabel(selection, label);
+}
+
 /** Ask once about every move that would break hard links, and do those again on a yes. */
 async function settleLinks(id: number, order: Order, picks: TorrentPicks) {
   const task = tasks.value.find((t) => t.id === id);
   if (!task?.consent?.items.length) return;
   const { items, files, bytes } = task.consent;
-  const go = await ask({ kind: "links", count: items.length, files, bytes });
+  const { action, about } = order;
+  // Cancelled: it must not start again.
+  const go = !task.cancelled && (await ask({ kind: "links", action, about, count: items.length, files, bytes }));
   const { needs_consent = 0, ...tally } = task.tally;
   change(id, { tally: go ? tally : { ...tally, left_in_place: needs_consent } });
   if (!go) return;
   // The second task tells the rest.
-  if (!task.failed && !task.cancelled && !Object.values(tally).some(Boolean)) dismiss(id);
+  if (!task.failed && !Object.values(tally).some(Boolean)) dismiss(id);
   const body = { items: items.map(({ hash, agent }) => ({ hash, agent })) };
-  void start({ ...order, body, total: items.length, params: { ...order.params, allow_breaking_hardlinks: true } }, picks);
+  const params = { ...order.params, allow_breaking_hardlinks: true };
+  void start({ action, about, body, params, total: items.length }, picks);
 }
 
 async function ask(question: Question): Promise<boolean> {
@@ -167,6 +190,7 @@ async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
   const task: Task = {
     id,
     action,
+    params,
     about,
     total: order.total,
     done: 0,
@@ -206,19 +230,18 @@ async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
   }
 }
 
-/** The one filter an action can change the answer of. The others can change any. */
-const TOUCHES: Partial<Record<Action, Field>> = { tags: "tag", category: "category" };
+/** Filters whose answer only a label or another tracker changes. The others move by themselves. */
+const STEADY: readonly Field[] = ["tracker", "category", "tag"];
 
 /**
  * Whether what is selected is still what the user saw once the action started.
- * If it can change what the filters match, the next one would reach torrents
+ * If the filters can match others by then, the next one would reach torrents
  * that were never selected.
  */
 function lasts(action: Action, selection: Selection, params: Params): boolean {
   if (selection.by === "rows") return action !== "remove";
-  const field = TOUCHES[action];
-  if (!field || params.move_files) return false;
-  return !selection.filters.some((f) => f.field === field || f.field === "search");
+  const touched = action === "tags" ? "tag" : action === "category" && !params.move_files ? action : null;
+  return touched !== null && selection.filters.every((f) => STEADY.includes(f.field) && f.field !== touched);
 }
 
 /** Start an action on a selection. False when it did not start. */
@@ -230,7 +253,7 @@ export async function run(
   about?: string,
 ): Promise<boolean> {
   const body = asBody(selection, picks.view);
-  const started = await start({ action, body, params, about, total: countOf(selection) }, picks);
+  const started = await start({ action, body, params, about, selection, total: countOf(selection) }, picks);
   if (started && !lasts(action, selection, params)) picks.drop(selection);
   return started;
 }

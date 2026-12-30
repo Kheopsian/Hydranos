@@ -51,7 +51,8 @@ function account(task: Task): string {
     .join(", ");
 }
 
-const name = (task: Task) => (task.about ? t("task.about", { action: t(NAMES[task.action]), about: task.about }) : t(NAMES[task.action]));
+const name = ({ action, about }: { action: Action; about?: string }) =>
+  about ? t("task.about", { action: t(NAMES[action]), about }) : t(NAMES[action]);
 
 function Card({ task }: { task: Task }) {
   const { total, done, finished } = task;
@@ -130,6 +131,7 @@ function Question({ asked }: { asked: Asked }) {
         </>
       }
     >
+      {!grown && <p class="mb-2 font-semibold wrap-anywhere">{name(asked)}</p>}
       <p class="text-muted">
         {grown
           ? t("task.grown_hint")
