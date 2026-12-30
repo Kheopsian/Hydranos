@@ -1,6 +1,7 @@
 import { signal } from "@preact/signals";
 import { api } from "../api/client";
 import { inOrder } from "./order";
+import { type Group as Tree, isGroup, newId } from "./tree";
 
 export interface Cond {
   kind: "cond";
@@ -122,12 +123,7 @@ export interface Rule {
   hold: string;
   tag: string;
 }
-export interface Group {
-  id: number;
-  kind: "all" | "any" | "none";
-  of: readonly (Rule | Group)[];
-}
-export const isGroup = (item: Rule | Group): item is Group => "of" in item;
+export type Group = Tree<Rule>;
 
 /** The daemon has one action to delete, but the files are the whole question. */
 export type Doing = Omit<Action, "tags" | "urls" | "with_files"> & {
@@ -162,18 +158,16 @@ export interface Draft {
   then: readonly Doing[];
 }
 
-let ids = 0;
-export const newRule = (field = "category"): Rule => ({ id: ++ids, field, op: "eq", value: null, hold: "", tag: "" });
-export const newGroup = (): Group => ({ id: ++ids, kind: "any", of: [newRule()] });
-export const newDoing = (type = "add_tags"): Doing => ({ id: ++ids, type, tags: "", urls: "" });
+export const newRule = (field = "category"): Rule => ({ id: newId(), field, op: "eq", value: null, hold: "", tag: "" });
+export const newDoing = (type = "add_tags"): Doing => ({ id: newId(), type, tags: "", urls: "" });
 
 function itemOf(node: Node): Rule | Group {
   if (node.kind === "cond")
-    return { id: ++ids, field: node.field, op: node.op, value: node.value ?? "", hold: node.for ?? "", tag: node.tag ?? "" };
-  if (node.kind !== "not") return { id: ++ids, kind: node.kind, of: node.of.map(itemOf) };
+    return { id: newId(), field: node.field, op: node.op, value: node.value ?? "", hold: node.for ?? "", tag: node.tag ?? "" };
+  if (node.kind !== "not") return { id: newId(), kind: node.kind, of: node.of.map(itemOf) };
   // "None of these" is what "not any of these" says.
   const inside = node.of.kind === "any" ? node.of.of : [node.of];
-  return { id: ++ids, kind: "none", of: inside.map(itemOf) };
+  return { id: newId(), kind: "none", of: inside.map(itemOf) };
 }
 function nodeOf(item: Rule | Group, timed: boolean): Node {
   if (isGroup(item)) {
@@ -193,17 +187,17 @@ function nodeOf(item: Rule | Group, timed: boolean): Node {
 }
 
 export function draftOf(from: Workflow | null): Draft {
-  if (!from) return { name: "", trigger: "schedule", every: "15m", cap: "500", when: { id: ++ids, kind: "all", of: [newRule()] }, then: [newDoing()] };
-  const root = from.when ? itemOf(from.when) : { id: ++ids, kind: "all" as const, of: [] };
+  if (!from) return { name: "", trigger: "schedule", every: "15m", cap: "500", when: { id: newId(), kind: "all", of: [newRule()] }, then: [newDoing()] };
+  const root = from.when ? itemOf(from.when) : { id: newId(), kind: "all" as const, of: [] };
   return {
     name: from.name,
     trigger: from.trigger,
     every: lengthOf(from.interval_secs),
     cap: String(from.cap ?? 500),
-    when: isGroup(root) ? root : { id: ++ids, kind: "all", of: [root] },
+    when: isGroup(root) ? root : { id: newId(), kind: "all", of: [root] },
     then: (from.then ?? []).map((a) => ({
       ...a,
-      id: ++ids,
+      id: newId(),
       type: a.type === "delete" && a.with_files ? "delete_with_files" : a.type,
       tags: (a.tags ?? []).join(", "),
       urls: (a.urls ?? []).join("\n"),
@@ -331,6 +325,8 @@ function wrongRule(rule: Rule, kind: Field["kind"] | undefined, timed: boolean):
   } else if (!(kind === "text" ? rule.value : rule.value.trim()) && !canBeNone(rule)) return "needed";
   return timed && rule.hold && secondsOf(rule.hold) === null ? "hold" : null;
 }
+/** A whole path. The daemon may run on Windows. */
+export const isFolder = (path: string) => /^(\/|\\\\|[a-z]:[\\/])/i.test(path) && !path.split(/[\\/]/).includes("..");
 const isWeb = (url: string) => /^https?:\/\/[^/]/i.test(url);
 function wrongDoing(d: Doing, draft: Draft, timed: boolean): Wrong | null {
   if (deletes(d.type)) return draft.then.length > 1 ? "alone" : null;
@@ -340,8 +336,7 @@ function wrongDoing(d: Doing, draft: Draft, timed: boolean): Wrong | null {
     case "graduate":
       return to ? null : "needed";
     case "set_location":
-      // The daemon may run on Windows.
-      return !/^(\/|\\\\|[a-z]:[\\/])/i.test(to) || to.split(/[\\/]/).includes("..") ? "folder" : null;
+      return isFolder(to) ? null : "folder";
     case "add_tags":
     case "remove_tags":
       return tags.length ? null : "needed";
@@ -353,35 +348,6 @@ function wrongDoing(d: Doing, draft: Draft, timed: boolean): Wrong | null {
     default:
       return null;
   }
-}
-
-// ---- Changing one part of the tree
-
-/** The tree with one item replaced, or taken out. A group left empty goes too. */
-export function put(group: Group, id: number, next: Rule | Group | null): Group {
-  const of = group.of.flatMap((item): (Rule | Group)[] => {
-    if (item.id === id) return next ? [next] : [];
-    if (!isGroup(item)) return [item];
-    const inside = put(item, id, next);
-    return inside.of.length || !item.of.length ? [inside] : [];
-  });
-  return { ...group, of };
-}
-
-const has = (group: Group, id: number): boolean => group.id === id || group.of.some((x) => x.id === id || (isGroup(x) && has(x, id)));
-function beside(group: Group, id: number): number {
-  const at = group.of.findIndex((x) => x.id === id);
-  if (at >= 0) return (group.of[at + 1] ?? group.of[at - 1] ?? group).id;
-  const inside = group.of.find((x) => isGroup(x) && has(x, id));
-  return inside && isGroup(inside) ? beside(inside, id) : group.id;
-}
-/** The item to go to once one is taken out: the next one, or else the group it was in. */
-export function nextTo(root: Group, id: number): number {
-  const left = put(root, id, null);
-  let to = beside(root, id);
-  // Its group may go with it.
-  while (!has(left, to)) to = beside(root, to);
-  return to;
 }
 
 /** What a rule keeps when it is about something else: nothing that would not fit. */

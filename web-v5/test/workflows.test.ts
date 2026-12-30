@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, test } from "vitest";
 import { loadLanguage } from "../src/i18n";
-import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, nextTo, type Node, put, type Rule, secondsOf, type Stand, type Workflow, wrongIn } from "../src/state/workflows";
+import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, type Node, type Rule, secondsOf, type Stand, type Workflow, wrongIn } from "../src/state/workflows";
+import { nextTo, put } from "../src/state/tree";
 import { condition, current, span } from "../src/ui/workflow-words";
 
 const cond = (field: string, op: string, value: string, more = {}): Node => ({ kind: "cond", field, op, value, ...more });

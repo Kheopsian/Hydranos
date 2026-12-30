@@ -1,7 +1,7 @@
 import { useId } from "preact/hooks";
-import { t } from "../../i18n";
-import { amountOf, DURATIONS, SIZES, type Wrong } from "../../state/workflows";
-import { TextInput } from "../../ui/text-input";
+import { t } from "../i18n";
+import { amountOf, DURATIONS, SIZES, type Wrong } from "../state/workflows";
+import { TextInput } from "./text-input";
 
 export type Wrongs = ReadonlyMap<number | string, Wrong>;
 export const PICK =
