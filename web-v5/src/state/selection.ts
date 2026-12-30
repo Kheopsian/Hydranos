@@ -151,9 +151,20 @@ export function torrentPicks(list: TorrentList, view: string) {
     picking,
     clear,
 
-    /** Drop a selection that was acted on, unless the user made another. */
+    /**
+     * Drop what was acted on. The user may have taken rows in or out since: a
+     * selection by the same filters goes too, and of rows, those that are left stay.
+     */
     drop(selection: Selection) {
-      if (now.value === selection) clear();
+      const { value } = now;
+      if (selection.by === "filters") {
+        if (value.by === "filters" && value.filters === selection.filters) clear();
+        return;
+      }
+      if (value.by !== "rows") return;
+      const rows = new Map([...value.rows].filter(([id]) => !selection.rows.has(id)));
+      if (!rows.size) clear();
+      else if (rows.size < value.rows.size) now.value = { by: "rows", rows };
     },
 
     only(place: number, row: Torrent) {

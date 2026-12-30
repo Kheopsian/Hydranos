@@ -136,3 +136,21 @@ test("the keyboard stays on its torrent, and a range starts from it", async () =
   picks.flipCursor();
   expect(hashes(picks)).toEqual(["h5"]);
 });
+
+test("what was acted on goes, even when the user took rows in or out since", () => {
+  const { picks } = setup(61);
+  picks.all();
+  const all = picks.now.value;
+  picks.flip(2, row(2));
+  picks.drop(all);
+  expect(countOf(picks.now.value)).toBe(0);
+
+  picks.only(1, row(1));
+  const one = picks.now.value;
+  picks.flip(2, row(2));
+  picks.drop(one);
+  expect(hashes(picks)).toEqual(["h2"]);
+  picks.all();
+  picks.drop(one);
+  expect(countOf(picks.now.value)).toBe(61);
+});
