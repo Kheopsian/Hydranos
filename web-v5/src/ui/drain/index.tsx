@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
 import { TriangleAlert } from "lucide-preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { bytes, count, percent } from "../../format";
 import { t } from "../../i18n";
 import { type Drain, drains, drainsFailed, every, held, type RaceDisk, readDrains } from "../../state/drain";
@@ -35,12 +35,15 @@ export function RaceDisks() {
   useEffect(() => every(readDrains, LOOK_MS), []);
   const editing = useSignal<string | null>(null);
   const disks = drains.value?.volumes ?? [];
-  const edited = disks.find((d) => d.id === editing.value);
-  if (!disks.length)
-    return drainsFailed.value ? <p class="text-[0.8125rem] text-muted">{t("drain.unread")}</p> : null;
+  const found = disks.find((d) => d.id === editing.value);
+  // It leaves the list with its last race torrent: its window stays, and says so.
+  const last = useRef(found);
+  if (found) last.current = found;
+  const edited = editing.value === null ? undefined : last.current;
   return (
     <>
-      <ul class="shrink-0 rounded-xl border border-line bg-surface text-[0.8125rem]">
+      {drainsFailed.value && <p class="shrink-0 text-[0.8125rem] text-muted">{t("drain.unread")}</p>}
+      <ul class="max-h-[30dvh] shrink-0 overflow-y-auto rounded-xl border border-line bg-surface text-[0.8125rem] empty:hidden">
         {disks.map((disk) => {
           const jam = held.value.get(disk.id);
           return (
@@ -70,7 +73,15 @@ export function RaceDisks() {
           );
         })}
       </ul>
-      {edited && <DrainDialog key={edited.id} disk={edited} onClose={() => (editing.value = null)} />}
+      {edited && (
+        <DrainDialog
+          key={edited.id}
+          disk={edited}
+          gone={!found}
+          // Its answer may come once another one is open.
+          onClose={() => editing.value === edited.id && (editing.value = null)}
+        />
+      )}
     </>
   );
 }

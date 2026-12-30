@@ -126,7 +126,8 @@ export const draftOf = (disk: RaceDisk): DrainDraft => ({
   high: String(disk.high_watermark),
   low: String(disk.low_watermark),
   inherited: disk.inherited,
-  quota: disk.quota ? String(disk.quota / 1e9) : "",
+  // The daemon cuts what is left of a byte.
+  quota: disk.quota ? String(Number((disk.quota / 1e9).toFixed(3))) : "",
   trim: disk.trim_after_drain,
 });
 
@@ -143,23 +144,27 @@ export function quotaOf(text: string): number | null {
   return /^\d+(\.\d+)?$/.test(clean) ? Math.round(Number(clean) * 1e9) : null;
 }
 
+/** What is wrong with the marks typed. Those left as they were are not looked at: without settings they are 0. */
+export function wrongMarks(disk: RaceDisk, draft: DrainDraft): "mark" | "order" | null {
+  if (draft.inherited || (draft.high === String(disk.high_watermark) && draft.low === String(disk.low_watermark)))
+    return null;
+  const [high, low] = [markOf(draft.high), markOf(draft.low)];
+  return high === null || low === null ? "mark" : low >= high ? "order" : null;
+}
+
 /** What to send for the settings that changed, or null when one cannot be sent. */
 export function policyOf(disk: RaceDisk, draft: DrainDraft): Record<string, unknown> | null {
-  const high = markOf(draft.high);
-  const low = markOf(draft.low);
+  const was = draftOf(disk);
   const quota = quotaOf(draft.quota);
-  if (high === null || low === null || low >= high || quota === null) return null;
+  if (wrongMarks(disk, draft) || quota === null) return null;
   const own = !draft.inherited;
   return {
     ...(draft.inherited && !disk.inherited && { inherit: true }),
-    // All three: one alone would keep what was there of the others, which another client may have changed.
-    ...(own &&
-      (disk.inherited || draft.enabled !== disk.enabled || high !== disk.high_watermark || low !== disk.low_watermark) && {
-        enabled: draft.enabled,
-        high_watermark: high,
-        low_watermark: low,
-      }),
-    ...(quota !== (disk.quota ?? 0) && { quota_gb: quota / 1e9 }),
+    // Never one that was not touched: another client may have changed it since.
+    ...(own && draft.enabled !== was.enabled && { enabled: draft.enabled }),
+    ...(own && draft.high !== was.high && { high_watermark: markOf(draft.high) }),
+    ...(own && draft.low !== was.low && { low_watermark: markOf(draft.low) }),
+    ...(draft.quota !== was.quota && { quota_gb: quota / 1e9 }),
     ...(draft.trim !== disk.trim_after_drain && { trim_after_drain: draft.trim }),
   };
 }
@@ -173,9 +178,17 @@ export async function savePolicy(volume: string, changes: Record<string, unknown
   await readDrains();
 }
 
-export async function drainNow(volume: string): Promise<Drained> {
-  const done = await api<Drained>(`/api/drain/now?volume=${encodeURIComponent(volume)}`, { method: "POST" });
+/** The drains asked for here, by disk: under way, or how they ended. */
+export const asked = signal<ReadonlyMap<string, "busy" | Drained | Error>>(new Map());
+
+export async function drainNow(volume: string): Promise<void> {
+  const put = (now: "busy" | Drained | Error) => (asked.value = new Map(asked.value).set(volume, now));
+  put("busy");
+  try {
+    put(await api<Drained>(`/api/drain/now?volume=${encodeURIComponent(volume)}`, { method: "POST" }));
+  } catch (e) {
+    put(e instanceof Error ? e : new Error(String(e)));
+  }
   void readDrains();
   void readDrained();
-  return done;
 }

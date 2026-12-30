@@ -61,6 +61,8 @@ export function DialogButton(props: {
   tone: keyof typeof TONE;
   onClick: () => void;
   disabled?: boolean;
+  /** Does nothing for now, and keeps the focus. */
+  busy?: boolean;
   autofocus?: boolean;
   children: ComponentChildren;
 }) {
@@ -69,8 +71,9 @@ export function DialogButton(props: {
       type="button"
       autofocus={props.autofocus}
       disabled={props.disabled}
-      onClick={props.onClick}
-      class={`h-11 cursor-pointer rounded-lg px-3.5 font-semibold disabled:cursor-default disabled:opacity-60 md:h-9 md:text-[0.8125rem] ${TONE[props.tone]}`}
+      aria-disabled={props.busy}
+      onClick={() => !props.busy && props.onClick()}
+      class={`h-11 cursor-pointer rounded-lg px-3.5 font-semibold disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 md:h-9 md:text-[0.8125rem] ${TONE[props.tone]}`}
     >
       {props.children}
     </button>

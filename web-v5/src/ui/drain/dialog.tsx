@@ -4,6 +4,7 @@ import { usePolled } from "../../api/poll";
 import { bytes, count, moment, percent } from "../../format";
 import { t } from "../../i18n";
 import {
+  asked,
   type Drained,
   draftOf,
   drainNow,
@@ -18,6 +19,7 @@ import {
   readDrained,
   readGraduations,
   savePolicy,
+  wrongMarks,
 } from "../../state/drain";
 import { Dialog, DialogButton } from "../dialog";
 import { Switch } from "../switch";
@@ -28,7 +30,7 @@ const LOOK_MS = 10_000;
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The drain of one race disk: its settings, a drain now, and those done. */
-export function DrainDialog({ disk, onClose }: { disk: RaceDisk; onClose: () => void }) {
+export function DrainDialog({ disk, gone, onClose }: { disk: RaceDisk; gone: boolean; onClose: () => void }) {
   // What it was when the question opened: what is typed is compared to that.
   const was = useSignal(disk);
   const draft = useSignal(draftOf(disk));
@@ -55,8 +57,7 @@ export function DrainDialog({ disk, onClose }: { disk: RaceDisk; onClose: () => 
 
   const total = quotaOf(quota) || disk.disk_total;
   const [start, stop] = [markOf(high), markOf(low)];
-  const wrong =
-    start === null || stop === null ? t("drain.wrong_mark") : stop >= start ? t("drain.wrong_order") : "";
+  const wrong = wrongMarks(was.value, draft.value);
   const jam = held.value.get(disk.id);
   return (
     <Dialog
@@ -79,6 +80,11 @@ export function DrainDialog({ disk, onClose }: { disk: RaceDisk; onClose: () => 
       }
     >
       <div class="flex flex-col gap-4 text-[0.8125rem]">
+        {gone && (
+          <p role="status" class="text-warn">
+            {t("drain.gone")}
+          </p>
+        )}
         <div>
           <Gauge disk={disk} class="w-full" />
           <p class="pt-1.5 tabular-nums">
@@ -105,7 +111,7 @@ export function DrainDialog({ disk, onClose }: { disk: RaceDisk; onClose: () => 
         >
           <Switch
             label={t("drain.auto")}
-            hint={t("drain.auto_hint", { n: defaults?.check_interval ?? 60 })}
+            hint={t("drain.auto_hint", { n: defaults?.check_interval || 300 })}
             on={enabled}
             onChange={(on) => put({ enabled: on, inherited: false })}
           />
@@ -125,7 +131,7 @@ export function DrainDialog({ disk, onClose }: { disk: RaceDisk; onClose: () => 
           </div>
           {wrong && (
             <p role="alert" class="text-bad">
-              {wrong}
+              {t(`drain.wrong_${wrong}`)}
             </p>
           )}
           {inherited ? (
@@ -239,53 +245,50 @@ function told(done: Drained): string {
 }
 
 function Now({ disk }: { disk: RaceDisk }) {
-  const at = useSignal<"rest" | "asking" | "busy">("rest");
-  const said = useSignal<{ text: string; bad?: boolean } | null>(null);
-  const go = async () => {
-    at.value = "busy";
-    try {
-      said.value = { text: told(await drainNow(disk.id)) };
-    } catch (e) {
-      said.value = { text: t("drain.failed", { reason: words(e) }), bad: true };
-    }
-    at.value = "rest";
-  };
+  const asking = useSignal(false);
+  const now = asked.value.get(disk.id);
+  const at = asking.value ? "asking" : now === "busy" ? "busy" : "rest";
+  const said = asking.value || !now || now === "busy" ? "" : now instanceof Error ? t("drain.failed", { reason: now.message }) : told(now);
   // Each step takes the button pressed away: the keyboard goes to the safe one.
   const box = useRef<HTMLDivElement>(null);
-  const before = useRef(at.value);
+  const before = useRef(at);
   useEffect(() => {
-    if (before.current !== at.value) box.current?.querySelector<HTMLElement>("button:last-of-type")?.focus();
-    before.current = at.value;
-  }, [at.value]);
+    // Not from a field typed in meanwhile.
+    const free = document.activeElement?.contains(box.current) ?? true;
+    if (before.current !== at && free) box.current?.querySelector<HTMLElement>("button:last-of-type")?.focus();
+    before.current = at;
+  }, [at]);
   return (
     <section class="border-t border-line pt-3">
       <h3 class="font-semibold">{t("drain.now")}</h3>
       <p class="py-1 text-muted">{t("drain.now_hint", { low: percent(disk.low_watermark / 100, 0) })}</p>
       <div ref={box} class="flex flex-wrap items-center gap-2 pt-1">
-        {at.value === "asking" ? (
+        {asking.value ? (
           <>
-            <DialogButton tone="danger" onClick={() => void go()}>
+            <DialogButton tone="danger" 
+              onClick={() => {
+                asking.value = false;
+                void drainNow(disk.id);
+              }}
+            >
               {t("drain.now_sure")}
             </DialogButton>
-            <DialogButton tone="plain" onClick={() => (at.value = "rest")}>
+            <DialogButton tone="plain" onClick={() => (asking.value = false)}>
               {t("common.cancel")}
             </DialogButton>
           </>
         ) : (
           <DialogButton
             tone="plain"
-            disabled={at.value === "busy"}
-            onClick={() => {
-              said.value = null;
-              at.value = "asking";
-            }}
+            busy={at === "busy"}
+            onClick={() => (asking.value = true)}
           >
-            {t(at.value === "busy" ? "drain.busy" : "drain.now_ask")}
+            {t(at === "busy" ? "drain.busy" : "drain.now_ask")}
           </DialogButton>
         )}
       </div>
-      <p role="status" class={`pt-2 empty:hidden ${said.value?.bad ? "text-bad" : ""}`}>
-        {said.value?.text}
+      <p role="status" class={`pt-2 empty:hidden ${now instanceof Error ? "text-bad" : ""}`}>
+        {said}
       </p>
     </section>
   );
@@ -338,7 +341,10 @@ function Done({ disk }: { disk: RaceDisk }) {
                   <td class="pl-3">{percent(d.before_pct / 100)}</td>
                   <td class="pl-3">{percent(d.after_pct / 100)}</td>
                   <td class="pl-3">{bytes(Math.max(0, d.freed))}</td>
-                  <td class="pl-3">{count(d.deleted)}</td>
+                  <td class="pl-3">
+                    {count(d.deleted)}
+                    {d.deleted_bytes > 0 && ` (${bytes(d.deleted_bytes)})`}
+                  </td>
                   <td class="pl-3">{count(d.graduated)}</td>
                   <td class={`pl-3 ${d.stuck + d.unfinished ? "text-warn" : ""}`} title={heldWords(d).join(" ")}>
                     {count(d.stuck + d.unfinished)}
