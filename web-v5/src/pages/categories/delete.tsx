@@ -1,7 +1,6 @@
 import { useSignal } from "@preact/signals";
-import { count } from "../../format";
 import { t } from "../../i18n";
-import { deleteCategory, held, orphans } from "../../state/categories";
+import { deleteCategory } from "../../state/categories";
 import { categories } from "../../state/labels";
 import { Dialog, DialogButton } from "../../ui/dialog";
 
@@ -11,7 +10,6 @@ export function DeleteDialog({ name, onClose }: { name: string; onClose: (done: 
   const failed = useSignal("");
   const known = categories.value ?? [];
   const real = known.some((c) => c.name === name);
-  const n = real ? (held.value?.[name] ?? null) : (orphans.value.find((o) => o.name === name)?.torrents ?? null);
   const senders = known.filter((c) => c.graduate_to === name && c.name !== name).map((c) => c.name);
   const go = async () => {
     busy.value = true;
@@ -40,7 +38,7 @@ export function DeleteDialog({ name, onClose }: { name: string; onClose: (done: 
       }
     >
       <div class="flex flex-col gap-2 text-[0.8125rem]">
-        <p>{n === null ? t("cat.delete_some") : t("cat.delete_body", { count: n, n: count(n) })}</p>
+        <p>{t("cat.delete_body")}</p>
         {senders.length > 0 && (
           <p class="text-warn">{t("cat.delete_senders", { count: senders.length, names: senders.join(", ") })}</p>
         )}

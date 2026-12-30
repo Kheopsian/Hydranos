@@ -22,6 +22,12 @@ export interface Category {
 /** Where torrents can go after the race: a Hoard category that has a folder. */
 export const homesIn = (known: readonly Category[]) => known.filter((c) => c.mode === "hoard" && c.save_path).map((c) => c.name);
 
+/** An old one keeps its mode as it was sent. The daemon takes "Hoard" for hoard, and anything else for race. */
+export const asRead = (c: Category): Category => ({
+  ...c,
+  mode: (c.mode ?? "").trim().toLowerCase() === "hoard" ? "hoard" : "race",
+});
+
 /** Null until they are read. The last ones stay while they are read again. */
 export const categories = signal<readonly Category[] | null>(null);
 export const tags = signal<readonly string[] | null>(null);
@@ -31,7 +37,7 @@ export const unread = signal(false);
 export async function readLabels(): Promise<void> {
   try {
     const [cats, names] = await Promise.all([api<Category[]>("/api/categories"), api<string[]>("/api/tags")]);
-    categories.value = cats;
+    categories.value = cats.map(asRead);
     tags.value = names;
     unread.value = false;
   } catch {

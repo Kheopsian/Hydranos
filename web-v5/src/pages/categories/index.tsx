@@ -8,6 +8,7 @@ import { held, type Orphan, orphans, readCategories } from "../../state/categori
 import { every } from "../../state/drain";
 import { categories, type Category, homesIn, unread } from "../../state/labels";
 import { byRole, ROLES } from "../../state/roles";
+import { holdPage } from "../../state/route";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { DeleteDialog } from "./delete";
 import { Editor } from "./editor";
@@ -19,23 +20,34 @@ const keyOf = (subject: Subject) => (subject === "new" ? "" : subject.name);
 export function Categories() {
   useEffect(() => every(readCategories, 60_000), []);
   const open = useSignal<Subject | null>(null);
-  /** Asked for while the form holds something unsaved. */
-  const next = useSignal<Subject | null>(null);
+  /** What was asked for while the form holds something unsaved. */
+  const next = useSignal<{ go: () => void } | null>(null);
+  const late = useSignal("");
   const deleting = useSignal<string | null>(null);
   const changed = useRef(false);
   const page = useRef<HTMLDivElement>(null);
   const known = categories.value;
 
+  const setChanged = (is: boolean) => {
+    changed.current = is;
+    holdPage(is ? unlessKept : null);
+  };
+  /** At once, or once the user lets go of what is typed. */
+  const unlessKept = (go: () => void) => {
+    if (open.value && changed.current) next.value = { go };
+    else go();
+  };
+  useEffect(() => () => holdPage(null), []);
   const show = (subject: Subject) => {
     if (open.value && keyOf(open.value) === keyOf(subject)) return;
-    if (open.value && changed.current) next.value = subject;
-    else open.value = subject;
+    late.value = "";
+    unlessKept(() => (open.value = subject));
   };
   const close = (name = open.value ? keyOf(open.value) : "") => {
     open.value = null;
-    changed.current = false;
+    setChanged(false);
     // The form had the focus: back to its row, or to the button of a new one.
-    queueMicrotask(() => {
+    setTimeout(() => {
       const rows = [...(page.current?.querySelectorAll<HTMLElement>("[data-name]") ?? [])];
       (rows.find((r) => r.dataset.name === name) ?? page.current?.querySelector<HTMLElement>("[data-new]"))?.focus();
     });
@@ -60,6 +72,11 @@ export function Categories() {
             {t("cat.unread")}
           </p>
         )}
+        {late.value && (
+          <p role="alert" class="text-[0.8125rem] text-bad wrap-anywhere">
+            {late.value}
+          </p>
+        )}
         {known ? (
           known.length > 0 ? (
             <Table known={known} open={open.value} onOpen={show} />
@@ -77,9 +94,11 @@ export function Categories() {
         <Editor
           key={keyOf(open.value)}
           subject={open.value}
-          onChanged={(is) => (changed.current = is)}
+          onChanged={setChanged}
           onDelete={(name) => (deleting.value = name)}
-          onClose={close}
+          onLeave={() => unlessKept(close)}
+          onSaved={close}
+          onLate={(problem) => (late.value = problem)}
         />
       )}
       {deleting.value !== null && (
@@ -107,9 +126,10 @@ export function Categories() {
               <DialogButton
                 tone="danger"
                 onClick={() => {
-                  changed.current = false;
-                  open.value = next.value;
+                  const go = next.value?.go;
+                  setChanged(false);
                   next.value = null;
+                  go?.();
                 }}
               >
                 {t("cat.discard")}
@@ -129,6 +149,7 @@ const DOT = { race: "bg-race", hoard: "bg-hoard" };
 function Table(props: { known: readonly Category[]; open: Subject | null; onOpen: (category: Category) => void }) {
   const roles = status.value && byRole(status.value.engines);
   const homes = homesIn(props.known);
+  const sent = new Set(props.known.map((c) => c.graduate_to));
   return (
     <div class="overflow-hidden rounded-xl border border-line bg-surface">
       <table class="w-full table-fixed text-[0.8125rem] max-md:table-auto">
@@ -162,7 +183,7 @@ function Table(props: { known: readonly Category[]; open: Subject | null; onOpen
                   </th>
                 </tr>
                 {mine.map((category) => (
-                  <Line key={category.name} category={category} homes={homes} here={props.open !== null && keyOf(props.open) === category.name} onOpen={props.onOpen} />
+                  <Line key={category.name} category={category} homes={homes} fed={sent.has(category.name)} here={props.open !== null && keyOf(props.open) === category.name} onOpen={props.onOpen} />
                 ))}
               </tbody>
             )
@@ -173,7 +194,7 @@ function Table(props: { known: readonly Category[]; open: Subject | null; onOpen
   );
 }
 
-function Line(props: { category: Category; homes: readonly string[]; here: boolean; onOpen: (category: Category) => void }) {
+function Line(props: { category: Category; homes: readonly string[]; fed: boolean; here: boolean; onOpen: (category: Category) => void }) {
   const { category, here } = props;
   const { graduate_to: next } = category;
   const goes = category.mode === "race" && next;
@@ -182,7 +203,7 @@ function Line(props: { category: Category; homes: readonly string[]; here: boole
     ? lost
       ? t("cat.next_gone", { name: goes })
       : goes
-    : t(category.mode === "race" ? "cat.nowhere" : category.transit ? "cat.transits" : "cat.stays");
+    : t(category.mode === "race" ? "cat.nowhere" : category.transit && props.fed ? "cat.transits" : "cat.stays");
   return (
     <tr
       onClick={() => props.onOpen(category)}

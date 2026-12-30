@@ -33,7 +33,8 @@ export async function readCategories(): Promise<void> {
     ),
     Promise.all(ROLES.map((role) => api<TorrentPage>(`/api/${role}/page?limit=1&facets=1`))).then(
       (pages) => {
-        const sum: Record<string, number> = {};
+        // Bare: a category can be called "constructor".
+        const sum: Record<string, number> = Object.create(null);
         for (const page of pages)
           for (const [name, n] of Object.entries(page.facets?.category ?? {})) sum[name] = (sum[name] ?? 0) + n;
         held.value = sum;
@@ -103,10 +104,7 @@ export function reserveOf(text: string): number | null {
 export const spreadOf = ({ spread, targets, reserve }: CategoryDraft): Spread | "" =>
   spread || (targets.length || reserveOf(reserve) ? "bytes" : "");
 
-/**
- * What to send, or null when something is missing. All of it: what is on screen
- * is what gets saved, and a category deleted meanwhile comes back whole.
- */
+/** The whole category as it is on screen, or null when something is missing. */
 export function bodyOf(was: Category | null, draft: CategoryDraft): Record<string, unknown> | null {
   const [name, folder] = [draft.name.trim(), draft.folder.trim()];
   const reserve = reserveOf(draft.reserve);
@@ -127,14 +125,30 @@ export function bodyOf(was: Category | null, draft: CategoryDraft): Record<strin
 }
 
 const at = (name: string) => `/api/categories/${encodeURIComponent(name)}`;
+/** Only what was changed: the rest can have been changed elsewhere since. */
+export function changesOf(was: Category, body: Record<string, unknown>): Record<string, unknown> {
+  const before = bodyOf(was, draftOf(was));
+  if (!before) return body;
+  return Object.fromEntries(
+    Object.entries(body).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key])),
+  );
+}
+
+/** The category to change was renamed or deleted elsewhere. */
+export class Gone extends Error {}
+
 /** `was`: the category to change, or null for a new one. */
 export async function saveCategory(was: Category | null, body: Record<string, unknown>): Promise<void> {
+  // The daemon takes a change to one that is gone for a new one.
+  if (was && !(await api<Category[]>("/api/categories")).some((c) => c.name === was.name)) throw new Gone();
   await api(was ? at(was.name) : "/api/categories", {
     method: was ? "PUT" : "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(was ? changesOf(was, body) : body),
   });
   void readCategories();
+  // Its line has to be there to go back to it.
+  await readLabels();
 }
 export async function deleteCategory(name: string): Promise<void> {
   await api(at(name), { method: "DELETE" });

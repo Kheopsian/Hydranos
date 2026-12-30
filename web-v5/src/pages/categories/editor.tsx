@@ -9,6 +9,7 @@ import {
   bodyOf,
   type CategoryDraft,
   draftOf,
+  Gone,
   foldersUnder,
   held,
   readTargets,
@@ -35,11 +36,17 @@ export function Editor(props: {
   subject: Subject;
   onChanged: (is: boolean) => void;
   onDelete: (name: string) => void;
-  onClose: (name?: string) => void;
+  /** Without saving: what is typed can still be kept. */
+  onLeave: () => void;
+  onSaved: (name: string) => void;
+  /** It could not be saved, and the form is closed by now. */
+  onLate: (problem: string) => void;
 }) {
-  const { subject, onClose } = props;
+  const { subject, onLeave } = props;
   const from = useRef(subject === "new" ? null : subject).current;
   const was = from && !("torrents" in from) ? from : null;
+  /** It went away meanwhile: saving makes it again. */
+  const gone = useSignal(false);
   const orphan = from && "torrents" in from ? from : null;
   const start = useRef(draftOf(from)).current;
   const draft = useSignal(start);
@@ -51,6 +58,9 @@ export function Editor(props: {
     draft.value = { ...draft.value, ...next };
     props.onChanged(JSON.stringify(draft.value) !== JSON.stringify(start));
   };
+
+  const closed = useRef(false);
+  useEffect(() => () => void (closed.current = true), []);
 
   const save = async () => {
     tried.value = true;
@@ -64,10 +74,13 @@ export function Editor(props: {
     saving.value = true;
     failed.value = "";
     try {
-      await saveCategory(was, body);
-      onClose(draft.value.name.trim());
+      await saveCategory(gone.value ? null : was, body);
+      if (!closed.current) props.onSaved(draft.value.name.trim());
     } catch (e) {
-      failed.value = e instanceof Error ? e.message : String(e);
+      if (e instanceof Gone) gone.value = true;
+      const reason = e instanceof Gone ? t("cat.gone") : e instanceof Error ? e.message : String(e);
+      if (closed.current) return props.onLate(t("cat.late", { name: draft.value.name.trim(), reason }));
+      failed.value = t("cat.not_saved", { reason });
       saving.value = false;
     }
   };
@@ -95,7 +108,7 @@ export function Editor(props: {
     <>
       {failed.value && (
         <p role="alert" class="w-full text-[0.8125rem] text-bad wrap-anywhere">
-          {t("cat.not_saved", { reason: failed.value })}
+          {failed.value}
         </p>
       )}
       {was && (
@@ -105,7 +118,7 @@ export function Editor(props: {
           </DialogButton>
         </span>
       )}
-      <DialogButton tone="plain" onClick={() => onClose()}>
+      <DialogButton tone="plain" onClick={onLeave}>
         {t("common.cancel")}
       </DialogButton>
       <DialogButton tone="main" busy={saving.value} onClick={() => void save()}>
@@ -114,7 +127,7 @@ export function Editor(props: {
     </>
   );
   return (
-    <Side title={heading} about={about || undefined} onClose={() => onClose()} footer={buttons}>
+    <Side title={heading} about={about || undefined} onClose={onLeave} footer={buttons}>
       {form}
     </Side>
   );
@@ -141,11 +154,12 @@ function Fields(props: { draft: CategoryDraft; put: Put; tried: boolean; was: st
   const id = useId();
   const race = draft.mode === "race";
   const found = useSignal<{ targets: Target[]; unreachable: { node: string }[] } | null>(null);
+  const lost = useSignal(false);
   useEffect(
     () =>
       void readTargets().then(
         (got) => (found.value = got),
-        () => {},
+        () => (lost.value = true),
       ),
     [],
   );
@@ -225,7 +239,7 @@ function Fields(props: { draft: CategoryDraft; put: Put; tried: boolean; was: st
           onChange={(transit) => put({ transit })}
         />
       )}
-      <Engines draft={draft} put={put} targets={found.value?.targets ?? []} away={found.value?.unreachable.map((u) => u.node) ?? []} />
+      <Engines draft={draft} put={put} targets={found.value?.targets ?? []} unread={lost.value} away={found.value?.unreachable.map((u) => u.node) ?? []} />
       <Switch
         label={t("cat.seed_only")}
         hint={t("cat.seed_only_hint")}
@@ -274,7 +288,7 @@ function Folder(props: { id: string; value: string; invalid: boolean; onInput: (
 }
 
 /** Which engines take the new torrents, and how one is chosen. */
-function Engines(props: { draft: CategoryDraft; put: Put; targets: readonly Target[]; away: readonly string[] }) {
+function Engines(props: { draft: CategoryDraft; put: Put; targets: readonly Target[]; unread: boolean; away: readonly string[] }) {
   const { draft, put } = props;
   const id = useId();
   const chosen = draft.targets;
@@ -284,6 +298,7 @@ function Engines(props: { draft: CategoryDraft; put: Put; targets: readonly Targ
     return known?.node ? t("cat.on_node", { engine: known.engine, node: known.node }) : (known?.engine ?? key);
   };
   const others = props.targets.filter((x) => x.role === draft.mode && !chosen.includes(x.target)).map((x) => x.target);
+  const far = chosen.length > 0 && chosen.every((key) => props.targets.find((x) => x.target === key)?.node);
   const move = (key: string, by: number) => {
     const next = chosen.filter((k) => k !== key);
     const to = chosen.indexOf(key) + by;
@@ -347,6 +362,8 @@ function Engines(props: { draft: CategoryDraft; put: Put; targets: readonly Targ
             ? t(chosen.length > 1 ? "cat.engines_order" : "cat.engines_single")
             : t(spread ? "cat.engines_all" : "cat.engines_role", { role: t(`nav.${draft.mode}`), engine: draft.mode })}
           {props.away.length > 0 && ` ${t("cat.engines_away", { count: props.away.length, nodes: props.away.join(", ") })}`}
+          {far && ` ${t("cat.engines_far")}`}
+          {props.unread && <span class="block pt-1 text-bad">{t("cat.engines_unread")}</span>}
         </p>
       </fieldset>
       <div class="grid gap-4 md:grid-cols-2 md:gap-3.5">

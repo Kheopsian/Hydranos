@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { bodyOf, draftOf, reserveOf, spreadOf } from "../src/state/categories";
-import type { Category } from "../src/state/labels";
+import { bodyOf, changesOf, draftOf, reserveOf, spreadOf } from "../src/state/categories";
+import { asRead, type Category } from "../src/state/labels";
 
 const race: Category = { name: "isos", save_path: "/data/isos", mode: "race", graduate_to: "library", reserve_bytes: 5_000_000_000 };
 
@@ -34,4 +34,16 @@ test("engines or a reserve spread by bytes when nothing is said", () => {
   expect(spreadOf({ ...draft, targets: ["vpn1"] })).toBe("bytes");
   expect(spreadOf({ ...draft, reserve: "10" })).toBe("bytes");
   expect(spreadOf({ ...draft, reserve: "10", spread: "fill" })).toBe("fill");
+});
+
+test("only what was changed is sent, so a change made elsewhere stays", () => {
+  const changes = (more: object) => changesOf(race, bodyOf(race, { ...draftOf(race), ...more }) ?? {});
+  expect(changes({})).toEqual({});
+  expect(changes({ folder: "/data/new" })).toEqual({ save_path: "/data/new" });
+  expect(changes({ mode: "hoard" })).toEqual({ mode: "hoard", graduate_to: "" });
+});
+
+test("an old mode is read as the daemon does", () => {
+  const read = (mode: string) => asRead({ ...race, mode: mode as "race" }).mode;
+  expect(["Hoard", " hoard", "", "Race", "seed"].map(read)).toEqual(["hoard", "hoard", "race", "race", "race"]);
 });
