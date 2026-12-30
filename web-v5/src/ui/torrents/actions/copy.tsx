@@ -1,38 +1,36 @@
 import { useSignal } from "@preact/signals";
 import { Check } from "lucide-preact";
 import { useEffect, useRef } from "preact/hooks";
-import { type Key, t } from "../../../i18n";
+import { t } from "../../../i18n";
 import type { Picked } from "../../../state/selection";
 import { copy } from "../../copy";
 import { MENU_ITEM } from "../../menu";
 
-/** What can be copied of one torrent. */
-export function CopyChoice({ row, close }: { row: Picked; close: () => void }) {
-  const done = useSignal<{ label: Key; ok: boolean } | null>(null);
-  const lines: readonly [Key, string][] = [
-    ["torrent.name", row.name],
-    ["copy.hash", row.hash],
-    ["copy.magnet", `magnet:?xt=urn:btih:${row.hash}&dn=${encodeURIComponent(row.name)}`],
-    ["copy.folder", row.folder],
-  ];
+interface Line {
+  label: string;
+  text: string;
+  /** Not shown, only copied. */
+  secret?: boolean;
+}
+
+export function CopyLines({ lines, close }: { lines: readonly Line[]; close: () => void }) {
+  const done = useSignal<{ at: number; ok: boolean } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const press = async (label: Key, text: string) => {
+  const press = async (at: number, text: string) => {
     const ok = await copy(text);
-    done.value = { label, ok };
+    done.value = { at, ok };
     clearTimeout(timer.current);
     if (ok) timer.current = setTimeout(close, 700);
   };
   return (
     <>
       <ul>
-        {lines.map(([label, text]) => (
-          <li key={label}>
-            <button type="button" title={text} onClick={() => void press(label, text)} class={MENU_ITEM}>
-              <span class="flex-1">{t(label)}</span>
-              {done.value?.ok && done.value.label === label && (
-                <Check size={15} class="text-accent" aria-hidden="true" />
-              )}
+        {lines.map(({ label, text, secret }, i) => (
+          <li key={i}>
+            <button type="button" title={secret ? undefined : text} onClick={() => void press(i, text)} class={MENU_ITEM}>
+              <span class="min-w-0 flex-1 truncate">{label}</span>
+              {done.value?.ok && done.value.at === i && <Check size={15} class="text-accent" aria-hidden="true" />}
             </button>
           </li>
         ))}
@@ -42,4 +40,15 @@ export function CopyChoice({ row, close }: { row: Picked; close: () => void }) {
       </p>
     </>
   );
+}
+
+/** What can be copied of one torrent. */
+export function CopyChoice({ row, close }: { row: Picked; close: () => void }) {
+  const lines: readonly Line[] = [
+    { label: t("torrent.name"), text: row.name },
+    { label: t("copy.hash"), text: row.hash },
+    { label: t("copy.magnet"), text: `magnet:?xt=urn:btih:${row.hash}&dn=${encodeURIComponent(row.name)}` },
+    { label: t("copy.folder"), text: row.folder },
+  ];
+  return <CopyLines lines={lines} close={close} />;
 }

@@ -79,8 +79,23 @@ export function TrackerLines({ trackers, stopped }: Announced) {
   );
 }
 
-export function Trackers({ trackers, stopped }: Announced) {
-  if (!trackers.length) return <Note>{t("panel.no_trackers")}</Note>;
+export function Trackers({ trackers, stopped, edit }: Announced & { edit: () => void }) {
+  const button = (
+    <button
+      type="button"
+      onClick={edit}
+      class="mt-1 cursor-pointer self-start font-semibold text-accent hover:underline max-md:h-11"
+    >
+      {t("tracker.edit")}
+    </button>
+  );
+  if (!trackers.length)
+    return (
+      <>
+        <Note>{t("panel.no_trackers")}</Note>
+        {button}
+      </>
+    );
   const { bad, text, message, last } = announces(trackers, stopped);
   return (
     <>
@@ -95,6 +110,7 @@ export function Trackers({ trackers, stopped }: Announced) {
       {message && <p class="wrap-anywhere">{message}</p>}
       {last >= 0 && <p class="text-xs text-muted">{t("tracker.last", { time: atLeastOne(last) })}</p>}
       {trackers.length > 1 && <p class="text-xs text-muted">{t("tracker.shared")}</p>}
+      {button}
     </>
   );
 }

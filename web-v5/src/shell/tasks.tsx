@@ -1,10 +1,10 @@
 import { X } from "lucide-preact";
 import { bytes, count } from "../format";
 import { type Key, t } from "../i18n";
-import { type Action, type Asked, cancel, dismiss, questions, type Task, tasks } from "../state/tasks";
+import { type Asked, cancel, dismiss, questions, type Task, tasks } from "../state/tasks";
 import { Dialog, DialogButton } from "../ui/dialog";
 
-const NAMES: Record<Action, Key> = {
+const NAMES: Record<Task["action"], Key> = {
   stop: "action.stop",
   start: "action.start",
   pin: "action.pin",
@@ -24,6 +24,8 @@ const NAMES: Record<Action, Key> = {
   handoff: "task.handoff",
   "node-fetch": "send.bring",
   "node-move": "task.move_engine",
+  "replace-announce": "task.announce_url",
+  trackers: "panel.trackers",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",
@@ -40,7 +42,7 @@ const OUTCOMES: Record<string, Key> = {
   needs_consent: "task.needs_consent",
   left_in_place: "task.left_in_place",
 };
-const BY_NODE: readonly Action[] = ["handoff", "node-fetch"];
+const BY_NODE: readonly Task["action"][] = ["handoff", "node-fetch"];
 /** Errors shown; the daemon keeps a hundred. */
 const SHOWN = 5;
 
@@ -63,7 +65,7 @@ function account(task: Task): string {
     .join(", ");
 }
 
-const name = ({ action, about }: { action: Action; about?: string }) =>
+const name = ({ action, about }: Pick<Task, "action" | "about">) =>
   about ? t("task.about", { action: t(NAMES[action]), about }) : t(NAMES[action]);
 
 function Card({ task }: { task: Task }) {

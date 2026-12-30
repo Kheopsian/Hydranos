@@ -8,6 +8,7 @@ import {
   type LucideIcon,
   Megaphone,
   PanelRight,
+  RadioTower,
   Server,
   Pause,
   Play,
@@ -24,7 +25,7 @@ import { count } from "../../../format";
 import { t } from "../../../i18n";
 import type { Ticked } from "../../../state/labels";
 import { readForced } from "../../../state/limits";
-import { countOf, engineOf, type Picked, type TorrentPicks } from "../../../state/selection";
+import { countOf, engineOf, type Picked, type TorrentPicks, trackersOf } from "../../../state/selection";
 import { elsewhere, type Target } from "../../../state/send";
 import { type Action, run } from "../../../state/tasks";
 import { MENU_ITEM, useOutside } from "../../menu";
@@ -34,13 +35,14 @@ import type { Asking } from "./dialogs";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice } from "./limits";
 import { SendChoice } from "./send";
+import { TrackerChoice } from "./trackers";
 
 /** Where the pointer, or the row the keyboard is on, was. */
 export interface Point {
   x: number;
   y: number;
 }
-type Sub = "category" | "tags" | "limits" | "engine" | "copy";
+type Sub = "category" | "tags" | "limits" | "tracker" | "engine" | "copy";
 
 const EDGE = 8;
 /** So a pointer on its way to a submenu can cross the lines in between. */
@@ -233,10 +235,12 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
   const downloads = !rows || partial.length > 0;
   const one = rows?.length === 1 ? rows[0] : undefined;
   const which = sub.value?.which;
+  const trackers = trackersOf(now);
   const LABELS: Record<Sub, string> = {
     category: t("torrent.category"),
     tags: t("torrent.tags"),
     limits: t("limit.menu"),
+    tracker: t("torrent.tracker"),
     engine: t("send.menu"),
     copy: t("copy.menu"),
   };
@@ -268,6 +272,8 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {opens(Tag, LABELS.tags, "tags")}
           {line(FolderInput, t("action.move"), ask("move"))}
           {opens(Gauge, LABELS.limits, "limits")}
+          {trackers === "one" && opens(RadioTower, LABELS.tracker, "tracker")}
+          {trackers === "several" && line(RadioTower, t("tracker.replace"), ask("announce"))}
           {elsewhere(status.value?.engines ?? []) && opens(Server, LABELS.engine, "engine")}
           {one && opens(Copy, LABELS.copy, "copy")}
         </ul>
@@ -287,6 +293,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {which === "category" && <CategoryChoice picks={picks} close={close} />}
           {which === "tags" && <TagChoice picks={picks} />}
           {which === "limits" && <LimitChoice picks={picks} ask={(kind) => ask(kind)()} />}
+          {which === "tracker" && one && <TrackerChoice row={one} close={close} edit={ask("edit_trackers")} />}
           {which === "engine" && (
             <SendChoice picks={picks} close={close} ask={(target) => ask("leave", target)()} />
           )}

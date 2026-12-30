@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { status } from "../../../api/stream";
 import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
-import { countOf, type TorrentPicks } from "../../../state/selection";
+import { countOf, type TorrentPicks, trackersOf } from "../../../state/selection";
 import { elsewhere } from "../../../state/send";
 import { type Action, run } from "../../../state/tasks";
 import { Menu, MENU_ITEM } from "../../menu";
@@ -39,6 +39,7 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
   const none = countOf(picks.now.value) === 0;
   const { value } = picks.now;
   const one = value.by === "rows" && value.rows.size === 1;
+  const trackers = trackersOf(value);
   const stopped = value.by === "rows" && !none && [...value.rows.values()].every((r) => r.stopped === true);
   const shown: readonly Plain[] = [
     stopped ? "start" : "stop",
@@ -128,6 +129,16 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
               entry("send.menu", () => {
                 close();
                 ask("engine");
+              })}
+            {trackers === "one" &&
+              entry("torrent.tracker", () => {
+                close();
+                ask("tracker");
+              })}
+            {trackers === "several" &&
+              entry("tracker.replace", () => {
+                close();
+                ask("announce");
               })}
             {one &&
               entry("copy.menu", () => {

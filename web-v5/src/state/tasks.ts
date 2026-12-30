@@ -22,7 +22,8 @@ export type Action =
   | "move-engine"
   | "handoff"
   | "node-fetch"
-  | "node-move";
+  | "node-move"
+  | "replace-announce";
 
 /** The daemon's account of an action on several torrents. */
 export interface Progress {
@@ -62,12 +63,16 @@ export interface Params {
   from_engine?: string;
   /** What becomes of the copy here once the node has it. */
   then?: "keep" | "remove";
+  /** An announce address and its new one. They hold passkeys: never shown. */
+  from?: string;
+  to?: string;
 }
 export interface Task extends Progress {
   id: number;
   /** The daemon's name for it, once it has started. */
   job?: string;
-  action: Action;
+  /** An edit of the trackers only shows up here when it fails once its dialog is closed. */
+  action: Action | "trackers";
   params: Params;
   /** The tag, the category, the folder or the setting. */
   about?: string;
@@ -212,23 +217,16 @@ async function ask(question: Question): Promise<boolean> {
 
 let last = 0;
 
+const NEW = { params: {}, total: 0, done: 0, tally: {}, failed: 0, errors: [], finished: false, cancelled: false };
+/** Say that something failed, in the place where the tasks are. */
+export function complain(action: Task["action"], trouble: string, about?: string) {
+  tasks.value = [...tasks.value, { ...NEW, id: ++last, action, about, finished: true, trouble }];
+}
+
 async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
   const { action, body, params, about } = order;
   const id = ++last;
-  const task: Task = {
-    id,
-    action,
-    params,
-    about,
-    total: order.total,
-    done: 0,
-    tally: {},
-    failed: 0,
-    errors: [],
-    finished: false,
-    cancelled: false,
-  };
-  tasks.value = [...tasks.value, task];
+  tasks.value = [...tasks.value, { ...NEW, id, action, params, about, total: order.total }];
   for (;;) {
     try {
       const { job, total } = await api<{ job: string; total: number }>(`/api/selection/${action}`, {
@@ -268,6 +266,7 @@ const GONE: readonly Action[] = ["remove", "move-engine", "node-move"];
 const QUIET: Partial<Record<Action, Field | null>> = {
   tags: "tag",
   category: "category",
+  "replace-announce": "tracker",
   limits: null,
   share_limits: null,
   download_order: null,
