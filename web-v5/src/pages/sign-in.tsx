@@ -4,7 +4,7 @@ import { ApiError, keepKey, open } from "../api/client";
 import { t } from "../i18n";
 import { Button } from "../ui/button";
 import { Field } from "../ui/field";
-import logo from "../ui/logo.png";
+import logo from "../ui/logo.svg";
 
 export function Door({ children, note }: { children: ComponentChildren; note?: string }) {
   return (

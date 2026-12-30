@@ -5,7 +5,7 @@ import { shortCount } from "../format";
 import { t } from "../i18n";
 import { byRole } from "../state/roles";
 import { linkTo, type Page, page } from "../state/route";
-import logo from "../ui/logo.png";
+import logo from "../ui/logo.svg";
 import { Connection, Dot, enginesState, useUpdate } from "./connection";
 import { GROUPS, type MenuItem } from "./pages";
 
