@@ -26,7 +26,11 @@ export function Dialog(props: {
     <dialog
       ref={box}
       aria-labelledby={title}
-      onClose={props.onClose}
+      onClose={() => {
+        // Escape closes it before anyone is asked, and it may have to stay.
+        box.current?.showModal();
+        props.onClose();
+      }}
       class="m-auto w-130 max-w-[calc(100vw-2rem)] rounded-xl border border-line-strong bg-surface text-text backdrop:bg-black/60"
     >
       <header class="flex items-start gap-2 py-3 pr-2 pl-5">

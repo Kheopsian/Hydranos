@@ -10,7 +10,9 @@ vi.stubGlobal("location", {
     return now().url;
   },
 });
-vi.stubGlobal("addEventListener", (_: string, then: () => void) => (changed = then));
+vi.stubGlobal("addEventListener", (event: string, then: () => void) => {
+  if (event === "hashchange") changed = then;
+});
 const back = vi.fn(() => {
   at--;
 });
@@ -22,7 +24,7 @@ vi.stubGlobal("history", {
   replaceState: (state: unknown, _: string, url: string) => (entries[at] = { url, state }),
   back,
 });
-const { closeTorrent, opened, openTorrent } = await import("../src/state/route");
+const { closeTorrent, holdPage, opened, openTorrent, page } = await import("../src/state/route");
 
 const a = { hash: "a".repeat(40), agent: "local-hoard" };
 const b = { hash: "b".repeat(40), agent: "local-hoard" };
@@ -62,4 +64,16 @@ test("only a page that has a panel opens one", () => {
   expect(opened.value).toBeNull();
   visit(`#/race/${a.hash}/${a.agent}`);
   expect(opened.value).toEqual(a);
+});
+
+test("a page that holds something unsaved is only left once that is settled", () => {
+  const ask = vi.fn();
+  holdPage(ask);
+  visit("#/rss");
+  expect(page.value).toBe("hoard");
+  expect(location.hash).toBe("#/hoard");
+  expect(ask).toHaveBeenCalledOnce();
+  holdPage(null);
+  visit("#/rss");
+  expect(page.value).toBe("rss");
 });
