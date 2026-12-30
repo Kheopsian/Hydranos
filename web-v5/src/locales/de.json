@@ -39,5 +39,7 @@
   "sign_in.password": "Passwort",
   "setup.code": "Einrichtungscode",
   "setup.submit": "Konto erstellen",
-  "setup.mismatch": "Die beiden Passwörter stimmen nicht überein."
+  "setup.mismatch": "Die beiden Passwörter stimmen nicht überein.",
+  "config.theme": "Design",
+  "config.language": "Sprache"
 }

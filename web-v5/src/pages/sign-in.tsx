@@ -1,7 +1,7 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { ApiError, keepKey, open } from "../api/client";
-import { t } from "../i18n";
+import { languageFailed, t } from "../i18n";
 import { Button } from "../ui/button";
 import { Field } from "../ui/field";
 import logo from "../ui/logo.svg";
@@ -15,15 +15,20 @@ export function Door({ children, note }: { children: ComponentChildren; note?: s
       </div>
       <div class="w-full max-w-105 rounded-2xl border border-line bg-surface p-7">{children}</div>
       {note && <p class="max-w-105 text-center text-[0.8125rem] text-muted">{note}</p>}
+      <p role="status" class="text-center text-[0.8125rem] text-bad empty:hidden">
+        {languageFailed.value && t("language.failed")}
+      </p>
     </main>
   );
 }
 
-function explain(e: unknown): string {
+export function explain(e: unknown, setup: boolean): string {
   if (!(e instanceof ApiError)) return t("sign_in.unreachable");
+  // Setup's refusals say what is wrong with the code or the name.
+  if (setup) return (e.status < 500 && e.reason) || t("sign_in.failed");
   if (e.status === 401) return t("sign_in.refused");
   if (e.status === 429 && e.retryAfter) return t("sign_in.blocked", { count: e.retryAfter });
-  return t("sign_in.failed", { detail: e.message });
+  return t("sign_in.failed");
 }
 
 /** Sign in, or create the account on an instance that has none. */
@@ -51,8 +56,7 @@ export function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }
       keepKey(api_key, stay.value);
       onDone();
     } catch (e) {
-      // Setup's refusals say what is wrong with the code or the name.
-      problem.value = setup && e instanceof ApiError ? e.message : explain(e);
+      problem.value = explain(e, setup);
     } finally {
       busy.value = false;
     }

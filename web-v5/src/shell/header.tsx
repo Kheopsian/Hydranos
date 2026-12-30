@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp } from "lucide-preact";
 import { live, status } from "../api/stream";
 import { bytes, speed, uptime } from "../format";
-import { t } from "../i18n";
+import { languageFailed, t } from "../i18n";
 import { byRole } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
@@ -64,6 +64,9 @@ export function Header() {
       <div role="status">
         {!live.value && (
           <p class="bg-alert px-4 py-2 text-[0.8125rem] text-on-alert wide:px-5">{t("stream.lost")}</p>
+        )}
+        {languageFailed.value && (
+          <p class="bg-alert px-4 py-2 text-[0.8125rem] text-on-alert wide:px-5">{t("language.failed")}</p>
         )}
       </div>
     </>

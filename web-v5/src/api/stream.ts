@@ -1,5 +1,6 @@
 import { signal } from "@preact/signals";
 import { ensureSession } from "./client";
+import { receive } from "../state/settings";
 import type { Status } from "./types";
 
 export const status = signal<Status | null>(null);
@@ -53,6 +54,7 @@ export function follow(): () => void {
     silent = setTimeout(again, SILENT_MS);
     source.onmessage = (event: MessageEvent<string>) => {
       const frame = JSON.parse(event.data) as { event: string; data: unknown };
+      if (frame.event === "ui_settings") receive(frame.data as Record<string, unknown>);
       if (frame.event !== "status_snapshot") return;
       heard();
       status.value = frame.data as Status;

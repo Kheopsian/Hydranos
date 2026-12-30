@@ -39,5 +39,7 @@
   "sign_in.password": "Wachtwoord",
   "setup.code": "Installatiecode",
   "setup.submit": "Account aanmaken",
-  "setup.mismatch": "De wachtwoorden komen niet overeen."
+  "setup.mismatch": "De wachtwoorden komen niet overeen.",
+  "config.theme": "Thema",
+  "config.language": "Taal"
 }

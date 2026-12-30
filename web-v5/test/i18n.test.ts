@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { languages, startLanguage } from "../src/i18n";
+import { languageFrom, languages } from "../src/i18n";
 import { themeFrom } from "../src/theme";
 
 const files = import.meta.glob<Record<string, string>>("../src/locales/*.json", {
@@ -24,13 +24,16 @@ test("translations use known keys and the same variables as English", () => {
   }
 });
 
-test("the language is the last one seen, else the browser's, else English", () => {
-  expect(startLanguage("de", ["fr-FR"])).toBe("de");
-  expect(startLanguage(null, ["ja", "pt-BR", "fr"])).toBe("pt");
-  expect(startLanguage("xx", ["constructor"])).toBe("en");
+test("the language is the first one Hydranos has, else English", () => {
+  expect(languageFrom("de", "fr-FR")).toBe("de");
+  expect(languageFrom(null, "ja", "pt-BR", "fr")).toBe("pt");
+  expect(languageFrom(12, "xx", "constructor")).toBe("en");
 });
 
 test("the themes v5 drops open in Abyss", () => {
   expect(themeFrom("daylight")).toBe("daylight");
-  for (const seen of ["slate", "ember", "kelp", null]) expect(themeFrom(seen)).toBe("abyss");
+  expect(themeFrom("neon", "daylight")).toBe("daylight");
+  for (const seen of ["slate", "ember", "kelp", "constructor", null, 1]) {
+    expect(themeFrom(seen)).toBe("abyss");
+  }
 });

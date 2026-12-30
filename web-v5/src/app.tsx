@@ -3,6 +3,7 @@ import { useEffect } from "preact/hooks";
 import { access, api, ApiError, heldKey, open } from "./api/client";
 import { follow } from "./api/stream";
 import type { Startup } from "./api/types";
+import { Config } from "./pages/config";
 import { More } from "./pages/more";
 import { Overview } from "./pages/overview";
 import { SignIn } from "./pages/sign-in";
@@ -13,6 +14,19 @@ import { SideMenu } from "./shell/menu";
 import { TabBar } from "./shell/tabbar";
 import { page } from "./state/route";
 
+function Page() {
+  switch (page.value) {
+    case "overview":
+      return <Overview />;
+    case "config":
+      return <Config />;
+    case "more":
+      return <More />;
+    default:
+      return <Todo />;
+  }
+}
+
 function Shell() {
   useEffect(follow, []);
   return (
@@ -21,7 +35,7 @@ function Shell() {
       <div class="flex min-w-0 flex-1 flex-col">
         <Header />
         <main key={page.value} class="min-h-0 flex-1 overflow-y-auto p-4 wide:p-5">
-          {page.value === "overview" ? <Overview /> : page.value === "more" ? <More /> : <Todo />}
+          <Page />
         </main>
         <TabBar />
       </div>
