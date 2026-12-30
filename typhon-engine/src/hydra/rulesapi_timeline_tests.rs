@@ -120,10 +120,18 @@ fn wear(s: &TestState, hash: &str, tag: &str, ago: i64) {
 }
 
 async fn ask(s: &TestState, hash: &str) -> (axum::http::StatusCode, serde_json::Value) {
+    ask_for(s, hash, None).await
+}
+
+async fn ask_for(
+    s: &TestState,
+    hash: &str,
+    query: Option<&str>,
+) -> (axum::http::StatusCode, serde_json::Value) {
     let r = for_torrent(
         State(s.state.clone()),
         Path(hash.to_string()),
-        RawQuery(None),
+        RawQuery(query.map(String::from)),
         keyed(KEY),
     )
     .await;
@@ -346,6 +354,21 @@ async fn an_unknown_torrent_is_not_found() {
     assert_eq!(status, 404);
     let (status, _) = ask(&s, "not-a-hash").await;
     assert_eq!(status, 404);
+}
+
+/// `?engine=` asks about the copy of one engine, and never answers for another.
+#[tokio::test]
+async fn the_engine_asked_for_is_the_one_judged() {
+    let s = st("timeline-engine");
+    let h = add(&s, "aaa.bin");
+    set_paused(&s, &h, true);
+    store_wf(&s, &workflow("wf-e", paused_for("7d")));
+
+    let (status, v) = ask_for(&s, &h, Some("engine=hoard")).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["workflows"][0]["id"], "wf-e", "{v}");
+    let (status, _) = ask_for(&s, &h, Some("engine=race")).await;
+    assert_eq!(status, 404, "race does not hold it");
 }
 
 /// The route is behind the same key as the rest.

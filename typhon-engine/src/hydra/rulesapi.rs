@@ -1514,6 +1514,9 @@ fn run_events_at(state: &AppState, now: i64) -> usize {
 /// and the store's row of this torrent, the record is read through its hash
 /// index, the hardlink facts are the ones the scanner already published. Reads
 /// only: the record of `for` conditions is not written.
+///
+/// `?engine=` names the copy to judge when several engines hold the torrent;
+/// without it, the first engine that has it.
 pub async fn for_torrent(
     State(state): State<AppState>,
     Path(info_hash): Path<String>,
@@ -1525,7 +1528,9 @@ pub async fn for_torrent(
         return refuse();
     }
     let hash = info_hash.to_ascii_lowercase();
-    let answer = tokio::task::spawn_blocking(move || timeline_for(&state, &hash)).await;
+    let engine = crate::api::query_param(&query, "engine").filter(|e| !e.is_empty());
+    let answer =
+        tokio::task::spawn_blocking(move || timeline_for(&state, &hash, engine.as_deref())).await;
     match answer {
         Ok(Ok(Some(v))) => Json(v).into_response(),
         Ok(Ok(None)) => (
@@ -1546,8 +1551,12 @@ pub async fn for_torrent(
     }
 }
 
-/// `for_torrent`, blocking. None: no engine holds this torrent.
-fn timeline_for(state: &AppState, hash: &str) -> Result<Option<serde_json::Value>, String> {
+/// `for_torrent`, blocking. None: no engine holds this torrent, or not `engine`.
+fn timeline_for(
+    state: &AppState,
+    hash: &str,
+    engine: Option<&str>,
+) -> Result<Option<serde_json::Value>, String> {
     if crate::store::hex20(hash).is_none() {
         return Ok(None);
     }
@@ -1572,7 +1581,9 @@ fn timeline_for(state: &AppState, hash: &str) -> Result<Option<serde_json::Value
         });
     let found = {
         let store = state.store.read().map_err(|_| "store lock")?;
-        state.engines.engines().iter().find_map(|e| {
+        let asked = |id: &str| engine.is_none_or(|wanted| wanted == id);
+        let engines = state.engines.engines();
+        engines.iter().filter(|e| asked(&e.id)).find_map(|e| {
             let f = rulesrun::gather_one_with(&state.engines, &store, &e.id, hash, want)?;
             Some((e.id.clone(), f))
         })
