@@ -1,4 +1,4 @@
-import { batch, signal } from "@preact/signals";
+import { batch, computed, signal } from "@preact/signals";
 import type { TorrentPage } from "../api/types";
 
 /** Rows shown for each engine role; the rest is a press away. */
@@ -23,16 +23,24 @@ export function torrentSearch(ask: Ask) {
   const failed = signal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
+  /** The typing paused while the daemon was answering. */
+  let due = false;
 
   const wanted = () => {
     const now = text.value.trim();
-    return now.length < SHORTEST ? "" : now;
+    // The daemon drops signs, and would match everything.
+    return now.replace(/[^\p{L}\p{N}]/gu, "").length < SHORTEST ? "" : now;
   };
 
   const run = async () => {
     const search = wanted();
-    if (busy || !search) return;
+    if (busy) {
+      due = true;
+      return;
+    }
+    if (!search) return;
     busy = true;
+    due = false;
     const query = new URLSearchParams({
       search,
       limit: String(FOUND),
@@ -47,11 +55,15 @@ export function torrentSearch(ask: Ask) {
           failed.value = false;
         });
     } catch {
-      if (wanted() === search) failed.value = true;
+      if (wanted() === search)
+        batch(() => {
+          found.value = null;
+          failed.value = true;
+        });
     } finally {
       busy = false;
     }
-    if (wanted() !== search) void run();
+    if (due && wanted() !== search) void run();
   };
 
   return {
@@ -59,6 +71,8 @@ export function torrentSearch(ask: Ask) {
     /** Null until there is something to show. Kept while the next text is searched. */
     found,
     failed,
+    /** Neither an answer nor a failure yet for the text in the box. */
+    waiting: computed(() => wanted() !== "" && !failed.value && found.value?.text !== wanted()),
     type(next: string) {
       const before = wanted();
       text.value = next;

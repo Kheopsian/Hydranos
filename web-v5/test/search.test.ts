@@ -49,6 +49,30 @@ test("one search at a time, and an answer to an old text is dropped", async () =
   expect(search.found.value?.text).toBe("debia");
 });
 
+test("typing on during a search waits for the next pause, and asks a text once", async () => {
+  const { asked, search } = daemon();
+  search.type("deb");
+  await vi.advanceTimersByTimeAsync(300);
+  search.type("debi");
+  await asked[0]!.answer();
+  expect(asked).toHaveLength(1);
+  expect(search.waiting.value).toBe(true);
+  search.type("debia");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(asked.map((a) => a.text)).toEqual(["deb", "debia"]);
+  await asked[1]!.answer();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(asked).toHaveLength(2);
+  expect(search.waiting.value).toBe(false);
+});
+
+test("signs alone are not searched", async () => {
+  const { asked, search } = daemon();
+  search.type("--");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(asked).toHaveLength(0);
+});
+
 test("an emptied box shows nothing, even when an answer comes after", async () => {
   const { asked, search } = daemon();
   search.type("deb");

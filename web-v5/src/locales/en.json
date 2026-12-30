@@ -47,6 +47,7 @@
   "search.clear": "Clear the search",
   "search.some": "{{shown}} of {{n}}",
   "search.all_hoard": "Show all {{n}} in Hoard",
+  "search.waiting": "Searching…",
   "search.none": "No torrent matches {{text}}",
   "search.where": "Searched names and hashes in Race and Hoard, all {{n}}.",
   "search.failed": "The search did not work. Change the text to try again.",

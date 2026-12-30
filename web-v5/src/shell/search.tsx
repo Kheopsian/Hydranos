@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
 import { ChevronLeft, Search as Glass, SearchX, X } from "lucide-preact";
-import { useEffect, useId, useRef } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api/client";
 import type { Torrent, TorrentPage } from "../api/types";
 import { bytes, count, decimal } from "../format";
@@ -30,7 +30,8 @@ function hits(): Hit[] {
 /** Show the torrent in its list, or every match. */
 function go({ role, row }: Hit) {
   if (role === "hoard") {
-    const value = row?.name ?? search.found.value?.text ?? "";
+    // By its hash: the name shown can be the folder's, which is not searched.
+    const value = row?.info_hash ?? search.found.value?.text ?? "";
     hoard.filterBy([{ field: "search", value }]);
   }
   location.hash = linkTo(role);
@@ -49,6 +50,8 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
   const text = search.text.value.trim();
   const found = search.found.value;
   const now = all[at.value] ? at.value : 0;
+  // Other matches than those the arrows moved in.
+  useLayoutEffect(() => void (at.value = 0), [found]);
 
   const choose = (hit: Hit) => {
     go(hit);
@@ -56,12 +59,13 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
     leave();
   };
   const keys = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!all.length) return;
       at.value = (now + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length;
       document.getElementById(`${id}-${at.value}`)?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter" && !e.isComposing) {
+    } else if (e.key === "Enter") {
       const hit = all[now];
       // Not a match of an older text, still shown while the new one is searched.
       if (hit && found?.text === text) choose(hit);
@@ -125,7 +129,7 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
     );
   };
 
-  const open = (page || used.value) && text.length > 0 && (found !== null || search.failed.value);
+  const open = (page || used.value) && text.length > 0 && (found !== null || search.failed.value || search.waiting.value);
   return (
     <div class={page ? "flex h-full flex-col" : "relative"}>
       <div class={page ? "flex h-14 shrink-0 items-center border-b border-line pr-4" : ""}>
@@ -191,7 +195,7 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
         id={`${id}-list`}
         role="listbox"
         aria-label={t("search.label")}
-        aria-busy={found?.text !== text}
+        aria-busy={search.waiting.value}
         // A press on the scrollbar must not close the list.
         onPointerDown={(e) => e.preventDefault()}
         hidden={!open}
@@ -203,25 +207,28 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
       >
         {search.failed.value ? (
           <p class="p-6 text-center text-muted">{t("search.failed")}</p>
+        ) : !found ? (
+          <p class="p-6 text-center text-muted">{t("search.waiting")}</p>
         ) : all.length ? (
-          <>
+          <div class={search.waiting.value ? "opacity-50" : ""}>
             {group("race")}
             {group("hoard")}
-          </>
+          </div>
         ) : (
-          found && (
-            <div class="flex flex-col items-center gap-1.5 p-6 text-center">
-              <SearchX size={22} class="text-muted" aria-hidden="true" />
-              <p class="max-w-full truncate font-semibold">{t("search.none", { text: found.text })}</p>
-              <p class="text-[0.8125rem] text-muted">
-                {t("search.where", { n: count(found.race.total + found.hoard.total) })}
-              </p>
-            </div>
-          )
+          <div
+            class={`flex flex-col items-center gap-1.5 p-6 text-center ${search.waiting.value ? "opacity-50" : ""}`}
+          >
+            <SearchX size={22} class="text-muted" aria-hidden="true" />
+            <p class="max-w-full truncate font-semibold">{t("search.none", { text: found.text })}</p>
+            <p class="text-[0.8125rem] text-muted">
+              {t("search.where", { n: count(found.race.total + found.hoard.total) })}
+            </p>
+          </div>
         )}
       </div>
       <p role="status" class="sr-only">
-        {open && found?.text === text && t("search.count", {
+        {open && search.failed.value && t("search.failed")}
+        {open && found && !search.waiting.value && t("search.count", {
           count: found.race.filtered + found.hoard.filtered,
           n: count(found.race.filtered + found.hoard.filtered),
         })}

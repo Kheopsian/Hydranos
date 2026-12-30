@@ -47,6 +47,7 @@
   "search.clear": "Effacer la recherche",
   "search.some": "{{shown}} sur {{n}}",
   "search.all_hoard": "Afficher les {{n}} dans Hoard",
+  "search.waiting": "Recherche…",
   "search.none": "Aucun torrent ne correspond à {{text}}",
   "search.where": "Recherche dans les noms et les hashs de Race et Hoard, {{n}} en tout.",
   "search.failed": "La recherche n'a pas abouti. Modifiez le texte pour réessayer.",
