@@ -338,8 +338,8 @@ fn the_preview_skips_what_there_is_nothing_left_to_do_for() {
 }
 
 /// The distinct leaves of a tree: a condition twice with the same delay is
-/// one, with another delay or none it is another, and a different condition is
-/// its own.
+/// one, with another delay or none it is another, and so is one under a `not`; a
+/// different condition is its own.
 #[test]
 fn a_tree_names_each_distinct_condition_once() {
     let a1 = paused_for("1d");
@@ -363,18 +363,19 @@ fn a_tree_names_each_distinct_condition_once() {
         ],
     };
     let mut out = Vec::new();
-    leaves(&tree, &mut out);
-    let seen: Vec<(String, Option<String>)> = out
+    leaves(&tree, false, &mut out);
+    let seen: Vec<(String, Option<String>, bool)> = out
         .iter()
-        .map(|c| (c.field.clone(), c.hold.clone()))
+        .map(|(c, negated)| (c.field.clone(), c.hold.clone(), *negated))
         .collect();
     assert_eq!(
         seen,
         [
-            ("user_paused".to_string(), Some("1d".to_string())),
-            ("user_paused".to_string(), Some("2d".to_string())),
-            ("ratio".to_string(), None),
-            ("user_paused".to_string(), None),
+            ("user_paused".to_string(), Some("1d".to_string()), false),
+            ("user_paused".to_string(), Some("2d".to_string()), false),
+            ("ratio".to_string(), None, true),
+            ("user_paused".to_string(), None, false),
+            ("ratio".to_string(), None, false),
         ]
     );
 }

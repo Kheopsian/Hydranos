@@ -1425,6 +1425,9 @@ pub struct CondView {
     /// True of the torrent now, its delay included: a `for` that has run its
     /// course, a tag old enough.
     pub holds: bool,
+    /// It sits under a `not`: the rule needs it false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub negated: bool,
     /// What the field reads on the torrent (null: no such value).
     pub current: serde_json::Value,
     /// The delay: a `for`, or for `tag_age` the age the tag must reach.
@@ -1455,7 +1458,8 @@ pub struct Timeline {
     /// When the rule will act, if every delay keeps holding. Null when
     /// something other than time is in the way (see `blocked_by`).
     pub fires_at: Option<i64>,
-    /// The conditions that are false and that time does not mend.
+    /// The conditions that stand in the way and that time does not mend: false,
+    /// or true under a `not`.
     pub blocked_by: Vec<CondView>,
     pub conditions: Vec<CondView>,
 }
@@ -1469,17 +1473,22 @@ pub fn has_delay(w: &Workflow) -> bool {
             .any(|c| matches!(c.op, rules::Op::Gt | rules::Op::Ge))
 }
 
-/// The distinct leaves of a condition tree, in reading order.
-fn leaves<'a>(n: &'a rules::Node, out: &mut Vec<&'a rules::Cond>) {
+/// The distinct leaves of a condition tree, in reading order, each with
+/// whether an odd number of `not` stand over it.
+fn leaves<'a>(n: &'a rules::Node, negated: bool, out: &mut Vec<(&'a rules::Cond, bool)>) {
     match n {
-        rules::Node::All { of } | rules::Node::Any { of } => of.iter().for_each(|c| leaves(c, out)),
-        rules::Node::Not { of } => leaves(of, out),
+        rules::Node::All { of } | rules::Node::Any { of } => {
+            of.iter().for_each(|c| leaves(c, negated, out))
+        }
+        rules::Node::Not { of } => leaves(of, !negated, out),
         rules::Node::Cond(c) => {
-            let same = |o: &&rules::Cond| {
-                rules::condition_key(o) == rules::condition_key(c) && o.hold == c.hold
+            let same = |(o, n): &(&rules::Cond, bool)| {
+                rules::condition_key(o) == rules::condition_key(c)
+                    && o.hold == c.hold
+                    && *n == negated
             };
             if !out.iter().any(same) {
-                out.push(c);
+                out.push((c, negated));
             }
         }
     }
@@ -1519,9 +1528,9 @@ pub fn timeline_of(
         written: 0,
     };
     let mut cs = Vec::new();
-    leaves(&w.when, &mut cs);
+    leaves(&w.when, false, &mut cs);
     let mut conditions = Vec::with_capacity(cs.len());
-    for c in cs {
+    for (c, negated) in cs {
         let on = rules::compile_raw(c).map_err(|e| e.to_string())?(f);
         let tag = c
             .tag
@@ -1535,6 +1544,7 @@ pub fn timeline_of(
             value: c.value.clone(),
             kind: rules::kind_name(&c.field),
             holds: on,
+            negated,
             current: rules::current_value(f, &c.field, tag.as_deref()),
             tag,
             for_secs: None,
@@ -1592,7 +1602,13 @@ pub fn timeline_of(
     let blocked_by = if fires_at.is_none() {
         conditions
             .iter()
-            .filter(|v| !v.holds && !v.counting)
+            .filter(|v| {
+                if v.negated {
+                    v.holds
+                } else {
+                    !v.holds && !v.counting
+                }
+            })
             .cloned()
             .collect()
     } else {

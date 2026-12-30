@@ -210,6 +210,41 @@ async fn a_false_condition_blocks_the_rule_and_is_named() {
     assert_eq!(e["conditions"].as_array().unwrap().len(), 2, "{v}");
 }
 
+/// Under a `not`, it is the true condition that stands in the way.
+#[tokio::test]
+async fn a_condition_under_a_not_blocks_when_it_is_true() {
+    let s = st("timeline-not");
+    let h = add(&s, "aaa.bin");
+    set_paused(&s, &h, true);
+    let w = workflow(
+        "wf-not",
+        Node::All {
+            of: vec![
+                paused_for("7d"),
+                Node::Not {
+                    of: Box::new(Node::Any {
+                        of: vec![
+                            cond("name", Op::Contains, "aaa", None, None),
+                            cond("name", Op::Contains, "zzz", None, None),
+                        ],
+                    }),
+                },
+            ],
+        },
+    );
+    store_wf(&s, &w);
+    held_since(&s, &w, &h, 3 * DAY);
+
+    let (_, v) = ask(&s, &h).await;
+    let e = &v["workflows"][0];
+    assert!(e["fires_at"].is_null(), "{v}");
+    let blocked = e["blocked_by"].as_array().unwrap();
+    assert_eq!(blocked.len(), 1, "{v}");
+    assert_eq!(blocked[0]["value"], "aaa", "{v}");
+    assert_eq!(blocked[0]["negated"], true, "{v}");
+    assert!(e["conditions"][0].get("negated").is_none(), "{v}");
+}
+
 /// True now but the last pass has not seen it yet: no row, so the count starts
 /// from this very moment (`since` null) and the date is now plus the delay.
 /// Reading writes nothing.
