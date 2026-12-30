@@ -199,7 +199,8 @@ impl PieceMem {
 
     /// Bytes the pieces in flight and the writes in progress may come to.
     pub fn committed(&self) -> u64 {
-        self.reserved.load(Ordering::Relaxed) + self.writing()
+        // In this order, as in `try_reserve`.
+        self.reserved.load(Ordering::Acquire) + self.writing()
     }
 
     pub fn budget(&self) -> u64 {
@@ -225,10 +226,11 @@ impl PieceMem {
     /// pieces as there were starts in that window.
     fn try_reserve(&self, size: u64) -> bool {
         let budget = self.budget();
-        let writing = self.writing();
         self.reserved
             .try_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
-                let committed = reserved + writing;
+                // Read after `reserved`: a piece going from one to the other is
+                // then seen in both for a moment, never in neither.
+                let committed = reserved + self.writing();
                 (budget == 0 || committed == 0 || committed + size <= budget)
                     .then_some(reserved + size)
             })
@@ -405,7 +407,8 @@ fn apply(c: &AtomicU64, d: i64) {
     if d >= 0 {
         c.fetch_add(d as u64, Ordering::Relaxed);
     } else {
-        c.fetch_sub(d.unsigned_abs(), Ordering::Relaxed);
+        // Release: who reads `reserved` without a piece sees it in `writing`.
+        c.fetch_sub(d.unsigned_abs(), Ordering::Release);
     }
 }
 
@@ -519,6 +522,9 @@ pub struct TakenPiece {
     /// Where each sender connected from when the piece was taken: one may be gone
     /// by the time the piece is found bad.
     pub addrs: Vec<(Owner, std::net::IpAddr)>,
+    /// Its place in the engine's download memory budget, to keep until the
+    /// write is over.
+    pub hold: Option<WriteHold>,
 }
 
 /// One block of a failed piece: which slot, who sent it, its hash.
@@ -1400,6 +1406,10 @@ impl PiecePicker {
         if !ready {
             return None;
         }
+        // Counted as being written before it stops counting as in flight: other
+        // torrents start pieces without this lock, and would take its place.
+        let size = self.pending.get(&piece)?.piece_size as u64;
+        let hold = self.mem.as_ref().map(|m| m.hold_write(size));
         let p = self.drop_pending(piece)?;
         self.writing.insert(piece);
         let addrs = p
@@ -1413,6 +1423,7 @@ impl PiecePicker {
             block_size: p.block_size,
             block_src: p.block_src,
             addrs,
+            hold,
         })
     }
 
@@ -2264,15 +2275,14 @@ mod receive_block_tests {
 
         p.receive_block(0, 0, &[1u8; 16384]);
         p.receive_block(0, 16384, &[1u8; 16384]);
-        let data = p.take_piece_data(0).unwrap();
-        let hold = p.mem().unwrap().hold_write(data.len() as u64);
+        let taken = p.take_piece(0).unwrap();
         assert_eq!(
             mem.committed(),
             2 * 32768,
             "taken for its write, still counted"
         );
         assert!(!p.may_start(32768), "a slow disk keeps the budget spent");
-        drop(hold);
+        drop(taken);
         assert_eq!(mem.committed(), 32768);
         assert!(p.may_start(32768), "the write returned: room again");
 

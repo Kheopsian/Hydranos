@@ -1113,7 +1113,7 @@ async fn drive_runs(
             }
 
             let taken = { picker.lock().unwrap().take_piece(index) };
-            let taken = match taken {
+            let mut taken = match taken {
                 Some(d) => d,
                 None => continue,
             };
@@ -1122,9 +1122,11 @@ async fn drive_runs(
             // judged as the peer path judges it.
             let shared = !taken.senders.is_empty();
             let piece_data = taken.data.clone();
+            let writing = taken.hold.take();
             let t_commit = std::time::Instant::now();
             let outcome =
-                crate::peer::download::commit_piece_outcome(t, disk, index, piece_data).await;
+                crate::peer::download::commit_piece_outcome(t, disk, index, piece_data, writing)
+                    .await;
             add_ns(&ws.t_commit, t_commit);
             use crate::peer::download::Commit;
             match outcome {

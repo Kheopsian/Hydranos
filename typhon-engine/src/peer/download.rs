@@ -1022,7 +1022,7 @@ impl DownloadState {
             // Taken here and not when the work starts: dropped before its first
             // turn, it must still give the piece and the memory back.
             let reserved = WriteEnds(self.torrent.clone(), index);
-            let writing = picker.lock().unwrap().mem().map(|m| m.hold_write(len));
+            let writing = taken.hold.take();
             let (torrent, disk) = (self.torrent.clone(), self.disk.clone());
             let (owner, addr) = (self.owner, self.addr);
             return Some(async move {
@@ -1129,18 +1129,27 @@ pub async fn commit_piece(
     index: u32,
     piece_data: impl Into<PieceBytes>,
 ) -> bool {
-    commit(torrent, disk, index, piece_data.into()).await == Commit::Owned
+    let piece_data = piece_data.into();
+    let Some(picker) = torrent.picker.get() else {
+        return false;
+    };
+    let len = piece_data.len() as u64;
+    let writing = picker.lock().unwrap().mem().map(|m| m.hold_write(len));
+    commit_piece_outcome(torrent, disk, index, piece_data, writing).await == Commit::Owned
 }
 
 /// `commit_piece`, saying how it ended: a hash that does not match is not a
-/// disk that refused, and the webseed answers for only one of them.
+/// disk that refused, and the webseed answers for only one of them. `writing` is
+/// the piece's place in the memory budget (`TakenPiece::hold`).
 pub async fn commit_piece_outcome(
     torrent: &Arc<TorrentState>,
     disk: &Arc<DiskManager>,
     index: u32,
     piece_data: PieceBytes,
+    writing: Option<piece_picker::WriteHold>,
 ) -> Commit {
-    commit(torrent, disk, index, piece_data).await
+    let reserved = WriteEnds(torrent.clone(), index);
+    commit_held(torrent, disk, index, piece_data, reserved, writing).await
 }
 
 /// What the picker is told once a piece from peers was committed: who sent the
@@ -1233,22 +1242,7 @@ impl Drop for WriteEnds {
     }
 }
 
-async fn commit(
-    torrent: &Arc<TorrentState>,
-    disk: &Arc<DiskManager>,
-    index: u32,
-    piece_data: PieceBytes,
-) -> Commit {
-    let len = piece_data.len() as u64;
-    let Some(picker) = torrent.picker.get() else {
-        return Commit::Failed;
-    };
-    let writing = picker.lock().unwrap().mem().map(|m| m.hold_write(len));
-    let reserved = WriteEnds(torrent.clone(), index);
-    commit_held(torrent, disk, index, piece_data, reserved, writing).await
-}
-
-/// `commit`, given what the piece holds until this returns or is cancelled:
+/// `commit_piece_outcome`, given what the piece holds until this returns or is cancelled:
 /// the picker keeps it back from every source, and the engine's download
 /// budget counts its bytes.
 async fn commit_held(
