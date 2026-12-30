@@ -241,6 +241,24 @@ export function torrentList(ask: Ask) {
       if (!busy && filtered.value !== null && !inHand()) void load();
     },
 
+    /** The rows from one place to another, both included. Null when they cannot be read. */
+    async between(first: number, last: number): Promise<readonly Torrent[] | null> {
+      const start = first - offset.value;
+      if (start >= 0 && last - offset.value < rows.value.length)
+        return rows.value.slice(start, last - offset.value + 1);
+      const query = question();
+      query.set("offset", String(first));
+      query.set("limit", String(last - first + 1));
+      try {
+        return (await ask(query)).rows;
+      } catch {
+        // Said under the list, until it can be read again.
+        failed.value = true;
+        plan(REFRESH_SOON_MS);
+        return null;
+      }
+    },
+
     retry: () => void load(),
 
     changed,

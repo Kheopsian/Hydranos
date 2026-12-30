@@ -12,6 +12,8 @@ export class ApiError extends Error {
     /** The daemon's words, when it gave any. */
     readonly reason?: string,
     readonly retryAfter?: number,
+    /** What the daemon said besides the message. */
+    readonly body?: Record<string, unknown>,
   ) {
     super(reason ?? `HTTP ${status}`);
   }
@@ -36,14 +38,15 @@ async function read<T>(res: Response): Promise<T> {
   if (res.ok) return (await res.json()) as T;
   let reason: string | undefined;
   let retryAfter: number | undefined;
+  let body: Record<string, unknown> | undefined;
   try {
-    const body = (await res.json()) as { error?: unknown; retry_after?: unknown };
+    body = (await res.json()) as Record<string, unknown>;
     if (typeof body.error === "string") reason = body.error;
     if (typeof body.retry_after === "number") retryAfter = body.retry_after;
   } catch {
     // Not JSON, a proxy's error page for example: the status says enough.
   }
-  throw new ApiError(res.status, reason, retryAfter);
+  throw new ApiError(res.status, reason, retryAfter, body);
 }
 
 /** A request that needs no key: setup, sign-in, startup. */

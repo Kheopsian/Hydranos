@@ -2,9 +2,11 @@ import { api } from "../api/client";
 import { onFrame, status } from "../api/stream";
 import type { TorrentPage, TorrentStats } from "../api/types";
 import { torrentList } from "./list";
+import { torrentPicks } from "./selection";
 
 /** Kept between visits, so the page opens on what it last showed. */
 export const hoard = torrentList((query) => api<TorrentPage>(`/api/hoard/page?${query}`));
+export const hoardPicks = torrentPicks(hoard, "hoard");
 
 interface Frame {
   mode: string;

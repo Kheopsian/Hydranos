@@ -30,7 +30,7 @@ export function FilterSheet({ list }: { list: TorrentList }) {
           <h1 class="text-lg font-semibold">{t("filter.title")}</h1>
           <button
             type="button"
-            aria-label={t("filter.close")}
+            aria-label={t("common.close")}
             onClick={close}
             class="flex h-14 w-14 cursor-pointer items-center justify-center text-muted"
           >

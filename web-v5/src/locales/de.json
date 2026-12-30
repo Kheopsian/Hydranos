@@ -51,7 +51,6 @@
   "torrent.error": "Fehler",
   "torrent.seed_only": "Nur seeden",
   "filter.title": "Filter",
-  "filter.close": "Schließen",
   "filter.status": "Status",
   "filter.trackers": "Tracker",
   "filter.categories": "Kategorien",
@@ -74,5 +73,14 @@
   "setup.submit": "Konto erstellen",
   "setup.mismatch": "Die beiden Passwörter stimmen nicht überein.",
   "config.theme": "Design",
-  "config.language": "Sprache"
+  "config.language": "Sprache",
+  "common.cancel": "Abbrechen",
+  "common.close": "Schließen",
+  "action.stop": "Stoppen",
+  "action.start": "Starten",
+  "action.pin": "Download erzwingen",
+  "action.unpin": "Erzwingen beenden",
+  "action.announce": "Announce",
+  "action.recheck": "Neu prüfen",
+  "task.remove": "Entfernen"
 }

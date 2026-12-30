@@ -51,7 +51,6 @@
   "torrent.error": "Fout",
   "torrent.seed_only": "Alleen seeden",
   "filter.title": "Filters",
-  "filter.close": "Sluiten",
   "filter.status": "Status",
   "filter.trackers": "Trackers",
   "filter.categories": "Categorieën",
@@ -74,5 +73,14 @@
   "setup.submit": "Account aanmaken",
   "setup.mismatch": "De wachtwoorden komen niet overeen.",
   "config.theme": "Thema",
-  "config.language": "Taal"
+  "config.language": "Taal",
+  "common.cancel": "Annuleren",
+  "common.close": "Sluiten",
+  "action.stop": "Stoppen",
+  "action.start": "Starten",
+  "action.pin": "Download forceren",
+  "action.unpin": "Forceren stoppen",
+  "action.announce": "Announce",
+  "action.recheck": "Opnieuw controleren",
+  "task.remove": "Verwijderen"
 }
