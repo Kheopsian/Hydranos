@@ -77,3 +77,26 @@ test("only the last choice of a setting reports a refusal", async () => {
   await expect(kept).resolves.toBeUndefined();
   await expect(other).rejects.toThrow("no");
 });
+
+test("a late answer does not undo a newer change from another device", async () => {
+  let answer = () => {};
+  api.mockImplementation(() => new Promise<void>((done) => (answer = done)));
+  const done = save("theme", "daylight");
+  await vi.waitFor(() => expect(api).toHaveBeenCalled());
+  receive({ theme: "daylight" });
+  receive({ theme: "abyss" });
+  answer();
+  await done;
+  expect(settings.value.theme).toBe("abyss");
+});
+
+test("a frame from before the change does not undo it", async () => {
+  let answer = () => {};
+  api.mockImplementation(() => new Promise<void>((done) => (answer = done)));
+  const done = save("theme", "daylight");
+  await vi.waitFor(() => expect(api).toHaveBeenCalled());
+  receive({ theme: "abyss", language: "de" });
+  answer();
+  await done;
+  expect(settings.value).toEqual({ theme: "daylight", language: "de" });
+});

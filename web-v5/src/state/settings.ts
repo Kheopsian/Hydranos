@@ -9,6 +9,8 @@ export const saved = signal<Settings>({});
 interface Change {
   name: string;
   value: unknown;
+  /** The stream gave this value while the change was being sent. */
+  streamed: boolean;
 }
 /** The last change of each setting on its way there, already shown. */
 const pending = signal<Readonly<Record<string, Change>>>({});
@@ -22,9 +24,11 @@ export const settings = computed<Settings>(() => {
 
 // One at a time, so that the server ends on the last choice made here.
 let queue: Promise<unknown> = Promise.resolve();
+let sending: Change | null = null;
 
 export function receive(all: Settings): void {
   saved.value = all;
+  if (sending && all[sending.name] === sending.value) sending.streamed = true;
 }
 
 /**
@@ -32,17 +36,20 @@ export function receive(all: Settings): void {
  * choice of a setting: the refusal of one already replaced changes nothing.
  */
 export function save(name: string, value: unknown): Promise<void> {
-  const change: Change = { name, value };
+  const change: Change = { name, value, streamed: false };
   pending.value = { ...pending.value, [name]: change };
   const isLast = () => pending.value[name] === change;
   const sent = queue.then(async () => {
+    sending = change;
     try {
       await api("/api/ui/settings", { method: "PATCH", body: JSON.stringify({ [name]: value }) });
-      // Only this one: the answer may be older than what the stream gave.
-      saved.value = { ...saved.value, [name]: value };
+      // Once the stream gave this value, what it holds now is as new or newer.
+      // Otherwise its last frame may be from before the change.
+      if (!change.streamed) saved.value = { ...saved.value, [name]: value };
     } catch (e) {
       if (isLast()) throw e;
     } finally {
+      sending = null;
       if (isLast()) {
         const { [name]: _, ...rest } = pending.value;
         pending.value = rest;
