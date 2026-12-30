@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Field } from "../src/state/filters";
 import type { Selection, TorrentPicks } from "../src/state/selection";
-import { grown, run, tasks } from "../src/state/tasks";
+import { questions, run, tasks } from "../src/state/tasks";
 
 const list = { changed: vi.fn() };
-const picks = { list, view: "hoard", drop: vi.fn() } as unknown as TorrentPicks;
+const picks = { list, view: "hoard", drop: vi.fn(), relabel: vi.fn() } as unknown as TorrentPicks;
 const all: Selection = { by: "filters", filters: [], matched: 5, except: new Map() };
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 const progress = (over: object) =>
@@ -49,8 +50,8 @@ test("a filter that matches more than was confirmed asks first", async () => {
   asked.mockResolvedValueOnce(grew());
   const refused = run("remove", all, picks);
   await vi.advanceTimersByTimeAsync(0);
-  expect(grown.value[0]?.count).toBe(9);
-  grown.value[0]?.answer(false);
+  expect(questions.value[0]?.count).toBe(9);
+  questions.value[0]?.answer(false);
   expect(await refused).toBe(false);
   expect(asked).toHaveBeenCalledOnce();
 
@@ -60,7 +61,7 @@ test("a filter that matches more than was confirmed asks first", async () => {
     .mockResolvedValue(progress({}));
   const accepted = run("remove", all, picks);
   await vi.advanceTimersByTimeAsync(0);
-  grown.value[0]?.answer(true);
+  questions.value[0]?.answer(true);
   expect(await accepted).toBe(true);
   expect(JSON.parse(String(asked.mock.calls[2]?.[1]?.body)).selection.expect).toBe(9);
 });
@@ -91,14 +92,14 @@ test("two questions wait for their own answers, and say what they are about", as
   const stop = run("stop", all, picks);
   const remove = run("remove", all, picks, { delete_files: true });
   await vi.advanceTimersByTimeAsync(0);
-  expect(grown.value).toMatchObject([
+  expect(questions.value).toMatchObject([
     { action: "stop", deletes: false },
     { action: "remove", deletes: true },
   ]);
-  grown.value[0]?.answer(false);
+  questions.value[0]?.answer(false);
   expect(await stop).toBe(false);
-  expect(grown.value).toHaveLength(1);
-  grown.value[0]?.answer(false);
+  expect(questions.value).toHaveLength(1);
+  questions.value[0]?.answer(false);
   expect(await remove).toBe(false);
   expect(asked).toHaveBeenCalledTimes(2);
   expect(tasks.value).toEqual([]);
@@ -125,4 +126,78 @@ test("a request without an answer may have started, and one that found nothing s
   await run("start", all, picks);
   await vi.advanceTimersByTimeAsync(20_000);
   expect(tasks.value[1]).toMatchObject({ finished: true, total: 0 });
+});
+
+test("labels keep the selection unless its filters look at them", async () => {
+  asked.mockImplementation(async (path) =>
+    path.includes("/jobs/") ? progress({}) : reply(202, { job: "j9", total: 5 }),
+  );
+  const by = (field: Field): Selection => ({
+    by: "filters",
+    filters: [{ field, value: "x" }],
+    matched: 5,
+    except: new Map(),
+  });
+  const tag = { tags: ["keep"], op: "add" as const };
+  await run("tags", by("tracker"), picks, tag, "keep");
+  await run("category", by("tag"), picks, { category: "a" }, "a");
+  expect(picks.drop).not.toHaveBeenCalled();
+  // Torrents enter and leave a state by themselves.
+  for (const field of ["tag", "search", "state", "error_class"] as const)
+    await run("tags", by(field), picks, tag, "keep");
+  await run("category", by("tracker"), picks, { category: "a", move_files: true }, "a");
+  expect(picks.drop).toHaveBeenCalledTimes(5);
+});
+
+test("a label is shown once every torrent has it", async () => {
+  const params = { tags: ["keep"], op: "add" as const };
+  const go = async (end: object) => {
+    asked.mockResolvedValueOnce(reply(202, { job: "t", total: 5 })).mockResolvedValueOnce(progress(end));
+    await run("tags", all, picks, params, "keep");
+    expect(picks.relabel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+  };
+  await go({ tally: { ok: 4, not_here: 1 } });
+  await go({ tally: { ok: 2 }, done: 2, cancelled: true });
+  await go({ tally: { ok: 3, unchanged: 2 } });
+  expect(picks.relabel).toHaveBeenCalledExactlyOnceWith(all, { tag: "keep", on: true });
+});
+
+test("a cancelled move does not ask to go on", async () => {
+  const consent = { items: [{ hash: "h1", agent: "local-hoard" }], files: 2, bytes: 9 };
+  asked
+    .mockResolvedValueOnce(reply(202, { job: "k", total: 5 }))
+    .mockResolvedValueOnce(progress({ done: 1, cancelled: true, tally: { needs_consent: 1 }, consent }));
+  await run("location", all, picks, { location: "/b" }, "/b");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(questions.value).toEqual([]);
+  expect(tasks.value[0]?.tally).toEqual({ left_in_place: 1 });
+});
+
+test("moves that would break hard links are asked about once, then done again for those only", async () => {
+  const consent = { items: [{ hash: "h1", agent: "local-hoard", mode: "hoard" }], files: 2, bytes: 9 };
+  const waits = () => progress({ tally: { moving: 4, needs_consent: 1 }, consent });
+  const params = { location: "/data" };
+  asked.mockResolvedValueOnce(reply(202, { job: "a", total: 5 })).mockResolvedValueOnce(waits());
+  await run("location", all, picks, params, "/data");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(questions.value).toMatchObject([{ kind: "links", count: 1, files: 2, bytes: 9 }]);
+  questions.value[0]?.answer(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tasks.value[0]?.tally).toEqual({ moving: 4, left_in_place: 1 });
+  expect(asked).toHaveBeenCalledTimes(2);
+
+  asked
+    .mockResolvedValueOnce(reply(202, { job: "b", total: 5 }))
+    .mockResolvedValueOnce(waits())
+    .mockResolvedValueOnce(reply(202, { job: "c", total: 1 }))
+    .mockResolvedValue(progress({ total: 1, done: 1, tally: { moving: 1 } }));
+  await run("location", all, picks, params, "/data");
+  await vi.advanceTimersByTimeAsync(500);
+  questions.value[0]?.answer(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(String(asked.mock.calls[4]?.[1]?.body))).toEqual({
+    selection: { items: [{ hash: "h1", agent: "local-hoard" }] },
+    params: { location: "/data", allow_breaking_hardlinks: true },
+  });
 });

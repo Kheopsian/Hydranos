@@ -1,10 +1,11 @@
 import { expect, test, vi } from "vitest";
-import type { Torrent, TorrentPage } from "../src/api/types";
+import type { Facets, Torrent, TorrentPage } from "../src/api/types";
+import { worn } from "../src/state/labels";
 import { torrentList } from "../src/state/list";
 import { asBody, countOf, has, torrentPicks } from "../src/state/selection";
 
 const row = (n: number, agent = "local-hoard") =>
-  ({ info_hash: `h${n}`, agent, name: `torrent ${n}`, total_size: n }) as Torrent;
+  ({ info_hash: `h${n}`, agent, name: `torrent ${n}`, total_size: n, category: "", tags: null }) as Torrent;
 
 function setup(size: number) {
   const ask = vi.fn(async (q: URLSearchParams): Promise<TorrentPage> => {
@@ -153,4 +154,58 @@ test("what was acted on goes, even when the user took rows in or out since", () 
   picks.all();
   picks.drop(one);
   expect(countOf(picks.now.value)).toBe(61);
+});
+
+test("labels put on at the same time are all kept, on those still selected", () => {
+  const { picks } = setup(10);
+  picks.only(1, row(1));
+  picks.flip(2, row(2));
+  const before = picks.now.value;
+  picks.flip(2, row(2));
+  picks.flip(3, row(3));
+  for (const tag of ["a", "b"]) picks.relabel(before, { tag, on: true });
+  const now = picks.now.value;
+  expect(now.by === "rows" && [...now.rows.values()].map((r) => [r.hash, r.tags])).toEqual([
+    ["h1", ["a", "b"]],
+    ["h3", []],
+  ]);
+});
+
+test("what is selected follows its rows when a page is read", () => {
+  const { list, picks } = setup(3);
+  picks.only(1, row(1));
+  list.rows.value = [row(0), { ...row(1), category: "books", save_path: "/b" }];
+  list.pages.value++;
+  const now = picks.now.value;
+  expect(now.by === "rows" && [...now.rows.values()][0]).toMatchObject({ category: "books", folder: "/b" });
+});
+
+test("a torrent taken back in did not get the label", () => {
+  const { picks } = setup(61);
+  picks.all();
+  picks.flip(2, row(2));
+  const sent = picks.now.value;
+  picks.relabel(sent, { tag: "a", on: true });
+  expect(worn(picks.now.value, null, "tag", "a")).toBe(true);
+  picks.flip(2, row(2));
+  expect(worn(picks.now.value, null, "tag", "a")).toBe(false);
+  picks.relabel(sent, { tag: "a", on: true });
+  expect(worn(picks.now.value, null, "tag", "a")).toBe(false);
+});
+
+test("a tick says all, some or none, for rows and for filters", () => {
+  const { list, picks } = setup(61);
+  picks.only(1, { ...row(1), tags: ["a", "b"], category: "x" });
+  picks.flip(2, { ...row(2), tags: ["a"], category: "x" });
+  expect(["a", "b", "c"].map((x) => worn(picks.now.value, null, "tag", x))).toEqual([true, "mixed", false]);
+  expect(worn(picks.now.value, null, "category", "x")).toBe(true);
+
+  const facets = { uncategorized: 0, category: { x: 61 }, tag: { a: 61, b: 4 } } as unknown as Facets;
+  picks.all();
+  expect(["a", "b", "c"].map((x) => worn(picks.now.value, facets, "tag", x))).toEqual([true, "mixed", false]);
+  expect(worn(picks.now.value, facets, "category", "x")).toBe(true);
+  // Counted without the tag filter: 61 have "a", but not the same 61.
+  list.filters.value = [{ field: "tag", value: "b" }];
+  picks.all();
+  expect(["a", "b"].map((x) => worn(picks.now.value, facets, "tag", x))).toEqual(["mixed", true]);
 });

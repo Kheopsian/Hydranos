@@ -6,7 +6,10 @@ import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
-import { Menu } from "../../menu";
+import { Dialog } from "../../dialog";
+import { Menu, MENU_ITEM } from "../../menu";
+import { CategoryChoice, TagChoice } from "./labels";
+import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
 
 interface Props {
@@ -23,8 +26,11 @@ const MORE: readonly { action: Action; label: Key }[] = [
   { action: "recheck", label: "action.recheck" },
 ];
 
-function Buttons({ picks, up }: Props & { up?: boolean }) {
+function Buttons({ picks, phone }: Props & { phone?: boolean }) {
   const removing = useSignal<Selection | null>(null);
+  const moving = useSignal<Selection | null>(null);
+  /** On a phone, the labels get a sheet of their own. */
+  const sheet = useSignal<"category" | "tags" | null>(null);
   const none = countOf(picks.now.value) === 0;
   const button = (action: Action, label: Key) => (
     <button
@@ -36,37 +42,76 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
       {t(label)}
     </button>
   );
+  const move = () => (moving.value = picks.now.value);
+  const entry = (label: Key, onClick: () => void, shown = "") => (
+    <li key={label} class={shown}>
+      <button
+        type="button"
+        disabled={none}
+        onClick={onClick}
+        class={MENU_ITEM}
+      >
+        {t(label)}
+      </button>
+    </li>
+  );
+  const opens = (label: Key) => (
+    <>
+      {t(label)}
+      <ChevronDown size={14} aria-hidden="true" />
+    </>
+  );
   return (
     <>
       {button("stop", "action.stop")}
       {button("reannounce", "action.announce")}
+      {!phone && (
+        <>
+          <Menu class={BUTTON} label={opens("torrent.category")}>
+            {(close) => <CategoryChoice picks={picks} close={close} />}
+          </Menu>
+          <Menu class={BUTTON} label={opens("torrent.tags")}>
+            {() => <TagChoice picks={picks} />}
+          </Menu>
+          <button type="button" disabled={none} onClick={move} class={`${BUTTON} @max-[62rem]/bar:hidden`}>
+            {t("action.move")}
+          </button>
+        </>
+      )}
       <Menu
-        up={up}
+        up={phone}
         class={`${BUTTON} w-full`}
         label={
           <>
             {t("action.more")}
-            <ChevronDown size={14} class={up ? "rotate-180" : ""} aria-hidden="true" />
+            <ChevronDown size={14} class={phone ? "rotate-180" : ""} aria-hidden="true" />
           </>
         }
       >
         {(close) => (
           <ul>
-            {MORE.map(({ action, label }) => (
-              <li key={action}>
-                <button
-                  type="button"
-                  disabled={none}
-                  onClick={() => {
-                    close();
-                    void run(action, picks.now.value, picks);
-                  }}
-                  class="h-11 w-full cursor-pointer rounded-md px-2 text-left text-[0.8125rem] font-semibold hover:bg-raised md:h-8"
-                >
-                  {t(label)}
-                </button>
-              </li>
-            ))}
+            {phone &&
+              (["category", "tags"] as const).map((which) =>
+                entry(`torrent.${which}`, () => {
+                  close();
+                  sheet.value = which;
+                }),
+              )}
+            {/* The bar has no room for it on a phone, or beside the filter panel. */}
+            {entry(
+              "action.move",
+              () => {
+                close();
+                move();
+              },
+              phone ? "" : "hidden @max-[62rem]/bar:block",
+            )}
+            {MORE.map(({ action, label }) =>
+              entry(label, () => {
+                close();
+                void run(action, picks.now.value, picks);
+              }),
+            )}
           </ul>
         )}
       </Menu>
@@ -78,6 +123,21 @@ function Buttons({ picks, up }: Props & { up?: boolean }) {
       >
         {t("action.remove")}
       </button>
+      {sheet.value && (
+        <Dialog
+          title={t(`torrent.${sheet.value}`)}
+          onClose={() => (sheet.value = null)}
+        >
+          {sheet.value === "category" ? (
+            <CategoryChoice picks={picks} close={() => (sheet.value = null)} />
+          ) : (
+            <TagChoice picks={picks} />
+          )}
+        </Dialog>
+      )}
+      {moving.value && (
+        <MoveDialog picks={picks} selection={moving.value} onClose={() => (moving.value = null)} />
+      )}
       {removing.value && (
         <RemoveDialog
           picks={picks}
@@ -102,7 +162,7 @@ function Summary({ picks, children }: Props & { children?: ComponentChildren }) 
         <span class="font-semibold whitespace-nowrap">
           {t("selection.count", { count: n, n: count(n) })}
         </span>
-        <span class="text-[0.8125rem] whitespace-nowrap text-muted">
+        <span class="text-[0.8125rem] whitespace-nowrap text-muted @max-[62rem]/bar:hidden">
           {size === null
             ? t(now.by === "filters" && now.filters.length ? "selection.matching" : "selection.everything")
             : bytes(size)}
@@ -148,11 +208,13 @@ export function ActionBar(props: Props) {
     [],
   );
   return (
-    <div class="-my-1 flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-accent bg-accent/20 py-1 pr-1 pl-3.5">
-      <Summary {...props} />
-      <div class="ml-auto flex flex-wrap items-center gap-2">
-        <Buttons {...props} />
-        <Leave picks={props.picks} />
+    <div class="@container/bar relative z-20 -my-1 shrink-0">
+      <div class="flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-accent bg-accent/20 py-1 pr-1 pl-3.5">
+        <Summary {...props} />
+        <div class="ml-auto flex flex-wrap items-center gap-2">
+          <Buttons {...props} />
+          <Leave picks={props.picks} />
+        </div>
       </div>
     </div>
   );
@@ -172,7 +234,7 @@ export function PhoneSummary(props: Props) {
 export function PhoneActions(props: Props) {
   return (
     <div class="grid shrink-0 grid-cols-4 gap-2 *:min-w-0">
-      <Buttons {...props} up />
+      <Buttons {...props} phone />
     </div>
   );
 }

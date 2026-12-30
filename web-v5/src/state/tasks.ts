@@ -1,8 +1,19 @@
 import { signal } from "@preact/signals";
 import { api, ApiError } from "../api/client";
-import { asBody, countOf, type Selection, type TorrentPicks } from "./selection";
+import type { Field } from "./filters";
+import { asBody, countOf, type Label, type Selection, type TorrentPicks } from "./selection";
 
-export type Action = "stop" | "start" | "pin" | "unpin" | "reannounce" | "recheck" | "remove";
+export type Action =
+  | "stop"
+  | "start"
+  | "pin"
+  | "unpin"
+  | "reannounce"
+  | "recheck"
+  | "remove"
+  | "category"
+  | "tags"
+  | "location";
 
 /** The daemon's account of an action on several torrents. */
 export interface Progress {
@@ -14,12 +25,27 @@ export interface Progress {
   errors: string[];
   finished: boolean;
   cancelled: boolean;
+  /** Moves that would break hard links, and wait for a yes. */
+  consent?: { items: { hash: string; agent: string }[]; files: number; bytes: number };
+}
+/** What an action takes besides the torrents, as the daemon names it. */
+export interface Params {
+  delete_files?: boolean;
+  tags?: string[];
+  op?: "add" | "remove";
+  category?: string;
+  move_files?: boolean;
+  location?: string;
+  allow_breaking_hardlinks?: boolean;
 }
 export interface Task extends Progress {
   id: number;
   /** The daemon's name for it, once it has started. */
   job?: string;
   action: Action;
+  params: Params;
+  /** The tag, the category or the folder. */
+  about?: string;
   /** The daemon refused it, no longer knows it, or does not answer. */
   trouble?: string;
   /** Sent, and maybe received: nobody knows whether it runs. */
@@ -28,17 +54,16 @@ export interface Task extends Progress {
   uncancelled?: string;
 }
 
-/** The filters match more torrents than the user was told: asked before going on. */
-export interface Grown {
-  action: Action;
-  deletes: boolean;
-  count: number;
-  answer: (go: boolean) => void;
-}
+type Question =
+  /** The filters match more torrents than the user was told. */
+  | { kind: "grown"; action: Action; deletes: boolean; count: number }
+  /** A move to another disk leaves the other names of the files behind. */
+  | { kind: "links"; action: Action; about?: string; count: number; files: number; bytes: number };
+export type Asked = Question & { answer: (go: boolean) => void };
 
 export const tasks = signal<readonly Task[]>([]);
 /** Asked one after the other. */
-export const grown = signal<readonly Grown[]>([]);
+export const questions = signal<readonly Asked[]>([]);
 
 /** Outcomes with nothing left to read or do. */
 const PLAIN = ["ok", "unchanged", "queued", "in_flight"];
@@ -76,7 +101,17 @@ export async function cancel({ id, job }: Task) {
   }
 }
 
-async function follow(id: number, job: string, picks: TorrentPicks) {
+interface Order {
+  action: Action;
+  body: ReturnType<typeof asBody>;
+  params: Params;
+  total: number;
+  about?: string;
+  /** What it was asked for, unless it is a second go. */
+  selection?: Selection;
+}
+
+async function follow(id: number, job: string, order: Order, picks: TorrentPicks) {
   let misses = 0;
   for (let pause = 150; ; pause = Math.min(POLL_MS, pause * 1.5)) {
     await wait(pause);
@@ -85,7 +120,10 @@ async function follow(id: number, job: string, picks: TorrentPicks) {
       misses = 0;
       // Its id is the daemon's: the task keeps its own.
       change(id, { ...now, id, trouble: undefined });
-      if (now.finished) break;
+      if (now.finished) {
+        relabel(order, now, picks);
+        break;
+      }
     } catch (e) {
       // Refused for good, or only out of reach for now.
       const over = e instanceof ApiError && e.status < 500;
@@ -94,6 +132,7 @@ async function follow(id: number, job: string, picks: TorrentPicks) {
     }
   }
   picks.list.changed();
+  await settleLinks(id, order, picks);
   const task = tasks.value.find((t) => t.id === id);
   if (task && plain(task)) {
     await wait(LINGER_MS);
@@ -101,31 +140,59 @@ async function follow(id: number, job: string, picks: TorrentPicks) {
   }
 }
 
-async function ask(question: Omit<Grown, "answer">): Promise<boolean> {
-  let mine: Grown | undefined;
+/** Show the new label on what is selected, once every torrent has it. */
+function relabel({ action, params, selection }: Order, end: Progress, picks: TorrentPicks) {
+  const { ok = 0, unchanged = 0 } = end.tally;
+  // Otherwise nobody knows which: the list says it when it is read again.
+  if (!selection || end.cancelled || ok + unchanged < end.total) return;
+  const labels: Label[] =
+    action === "tags"
+      ? (params.tags ?? []).map((tag) => ({ tag, on: params.op === "add" }))
+      : action === "category" && !params.move_files
+        ? [{ category: params.category ?? "" }]
+        : [];
+  for (const label of labels) picks.relabel(selection, label);
+}
+
+/** Ask once about every move that would break hard links, and do those again on a yes. */
+async function settleLinks(id: number, order: Order, picks: TorrentPicks) {
+  const task = tasks.value.find((t) => t.id === id);
+  if (!task?.consent?.items.length) return;
+  const { items, files, bytes } = task.consent;
+  const { action, about } = order;
+  // Cancelled: it must not start again.
+  const go = !task.cancelled && (await ask({ kind: "links", action, about, count: items.length, files, bytes }));
+  const { needs_consent = 0, ...tally } = task.tally;
+  change(id, { tally: go ? tally : { ...tally, left_in_place: needs_consent } });
+  if (!go) return;
+  // The second task tells the rest.
+  if (!task.failed && !Object.values(tally).some(Boolean)) dismiss(id);
+  const body = { items: items.map(({ hash, agent }) => ({ hash, agent })) };
+  const params = { ...order.params, allow_breaking_hardlinks: true };
+  void start({ action, about, body, params, total: items.length }, picks);
+}
+
+async function ask(question: Question): Promise<boolean> {
+  let mine: Asked | undefined;
   const go = await new Promise<boolean>((answer) => {
     mine = { ...question, answer };
-    grown.value = [...grown.value, mine];
+    questions.value = [...questions.value, mine];
   });
-  grown.value = grown.value.filter((q) => q !== mine);
+  questions.value = questions.value.filter((q) => q !== mine);
   return go;
 }
 
 let last = 0;
 
-/** Start an action on a selection. False when it did not start. */
-export async function run(
-  action: Action,
-  selection: Selection,
-  picks: TorrentPicks,
-  params: { delete_files?: boolean } = {},
-): Promise<boolean> {
-  const body = asBody(selection, picks.view);
+async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
+  const { action, body, params, about } = order;
   const id = ++last;
   const task: Task = {
     id,
     action,
-    total: countOf(selection),
+    params,
+    about,
+    total: order.total,
     done: 0,
     tally: {},
     failed: 0,
@@ -142,15 +209,12 @@ export async function run(
         body: JSON.stringify({ selection: body, params }),
       });
       change(id, { job, total });
-      // The action can change what the filters match: the next one would reach
-      // torrents the user never saw selected.
-      if (action === "remove" || selection.by === "filters") picks.drop(selection);
-      void follow(id, job, picks);
+      void follow(id, job, order, picks);
       return true;
     } catch (e) {
       const count = e instanceof ApiError && e.status === 409 ? e.body?.count : undefined;
       if (typeof count === "number" && "expect" in body) {
-        if (!(await ask({ action, deletes: params.delete_files === true, count }))) {
+        if (!(await ask({ kind: "grown", action, deletes: params.delete_files === true, count }))) {
           dismiss(id);
           return false;
         }
@@ -164,4 +228,32 @@ export async function run(
       return false;
     }
   }
+}
+
+/** Filters whose answer only a label or another tracker changes. The others move by themselves. */
+const STEADY: readonly Field[] = ["tracker", "category", "tag"];
+
+/**
+ * Whether what is selected is still what the user saw once the action started.
+ * If the filters can match others by then, the next one would reach torrents
+ * that were never selected.
+ */
+function lasts(action: Action, selection: Selection, params: Params): boolean {
+  if (selection.by === "rows") return action !== "remove";
+  const touched = action === "tags" ? "tag" : action === "category" && !params.move_files ? action : null;
+  return touched !== null && selection.filters.every((f) => STEADY.includes(f.field) && f.field !== touched);
+}
+
+/** Start an action on a selection. False when it did not start. */
+export async function run(
+  action: Action,
+  selection: Selection,
+  picks: TorrentPicks,
+  params: Params = {},
+  about?: string,
+): Promise<boolean> {
+  const body = asBody(selection, picks.view);
+  const started = await start({ action, body, params, about, selection, total: countOf(selection) }, picks);
+  if (started && !lasts(action, selection, params)) picks.drop(selection);
+  return started;
 }

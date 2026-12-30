@@ -93,6 +93,8 @@ export function torrentList(ask: Ask) {
   const rows = signal<readonly Torrent[]>([]);
   /** The place of `rows[0]` in the list. */
   const offset = signal(0);
+  /** Pages read so far. Live figures change `rows` too, but not the labels in them. */
+  const pages = signal(0);
   /** Null until the first answer. */
   const filtered = signal<number | null>(null);
   /** The whole library, other nodes included. Null until the first answer. */
@@ -159,6 +161,7 @@ export function torrentList(ask: Ask) {
         batch(() => {
           rows.value = page.rows;
           offset.value = from;
+          pages.value++;
           filtered.value = page.filtered;
           total.value = page.total;
           if (page.facets) {
@@ -220,6 +223,7 @@ export function torrentList(ask: Ask) {
     whole,
     rows,
     offset,
+    pages,
     filtered,
     total,
     failed,

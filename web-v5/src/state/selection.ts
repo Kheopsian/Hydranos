@@ -9,13 +9,24 @@ export interface Picked {
   agent: string;
   name: string;
   size: number;
+  category: string;
+  tags: readonly string[];
+  folder: string;
 }
 type Rows = ReadonlyMap<string, Picked>;
 
 export type Selection =
   | { by: "rows"; rows: Rows }
   /** Every torrent the filters match, seen or not, but those taken out. */
-  | { by: "filters"; filters: Filters; matched: number; except: Rows };
+  | { by: "filters"; filters: Filters; matched: number; except: Rows; put?: Put };
+
+/** Labels given to all of a selection by filters, until the counts say the same. */
+interface Put {
+  category?: string;
+  tags: ReadonlyMap<string, boolean>;
+}
+/** A label that was put on, or a tag taken off. */
+export type Label = { category: string } | { tag: string; on: boolean };
 
 export const NOTHING: Selection = { by: "rows", rows: new Map() };
 
@@ -25,6 +36,9 @@ const picked = (row: Torrent): Picked => ({
   agent: row.agent,
   name: row.name,
   size: row.total_size,
+  category: row.category,
+  tags: row.tags ?? [],
+  folder: row.save_path,
 });
 const asRows = (rows: readonly Torrent[]): Rows => new Map(rows.map((r) => [idOf(r), picked(r)]));
 
@@ -37,8 +51,11 @@ export const has = (s: Selection, row: Torrent) =>
 /** Take a torrent in, or out when it is in. */
 export function flipped(s: Selection, row: Torrent): Selection {
   const some = new Map(s.by === "rows" ? s.rows : s.except);
-  if (!some.delete(idOf(row))) some.set(idOf(row), picked(row));
-  return s.by === "rows" ? { by: "rows", rows: some } : { ...s, except: some };
+  const was = some.delete(idOf(row));
+  if (!was) some.set(idOf(row), picked(row));
+  if (s.by === "rows") return { by: "rows", rows: some };
+  // One that comes back did not get the labels the others did.
+  return { ...s, except: some, put: was ? undefined : s.put };
 }
 
 /** The selection as the daemon reads it. `expect` is the count the user saw. */
@@ -114,6 +131,17 @@ export function torrentPicks(list: TorrentList, view: string) {
     if (next.place !== was.place || id !== was.id) spot.value = { place: next.place, id };
   });
 
+  // What is selected follows its rows: a move or another client changes them.
+  effect(() => {
+    list.pages.value;
+    untracked(() => {
+      const { value } = now;
+      if (value.by !== "rows" || !value.rows.size) return;
+      const read = list.rows.value.filter((row) => value.rows.has(idOf(row)));
+      if (read.length) now.value = { by: "rows", rows: new Map([...value.rows, ...asRows(read)]) };
+    });
+  });
+
   /**
    * The rows from one spot to another. Places alone would be wrong once the
    * list moved: the ends must be the rows the user went to.
@@ -165,6 +193,33 @@ export function torrentPicks(list: TorrentList, view: string) {
       const rows = new Map([...value.rows].filter(([id]) => !selection.rows.has(id)));
       if (!rows.size) clear();
       else if (rows.size < value.rows.size) now.value = { by: "rows", rows };
+    },
+
+    /** These torrents got a label: the next menu must say so for those still selected. */
+    relabel(changed: Selection, label: Label) {
+      const { value } = now;
+      if (value.by === "filters") {
+        if (changed.by !== "filters" || changed.filters !== value.filters) return;
+        // Taken back in since: it did not get the label.
+        if ([...changed.except.keys()].some((id) => !value.except.has(id))) return;
+        const put: Put = value.put ?? { tags: new Map() };
+        now.value = {
+          ...value,
+          put:
+            "tag" in label
+              ? { ...put, tags: new Map(put.tags).set(label.tag, label.on) }
+              : { ...put, category: label.category },
+        };
+        return;
+      }
+      if (changed.by !== "rows") return;
+      const next = (row: Picked): Picked => {
+        if (!("tag" in label)) return { ...row, category: label.category };
+        const others = row.tags.filter((x) => x !== label.tag);
+        return { ...row, tags: label.on ? [...others, label.tag] : others };
+      };
+      const rows = [...value.rows].map(([id, row]) => [id, changed.rows.has(id) ? next(row) : row] as const);
+      now.value = { by: "rows", rows: new Map(rows) };
     },
 
     only(place: number, row: Torrent) {

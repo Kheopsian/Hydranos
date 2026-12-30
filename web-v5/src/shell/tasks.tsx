@@ -1,7 +1,7 @@
 import { X } from "lucide-preact";
-import { count } from "../format";
+import { bytes, count } from "../format";
 import { type Key, t } from "../i18n";
-import { type Action, cancel, dismiss, grown, type Task, tasks } from "../state/tasks";
+import { type Action, type Asked, cancel, dismiss, questions, type Task, tasks } from "../state/tasks";
 import { Dialog, DialogButton } from "../ui/dialog";
 
 const NAMES: Record<Action, Key> = {
@@ -12,6 +12,9 @@ const NAMES: Record<Action, Key> = {
   reannounce: "action.announce",
   recheck: "action.recheck",
   remove: "task.remove",
+  category: "torrent.category",
+  tags: "torrent.tags",
+  location: "task.move",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",
@@ -22,6 +25,10 @@ const OUTCOMES: Record<string, Key> = {
   skipped: "task.skipped",
   not_here: "task.not_here",
   failed: "task.failed",
+  moving: "task.moving",
+  graduating: "task.graduating",
+  needs_consent: "task.needs_consent",
+  left_in_place: "task.left_in_place",
 };
 /** Errors shown; the daemon keeps a hundred. */
 const SHOWN = 5;
@@ -44,13 +51,18 @@ function account(task: Task): string {
     .join(", ");
 }
 
+const name = ({ action, about }: { action: Action; about?: string }) =>
+  about ? t("task.about", { action: t(NAMES[action]), about }) : t(NAMES[action]);
+
 function Card({ task }: { task: Task }) {
   const { total, done, finished } = task;
   const trouble = task.trouble ?? task.uncancelled;
   return (
     <li class="pointer-events-auto rounded-xl border border-line-strong bg-raised p-3 pr-1.5 shadow-lg">
       <div class="flex items-center gap-2">
-        <p class="min-w-0 flex-1 font-semibold">{t(NAMES[task.action])}</p>
+        <p class="min-w-0 flex-1 truncate font-semibold" title={task.about}>
+          {name(task)}
+        </p>
         {finished ? (
           <button
             type="button"
@@ -75,7 +87,7 @@ function Card({ task }: { task: Task }) {
         <progress
           max={total || 1}
           value={done}
-          aria-label={t(NAMES[task.action])}
+          aria-label={name(task)}
           class="mt-1.5 mr-1.5 block h-1.5 w-[calc(100%-0.375rem)] appearance-none overflow-hidden rounded-full bg-line [&::-moz-progress-bar]:bg-accent [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-accent"
         />
       )}
@@ -97,10 +109,41 @@ function Card({ task }: { task: Task }) {
   );
 }
 
+function Question({ asked }: { asked: Asked }) {
+  const { count: many, answer } = asked;
+  const n = count(many);
+  const grown = asked.kind === "grown";
+  const danger = grown && asked.deletes;
+  return (
+    <Dialog
+      title={t(grown ? "task.grown" : "task.links", { count: many, n })}
+      onClose={() => answer(false)}
+      footer={
+        <>
+          <DialogButton tone="plain" autofocus onClick={() => answer(false)}>
+            {t(grown ? "common.cancel" : "task.links_leave")}
+          </DialogButton>
+          <DialogButton tone={danger ? "danger" : "main"} onClick={() => answer(true)}>
+            {grown
+              ? t("task.grown_go", { action: t(danger ? "remove.go_delete" : NAMES[asked.action]), n })
+              : t("task.links_go")}
+          </DialogButton>
+        </>
+      }
+    >
+      {!grown && <p class="mb-2 font-semibold wrap-anywhere">{name(asked)}</p>}
+      <p class="text-muted">
+        {grown
+          ? t("task.grown_hint")
+          : t("task.links_hint", { count: asked.files, files: count(asked.files), size: bytes(asked.bytes) })}
+      </p>
+    </Dialog>
+  );
+}
+
 /** The actions that run, on every page until they are read. On a phone, above the buttons that start them. */
 export function Tasks() {
-  const [more] = grown.value;
-  const verb = more && t(more.deletes ? "remove.go_delete" : NAMES[more.action]);
+  const [asked] = questions.value;
   return (
     <>
       <ul class="pointer-events-none fixed right-4 bottom-36 z-15 flex max-h-[60dvh] w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto md:bottom-4">
@@ -112,28 +155,10 @@ export function Tasks() {
       <p class="sr-only" role="status">
         {tasks.value
           .filter((task) => task.finished)
-          .map((task) => `${t(NAMES[task.action])}: ${account(task)} ${task.trouble ?? ""}`)
+          .map((task) => `${name(task)}: ${account(task)} ${task.trouble ?? ""}`)
           .join(". ")}
       </p>
-      {more && (
-        <Dialog
-          key={more}
-          title={t("task.grown", { count: more.count, n: count(more.count) })}
-          onClose={() => more.answer(false)}
-          footer={
-            <>
-              <DialogButton tone="plain" autofocus onClick={() => more.answer(false)}>
-                {t("common.cancel")}
-              </DialogButton>
-              <DialogButton tone={more.deletes ? "danger" : "main"} onClick={() => more.answer(true)}>
-                {t("task.grown_go", { action: verb ?? "", n: count(more.count) })}
-              </DialogButton>
-            </>
-          }
-        >
-          <p class="text-muted">{t("task.grown_hint")}</p>
-        </Dialog>
-      )}
+      {asked && <Question key={asked} asked={asked} />}
     </>
   );
 }
