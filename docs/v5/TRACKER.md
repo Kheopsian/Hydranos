@@ -92,14 +92,14 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection. No right-click menu yet |
+| Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 | Recheck, reannounce | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 | Copy passkey, edit trackers, replace announce URL | todo | | |
 | Change category, with or without moving files | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
 | Set location | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection. The folder is typed, no browser yet |
 | Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
-| Speed limits, share limits | todo | | |
-| Sequential, first and last piece first, seed only | todo | | |
+| Speed limits, share limits | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
+| Sequential, first and last piece first, seed only | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
 | Duplicate or move to another engine or node | todo | | |
 | Export: .torrent files, hash list, CSV | todo | | |
 | Remove, with or without files | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
