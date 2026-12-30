@@ -95,9 +95,9 @@ find something missing.
 | Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection. No right-click menu yet |
 | Recheck, reannounce | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 | Copy passkey, edit trackers, replace announce URL | todo | | |
-| Change category, with or without moving files | todo | | |
-| Set location | todo | | |
-| Tags | todo | | |
+| Change category, with or without moving files | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
+| Set location | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection. The folder is typed, no browser yet |
+| Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
 | Speed limits, share limits | todo | | |
 | Sequential, first and last piece first, seed only | todo | | |
 | Duplicate or move to another engine or node | todo | | |
