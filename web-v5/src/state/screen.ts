@@ -9,6 +9,7 @@ function matches(query: string) {
 
 // The breakpoints of styles.css, for what a class cannot decide.
 export const phone = matches("(width < 48rem)");
+export const narrow = matches("(width < 64rem)");
 export const wide = matches("(width >= 90rem)");
 export const full = matches("(width >= 120rem)");
 export const huge = matches("(width >= 150rem)");

@@ -9,11 +9,18 @@ export interface Category {
   mode: "race" | "hoard";
   /** The category it moves to after the race. */
   graduate_to?: string;
+  /** What another category sends here is deleted once it has seeded enough. */
+  transit?: boolean;
+  /** What is added to it never downloads. */
+  seed_only?: boolean;
   /** With any of these, each new torrent goes to one of several engines. */
   targets?: string[];
   spread?: string;
   reserve_bytes?: number;
 }
+
+/** Where torrents can go after the race: a Hoard category that has a folder. */
+export const homesIn = (known: readonly Category[]) => known.filter((c) => c.mode === "hoard" && c.save_path).map((c) => c.name);
 
 /** Null until they are read. The last ones stay while they are read again. */
 export const categories = signal<readonly Category[] | null>(null);
