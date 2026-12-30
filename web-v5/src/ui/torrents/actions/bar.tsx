@@ -85,9 +85,11 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
           <Menu class={BUTTON} label={opens("torrent.category")}>
             {(close) => <CategoryChoice picks={picks} close={close} />}
           </Menu>
-          <Menu class={BUTTON} label={opens("torrent.tags")}>
-            {() => <TagChoice picks={picks} />}
-          </Menu>
+          {picks.marks && (
+            <Menu class={BUTTON} label={opens("torrent.tags")}>
+              {() => <TagChoice picks={picks} />}
+            </Menu>
+          )}
           <button type="button" disabled={none} onClick={() => ask("move")} class={`${BUTTON} @max-[62rem]/bar:hidden`}>
             {t("action.move")}
           </button>
@@ -106,7 +108,7 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
         {(close) => (
           <ul>
             {narrow &&
-              (["category", "tags"] as const).map((which) =>
+              (picks.marks ? (["category", "tags"] as const) : (["category"] as const)).map((which) =>
                 entry(`torrent.${which}`, () => {
                   close();
                   ask(which);

@@ -91,9 +91,11 @@ function useFollowed(picks: TorrentPicks) {
   const what = one ? `${one.agent} ${one.hash}` : n;
   const before = useRef(what);
   const beside = huge.value;
+  const wasBeside = useRef(beside);
   useEffect(() => {
     // The window got smaller: the panel would cover the actions.
-    if (!beside && n > 1) closeTorrent();
+    if (wasBeside.current && !beside && n > 1) closeTorrent();
+    wasBeside.current = beside;
   }, [beside]);
   useEffect(() => {
     // What was selected before the page or the panel opened says nothing.

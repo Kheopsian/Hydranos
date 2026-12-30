@@ -87,7 +87,7 @@ export function CategoryChoice({ picks, close }: { picks: TorrentPicks; close: (
                 <Tick on={on} />
                 <span class="min-w-0 flex-1 truncate">{name || t("filter.no_category")}</span>
                 {on === true && <span class="sr-only">{t("label.current")}</span>}
-                {moves.value && folder && mode !== picks.view && (
+                {folder && mode !== picks.view && (
                   <span class="text-xs font-normal text-muted">{t("label.other_engine")}</span>
                 )}
               </button>

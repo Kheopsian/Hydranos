@@ -181,8 +181,16 @@ export function torrentPicks(list: TorrentList, view: Role) {
     untracked(() => {
       const { value } = now;
       if (value.by !== "rows" || !value.rows.size) return;
-      const read = list.rows.value.filter((row) => value.rows.has(idOf(row)));
-      if (read.length) now.value = { by: "rows", rows: new Map([...value.rows, ...asRows(read)]) };
+      const read = asRows(list.rows.value.filter((row) => value.rows.has(idOf(row))));
+      // The rows are all there is: one that is not in them left for the other
+      // role, or was removed. With filters, it may only have changed state.
+      const all =
+        !list.filters.value.length &&
+        !list.stale.value &&
+        list.offset.value === 0 &&
+        list.rows.value.length === list.filtered.value;
+      if (all && !read.size) clear();
+      else if (all || read.size) now.value = { by: "rows", rows: all ? read : new Map([...value.rows, ...read]) };
     });
   });
 
@@ -218,6 +226,8 @@ export function torrentPicks(list: TorrentList, view: Role) {
   return {
     list,
     view,
+    /** The daemon keeps tags and forced downloads for Hoard alone. */
+    marks: view === "hoard",
     now,
     cursor,
     picking,
