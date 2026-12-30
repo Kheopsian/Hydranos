@@ -7,6 +7,7 @@ import {
   Gauge,
   type LucideIcon,
   Megaphone,
+  PanelRight,
   Pause,
   Play,
   ShieldCheck,
@@ -21,9 +22,10 @@ import { count } from "../../../format";
 import { t } from "../../../i18n";
 import type { Ticked } from "../../../state/labels";
 import { readForced } from "../../../state/limits";
-import { countOf, engineOf, type TorrentPicks } from "../../../state/selection";
+import { countOf, engineOf, type Picked, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
 import { MENU_ITEM, useOutside } from "../../menu";
+import { toList } from "../focus";
 import { CopyChoice } from "./copy";
 import type { Asking } from "./dialogs";
 import { CategoryChoice, TagChoice } from "./labels";
@@ -86,6 +88,7 @@ export function ContextMenu(props: {
   picks: TorrentPicks;
   at: Signal<Point | null>;
   asking: Signal<Asking | null>;
+  onOpen: (torrent: Picked) => void;
 }) {
   const at = props.at.value;
   const n = countOf(props.picks.now.value);
@@ -97,7 +100,7 @@ export function ContextMenu(props: {
   return <Open key={at} {...props} at={at} close={() => (props.at.value = null)} />;
 }
 
-function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | null>; close: () => void }) {
+function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | null>; onOpen: (torrent: Picked) => void; close: () => void }) {
   const { picks, at } = props;
   const now = picks.now.value;
   const rows = now.by === "rows" ? [...now.rows.values()] : null;
@@ -110,7 +113,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
 
   const close = () => {
     props.close();
-    document.querySelector<HTMLElement>("[role=grid]")?.focus({ preventScroll: true });
+    toList();
   };
   useEffect(() => {
     box.current?.querySelector<HTMLElement>("[data-panel]")?.focus({ preventScroll: true });
@@ -237,6 +240,14 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
       <Floating at={at} otherwise={at.x} class="w-64" label={t("selection.count", { count: n, n: count(n) })}>
         {!one && (
           <p class="px-2 pt-1 text-xs font-semibold text-muted">{t("selection.count", { count: n, n: count(n) })}</p>
+        )}
+        {one && (
+          <ul class="border-b border-line pb-2">
+            {line(PanelRight, t("panel.open"), () => {
+              close();
+              props.onOpen(one);
+            }, { end: t("panel.open_key") })}
+          </ul>
         )}
         <ul>
           {stopped && line(Play, t("action.start"), act("start"))}

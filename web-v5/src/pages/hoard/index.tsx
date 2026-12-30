@@ -1,18 +1,20 @@
 import { type Signal, useSignal } from "@preact/signals";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { status } from "../../api/stream";
 import { count } from "../../format";
 import { type Key, t } from "../../i18n";
 import { hoard, hoardPicks, watchHoard } from "../../state/hoard";
 import { countOf } from "../../state/selection";
 import { byRole } from "../../state/roles";
-import { phone, wide } from "../../state/screen";
+import { closeTorrent, opened, openTorrent } from "../../state/route";
+import { huge, phone, wide } from "../../state/screen";
 import { ContextMenu, type Point } from "../../ui/torrents/actions/context";
 import { ActionDialogs, type Asking } from "../../ui/torrents/actions/dialogs";
 import { ActionBar, PhoneActions, PhoneSummary } from "../../ui/torrents/actions/bar";
 import { Chips, ClearAll, FilterBar, useKeptFocus } from "../../ui/torrents/filters/bar";
 import { FilterPanel } from "../../ui/torrents/filters/panel";
 import { FilterSheet } from "../../ui/torrents/filters/sheet";
+import { TorrentPanel } from "../../ui/torrents/panel";
 import { TorrentRows } from "../../ui/torrents/rows";
 import { SortMenu } from "../../ui/torrents/sort-menu";
 
@@ -77,14 +79,33 @@ function Bar({ picking, asking }: { picking: boolean; asking: Signal<Asking | nu
   return wide.value ? <Figures /> : <FilterBar list={hoard} />;
 }
 
+/** The panel shows what is selected next, and makes room for the actions on several. */
+function useFollowed() {
+  const now = hoardPicks.now.value;
+  const n = countOf(now);
+  const [one] = n === 1 && now.by === "rows" ? now.rows.values() : [];
+  const what = one ? `${one.agent} ${one.hash}` : n;
+  const before = useRef(what);
+  useEffect(() => {
+    // What was selected before the page or the panel opened says nothing.
+    if (what === before.current) return;
+    before.current = what;
+    if (!opened.peek()) return;
+    if (one) openTorrent(one);
+    else if (n > 1 && !huge.value) closeTorrent();
+  }, [what]);
+}
+
 export function Hoard() {
   useEffect(watchHoard, []);
   const picking = hoardPicks.picking.value || countOf(hoardPicks.now.value) > 0;
   const asking = useSignal<Asking | null>(null);
   const menu = useSignal<Point | null>(null);
+  const torrent = opened.value;
+  useFollowed();
   return (
     <>
-      <div class="flex h-full gap-5">
+      <div class="relative flex h-full gap-5">
         {wide.value && <FilterPanel list={hoard} />}
         <div class="flex min-w-0 flex-1 flex-col gap-3">
           <Bar picking={picking} asking={asking} />
@@ -94,12 +115,15 @@ export function Hoard() {
             label={t("nav.hoard")}
             empty={<Empty />}
             onMenu={(at) => (menu.value = at)}
+            onOpen={openTorrent}
+            onEscape={() => (opened.value ? closeTorrent() : hoardPicks.clear())}
             onRemove={() => (asking.value = { about: "remove", selection: hoardPicks.now.value })}
           />
           {phone.value && picking && <PhoneActions picks={hoardPicks} asking={asking} />}
         </div>
+        {torrent && <TorrentPanel picks={hoardPicks} at={torrent} onClose={closeTorrent} />}
       </div>
-      <ContextMenu picks={hoardPicks} at={menu} asking={asking} />
+      <ContextMenu picks={hoardPicks} at={menu} asking={asking} onOpen={openTorrent} />
       <ActionDialogs picks={hoardPicks} asking={asking} />
     </>
   );

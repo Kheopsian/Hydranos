@@ -27,14 +27,10 @@ function hits(): Hit[] {
   ];
 }
 
-/** Show the torrent in its list, or every match. */
+/** Open the torrent, or list every match. */
 function go({ role, row }: Hit) {
-  if (role === "hoard") {
-    // By its hash: the name shown can be the folder's, which is not searched.
-    const value = row?.info_hash ?? search.found.value?.text ?? "";
-    hoard.filterBy([{ field: "search", value }]);
-  }
-  location.hash = linkTo(role);
+  if (role === "hoard" && !row) hoard.filterBy([{ field: "search", value: search.found.value?.text ?? "" }]);
+  location.hash = linkTo(role, role === "hoard" && row ? { hash: row.info_hash, agent: row.agent } : undefined);
 }
 
 const TINT = { race: "text-race", hoard: "text-hoard" } as const;

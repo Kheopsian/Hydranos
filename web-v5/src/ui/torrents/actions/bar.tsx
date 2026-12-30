@@ -1,12 +1,12 @@
 import type { Signal } from "@preact/signals";
 import { ChevronDown, X } from "lucide-preact";
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
 import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import { countOf, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
 import { Menu, MENU_ITEM } from "../../menu";
+import { useListAfter } from "../focus";
 import type { Asking } from "./dialogs";
 import { CategoryChoice, TagChoice } from "./labels";
 
@@ -20,19 +20,32 @@ interface Asked extends Props {
 const BUTTON =
   "flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 text-[0.8125rem] font-semibold whitespace-nowrap hover:bg-raised disabled:cursor-default disabled:opacity-60 md:h-8.5";
 
-const MORE: readonly { action: Action; label: Key }[] = [
-  { action: "start", label: "action.start" },
-  { action: "pin", label: "action.pin" },
-  { action: "unpin", label: "action.unpin" },
-  { action: "recheck", label: "action.recheck" },
-];
+const LABELS = {
+  stop: "action.stop",
+  reannounce: "action.announce",
+  start: "action.start",
+  pin: "action.pin",
+  unpin: "action.unpin",
+  recheck: "action.recheck",
+} as const satisfies Partial<Record<Action, Key>>;
+type Plain = keyof typeof LABELS;
+const MORE: readonly Plain[] = ["start", "pin", "unpin", "recheck"];
 
-function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
+/** In a narrow place, the labels and the move go under More. */
+export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | "panel" }) {
+  const phone = narrow === "phone";
   const none = countOf(picks.now.value) === 0;
   const { value } = picks.now;
   const one = value.by === "rows" && value.rows.size === 1;
+  const stopped = value.by === "rows" && !none && [...value.rows.values()].every((r) => r.stopped === true);
+  const shown: readonly Plain[] = [
+    stopped ? "start" : "stop",
+    ...(narrow === "panel" ? (["recheck"] as const) : []),
+    "reannounce",
+  ];
   const button = (action: Action, label: Key) => (
     <button
+      key={action}
       type="button"
       disabled={none}
       onClick={() => void run(action, picks.now.value, picks)}
@@ -62,9 +75,8 @@ function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
   );
   return (
     <>
-      {button("stop", "action.stop")}
-      {button("reannounce", "action.announce")}
-      {!phone && (
+      {shown.map((action) => button(action, LABELS[action]))}
+      {!narrow && (
         <>
           <Menu class={BUTTON} label={opens("torrent.category")}>
             {(close) => <CategoryChoice picks={picks} close={close} />}
@@ -89,7 +101,7 @@ function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
       >
         {(close) => (
           <ul>
-            {phone &&
+            {narrow &&
               (["category", "tags"] as const).map((which) =>
                 entry(`torrent.${which}`, () => {
                   close();
@@ -103,7 +115,7 @@ function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
                 close();
                 ask("move");
               },
-              phone ? "" : "hidden @max-[62rem]/bar:block",
+              narrow ? "" : "hidden @max-[62rem]/bar:block",
             )}
             {entry("limit.menu", () => {
               close();
@@ -114,8 +126,8 @@ function Buttons({ picks, asking, phone }: Asked & { phone?: boolean }) {
                 close();
                 ask("copy");
               })}
-            {MORE.map(({ action, label }) =>
-              entry(label, () => {
+            {MORE.filter((action) => !shown.includes(action)).map((action) =>
+              entry(LABELS[action], () => {
                 close();
                 void run(action, picks.now.value, picks);
               }),
@@ -184,15 +196,7 @@ function Leave({ picks }: Props) {
 
 /** In the place of the filters, so the table does not move when a row is pressed. */
 export function ActionBar(props: Asked) {
-  // It leaves with its buttons: the keyboard goes on in the table.
-  useEffect(
-    () => () =>
-      queueMicrotask(() => {
-        if (document.activeElement !== document.body) return;
-        document.querySelector<HTMLElement>("[role=grid]")?.focus({ preventScroll: true });
-      }),
-    [],
-  );
+  useListAfter();
   return (
     <div class="@container/bar relative z-20 -my-1 shrink-0">
       <div class="flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-accent bg-accent/20 py-1 pr-1 pl-3.5">
@@ -220,7 +224,7 @@ export function PhoneSummary(props: Props) {
 export function PhoneActions(props: Asked) {
   return (
     <div class="grid shrink-0 grid-cols-4 gap-2 *:min-w-0">
-      <Buttons {...props} phone />
+      <Buttons {...props} narrow="phone" />
     </div>
   );
 }

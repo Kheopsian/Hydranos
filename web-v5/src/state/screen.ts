@@ -11,3 +11,4 @@ function matches(query: string) {
 export const phone = matches("(width < 48rem)");
 export const wide = matches("(width >= 90rem)");
 export const full = matches("(width >= 120rem)");
+export const huge = matches("(width >= 150rem)");
