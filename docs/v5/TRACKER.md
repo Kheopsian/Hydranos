@@ -123,7 +123,7 @@ find something missing.
 | Files, magnets, server paths | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
 | Drop files anywhere on the page | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
 | Content preview | doing | https://github.com/Kheopsian/Hydranos/pull/336 | Files only: a magnet has no content yet |
-| Engine, category, default folder | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
+| Engine, category, default folder | doing | https://github.com/Kheopsian/Hydranos/pull/336 | The default folder of an engine is used, not set yet |
 | Magnets waiting for metadata | todo | | |
 | Import from qBittorrent | todo | | |
 | Import from Transmission | todo | | |
