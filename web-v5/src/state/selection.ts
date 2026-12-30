@@ -20,7 +20,7 @@ export interface Picked {
 type Rows = ReadonlyMap<string, Picked>;
 
 /** Its engine here, or null when another node holds it. */
-export const engineOf = ({ agent }: Picked) => (agent.startsWith("local-") ? agent.slice(6) : null);
+export const engineOf = ({ agent }: Pick<Picked, "agent">) => (agent.startsWith("local-") ? agent.slice(6) : null);
 
 export type Selection =
   | { by: "rows"; rows: Rows }
@@ -65,6 +65,31 @@ export function flipped(s: Selection, row: Torrent): Selection {
   if (s.by === "rows") return { by: "rows", rows: some };
   // One that comes back did not get the labels the others did.
   return { ...s, except: some, put: was ? undefined : s.put };
+}
+
+/** The selection once `changed` got a label, for the next menu to say so. */
+function labelled(value: Selection, changed: Selection, label: Label): Selection {
+  if (value.by === "filters") {
+    if (changed.by !== "filters" || changed.filters !== value.filters) return value;
+    // Taken back in since: it did not get the label.
+    if ([...changed.except.keys()].some((id) => !value.except.has(id))) return value;
+    const put: Put = value.put ?? { tags: new Map() };
+    return {
+      ...value,
+      put:
+        "tag" in label
+          ? { ...put, tags: new Map(put.tags).set(label.tag, label.on) }
+          : { ...put, category: label.category },
+    };
+  }
+  if (changed.by !== "rows") return value;
+  const next = (row: Picked): Picked => {
+    if (!("tag" in label)) return { ...row, category: label.category };
+    const others = row.tags.filter((x) => x !== label.tag);
+    return { ...row, tags: label.on ? [...others, label.tag] : others };
+  };
+  const rows = [...value.rows].map(([id, row]) => [id, changed.rows.has(id) ? next(row) : row] as const);
+  return { by: "rows", rows: new Map(rows) };
 }
 
 /** The selection as the daemon reads it. `expect` is the count the user saw. */
@@ -206,29 +231,7 @@ export function torrentPicks(list: TorrentList, view: string) {
 
     /** These torrents got a label: the next menu must say so for those still selected. */
     relabel(changed: Selection, label: Label) {
-      const { value } = now;
-      if (value.by === "filters") {
-        if (changed.by !== "filters" || changed.filters !== value.filters) return;
-        // Taken back in since: it did not get the label.
-        if ([...changed.except.keys()].some((id) => !value.except.has(id))) return;
-        const put: Put = value.put ?? { tags: new Map() };
-        now.value = {
-          ...value,
-          put:
-            "tag" in label
-              ? { ...put, tags: new Map(put.tags).set(label.tag, label.on) }
-              : { ...put, category: label.category },
-        };
-        return;
-      }
-      if (changed.by !== "rows") return;
-      const next = (row: Picked): Picked => {
-        if (!("tag" in label)) return { ...row, category: label.category };
-        const others = row.tags.filter((x) => x !== label.tag);
-        return { ...row, tags: label.on ? [...others, label.tag] : others };
-      };
-      const rows = [...value.rows].map(([id, row]) => [id, changed.rows.has(id) ? next(row) : row] as const);
-      now.value = { by: "rows", rows: new Map(rows) };
+      now.value = labelled(now.value, changed, label);
     },
 
     only(place: number, row: Torrent) {
@@ -279,3 +282,26 @@ export function torrentPicks(list: TorrentList, view: string) {
   };
 }
 export type TorrentPicks = ReturnType<typeof torrentPicks>;
+
+/** The open torrent as a selection of its own, whatever the list has selected. */
+export function onePick(picks: TorrentPicks, dropped: () => void) {
+  const now = signal<Selection>(NOTHING);
+  return {
+    ...picks,
+    now,
+    /** Its row, each time it is read. */
+    follow(row: Torrent) {
+      const next = picked(row);
+      const was = now.value.by === "rows" ? now.value.rows.get(idOf(row)) : undefined;
+      if (JSON.stringify(was) !== JSON.stringify(next)) now.value = { by: "rows", rows: asRows([row]) };
+    },
+    drop(selection: Selection) {
+      picks.drop(selection);
+      dropped();
+    },
+    relabel(changed: Selection, label: Label) {
+      picks.relabel(changed, label);
+      now.value = labelled(now.value, changed, label);
+    },
+  } satisfies TorrentPicks & { follow: unknown };
+}

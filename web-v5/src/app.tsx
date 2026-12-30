@@ -15,22 +15,29 @@ import { Header } from "./shell/header";
 import { SideMenu } from "./shell/menu";
 import { TabBar } from "./shell/tabbar";
 import { Tasks } from "./shell/tasks";
-import { type Page, page } from "./state/route";
+import { opened, type Page, page } from "./state/route";
+import { phone } from "./state/screen";
 
 const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, hoard: Hoard, config: Config, more: More };
 
 function Shell() {
   useEffect(follow, []);
   const Shown = BUILT[page.value] ?? Todo;
+  const covered = phone.value && opened.value !== null;
   return (
     <div class="flex h-dvh">
       <SideMenu />
       <div class="flex min-w-0 flex-1 flex-col">
-        <Header />
+        {/* On a phone, an open torrent covers the page. */}
+        <div inert={covered} class="contents">
+          <Header />
+        </div>
         <main key={page.value} class="min-h-0 flex-1 overflow-y-auto p-4 wide:p-5">
           <Shown />
         </main>
-        <TabBar />
+        <div inert={covered} class="contents">
+          <TabBar />
+        </div>
         <Tasks />
       </div>
     </div>

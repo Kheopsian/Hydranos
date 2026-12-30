@@ -6,6 +6,7 @@ import type { Torrent } from "../../api/types";
 import { bytes, count, decimal, moment, percent, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import { activity } from "../../state/activity";
+import type { Place } from "../../state/detail";
 import { countOf, has, type TorrentPicks } from "../../state/selection";
 import { REACH, type SortKey, type TorrentList } from "../../state/list";
 import { full, phone, wide } from "../../state/screen";
@@ -176,6 +177,10 @@ export function TorrentRows(props: {
   onMenu: (at: { x: number; y: number }) => void;
   /** The key to remove what is selected. */
   onRemove: () => void;
+  onOpen: (torrent: Place) => void;
+  /** A press on one row, which can be the one selected already. */
+  onPress: (torrent: Place) => void;
+  onEscape: () => void;
 }) {
   const { picks } = props;
   const { list } = picks;
@@ -218,12 +223,14 @@ export function TorrentRows(props: {
   const { key, ascending } = list.sort.value;
   useLayoutEffect(() => box.current?.scrollTo(0, 0), [key, ascending, list.filters.value]);
 
+  const escape = useRef(props.onEscape);
+  escape.current = props.onEscape;
   // Wherever the focus is on the page, but in a field or a question.
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       if (e.defaultPrevented || (e.target as Element).closest("input:not([type=checkbox]), select, textarea, dialog, [data-panel]"))
         return;
-      if (e.key === "Escape") picks.clear();
+      if (e.key === "Escape") escape.current();
       else if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey) && !e.altKey && !phone.value) {
         e.preventDefault();
         picks.all();
@@ -236,6 +243,8 @@ export function TorrentRows(props: {
   if (known === null) return list.failed.value ? <Unread list={list} /> : <Loading />;
   if (known === 0) return <div class={`py-20 text-center text-muted ${list.stale.value ? "opacity-50" : ""}`}>{props.empty}</div>;
 
+  const placeOf = (row: Torrent): Place => ({ hash: row.info_hash, agent: row.agent });
+  const open = (row: Torrent) => props.onOpen(placeOf(row));
   const chosen = picks.now.value;
   const cursor = picks.cursor.value;
   const press = (e: MouseEvent, place: number, row: Torrent) => {
@@ -244,7 +253,10 @@ export function TorrentRows(props: {
     (e.currentTarget as Element).closest("table")?.focus({ preventScroll: true });
     if (e.shiftKey) void picks.to(place);
     else if (e.ctrlKey || e.metaKey) picks.flip(place, row);
-    else picks.only(place, row);
+    else {
+      picks.only(place, row);
+      props.onPress(placeOf(row));
+    }
   };
   /** Take the row in when it is not selected. False when there is nothing to act on. */
   const pickFor = (place: number | null) => {
@@ -294,6 +306,13 @@ export function TorrentRows(props: {
       menuByKey();
       return;
     }
+    if (e.key === "Enter") {
+      const row = cursor === null ? undefined : list.rows.value[cursor - list.offset.value];
+      if (cursor === null || !row) return;
+      picks.only(cursor, row);
+      open(row);
+      return;
+    }
     if (e.key === "Delete") {
       if (countOf(picks.now.value) > 0 || pickFor(cursor)) props.onRemove();
       return;
@@ -333,7 +352,7 @@ export function TorrentRows(props: {
         class="min-h-0 overflow-y-auto rounded-xl border border-line bg-surface has-[table:focus-visible]:outline-2 has-[table:focus-visible]:outline-accent"
       >
         {phone.value ? (
-          <ul class={dim} aria-label={props.label}>
+          <ul data-list tabIndex={-1} class={`outline-none ${dim}`} aria-label={props.label}>
             <li aria-hidden="true" style={{ height: px(above) }} />
             {shown.map(({ place, row }) => (
               <li
@@ -356,9 +375,13 @@ export function TorrentRows(props: {
                       <PhoneRow row={row} />
                     </label>
                   ) : (
-                    <div class="flex h-full items-center gap-3 px-3.5">
+                    <button
+                      type="button"
+                      onClick={() => open(row)}
+                      class="flex h-full w-full cursor-pointer items-center gap-3 px-3.5 text-left"
+                    >
                       <PhoneRow row={row} />
-                    </div>
+                    </button>
                   ))}
               </li>
             ))}
@@ -366,6 +389,7 @@ export function TorrentRows(props: {
           </ul>
         ) : (
           <table
+            data-list
             role="grid"
             tabIndex={0}
             aria-label={props.label}
@@ -398,6 +422,12 @@ export function TorrentRows(props: {
                     if (e.shiftKey) e.preventDefault();
                   }}
                   onClick={(e) => row && press(e, place, row)}
+                  onDblClick={(e) => {
+                    if (!row || e.shiftKey || e.ctrlKey || e.metaKey) return;
+                    // The second press marks a word.
+                    getSelection()?.removeAllRanges();
+                    open(row);
+                  }}
                   class={`cursor-default ${row && has(chosen, row) ? "bg-accent/20" : "hover:bg-raised/50"} ${place === cursor ? "in-focus-visible:outline-2 in-focus-visible:-outline-offset-2 in-focus-visible:outline-accent" : ""}`}
                 >
                   {COLUMNS.map((c) => (

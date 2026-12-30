@@ -150,3 +150,110 @@ export interface TorrentStats {
   checking_progress: number | null;
   check_queued: boolean;
 }
+
+/**
+ * One tracker. The daemon keeps one result for all those of a torrent, so each
+ * of them says the same. Times in seconds, -1 when not known.
+ */
+export interface TrackerState {
+  url: string;
+  endpoints: {
+    status: "ok" | "error" | "never";
+    message: string;
+    /** The last one that worked. */
+    last_announce: number;
+    /** 0 is due, or long past: neither a stop nor a failure clears it. */
+    next_announce: number;
+    /** How long the queue can be before the first one. */
+    next_announce_eta_max: number;
+  }[];
+}
+
+export interface Peer {
+  ip: string;
+  port: number;
+  client: string;
+  dl_rate: number;
+  ul_rate: number;
+  total_download: number;
+  total_upload: number;
+  /** 0 to 1. */
+  progress: number;
+  /** One letter each. */
+  flags: string;
+}
+
+/** /api/hoard/torrents/:hash. Limits in bytes per second, 0 for none. */
+export interface Detail {
+  name: string;
+  state: string;
+  total_size: number;
+  total_download: number;
+  total_upload: number;
+  progress: number;
+  checking_progress: number | null;
+  check_queued: boolean;
+  torrent_error: boolean;
+  torrent_error_msg: string;
+  tracker_error: boolean;
+  tracker_host: string;
+  category: string;
+  /** When each of its tags was set. */
+  tag_since: Record<string, number>;
+  save_path: string;
+  /** The folder it was asked for, when another torrent's files were in the way. */
+  isolated_from: string | null;
+  seed_only: boolean;
+  num_seeds: number;
+  num_peers: number;
+  swarm_seeds: number;
+  swarm_leechers: number;
+  /** A tracker has said how many they are. */
+  swarm_counted: boolean;
+  dht_swarm_seeds: number | null;
+  dht_swarm_leechers: number | null;
+  /** The estimate is a floor. */
+  dht_swarm_saturated: boolean;
+  added_time: number;
+  completed_time: number;
+  seeding_time: number;
+  upload_rate: number;
+  download_rate: number;
+  avg_upload_rate: number;
+  avg_download_rate: number;
+  ratio: number;
+  /** Null when the engine cannot tell. */
+  pieces_have: number | null;
+  pieces_total: number;
+  piece_length: number;
+  upload_limit: number;
+  download_limit: number;
+  engine_upload_limit: number;
+  engine_download_limit: number;
+  /** Its own, then the ones that hold. -2 is the engine's, -1 is none, times in minutes. */
+  share_limits: {
+    ratio_limit: number;
+    seeding_time_limit: number;
+    inactive_seeding_time_limit: number;
+    effective: { ratio: number; seeding_time: number; inactive_seeding_time: number };
+    action: "stop" | "remove" | "remove_with_files";
+  };
+  trackers: TrackerState[];
+  peers: Peer[];
+}
+
+export interface TorrentFile {
+  /** What the daemon calls it; the list can be in another order. */
+  index: number;
+  path: string;
+  size: number;
+  /** Null when the engine cannot tell. */
+  done: number | null;
+  /** 1, 6 or 7: first, the highest. */
+  priority: number;
+  checking: boolean;
+}
+export interface TorrentFiles {
+  files: TorrentFile[];
+  complete: boolean;
+}

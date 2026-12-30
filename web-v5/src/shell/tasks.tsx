@@ -150,7 +150,7 @@ export function Tasks() {
   const [asked] = questions.value;
   return (
     <>
-      <ul class="pointer-events-none fixed right-4 bottom-36 z-15 flex max-h-[60dvh] w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto md:bottom-4">
+      <ul class="pointer-events-none fixed right-4 bottom-36 z-15 md:z-28 flex max-h-[60dvh] w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto md:bottom-4">
         {tasks.value.map((task) => (
           <Card key={task.id} task={task} />
         ))}
