@@ -10,6 +10,8 @@
 //! not undo each other; `null` removes one. Each change goes to the open pages
 //! as a `ui_settings` frame of `/api/events`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::extract::{DefaultBodyLimit, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -41,10 +43,26 @@ fn read(store: &Store) -> anyhow::Result<Map<String, Value>> {
 }
 
 /// The settings as a frame of `/api/events`, or `None` when the store cannot
-/// be read: the page keeps those it has.
+/// be read: the page keeps those it has, and the stream asks again.
 pub fn frame(state: &AppState) -> Option<Value> {
-    let settings = read(&*state.store.read().ok()?).ok()?;
-    Some(serde_json::json!({"event": "ui_settings", "data": settings}))
+    // Every open page asks each second until it gets them: said once.
+    static UNREADABLE: AtomicBool = AtomicBool::new(false);
+    let settings = match state.store.read() {
+        Ok(store) => read(&store),
+        Err(_) => Err(anyhow::anyhow!("store lock")),
+    };
+    match settings {
+        Ok(settings) => {
+            UNREADABLE.store(false, Ordering::Relaxed);
+            Some(serde_json::json!({"event": "ui_settings", "data": settings}))
+        }
+        Err(e) => {
+            if !UNREADABLE.swap(true, Ordering::Relaxed) {
+                tracing::warn!("cannot read the interface settings for the open pages: {e}");
+            }
+            None
+        }
+    }
 }
 
 fn refuse(code: StatusCode, why: impl std::fmt::Display) -> Response {

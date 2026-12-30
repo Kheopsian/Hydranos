@@ -186,6 +186,42 @@ async fn a_page_listens_before_it_reads() {
     assert_eq!(listening.await.unwrap(), 1);
 }
 
+/// Settings the store could not give, when a page connects or after a change,
+/// are sent once it can, with no other change to wake the page.
+#[tokio::test]
+async fn an_unreadable_store_only_delays_the_settings() {
+    async fn until(page: &mut (impl Stream<Item = String> + Unpin), wanted: &str, times: usize) {
+        let mut seen = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while seen.matches(wanted).count() < times {
+                seen += &page.next().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never got {wanted}"));
+    }
+    let s = st("ui-unreadable");
+    let store = |sql: &str| {
+        s.state.store.lock().unwrap().execute_batch_for_tests(sql);
+    };
+    let breaks = "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ui_settings', x'ff');";
+
+    store(breaks);
+    let mut page = open_page(&s).await;
+    // Past the read made on connecting, and one of the live loop.
+    until(&mut page, "status_snapshot", 3).await;
+    store(r#"UPDATE app_settings SET value = '{"theme":"abyss"}' WHERE key = 'ui_settings';"#);
+    let frame = r#"{"data":{"theme":"abyss"},"event":"ui_settings"}"#;
+    until(&mut page, frame, 1).await;
+
+    store(breaks);
+    s.state.ui_settings.send_replace(());
+    until(&mut page, "status_snapshot", 2).await;
+    store(r#"UPDATE app_settings SET value = '{"theme":"daylight"}' WHERE key = 'ui_settings';"#);
+    let frame = r#"{"data":{"theme":"daylight"},"event":"ui_settings"}"#;
+    until(&mut page, frame, 1).await;
+}
+
 /// Through the real router: the stream gives the settings when a page
 /// connects, then each change made by another device.
 #[tokio::test]
