@@ -16,6 +16,7 @@ export interface EngineStats {
 export interface Engine {
   id: string;
   role: string;
+  network?: "standard" | "i2p";
   listening: boolean;
   stats: EngineStats;
   /** The two sides of the lifetime ratio, null until first measured. */

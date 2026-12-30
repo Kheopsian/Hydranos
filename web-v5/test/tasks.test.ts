@@ -66,6 +66,29 @@ test("a filter that matches more than was confirmed asks first", async () => {
   expect(JSON.parse(String(asked.mock.calls[2]?.[1]?.body)).selection.expect).toBe(9);
 });
 
+test("the second question says it too when files here are deleted in the end", async () => {
+  asked
+    .mockResolvedValueOnce(reply(409, { error: "grew", reason: "grew", count: 9, expected: 5 }))
+    .mockResolvedValueOnce(reply(409, { error: "grew", reason: "grew", count: 9, expected: 5 }));
+  for (const [then, deletes] of [["remove", true], ["keep", false]] as const) {
+    const started = run("handoff", all, picks, { node: "nas", engine: "hoard", then });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(questions.value[0]).toMatchObject({ kind: "grown", deletes });
+    questions.value[0]?.answer(false);
+    expect(await started).toBe(false);
+  }
+});
+
+test("a torrent that left its engine is no longer selected", async () => {
+  const rows: Selection = { by: "rows", rows: new Map() };
+  for (const [action, kept] of [["move-engine", false], ["node-move", false], ["copy", true], ["handoff", true]] as const) {
+    asked.mockResolvedValueOnce(reply(202, { job: "j", total: 1 })).mockResolvedValue(progress({}));
+    await run(action, rows, picks);
+    expect(vi.mocked(picks.drop).mock.calls.length).toBe(kept ? 0 : 1);
+    vi.mocked(picks.drop).mockClear();
+  }
+});
+
 test("a refusal and a forgotten task both say why", async () => {
   asked.mockResolvedValueOnce(reply(400, { error: "bad" }));
   expect(await run("stop", all, picks)).toBe(false);

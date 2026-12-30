@@ -17,7 +17,12 @@ export type Action =
   | "limits"
   | "share_limits"
   | "download_order"
-  | "seed_only";
+  | "seed_only"
+  | "copy"
+  | "move-engine"
+  | "handoff"
+  | "node-fetch"
+  | "node-move";
 
 /** The daemon's account of an action on several torrents. */
 export interface Progress {
@@ -51,6 +56,12 @@ export interface Params {
   sequential?: boolean;
   first_last_piece?: boolean;
   seed_only?: boolean;
+  /** Where it goes: an engine, here or on a node. */
+  engine?: string;
+  node?: string;
+  from_engine?: string;
+  /** What becomes of the copy here once the node has it. */
+  then?: "keep" | "remove";
 }
 export interface Task extends Progress {
   id: number;
@@ -114,6 +125,9 @@ export async function cancel({ id, job }: Task) {
     if (!(e instanceof ApiError && e.status === 404)) change(id, { uncancelled: words(e) });
   }
 }
+
+/** Files here go with it, now or once a node has them. */
+const deletes = (params: Params) => params.delete_files === true || params.then === "remove";
 
 interface Order {
   action: Action;
@@ -228,7 +242,7 @@ async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
     } catch (e) {
       const count = e instanceof ApiError && e.status === 409 ? e.body?.count : undefined;
       if (typeof count === "number" && "expect" in body) {
-        if (!(await ask({ kind: "grown", action, deletes: params.delete_files === true, count }))) {
+        if (!(await ask({ kind: "grown", action, deletes: deletes(params), count }))) {
           dismiss(id);
           return false;
         }
@@ -247,6 +261,9 @@ async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
 /** Filters whose answer only a label or another tracker changes. The others move by themselves. */
 const STEADY: readonly Field[] = ["tracker", "category", "tag"];
 
+/** After these, a row is no longer where it was. */
+const GONE: readonly Action[] = ["remove", "move-engine", "node-move"];
+
 /** Actions that change nothing the steady filters look at, but their own field. */
 const QUIET: Partial<Record<Action, Field | null>> = {
   tags: "tag",
@@ -263,7 +280,7 @@ const QUIET: Partial<Record<Action, Field | null>> = {
  * that were never selected.
  */
 function lasts(action: Action, selection: Selection, params: Params): boolean {
-  if (selection.by === "rows") return action !== "remove";
+  if (selection.by === "rows") return !GONE.includes(action);
   const touched = QUIET[action];
   if (touched === undefined || params.move_files) return false;
   return selection.filters.every((f) => STEADY.includes(f.field) && f.field !== touched);

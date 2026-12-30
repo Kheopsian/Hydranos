@@ -7,6 +7,7 @@ import { hoard, hoardPicks, watchHoard } from "../../state/hoard";
 import { countOf } from "../../state/selection";
 import { byRole } from "../../state/roles";
 import { closeTorrent, opened, openTorrent } from "../../state/route";
+import { readNodes } from "../../state/send";
 import { huge, phone, wide } from "../../state/screen";
 import { ContextMenu, type Point } from "../../ui/torrents/actions/context";
 import { ActionDialogs, type Asking } from "../../ui/torrents/actions/dialogs";
@@ -103,6 +104,8 @@ function useFollowed() {
 
 export function Hoard() {
   useEffect(watchHoard, []);
+  // Whether there are any decides what the menus offer.
+  useEffect(() => void readNodes(), []);
   const picking = hoardPicks.picking.value || countOf(hoardPicks.now.value) > 0;
   const asking = useSignal<Asking | null>(null);
   const menu = useSignal<Point | null>(null);

@@ -2,31 +2,37 @@ import type { Signal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import { t } from "../../../i18n";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
+import type { Target } from "../../../state/send";
 import { Dialog } from "../../dialog";
 import { CopyChoice } from "./copy";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice, LimitDialog } from "./limits";
 import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
+import { LeaveDialog, SendChoice } from "./send";
 
 /**
  * What is asked, and the selection it was asked for. Limits, a move and a removal
  * act on that one; the lists stay open, and follow what is selected now.
  */
 export interface Asking {
-  about: "category" | "tags" | "order" | "copy" | "limits" | "share_limits" | "move" | "remove";
+  about: "category" | "tags" | "order" | "engine" | "copy" | "limits" | "share_limits" | "move" | "leave" | "remove";
   selection: Selection;
+  /** The engine to leave for. */
+  target?: Target;
 }
+
+const LIVE: readonly (Asking["about"] | undefined)[] = ["category", "tags", "order", "engine"];
 
 /** The questions the bar, the menu and the keyboard open. */
 export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: Signal<Asking | null> }) {
   const now = picks.now.value;
-  const { about, selection } = asking.value ?? {};
+  const { about, selection, target } = asking.value ?? {};
   // What was selected by filters was acted on meanwhile: they may match others by now.
   const gone =
     selection?.by === "filters"
       ? now.by !== "filters" || now.filters !== selection.filters
-      : (about === "category" || about === "tags" || about === "order") && countOf(now) === 0;
+      : LIVE.includes(about) && countOf(now) === 0;
   useEffect(() => {
     if (gone) asking.value = null;
   }, [gone]);
@@ -51,6 +57,20 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
           <LimitChoice picks={picks} ask={(kind) => (asking.value = { about: kind, selection: picks.now.value })} />
         </Dialog>
       );
+    case "engine":
+      return (
+        <Dialog key="engine" title={t("send.menu")} onClose={close}>
+          <div class="flex flex-col gap-3">
+            <SendChoice
+              picks={picks}
+              close={close}
+              ask={(target) => (asking.value = { about: "leave", selection: picks.now.value, target })}
+            />
+          </div>
+        </Dialog>
+      );
+    case "leave":
+      return target && <LeaveDialog picks={picks} selection={selection} target={target} onClose={close} />;
     case "copy": {
       const [row] = selection.by === "rows" ? selection.rows.values() : [];
       return (

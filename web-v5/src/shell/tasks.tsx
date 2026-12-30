@@ -19,6 +19,11 @@ const NAMES: Record<Action, Key> = {
   share_limits: "limit.share",
   download_order: "limit.order",
   seed_only: "limit.order",
+  copy: "task.copy",
+  "move-engine": "task.move_engine",
+  handoff: "task.handoff",
+  "node-fetch": "send.bring",
+  "node-move": "task.move_engine",
 };
 const OUTCOMES: Record<string, Key> = {
   ok: "task.ok",
@@ -31,9 +36,11 @@ const OUTCOMES: Record<string, Key> = {
   failed: "task.failed",
   moving: "task.moving",
   graduating: "task.graduating",
+  waiting_node: "task.waiting_node",
   needs_consent: "task.needs_consent",
   left_in_place: "task.left_in_place",
 };
+const BY_NODE: readonly Action[] = ["handoff", "node-fetch"];
 /** Errors shown; the daemon keeps a hundred. */
 const SHOWN = 5;
 
@@ -47,7 +54,8 @@ function account(task: Task): string {
   return [
     task.cancelled && t("task.cancelled", { done: count(done), total: count(total) }),
     ...outcomes.map(([key, n]) => {
-      const say = OUTCOMES[key];
+      // A node was told, or asked: the data comes after.
+      const say = key === "ok" && BY_NODE.includes(task.action) ? "task.data_follows" : OUTCOMES[key];
       return say ? t(say, { count: n, n: count(n) }) : `${key}: ${count(n)}`;
     }),
   ]
@@ -129,7 +137,7 @@ function Question({ asked }: { asked: Asked }) {
           </DialogButton>
           <DialogButton tone={danger ? "danger" : "main"} onClick={() => answer(true)}>
             {grown
-              ? t("task.grown_go", { action: t(danger ? "remove.go_delete" : NAMES[asked.action]), n })
+              ? t("task.grown_go", { action: t(!danger ? NAMES[asked.action] : asked.action === "handoff" ? "send.leave_go" : "remove.go_delete"), n })
               : t("task.links_go")}
           </DialogButton>
         </>

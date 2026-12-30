@@ -100,7 +100,7 @@ find something missing.
 | Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
 | Speed limits, share limits | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
 | Sequential, first and last piece first, seed only | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
-| Duplicate or move to another engine or node | todo | | |
+| Duplicate or move to another engine or node | doing | https://github.com/Kheopsian/Hydranos/pull/333 | Hoard only for now |
 | Export: .torrent files, hash list, CSV | todo | | |
 | Remove, with or without files | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 
