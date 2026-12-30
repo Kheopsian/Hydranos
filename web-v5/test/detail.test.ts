@@ -27,17 +27,20 @@ test("nothing of a passkey is shown", () => {
   expect(cleaned("error sending request for url (https://t.example.org/SECRET/announce): timed out")).not.toContain("SECRET");
 });
 
-test("a tracker nobody has spoken to is not said to work", () => {
-  const of = (status: "ok" | "error" | "never", next_announce: number): TrackerState => ({
-    url: "",
-    endpoints: [{ status, message: "", last_announce: -1, next_announce }],
-  });
-  expect(announces(of("never", -1)).text).toBe("Not announced yet");
-  expect(announces({ url: "", endpoints: [] }).text).toBe("Not announced yet");
-  expect(announces(of("ok", 2280)).text).toBe("Working, 38 min to next");
-  expect(announces(of("ok", 5)).text).toBe("Working, 1 min to next");
-  expect(announces(of("ok", 0)).text).toBe("Working, announcing now");
-  expect(announces(of("error", -1))).toMatchObject({ bad: true, text: "Error" });
+test("announces are said as they are", () => {
+  const of = (status: "ok" | "error" | "never", next_announce: number, next_announce_eta_max = -1): TrackerState[] => [
+    { url: "", endpoints: [{ status, message: "", last_announce: -1, next_announce, next_announce_eta_max }] },
+  ];
+  const say = (trackers: TrackerState[], stopped = false) => announces(trackers, stopped).text;
+  expect(say(of("never", -1))).toBe("Not announced yet");
+  expect(say(of("never", -1, 720))).toBe("Not announced yet, 12 min at most");
+  expect(say([])).toBe("Not announced yet");
+  expect(say(of("ok", 2280))).toBe("Working, 38 min to next");
+  expect(say(of("ok", 5))).toBe("Working, 1 min to next");
+  // The daemon leaves an old deadline there when a torrent stops or a tracker fails.
+  expect(say(of("ok", 0))).toBe("Working");
+  expect(say(of("error", 0))).toBe("Error");
+  expect(say(of("ok", 2280), true)).toBe("None while it is stopped");
 });
 
 test("the narrower limit holds, and 0 is none", () => {
@@ -52,7 +55,9 @@ test("the details complete the row of the list", () => {
   expect(rowOf(at, null)).toBeNull();
   expect(rowOf(at, null, held)).toBe(held);
   expect(rowOf(at, detail, held)).toMatchObject({ name: "new", tags: ["a", "b"], files_absent: true });
-  expect(rowOf(at, detail)).toMatchObject({ info_hash: HASH, files_absent: false });
+  expect(rowOf(at, detail)).toMatchObject({ info_hash: HASH, files_absent: false, tracker_error_class: "" });
+  // Not idle, even if only the list knows why.
+  expect(rowOf(at, { ...detail, tracker_error: true })?.tracker_error_class).toBe("other");
 });
 
 test("the open torrent is acted on alone, whatever the list has selected", () => {

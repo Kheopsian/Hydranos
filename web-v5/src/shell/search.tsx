@@ -7,7 +7,7 @@ import { bytes, count, decimal } from "../format";
 import { t } from "../i18n";
 import { activity } from "../state/activity";
 import { hoard } from "../state/hoard";
-import { linkTo } from "../state/route";
+import { linkTo, openTorrent, page } from "../state/route";
 import { torrentSearch } from "../state/search";
 import { MarkIcon } from "../ui/torrents/mark";
 
@@ -30,7 +30,9 @@ function hits(): Hit[] {
 /** Open the torrent, or list every match. */
 function go({ role, row }: Hit) {
   if (role === "hoard" && !row) hoard.filterBy([{ field: "search", value: search.found.value?.text ?? "" }]);
-  location.hash = linkTo(role, role === "hoard" && row ? { hash: row.info_hash, agent: row.agent } : undefined);
+  const torrent = role === "hoard" && row ? { hash: row.info_hash, agent: row.agent } : undefined;
+  if (torrent && page.peek() === "hoard") openTorrent(torrent);
+  else location.hash = linkTo(role, torrent);
 }
 
 const TINT = { race: "text-race", hoard: "text-hoard" } as const;

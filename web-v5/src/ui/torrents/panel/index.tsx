@@ -9,6 +9,7 @@ import { bytes, count, decimal, moment, NONE, speed, uptime } from "../../../for
 import { t } from "../../../i18n";
 import { activity } from "../../../state/activity";
 import { type Place, readDetail, rowOf } from "../../../state/detail";
+import { torrentFiles } from "../../../state/files";
 import { huge, phone } from "../../../state/screen";
 import { engineOf, onePick, type TorrentPicks } from "../../../state/selection";
 import { Buttons } from "../actions/bar";
@@ -24,6 +25,7 @@ interface Props {
 }
 
 const LOOK_MS = 2000;
+const FILES_MS = 5000;
 /** Peers and files shown under a title of their own, and in a tab. */
 const FEW = 5;
 const MANY = 50;
@@ -38,14 +40,23 @@ const PLACES = {
 
 /** One torrent in detail. It stays open while another one takes its place. */
 export function TorrentPanel(props: Props) {
-  const box = useRef<HTMLElement>(null);
-  useEffect(() => box.current?.focus({ preventScroll: true }), []);
+  const box = useRef<HTMLDivElement>(null);
+  const opening = useRef(true);
+  const which = `${props.at.agent} ${props.at.hash}`;
+  // Also when a search, which leaves with the focus, puts another torrent in it.
+  useEffect(() => {
+    if (!opening.current && document.activeElement !== document.body && !phone.value) return;
+    opening.current = false;
+    box.current?.focus({ preventScroll: true });
+  }, [which]);
   useListAfter();
   return (
-    <aside
+    <div
       ref={box}
       tabIndex={-1}
       data-panel
+      role={phone.value ? "dialog" : "complementary"}
+      aria-modal={phone.value || undefined}
       aria-label={t("panel.label")}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || (e.target as Element).closest("dialog")) return;
@@ -54,12 +65,12 @@ export function TorrentPanel(props: Props) {
       }}
       class={`flex min-h-0 flex-col text-[0.8125rem] outline-none ${PLACES[phone.value ? "phone" : huge.value ? "beside" : "over"]}`}
     >
-      <Open key={`${props.at.agent} ${props.at.hash}`} {...props} />
-    </aside>
+      <Inside key={which} {...props} />
+    </div>
   );
 }
 
-function Open({ picks, at, onClose }: Props) {
+function Inside({ picks, at, onClose }: Props) {
   const engine = engineOf(at);
   const read = usePolled<Detail | "gone" | "away">(async () => {
     if (engine === null) return "away";
@@ -80,9 +91,10 @@ function Open({ picks, at, onClose }: Props) {
   // Removed: another torrent may have taken its place in the panel since.
   const one = useMemo(() => onePick(picks, () => shown.current && onClose()), []);
   const asking = useSignal<Asking | null>(null);
+  // Not at each redraw: a label just given would be undone by what was read before it.
   useLayoutEffect(() => {
     if (row) one.follow(row);
-  });
+  }, [detail ?? held]);
 
   const words =
     data === "gone"
@@ -100,14 +112,14 @@ function Open({ picks, at, onClose }: Props) {
         <div class="flex shrink-0 flex-wrap gap-1.5 px-4.5 pb-3.5 huge:px-6">{actions}</div>
       )}
       <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4.5 pb-4.5 max-md:px-4 max-md:pt-3.5 huge:gap-4.5 huge:px-6">
-        <p role="status" class="text-muted empty:hidden">
+        <p role="status" class="text-muted empty:-mt-3.5 huge:empty:-mt-4.5">
           {words}
         </p>
         {detail?.torrent_error && (
           <div class="rounded-lg bg-alert p-3 text-on-alert">
             <p class="font-semibold">{t("panel.cannot_read")}</p>
             {detail.torrent_error_msg && <p class="wrap-anywhere">{detail.torrent_error_msg}</p>}
-            <p>{t("panel.restore")}</p>
+            <p>{t(row?.files_absent ? "panel.disk_back" : "panel.restore")}</p>
           </div>
         )}
         {row ? (
@@ -161,7 +173,7 @@ function Title({ row, onClose }: { row: Torrent | null; onClose: () => void }) {
 }
 
 function Top({ row, detail }: { row: Torrent; detail: Detail | null }) {
-  const whole = row.progress >= 1;
+  const whole = row.progress >= 1 || row.seed_only === true;
   const figures: readonly { label: string; value: string; tone?: string }[] = [
     { label: t("panel.uploading"), value: speed(row.upload_rate), tone: row.upload_rate ? "text-good" : "" },
     { label: t("panel.uploaded"), value: bytes(detail?.total_upload) },
@@ -190,16 +202,30 @@ type Tab = (typeof TABS)[number];
 let last: Tab = "summary";
 
 function Parts({ row, detail, engine }: { row: Torrent; detail: Detail | null; engine: string | null }) {
+  if (!detail || engine === null) return <Where row={row} detail={detail} />;
+  return <Known row={row} detail={detail} engine={engine} />;
+}
+
+function Known({ row, detail, engine }: { row: Torrent; detail: Detail; engine: string }) {
   const id = useId();
   const tab = useSignal<Tab>(last);
-  const where = <Where row={row} detail={detail} />;
-  if (!detail || engine === null) return where;
   const few = phone.value || huge.value;
   const moving = row.state === "downloading" || row.state === "checking_files";
+  const list = useMemo(() => torrentFiles(row.info_hash, engine), []);
+  const seen = few || tab.value === "files";
+  useEffect(() => {
+    void list.load();
+    const timer = setInterval(() => {
+      if (!document.hidden && (list.due() || (seen && moving))) void list.load();
+    }, FILES_MS);
+    return () => clearInterval(timer);
+  }, [seen, moving]);
+  const where = <Where row={row} detail={detail} />;
+  const stopped = row.state === "stopped";
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
     peers: <Peers peers={detail.peers} first={few ? FEW : MANY} />,
-    files: <Files hash={row.info_hash} engine={engine} moving={moving} first={few ? FEW : MANY} />,
-    trackers: <Trackers trackers={detail.trackers} />,
+    files: <Files list={list} downloads={!detail.seed_only} first={few ? FEW : MANY} />,
+    trackers: <Trackers trackers={detail.trackers} stopped={stopped} />,
   };
   if (few)
     return (
@@ -208,14 +234,18 @@ function Parts({ row, detail, engine }: { row: Torrent; detail: Detail | null; e
         <Section title={t("panel.peers")} n={detail.peers.length}>
           {parts.peers}
         </Section>
-        <Section title={t("panel.files")}>{parts.files}</Section>
+        <Section title={t("panel.files")} n={list.read.value?.files.length}>{parts.files}</Section>
         <Section title={t("panel.where")}>{where}</Section>
         <Section title={t("panel.more")}>
-          <Figures detail={detail} />
+          <Figures hash={row.info_hash} detail={detail} />
         </Section>
       </>
     );
-  const numbers: Partial<Record<Tab, number>> = { peers: detail.peers.length, trackers: detail.trackers.length };
+  const numbers: Partial<Record<Tab, number>> = {
+    peers: detail.peers.length,
+    files: list.read.value?.files.length,
+    trackers: detail.trackers.length,
+  };
   const show = (next: Tab) => (tab.value = last = next);
   const keys = (e: KeyboardEvent) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -249,8 +279,8 @@ function Parts({ row, detail, engine }: { row: Torrent; detail: Detail | null; e
         {tab.value === "summary" ? (
           <>
             {where}
-            <TrackerLines trackers={detail.trackers} />
-            <Figures detail={detail} />
+            <TrackerLines trackers={detail.trackers} stopped={stopped} />
+            <Figures hash={row.info_hash} detail={detail} />
           </>
         ) : (
           parts[tab.value]

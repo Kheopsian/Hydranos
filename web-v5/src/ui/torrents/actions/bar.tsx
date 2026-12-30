@@ -43,9 +43,10 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
     ...(narrow === "panel" ? (["recheck"] as const) : []),
     "reannounce",
   ];
-  const button = (action: Action, label: Key) => (
+  const button = (action: Action, label: Key, place: number) => (
     <button
-      key={action}
+      // Start takes the place of Stop, and keeps the focus.
+      key={place}
       type="button"
       disabled={none}
       onClick={() => void run(action, picks.now.value, picks)}
@@ -75,7 +76,7 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
   );
   return (
     <>
-      {shown.map((action) => button(action, LABELS[action]))}
+      {shown.map((action, i) => button(action, LABELS[action], i))}
       {!narrow && (
         <>
           <Menu class={BUTTON} label={opens("torrent.category")}>

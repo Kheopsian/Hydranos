@@ -86,13 +86,18 @@ function useFollowed() {
   const [one] = n === 1 && now.by === "rows" ? now.rows.values() : [];
   const what = one ? `${one.agent} ${one.hash}` : n;
   const before = useRef(what);
+  const beside = huge.value;
+  useEffect(() => {
+    // The window got smaller: the panel would cover the actions.
+    if (!beside && n > 1) closeTorrent();
+  }, [beside]);
   useEffect(() => {
     // What was selected before the page or the panel opened says nothing.
     if (what === before.current) return;
     before.current = what;
     if (!opened.peek()) return;
     if (one) openTorrent(one);
-    else if (n > 1 && !huge.value) closeTorrent();
+    else if (n > 1 && !beside) closeTorrent();
   }, [what]);
 }
 
@@ -107,7 +112,7 @@ export function Hoard() {
     <>
       <div class="relative flex h-full gap-5">
         {wide.value && <FilterPanel list={hoard} />}
-        <div class="flex min-w-0 flex-1 flex-col gap-3">
+        <div inert={phone.value && torrent !== null} class="flex min-w-0 flex-1 flex-col gap-3">
           <Bar picking={picking} asking={asking} />
           <TorrentRows
             picks={hoardPicks}
@@ -116,6 +121,7 @@ export function Hoard() {
             empty={<Empty />}
             onMenu={(at) => (menu.value = at)}
             onOpen={openTorrent}
+            onPress={(at) => opened.value && openTorrent(at)}
             onEscape={() => (opened.value ? closeTorrent() : hoardPicks.clear())}
             onRemove={() => (asking.value = { about: "remove", selection: hoardPicks.now.value })}
           />

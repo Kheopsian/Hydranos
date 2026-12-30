@@ -31,7 +31,7 @@ addEventListener("hashchange", () => {
 
 export const page = computed(() => pageOf(hash.value));
 /** The torrent whose panel is open on this page. */
-export const opened = computed(() => placeIn(hash.value));
+export const opened = computed(() => (page.value === "hoard" ? placeIn(hash.value) : null));
 export const linkTo = (to: Page, torrent?: Place) =>
   torrent ? `#/${to}/${torrent.hash}/${encodeURIComponent(torrent.agent)}` : `#/${to}`;
 
@@ -40,13 +40,12 @@ export function openTorrent(torrent: Place) {
   const to = linkTo(page.peek(), torrent);
   if (opened.peek()) history.replaceState(history.state, "", to);
   else history.pushState({ over: true }, "", to);
-  hash.value = location.hash;
+  hash.value = to;
 }
 export function closeTorrent() {
   if (!opened.peek()) return;
+  // At once: going back takes a moment, and a second call would go back twice.
+  hash.value = linkTo(page.peek());
   if ((history.state as { over?: boolean } | null)?.over) history.back();
-  else {
-    history.replaceState(null, "", linkTo(page.peek()));
-    hash.value = location.hash;
-  }
+  else history.replaceState(null, "", hash.value);
 }

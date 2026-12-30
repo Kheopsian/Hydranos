@@ -1,12 +1,11 @@
 import { useSignal } from "@preact/signals";
 import { ShieldCheck } from "lucide-preact";
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
-import { api } from "../../../api/client";
-import type { Detail, Peer, Torrent, TorrentFile, TorrentFiles, TrackerState } from "../../../api/types";
+import type { Detail, Peer, Torrent, TorrentFile, TrackerState } from "../../../api/types";
 import { bytes, count, decimal, moment, NONE, percent, speed, uptime } from "../../../format";
 import { type Key, t } from "../../../i18n";
-import { announces, hostOf, narrower } from "../../../state/detail";
+import { announces, atLeastOne, hostOf, narrower } from "../../../state/detail";
+import type { FileList } from "../../../state/files";
 import { engineOf } from "../../../state/selection";
 
 /** A name on the left, what it is on the right. */
@@ -49,7 +48,12 @@ export function Where({ row, detail }: { row: Torrent; detail: Detail | null }) 
   return (
     <dl>
       <Line label={t("panel.folder")}>{row.save_path || NONE}</Line>
-      {detail?.isolated_from && <Line label={t("panel.asked_folder")}>{detail.isolated_from}</Line>}
+      {detail?.isolated_from && (
+        <>
+          <Line label={t("panel.asked_folder")}>{detail.isolated_from}</Line>
+          <p class="pb-1.75 text-xs text-muted">{t("panel.asked_folder_hint")}</p>
+        </>
+      )}
       <Line label={t("torrent.category")}>{row.category || t("filter.no_category")}</Line>
       <Line label={t("torrent.tags")}>{row.tags?.join(", ") || t("filter.no_tag")}</Line>
       <Line label={t("panel.engine")}>{engineOf(row) ?? row.agent}</Line>
@@ -57,40 +61,41 @@ export function Where({ row, detail }: { row: Torrent; detail: Detail | null }) 
   );
 }
 
-export function TrackerLines({ trackers }: { trackers: readonly TrackerState[] }) {
+interface Announced {
+  trackers: readonly TrackerState[];
+  stopped: boolean;
+}
+
+export function TrackerLines({ trackers, stopped }: Announced) {
+  if (!trackers.length) return null;
+  const { bad, text } = announces(trackers, stopped);
   return (
     <dl>
-      {trackers.map((tracker, i) => {
-        const { bad, text } = announces(tracker);
-        return (
-          <Line key={i} label={hostOf(tracker.url)} tone={bad ? "text-bad" : ""}>
-            {text}
-          </Line>
-        );
-      })}
+      <Line label={t("panel.trackers")}>{[...new Set(trackers.map((x) => hostOf(x.url)))].join(", ")}</Line>
+      <Line label={t("tracker.announces")} tone={bad ? "text-bad" : ""}>
+        {text}
+      </Line>
     </dl>
   );
 }
 
-export function Trackers({ trackers }: { trackers: readonly TrackerState[] }) {
+export function Trackers({ trackers, stopped }: Announced) {
   if (!trackers.length) return <Note>{t("panel.no_trackers")}</Note>;
+  const { bad, text, message, last } = announces(trackers, stopped);
   return (
-    <ul>
-      {trackers.map((tracker, i) => {
-        const { bad, text, message } = announces(tracker);
-        const last = tracker.endpoints[0]?.last_announce ?? -1;
-        return (
-          <li key={i} class="py-1.75">
-            <p class="flex items-baseline justify-between gap-4">
-              <span class="max-w-3/5 shrink-0 wrap-anywhere text-muted">{hostOf(tracker.url)}</span>
-              <span class={`text-right font-semibold ${bad ? "text-bad" : ""}`}>{text}</span>
-            </p>
-            {message && <p class="wrap-anywhere">{message}</p>}
-            {last >= 0 && <p class="text-xs text-muted">{t("tracker.last", { time: uptime(last) })}</p>}
+    <>
+      <ul class="py-1">
+        {trackers.map((tracker, i) => (
+          <li key={i} class="py-0.75 wrap-anywhere">
+            {hostOf(tracker.url)}
           </li>
-        );
-      })}
-    </ul>
+        ))}
+      </ul>
+      <p class={`font-semibold ${bad ? "text-bad" : ""}`}>{text}</p>
+      {message && <p class="wrap-anywhere">{message}</p>}
+      {last >= 0 && <p class="text-xs text-muted">{t("tracker.last", { time: atLeastOne(last) })}</p>}
+      {trackers.length > 1 && <p class="text-xs text-muted">{t("tracker.shared")}</p>}
+    </>
   );
 }
 
@@ -132,6 +137,11 @@ export function Peers({ peers, first }: { peers: readonly Peer[]; first: number 
                 </span>
               )}
             </p>
+            {(p.total_upload > 0 || p.total_download > 0) && (
+              <p class="truncate text-xs text-muted tabular-nums">
+                {t("peer.totals", { up: bytes(p.total_upload), down: bytes(p.total_download) })}
+              </p>
+            )}
           </div>
           <div class="shrink-0 text-right font-semibold tabular-nums">
             {(p.ul_rate > 0 || !p.dl_rate) && <p class={p.ul_rate ? "text-good" : "text-muted"}>{speed(p.ul_rate)}</p>}
@@ -148,63 +158,13 @@ const PRIORITIES: readonly [number, Key][] = [
   [6, "file.high"],
   [7, "file.highest"],
 ];
-const FILES_MS = 5000;
 
-/** `moving`: it downloads or is being checked, so the figures change. */
-export function Files(props: { hash: string; engine: string; moving: boolean; first: number }) {
-  const read = useSignal<TorrentFiles | null>(null);
-  const failed = useSignal(false);
-  const said = useSignal("");
-  const busy = useSignal<number | null>(null);
-  const at = `/api/torrents/${props.hash}`;
-  const engine = `?engine=${encodeURIComponent(props.engine)}`;
-
-  useEffect(() => {
-    let mine = true;
-    const load = async () => {
-      if (document.hidden) return;
-      try {
-        const next = await api<TorrentFiles>(`${at}/files${engine}`);
-        if (!mine) return;
-        read.value = next;
-        failed.value = false;
-      } catch {
-        if (mine) failed.value = true;
-      }
-    };
-    void load();
-    // A failure is tried again too.
-    const timer = setInterval(() => (props.moving || failed.value) && void load(), FILES_MS);
-    return () => {
-      mine = false;
-      clearInterval(timer);
-    };
-  }, [props.moving]);
-
-  const send = async (file: TorrentFile, path: string, body: object) => {
-    if (busy.value !== null) return;
-    busy.value = file.index;
-    said.value = "";
-    try {
-      const answer = await api<{ scope?: string }>(`${at}/${path}${engine}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (answer.scope === "torrent") said.value = t("file.whole");
-      read.value = await api<TorrentFiles>(`${at}/files${engine}`);
-    } catch (e) {
-      said.value = t("file.refused", { error: e instanceof Error ? e.message : String(e) });
-      // The list of choices goes back to what the daemon holds.
-      if (read.value) read.value = { ...read.value };
-    } finally {
-      busy.value = null;
-    }
-  };
-
-  const now = read.value;
+/** `downloads`: it fetches what is missing, so an order makes sense. */
+export function Files({ list, downloads, first }: { list: FileList; downloads: boolean; first: number }) {
+  const now = list.read.value;
+  const said = list.said.value;
   if (!now)
-    return failed.value ? (
+    return list.failed.value ? (
       <Note>{t("panel.files_unread")}</Note>
     ) : (
       <div aria-busy="true" class="my-2 h-16 animate-pulse rounded-md bg-raised" />
@@ -213,9 +173,11 @@ export function Files(props: { hash: string; engine: string; moving: boolean; fi
   const whole = (f: TorrentFile) => f.done === null || f.done >= f.size;
   // What is missing is what the list is opened for.
   const sorted = [...now.files].sort((a, b) => Number(whole(a)) - Number(whole(b)) || b.size - a.size);
+  const missing = now.files.reduce((sum, f) => sum + (whole(f) || f.checking ? 0 : f.size - (f.done ?? 0)), 0);
   return (
     <>
-      <Some items={sorted} first={props.first}>
+      {missing > 0 && <p class="pt-1.5 text-muted">{t("panel.missing", { size: bytes(missing) })}</p>}
+      <Some items={sorted} first={first}>
         {(f) => (
           <li key={f.index} class="flex items-center gap-3 py-1.25">
             <div class="min-w-0 flex-1">
@@ -228,17 +190,13 @@ export function Files(props: { hash: string; engine: string; moving: boolean; fi
                     : t("torrent.done_of", { percent: percent((f.done ?? 0) / f.size), size: bytes(f.size) })}
               </p>
             </div>
-            {!now.complete && !whole(f) && (
+            {downloads && !now.complete && !whole(f) && (
               <select
-                key={`${f.priority} ${busy.value}`}
                 aria-label={t("file.priority", { name: f.path })}
                 title={t("file.order_hint")}
-                disabled={busy.value !== null}
                 value={f.priority}
-                onChange={(e) =>
-                  void send(f, "download-order", { file_ids: [f.index], priority: Number(e.currentTarget.value) })
-                }
-                class="h-11 shrink-0 rounded-md border border-line-strong bg-surface px-1.5 disabled:opacity-60 md:h-8"
+                onChange={(e) => void list.setPriority(f.index, Number(e.currentTarget.value))}
+                class="h-11 shrink-0 rounded-md border border-line-strong bg-surface px-1.5 md:h-8"
               >
                 {PRIORITIES.map(([value, label]) => (
                   <option key={value} value={value}>
@@ -252,9 +210,10 @@ export function Files(props: { hash: string; engine: string; moving: boolean; fi
                 type="button"
                 aria-label={t("file.recheck", { name: f.path })}
                 title={t("file.recheck", { name: f.path })}
-                disabled={f.checking || busy.value !== null}
-                onClick={() => void send(f, "files/recheck", { index: f.index })}
-                class="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-raised hover:text-text disabled:cursor-default disabled:opacity-60 md:size-8"
+                // Not disabled, or it would lose the focus.
+                aria-disabled={f.checking}
+                onClick={() => !f.checking && void list.recheck(f.index)}
+                class="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-raised hover:text-text aria-disabled:cursor-default aria-disabled:opacity-60 md:size-8"
               >
                 <ShieldCheck size={15} aria-hidden="true" />
               </button>
@@ -263,21 +222,35 @@ export function Files(props: { hash: string; engine: string; moving: boolean; fi
         )}
       </Some>
       <p role="status" class="wrap-anywhere text-muted">
-        {said.value}
+        {said && ("whole" in said ? t("file.whole") : t("file.refused", { error: said.error }))}
       </p>
     </>
   );
 }
 
-export function Figures({ detail: d }: { detail: Detail }) {
-  const limit = (n: number) => (n ? speed(n) : t("panel.no_limit"));
-  const up = narrower(d.upload_limit, d.engine_upload_limit);
-  const down = narrower(d.download_limit, d.engine_download_limit);
-  const { ratio, seeding_time, inactive_seeding_time } = d.share_limits.effective;
+const ACTIONS = {
+  stop: "panel.then_stop",
+  remove: "panel.then_remove",
+  remove_with_files: "panel.then_remove_files",
+} as const satisfies Record<Detail["share_limits"]["action"], Key>;
+
+export function Figures({ hash, detail: d }: { hash: string; detail: Detail }) {
+  const from = (text: string, engine: boolean) => (engine ? t("panel.from_engine", { limit: text }) : text);
+  const speeds = (own: number, engine: number) => {
+    const n = narrower(own, engine);
+    return n ? from(speed(n), n !== own) : t("panel.no_limit");
+  };
+  const limited = d.upload_limit || d.engine_upload_limit || d.download_limit || d.engine_download_limit;
+  const { effective: now, action, ...own } = d.share_limits;
   const share = [
-    ratio >= 0 && `${t("limit.ratio_limit")} ${decimal(ratio)}`,
-    seeding_time >= 0 && `${t("limit.seeding_time_limit")} ${uptime(seeding_time * 60)}`,
-    inactive_seeding_time >= 0 && `${t("limit.inactive_seeding_time_limit")} ${uptime(inactive_seeding_time * 60)}`,
+    now.ratio >= 0 && from(`${t("limit.ratio_limit")} ${decimal(now.ratio)}`, own.ratio_limit === -2),
+    now.seeding_time >= 0 &&
+      from(`${t("limit.seeding_time_limit")} ${uptime(now.seeding_time * 60)}`, own.seeding_time_limit === -2),
+    now.inactive_seeding_time >= 0 &&
+      from(
+        `${t("limit.inactive_seeding_time_limit")} ${uptime(now.inactive_seeding_time * 60)}`,
+        own.inactive_seeding_time_limit === -2,
+      ),
   ].filter(Boolean);
   const guess = (n: number | null) => (d.dht_swarm_saturated ? t("panel.at_least", { n: count(n) }) : count(n));
   return (
@@ -286,9 +259,16 @@ export function Figures({ detail: d }: { detail: Detail }) {
       <Line label={t("panel.average_up")}>{speed(d.avg_upload_rate)}</Line>
       {d.total_download > 0 && <Line label={t("panel.average_down")}>{speed(d.avg_download_rate)}</Line>}
       <Line label={t("limit.rate")}>
-        {up || down ? t("panel.limits_both", { up: limit(up), down: limit(down) }) : t("panel.none")}
+        {limited
+          ? t("panel.limits_both", {
+              up: speeds(d.upload_limit, d.engine_upload_limit),
+              down: speeds(d.download_limit, d.engine_download_limit),
+            })
+          : t("panel.none")}
       </Line>
-      <Line label={t("limit.share")}>{share.join(", ") || t("panel.none")}</Line>
+      <Line label={t("limit.share")}>
+        {share.length ? `${share.join(", ")}, ${t(ACTIONS[action])}` : t("panel.none")}
+      </Line>
       {d.swarm_counted && (
         <Line label={t("panel.swarm")}>
           {t("panel.both", { seeds: count(d.swarm_seeds), peers: count(d.swarm_leechers) })}
@@ -308,6 +288,7 @@ export function Figures({ detail: d }: { detail: Detail }) {
         </div>
       )}
       {d.completed_time > 0 && <Line label={t("panel.finished")}>{moment(d.completed_time)}</Line>}
+      <Line label={t("copy.hash")}>{hash}</Line>
     </dl>
   );
 }

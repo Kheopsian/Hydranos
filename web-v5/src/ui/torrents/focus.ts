@@ -1,6 +1,7 @@
 import { useEffect } from "preact/hooks";
 
-export const toList = () => document.querySelector<HTMLElement>("[role=grid]")?.focus({ preventScroll: true });
+/** The table, or the rows of a phone. */
+export const toList = () => document.querySelector<HTMLElement>("[data-list]")?.focus({ preventScroll: true });
 
 /** What leaves the page with the focus: the keyboard goes on in the list. */
 export function useListAfter() {

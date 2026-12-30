@@ -151,15 +151,21 @@ export interface TorrentStats {
   check_queued: boolean;
 }
 
-/** How announces to one tracker go. Times in seconds, -1 when not known. */
+/**
+ * One tracker. The daemon keeps one result for all those of a torrent, so each
+ * of them says the same. Times in seconds, -1 when not known.
+ */
 export interface TrackerState {
   url: string;
   endpoints: {
     status: "ok" | "error" | "never";
     message: string;
+    /** The last one that worked. */
     last_announce: number;
-    /** 0 is now. */
+    /** 0 is due, or long past: neither a stop nor a failure clears it. */
     next_announce: number;
+    /** How long the queue can be before the first one. */
+    next_announce_eta_max: number;
   }[];
 }
 
@@ -169,6 +175,8 @@ export interface Peer {
   client: string;
   dl_rate: number;
   ul_rate: number;
+  total_download: number;
+  total_upload: number;
   /** 0 to 1. */
   progress: number;
   /** One letter each. */
@@ -187,6 +195,7 @@ export interface Detail {
   check_queued: boolean;
   torrent_error: boolean;
   torrent_error_msg: string;
+  tracker_error: boolean;
   tracker_host: string;
   category: string;
   /** When each of its tags was set. */
@@ -221,8 +230,14 @@ export interface Detail {
   download_limit: number;
   engine_upload_limit: number;
   engine_download_limit: number;
-  /** The ones that hold: -1 is none, times in minutes. */
-  share_limits: { effective: { ratio: number; seeding_time: number; inactive_seeding_time: number } };
+  /** Its own, then the ones that hold. -2 is the engine's, -1 is none, times in minutes. */
+  share_limits: {
+    ratio_limit: number;
+    seeding_time_limit: number;
+    inactive_seeding_time_limit: number;
+    effective: { ratio: number; seeding_time: number; inactive_seeding_time: number };
+    action: "stop" | "remove" | "remove_with_files";
+  };
   trackers: TrackerState[];
   peers: Peer[];
 }

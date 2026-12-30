@@ -34,7 +34,8 @@ export function rowOf({ hash, agent }: Place, detail: Detail | null, held?: Torr
   if (!detail) return held ?? null;
   return {
     files_absent: false,
-    tracker_error_class: "",
+    // Only the list says which one.
+    tracker_error_class: detail.tracker_error ? "other" : "",
     ...held,
     info_hash: hash,
     agent,
@@ -65,23 +66,28 @@ export const hostOf = (url: string) => /^\w+:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^/:?#]
 /** What a tracker answered, without the addresses it may repeat. */
 export const cleaned = (message: string) => message.replace(/\b\w+:\/\/[^\s)]+/g, "…").trim();
 
-/** How announces to a tracker go, in a few words. */
-export function announces({ endpoints: [now] }: TrackerState): { bad: boolean; text: string; message: string } {
-  if (!now || now.status === "never") return { bad: false, text: t("tracker.never"), message: "" };
+/** How the announces of a torrent go, in a few words. */
+export function announces(trackers: readonly TrackerState[], stopped: boolean) {
+  const now = trackers[0]?.endpoints[0];
+  if (stopped) return { bad: false, text: t("tracker.stopped"), message: "", last: now?.last_announce ?? -1 };
+  if (!now || now.status === "never") {
+    const most = now?.next_announce_eta_max ?? -1;
+    const text = most > 0 ? t("tracker.never_yet", { time: atLeastOne(most) }) : t("tracker.never");
+    return { bad: false, text, message: "", last: -1 };
+  }
   const bad = now.status === "error";
   const state = t(bad ? "tracker.error" : "tracker.working");
   const next = now.next_announce;
   return {
     bad,
-    text:
-      next < 0
-        ? state
-        : next === 0
-          ? t("tracker.now", { state })
-          : t("tracker.next", { state, time: uptime(Math.max(60, next)) }),
+    text: next > 0 ? t("tracker.next", { state, time: atLeastOne(next) }) : state,
     message: cleaned(now.message),
+    last: now.last_announce,
   };
 }
+
+/** "0 min" would read as never. */
+export const atLeastOne = (seconds: number) => uptime(Math.max(60, seconds));
 
 /** The limit that holds: the narrower of its own and its engine's. 0 is none. */
 export const narrower = (own: number, engine: number) => (own && engine ? Math.min(own, engine) : own || engine);
