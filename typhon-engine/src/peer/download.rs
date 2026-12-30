@@ -949,9 +949,6 @@ impl DownloadState {
         begin: u32,
         data: &[u8],
     ) -> Option<impl std::future::Future<Output = Landed> + Send + 'static> {
-        // A verdict lands while ANOTHER peer completes the piece, so it is
-        // read here, when this peer next sends something.
-        self.cut_if_convicted();
         if self.cut_off {
             return None;
         }
@@ -964,10 +961,22 @@ impl DownloadState {
 
         let picker = self.torrent.picker.get()?;
 
+        // Copied, not kept as the wire's `Bytes`: that one is a view into the
+        // session's read buffer, and holding it would pin the whole buffer
+        // (64 KiB and up) for every 16 KiB block waiting on its piece. Before
+        // the lock, for which every session of the torrent waits.
+        let data: Box<[u8]> = data.into();
         // Stored and, if it was the last block, taken in the same lock: two
         // peers finishing the same endgame piece cannot both hand it over.
         let (outcome, piece_data, still_owed) = {
             let mut p = picker.lock().unwrap();
+            // A verdict lands while ANOTHER peer completes the piece, so it is
+            // read here, when this peer next sends something.
+            if p.is_convicted(self.owner) {
+                drop(p);
+                self.cut_if_convicted();
+                return None;
+            }
             if !self.addr_told {
                 p.register_owner(self.owner, self.addr);
                 self.addr_told = true;

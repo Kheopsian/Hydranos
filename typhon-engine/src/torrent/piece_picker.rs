@@ -1306,17 +1306,18 @@ impl PiecePicker {
         &mut self,
         piece: u32,
         offset: u32,
-        data: &[u8],
+        data: Box<[u8]>,
         from: Owner,
     ) -> Block {
         if !self.holds(piece, from) {
             return Block::Refused;
         }
+        let len = data.len() as u64;
         let b = self.store_block(piece, offset, data);
         if matches!(b, Block::Stored | Block::Complete) {
             if let Some(p) = self.pending.get_mut(&piece) {
                 if let Some(f) = p.owners.iter_mut().find(|f| f.owner == from) {
-                    f.bytes += data.len() as u64;
+                    f.bytes += len;
                 }
                 if !p.sources.contains(&from) {
                     p.sources.push(from);
@@ -1331,13 +1332,18 @@ impl PiecePicker {
         b
     }
 
-    /// Store a block fetched by the caller itself (a webseed run), whose
-    /// origin needs no checking.
+    /// `store_block`, of a copy of `data`.
     pub fn receive_block(&mut self, piece: u32, offset: u32, data: &[u8]) -> Block {
-        self.store_block(piece, offset, data)
+        self.store_block(piece, offset, data.into())
     }
 
-    fn store_block(&mut self, piece: u32, offset: u32, data: &[u8]) -> Block {
+    /// Store a block fetched by the caller itself (a webseed run), whose
+    /// origin needs no checking.
+    ///
+    /// Taken by value: copied here, it would be under the picker's lock, which
+    /// every session of the torrent waits for at each block, and the copy goes
+    /// to memory the kernel often has to find first.
+    pub fn store_block(&mut self, piece: u32, offset: u32, data: Box<[u8]>) -> Block {
         let Some(pending) = self.pending.get_mut(&piece) else {
             return Block::Refused;
         };
@@ -1362,15 +1368,13 @@ impl PiecePicker {
         if pending.blocks[block_idx].is_some() {
             return Block::Duplicate;
         }
-        // Copied, not kept as the wire's `Bytes`: that one is a view into the
-        // session's read buffer, and holding it would pin the whole buffer
-        // (64 KiB and up) for every 16 KiB block waiting on its piece.
-        pending.blocks[block_idx] = Some(Box::from(data));
+        let len = data.len();
+        pending.blocks[block_idx] = Some(data);
         pending.last_progress = std::time::Instant::now();
         pending.received += 1;
-        pending.bytes += data.len() as u64;
+        pending.bytes += len as u64;
         let complete = pending.received as usize == pending.blocks.len();
-        self.account(0, data.len() as i64);
+        self.account(0, len as i64);
         if complete {
             Block::Complete
         } else {
@@ -1754,11 +1758,11 @@ mod receive_block_tests {
         p.start_piece(piece, 32, 16, bad);
         p.start_piece(piece, 32, 16, good);
         assert_eq!(
-            p.receive_block_from(piece, 0, &[0xFF; 16], bad),
+            p.receive_block_from(piece, 0, Box::new([0xFF; 16]), bad),
             Block::Stored
         );
         assert_eq!(
-            p.receive_block_from(piece, 16, &[2u8; 16], good),
+            p.receive_block_from(piece, 16, Box::new([2u8; 16]), good),
             Block::Complete
         );
         let taken = p.take_piece(piece).unwrap();
@@ -1818,7 +1822,7 @@ mod receive_block_tests {
         p.start_piece(0, 32, 16, peer);
         assert_eq!(p.receive_block(0, 0, &[0xFF; 16]), Block::Stored);
         assert_eq!(
-            p.receive_block_from(0, 16, &[2u8; 16], peer),
+            p.receive_block_from(0, 16, Box::new([2u8; 16]), peer),
             Block::Complete
         );
         let taken = p.take_piece(0).unwrap();
@@ -1837,7 +1841,10 @@ mod receive_block_tests {
         p.register_owner(peer, None);
         p.start_piece(0, 32, 16, web);
         p.start_piece(0, 32, 16, peer);
-        assert_eq!(p.receive_block_from(0, 0, &[0xFF; 16], peer), Block::Stored);
+        assert_eq!(
+            p.receive_block_from(0, 0, Box::new([0xFF; 16]), peer),
+            Block::Stored
+        );
         // The mirror's own copy of that block is dropped as a duplicate.
         assert_eq!(p.receive_block(0, 0, &[1u8; 16]), Block::Duplicate);
         assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
@@ -1932,7 +1939,10 @@ mod receive_block_tests {
         let (a, b) = (super::new_owner(), super::new_owner());
         p.start_piece(0, 32, 16, a);
         p.put_on_parole(0);
-        assert_eq!(p.receive_block_from(0, 0, &[1u8; 16], a), Block::Stored);
+        assert_eq!(
+            p.receive_block_from(0, 0, Box::new([1u8; 16]), a),
+            Block::Stored
+        );
         p.pending.get_mut(&0).unwrap().last_progress =
             std::time::Instant::now() - PAROLE_IDLE - std::time::Duration::from_secs(1);
         assert_eq!(p.pick_piece(&[0x80]), None);

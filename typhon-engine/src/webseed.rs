@@ -1086,18 +1086,20 @@ async fn drive_runs(
             off += psz;
 
             let t_feed = std::time::Instant::now();
+            // Copied before the lock, which every peer's block waits for.
+            let blocks: Vec<Box<[u8]>> = piece_bytes
+                .chunks(BLOCK_SIZE as usize)
+                .map(Box::from)
+                .collect();
             let complete = {
                 let mut p = picker.lock().unwrap();
                 let mut c = false;
-                let mut b = 0u32;
-                while (b as usize) < piece_bytes.len() {
-                    let end = (b as usize + BLOCK_SIZE as usize).min(piece_bytes.len());
+                for (i, block) in blocks.into_iter().enumerate() {
                     // Any block may be the one that completes it: a peer
                     // racing for the same piece in endgame may have filled
                     // the rest, and those come back as duplicates.
-                    c |= p.receive_block(index, b, &piece_bytes[b as usize..end])
+                    c |= p.store_block(index, i as u32 * BLOCK_SIZE, block)
                         == crate::torrent::piece_picker::Block::Complete;
-                    b = end as u32;
                 }
                 c
             };
