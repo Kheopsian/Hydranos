@@ -126,6 +126,9 @@ export async function cancel({ id, job }: Task) {
   }
 }
 
+/** Files here go with it, now or once a node has them. */
+const deletes = (params: Params) => params.delete_files === true || params.then === "remove";
+
 interface Order {
   action: Action;
   body: ReturnType<typeof asBody>;
@@ -239,7 +242,7 @@ async function start(order: Order, picks: TorrentPicks): Promise<boolean> {
     } catch (e) {
       const count = e instanceof ApiError && e.status === 409 ? e.body?.count : undefined;
       if (typeof count === "number" && "expect" in body) {
-        if (!(await ask({ kind: "grown", action, deletes: params.delete_files === true, count }))) {
+        if (!(await ask({ kind: "grown", action, deletes: deletes(params), count }))) {
           dismiss(id);
           return false;
         }
