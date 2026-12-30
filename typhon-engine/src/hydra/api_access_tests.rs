@@ -244,6 +244,7 @@ async fn every_route_but_the_open_ones_refuses_a_caller_with_no_key() {
         ("rss", include_str!("rss/routes.rs")),
         ("ipfilter", include_str!("ipfilter.rs")),
         ("watch", include_str!("watch.rs")),
+        ("uisettings", include_str!("uisettings.rs")),
         ("selection", include_str!("selection.rs")),
         ("mcp", include_str!("mcp.rs")),
     ];

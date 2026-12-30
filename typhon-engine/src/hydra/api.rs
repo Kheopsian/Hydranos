@@ -301,6 +301,8 @@ pub struct AppState {
     pub spread: Arc<crate::spread::SpreadCache>,
     /// The Hoard chips, counted once for every connected page.
     pub chips: Arc<ChipFeed>,
+    /// Tells the open pages that the interface settings changed.
+    pub ui_settings: Arc<crate::uisettings::Changed>,
 }
 
 /// The library-wide chips, counted by ONE loop and handed to every stream.
@@ -8208,6 +8210,16 @@ async fn stream_events(
             );
         }
 
+        // The interface settings, then each change to them. Listening starts
+        // before the read, so a change in between is not missed.
+        let mut ui_settings = state.ui_settings.subscribe();
+        if let Some(frame) = crate::uisettings::frame(&state) {
+            yield Ok::<_, std::convert::Infallible>(
+                axum::response::sse::Event::default()
+                    .data(serde_json::to_string(&frame).unwrap_or_default()),
+            );
+        }
+
         // `hydrate=0`: the client pages the list itself through
         // /api/{engine}/page and wants only the live half of this stream. It
         // still gets an empty terminal batch per mode, because the page waits
@@ -8480,6 +8492,12 @@ async fn stream_events(
                         "data": status_payload(&state),
                         "event": "status_snapshot",
                     })
+                }
+                Ok(()) = ui_settings.changed() => {
+                    match crate::uisettings::frame(&state) {
+                        Some(frame) => frame,
+                        None => continue,
+                    }
                 }
                 Some(update) = rx.recv() => update,
                 else => break,
@@ -20574,6 +20592,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .merge(crate::rss::routes())
         .merge(crate::ipfilter::routes())
         .merge(crate::watch::routes())
+        .merge(crate::uisettings::routes())
         // Every action on a selection, by rows or by filter.
         .merge(crate::selection::routes())
         // The agent endpoint, same reasoning: its own file, the same state.
@@ -21104,6 +21123,7 @@ pub(crate) mod testing {
             sessions: Default::default(),
             spread: Default::default(),
             chips: Default::default(),
+            ui_settings: Default::default(),
         };
         TestState { state, dir }
     }
