@@ -457,15 +457,15 @@
   "task.data_follows_other": "{{n}} acceptés, leurs données suivent",
   "tracker.edit": "Modifier les trackers…",
   "tracker.edit_title": "Trackers de {{name}}",
-  "tracker.addresses": "Adresses d'annonce",
-  "tracker.edit_hint": "Une par ligne. Après une ligne vide viennent celles à essayer seulement si celles du dessus échouent. Elles peuvent contenir votre passkey.",
+  "tracker.addresses": "Adresses d'annonce dans le moteur {{engine}}",
+  "tracker.edit_hint": "Une par ligne. Dans des lignes qui se suivent, la première qui répond suffit. Une ligne vide commence un autre groupe : par défaut, un torrent privé ne s'en sert que si celui du dessus échoue, et un torrent public du Hoard les utilise tous. Les adresses peuvent contenir votre passkey.",
   "tracker.save": "Enregistrer",
   "tracker.remove_all": "Retirer tous les trackers",
-  "tracker.wrong": "Pas une adresse de tracker : {{url}}",
+  "tracker.wrong": "La ligne {{line}} n'est pas une adresse de tracker. Elle commence par http://, https:// ou udp://, et avec udp:// il faut le port.",
   "tracker.wrong_either": "Une adresse commence par http://, https:// ou udp://. Avec udp://, il faut le port.",
   "tracker.unread": "Les trackers n'ont pas pu être lus.",
   "tracker.passkey": "Copier la passkey de {{host}}",
-  "tracker.no_passkey": "Pas de passkey dans ses adresses.",
+  "tracker.no_passkey": "Aucune passkey trouvée dans ses adresses.",
   "tracker.replace": "Remplacer une adresse d'annonce…",
   "tracker.replace_title_one": "Remplacer une adresse d'annonce dans {{n}} torrent",
   "tracker.replace_title_many": "Remplacer une adresse d'annonce dans {{n}} torrents",
@@ -474,5 +474,7 @@
   "tracker.to": "Nouvelle adresse",
   "tracker.replace_hint": "L'adresse entière, passkey comprise. Les torrents qui n'ont pas exactement celle-ci, ou qui sont sur un autre nœud, restent tels quels et comptent comme des échecs.",
   "tracker.replace_go": "Remplacer",
-  "task.announce_url": "Remplacer une adresse d'annonce"
+  "task.announce_url": "Remplacer une adresse d'annonce",
+  "tracker.reading": "Lecture des trackers…",
+  "tracker.changed": "Les trackers ont changé depuis l'ouverture. Fermez et rouvrez pour les voir."
 }

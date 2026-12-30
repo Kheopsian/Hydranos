@@ -10,6 +10,7 @@ export function TextInput(props: {
   name?: string;
   placeholder?: string;
   describedby?: string;
+  invalid?: boolean;
   autofocus?: boolean;
   /** A phone shows its keys for figures. */
   decimal?: boolean;
@@ -26,11 +27,13 @@ export function TextInput(props: {
       placeholder={props.placeholder}
       autofocus={props.autofocus}
       inputMode={props.decimal ? "decimal" : undefined}
+      aria-invalid={props.invalid}
       autocomplete="off"
+      autocapitalize="none"
       spellcheck={false}
       value={props.value}
       onInput={(e) => props.onInput(e.currentTarget.value)}
-      class={`h-11 min-w-0 rounded-md border border-line-strong bg-page px-2.5 text-base md:h-8 md:text-[0.8125rem] ${props.class ?? "w-full"}`}
+      class={`h-11 min-w-0 rounded-md border border-line-strong bg-page px-2.5 text-base aria-invalid:border-bad md:h-8 md:text-[0.8125rem] ${props.class ?? "w-full"}`}
     />
   );
 }

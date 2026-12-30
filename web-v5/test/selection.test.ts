@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import type { Facets, Torrent, TorrentPage } from "../src/api/types";
 import { worn } from "../src/state/labels";
 import { torrentList } from "../src/state/list";
-import { asBody, countOf, has, torrentPicks } from "../src/state/selection";
+import { asBody, countOf, has, type Picked, type Selection, torrentPicks, trackersOf } from "../src/state/selection";
 
 const row = (n: number, agent = "local-hoard") =>
   ({ info_hash: `h${n}`, agent, name: `torrent ${n}`, total_size: n, category: "", tags: null }) as Torrent;
@@ -222,4 +222,15 @@ test("a checked torrent may be stopped, and one that only seeds has nothing to d
   expect(of({ state: "stopped" })).toEqual([true, false]);
   expect(of({ state: "checking_files" })).toEqual([null, false]);
   expect(of({ state: "stopped", seed_only: true })).toEqual([true, true]);
+});
+
+test("trackers are changed here only", () => {
+  const rows = (...agents: string[]): Selection => ({
+    by: "rows",
+    rows: new Map(agents.map((agent, i) => [String(i), { agent } as Picked])),
+  });
+  expect(trackersOf(rows("local-hoard"))).toBe("one");
+  expect(trackersOf(rows("nas-hoard"))).toBeNull();
+  expect(trackersOf(rows("nas-hoard", "nas-race"))).toBeNull();
+  expect(trackersOf(rows("nas-hoard", "local-hoard"))).toBe("several");
 });

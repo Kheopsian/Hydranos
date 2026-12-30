@@ -129,7 +129,7 @@ function Inside({ picks, at, onClose }: Props) {
               row={row}
               detail={detail}
               engine={engine}
-              edit={() => (asking.value = { about: "trackers", selection: one.now.value })}
+              edit={() => (asking.value = { about: "edit_trackers", selection: one.now.value })}
             />
           </>
         ) : (

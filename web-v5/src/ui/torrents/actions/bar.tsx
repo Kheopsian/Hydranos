@@ -130,10 +130,15 @@ export function Buttons({ picks, asking, narrow }: Asked & { narrow?: "phone" | 
                 close();
                 ask("engine");
               })}
-            {trackers &&
-              entry(trackers === "one" ? "torrent.tracker" : "tracker.replace", () => {
+            {trackers === "one" &&
+              entry("torrent.tracker", () => {
                 close();
-                ask(trackers === "one" ? "tracker" : "announce");
+                ask("tracker");
+              })}
+            {trackers === "several" &&
+              entry("tracker.replace", () => {
+                close();
+                ask("announce");
               })}
             {one &&
               entry("copy.menu", () => {

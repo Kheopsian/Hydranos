@@ -23,7 +23,7 @@ export interface Asking {
     | "order"
     | "engine"
     | "tracker"
-    | "trackers"
+    | "edit_trackers"
     | "announce"
     | "copy"
     | "limits"
@@ -91,13 +91,13 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
         row && (
           <Dialog key="tracker" title={t("torrent.tracker")} onClose={close}>
             <div class="flex flex-col gap-2">
-              <TrackerChoice row={row} close={close} edit={() => (asking.value = { about: "trackers", selection })} />
+              <TrackerChoice row={row} close={close} edit={() => (asking.value = { about: "edit_trackers", selection })} />
             </div>
           </Dialog>
         )
       );
-    case "trackers":
-      return row && <TrackersDialog key="trackers" row={row} picks={picks} onClose={close} />;
+    case "edit_trackers":
+      return row && <TrackersDialog key="edit_trackers" row={row} picks={picks} onClose={close} />;
     case "announce":
       return <AnnounceDialog picks={picks} selection={selection} onClose={close} />;
     case "copy":

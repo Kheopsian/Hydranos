@@ -151,6 +151,18 @@ test("a request without an answer may have started, and one that found nothing s
   expect(tasks.value[1]).toMatchObject({ finished: true, total: 0 });
 });
 
+test("a new tracker address keeps the selection unless a filter looks at the tracker", async () => {
+  asked.mockImplementation(async (path) =>
+    path.includes("/jobs/") ? progress({}) : reply(202, { job: "j", total: 5 }),
+  );
+  for (const [field, dropped] of [["category", false], ["tracker", true], ["state", true]] as const) {
+    vi.mocked(picks.drop).mockClear();
+    const by: Selection = { by: "filters", filters: [{ field, value: "x" }], matched: 5, except: new Map() };
+    await run("replace-announce", by, picks, { from: "http://a", to: "http://b" });
+    expect(picks.drop).toHaveBeenCalledTimes(dropped ? 1 : 0);
+  }
+});
+
 test("labels keep the selection unless its filters look at them", async () => {
   asked.mockImplementation(async (path) =>
     path.includes("/jobs/") ? progress({}) : reply(202, { job: "j9", total: 5 }),

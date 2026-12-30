@@ -431,15 +431,15 @@
   "task.data_follows_other": "{{n}} accepted, their data follows",
   "tracker.edit": "Edit trackers…",
   "tracker.edit_title": "Trackers of {{name}}",
-  "tracker.addresses": "Announce addresses",
-  "tracker.edit_hint": "One per line. After an empty line come those to try only when the ones above fail. They can hold your passkey.",
+  "tracker.addresses": "Announce addresses in the engine {{engine}}",
+  "tracker.edit_hint": "One per line. In lines that follow each other, the first that answers is enough. An empty line starts another group: by default a private torrent only uses it when the one above fails, and a public one in Hoard uses them all. Addresses can hold your passkey.",
   "tracker.save": "Save",
   "tracker.remove_all": "Remove all trackers",
-  "tracker.wrong": "Not a tracker address: {{url}}",
+  "tracker.wrong": "Line {{line}} is not a tracker address. It starts with http://, https:// or udp://, and one with udp:// needs its port.",
   "tracker.wrong_either": "An address starts with http://, https:// or udp://. One with udp:// needs its port.",
   "tracker.unread": "The trackers could not be read.",
   "tracker.passkey": "Copy passkey of {{host}}",
-  "tracker.no_passkey": "No passkey in its addresses.",
+  "tracker.no_passkey": "No passkey found in its addresses.",
   "tracker.replace": "Replace announce address…",
   "tracker.replace_title_one": "Replace an announce address in {{n}} torrent",
   "tracker.replace_title_other": "Replace an announce address in {{n}} torrents",
@@ -447,5 +447,7 @@
   "tracker.to": "New address",
   "tracker.replace_hint": "The whole address, passkey included. Torrents that do not have exactly this one, or are on another node, are left as they are and count as failed.",
   "tracker.replace_go": "Replace",
-  "task.announce_url": "Replace announce address"
+  "task.announce_url": "Replace announce address",
+  "tracker.reading": "Reading the trackers…",
+  "tracker.changed": "The trackers changed since you opened this. Close it and open it again to see them."
 }

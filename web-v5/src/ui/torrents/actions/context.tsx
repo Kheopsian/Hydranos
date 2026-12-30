@@ -293,7 +293,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
           {which === "category" && <CategoryChoice picks={picks} close={close} />}
           {which === "tags" && <TagChoice picks={picks} />}
           {which === "limits" && <LimitChoice picks={picks} ask={(kind) => ask(kind)()} />}
-          {which === "tracker" && one && <TrackerChoice row={one} close={close} edit={ask("trackers")} />}
+          {which === "tracker" && one && <TrackerChoice row={one} close={close} edit={ask("edit_trackers")} />}
           {which === "engine" && (
             <SendChoice picks={picks} close={close} ask={(target) => ask("leave", target)()} />
           )}

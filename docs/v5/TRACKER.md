@@ -111,7 +111,7 @@ find something missing.
 | General, speed and connections | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Hoard only for now |
 | Pieces map | doing | https://github.com/Kheopsian/Hydranos/pull/332 | The daemon gives a count, drawn as a bar |
 | Peers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
-| Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | |
+| Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | Announced peer ID still to do |
 | Files | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Priority and recheck of one file |
 | Workflows that apply | todo | | With the Workflows page |
 | Race timeline | todo | | With the Race page |
