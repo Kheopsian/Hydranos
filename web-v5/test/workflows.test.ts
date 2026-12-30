@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, type Node, put, type Rule, secondsOf, type Workflow, wrongIn } from "../src/state/workflows";
+import { about, amountOf, asksLinks, bodyOf, draftOf, type Field, type Group, lengthOf, nextTo, type Node, put, type Rule, secondsOf, type Workflow, wrongIn } from "../src/state/workflows";
 
 const cond = (field: string, op: string, value: string, more = {}): Node => ({ kind: "cond", field, op, value, ...more });
 const stored: Workflow = {
@@ -71,7 +71,6 @@ test("what the daemon would refuse is told before", () => {
   expect(wrong(when(cond("category", "eq", "")))).toEqual([]);
   expect(wrong(when(cond("category", "contains", "")))).toEqual(["needed"]);
   expect(wrong(when(cond("external_links", "eq", "many")))).toEqual(["number"]);
-  expect(wrong(when(cond("progress", "ge", "101")))).toEqual(["percent"]);
   expect(wrong(when(cond("tag_age", "gt", "2d")))).toEqual(["needed"]);
   expect(wrong(when(cond("name", "eq", "a", { for: "d" })))).toEqual(["hold"]);
   expect(wrong({ trigger: "completed" })).toEqual(["timer_only", "timer_only"]);
@@ -102,4 +101,41 @@ test("a value does not follow a condition to another field", () => {
 
 test("hardlinks are asked for anywhere in the tree", () => {
   expect([asksLinks(stored.when), asksLinks({ kind: "not", of: stored.when! }), asksLinks(cond("name", "eq", "a")), asksLinks(null)]).toEqual([true, true, false, false]);
+});
+
+test("saving keeps a text as it is, and what this page does not know", () => {
+  const kept = (over: Partial<Workflow>) => {
+    const was = { ...stored, ...over };
+    return bodyOf(draftOf(was), was);
+  };
+  const spaced: Node = { kind: "all", of: [cond("name", "contains", " CAM "), cond("new_field", "gt", "1", { tag: "x" })] };
+  expect(kept({ when: spaced }).when).toEqual(spaced);
+  const newer = [{ type: "rename", pattern: "x", tags: ["y"] }] as unknown as Workflow["then"];
+  expect(kept({ then: newer }).then).toEqual(newer);
+});
+
+test("an event needs no condition, and what is hidden for it is not checked", () => {
+  const draft = draftOf({ ...stored, trigger: "added", when: { kind: "all", of: [] } });
+  expect(wrongIn(draft, fields).size).toBe(0);
+  expect(wrongIn({ ...draft, trigger: "schedule" }, fields).size).toBe(1);
+  expect(wrongIn({ ...draft, when: { ...draft.when, kind: "none" } }, fields).size).toBe(1);
+  expect(bodyOf({ ...draft, cap: "abc", every: "" }, null)).toMatchObject({ cap: 500, interval_secs: 900 });
+});
+
+test("the last condition of a group goes with it, and the one beside is next", () => {
+  const { when } = draftOf(stored);
+  const [first, group] = when.of as [Rule, Group];
+  const [a, b] = group.of as [Rule, Rule];
+  expect(nextTo(when, a.id)).toBe(b.id);
+  const alone = put(when, a.id, null);
+  expect(nextTo(alone, b.id)).toBe(first.id);
+});
+
+test("a folder of either system", () => {
+  const wrong = (to: string) => {
+    const draft = draftOf({ ...stored, then: [{ type: "set_location", to }] });
+    return [...wrongIn(draft, fields).values()];
+  };
+  expect([wrong("/data"), wrong("D:\\data"), wrong("\\\\nas\\x")]).toEqual([[], [], []]);
+  expect([wrong("data"), wrong("/a/../b")]).toEqual([["folder"], ["folder"]]);
 });

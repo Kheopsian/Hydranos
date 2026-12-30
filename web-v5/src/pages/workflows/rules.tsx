@@ -4,9 +4,9 @@ import { status } from "../../api/stream";
 import { named, t } from "../../i18n";
 import { readTrackers, trackers } from "../../state/announce";
 import { categories, tags } from "../../state/labels";
-import { about, canBeNone, catalogue as known, type Field, type Group, isGroup, newGroup, newRule, put, type Rule } from "../../state/workflows";
+import { about, canBeNone, catalogue as known, type Field, type Group, isGroup, newGroup, newRule, nextTo, put, type Rule } from "../../state/workflows";
 import { TextInput } from "../../ui/text-input";
-import { Amount, Fault, Pick, PICK, type Wrongs } from "./fields";
+import { Amount, Fault, Pick, PICK, Suggest, type Wrongs } from "./fields";
 
 type Catalogue = NonNullable<typeof known.value>;
 const ICON = "flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted hover:text-text md:size-8";
@@ -35,7 +35,7 @@ export function Conditions(props: { root: Group; timed: boolean; wrong: Wrongs; 
     if (!trackers.value) void readTrackers();
   }, []);
   const swap = (id: number, item: Rule | Group | null) => {
-    if (!item) next.current = beside(root, id);
+    if (!item) next.current = nextTo(root, id);
     // A new one was put in this group: it is the last.
     else if (isGroup(item) && item.of.length > (find(root, id)?.of.length ?? 0)) {
       const last = item.of.at(-1);
@@ -52,16 +52,8 @@ export function Conditions(props: { root: Group; timed: boolean; wrong: Wrongs; 
 
 const find = (group: Group, id: number): Group | undefined =>
   group.id === id ? group : group.of.flatMap((x) => (isGroup(x) ? (find(x, id) ?? []) : []))[0];
-/** The item next to one that goes, or else the group it is in. */
-function beside(group: Group, id: number): number {
-  const at = group.of.findIndex((x) => x.id === id);
-  if (at >= 0) return (group.of[at + 1] ?? group.of[at - 1] ?? group).id;
-  const inside = group.of.find((x) => isGroup(x) && (x.of.some((y) => y.id === id) || beside(x, id) !== x.id));
-  return inside && isGroup(inside) ? beside(inside, id) : group.id;
-}
-
 function Items({ group, nested, ...shared }: Shared & { group: Group; nested?: boolean }) {
-  const { swap, wrong } = shared;
+  const { swap, wrong, timed } = shared;
   const id = useId();
   const add = (item: Rule | Group) => swap(group.id, { ...group, of: [...group.of, item] });
   const button = "inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-md border border-line-strong px-2.5 font-semibold hover:bg-raised md:h-8";
@@ -94,7 +86,7 @@ function Items({ group, nested, ...shared }: Shared & { group: Group; nested?: b
           </button>
         )}
       </div>
-      <Fault id={`${id}-wrong`} wrong={wrong.get(group.id)} />
+      <Fault id={`${id}-wrong`} wrong={wrong.get(group.id)} hint={!group.of.length && !timed && group.kind !== "none" ? t("wf.anyone") : undefined} />
       {group.of.map((item) => (isGroup(item) ? <Items key={item.id} group={item} nested {...shared} /> : <Line key={item.id} rule={item} {...shared} />))}
       <div class="flex gap-2">
         <button type="button" onClick={() => add(newRule())} class={button}>
@@ -123,7 +115,10 @@ function Line({ rule, timed, wrong, catalogue, swap }: Shared & { rule: Rule }) 
   const sorted = [...groups, ...new Set(fields.map((f) => f.group).filter((g) => !groups.includes(g)))];
   const described = bad || hint ? `${id}-hint` : undefined;
   // Two ways to say no would be one too many, but one that is stored stays.
-  const ops = field?.kind === "bool" && rule.op === "eq" ? ["eq"] : (field?.operators ?? [rule.op]);
+  const no = useRef(false);
+  no.current ||= rule.op !== "eq";
+  const usual = field?.kind === "bool" && !no.current ? ["eq"] : (field?.operators ?? []);
+  const ops = usual.includes(rule.op) ? usual : [...usual, rule.op];
   return (
     <div data-item={rule.id} class="border-t border-line pt-2 first:border-t-0">
       <div class="flex items-start gap-1">
@@ -151,14 +146,14 @@ function Line({ rule, timed, wrong, catalogue, swap }: Shared & { rule: Rule }) 
             ))}
           </select>
           {field?.arg && (
-            <Pick
+            <Suggest
               name={t("wf.tag")}
-              value={rule.tag || null}
-              options={(tags.value ?? []).map(same)}
+              value={rule.tag}
+              options={tags.value ?? []}
               invalid={bad === "needed" && !rule.tag}
               describedby={described}
               onChange={(tag) => set({ tag })}
-              class="max-w-40"
+              class="w-40"
             />
           )}
           {ops.length > 1 ? (
@@ -194,8 +189,6 @@ function listOf(rule: Rule, field: Field | undefined) {
   switch (field?.choices_from) {
     case "categories":
       return categories.value?.map((c) => same(c.name));
-    case "tags":
-      return tags.value?.map(same);
     case "trackers":
       return trackers.value?.map((x) => ({ value: x.host, label: x.name }));
     case "engines":
@@ -211,8 +204,12 @@ function Value(props: { rule: Rule; field?: Field; label: string; invalid: boole
   const { kind } = field ?? {};
   if (kind === "duration" || kind === "size")
     return <Amount kind={kind} rate={rule.field.endsWith("_rate")} name={name} value={rule.value ?? ""} {...marks} onInput={(value) => set({ value })} />;
+  // Not only those worn now: a rule can be about one it is to add.
+  if (field?.choices_from === "tags")
+    return <Suggest name={name} value={rule.value ?? ""} options={tags.value ?? []} {...marks} onChange={(value) => set({ value })} class="min-w-0 flex-1 basis-32" />;
   const list = listOf(rule, field);
-  if (list)
+  // None, or not read yet: it can still be typed.
+  if (list?.length)
     return (
       <Pick
         name={name}
@@ -232,7 +229,7 @@ function Value(props: { rule: Rule; field?: Field; label: string; invalid: boole
         value={rule.value ?? ""}
         {...marks}
         decimal={number}
-        onInput={(value) => set({ value: number ? value.replace(",", ".") : value })}
+        onInput={(value) => set({ value: number ? value.trim().replace(",", ".") : value })}
         class={number ? "w-24 text-right tabular-nums" : "w-full"}
       />
       {kind === "percent" && "%"}

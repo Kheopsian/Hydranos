@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import { type Action, deletes, type Ran, remove, runNow, type Workflow } from "../../state/workflows";
+import { type Action, deletes, Moved, type Ran, remove, runNow, type Workflow } from "../../state/workflows";
 import { count } from "../../format";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -38,7 +38,10 @@ export function RunDialog({ workflow, onClose }: { workflow: Workflow; onClose: 
   const { busy, failed, reason, run } = useSaving();
   const go = () =>
     run(async () => {
-      onClose(await runNow(workflow.id));
+      const ran = await runNow(workflow).catch((e) => {
+        throw e instanceof Moved ? new Error(t("wf.run_moved")) : e;
+      });
+      onClose(ran);
     });
   return (
     <Dialog

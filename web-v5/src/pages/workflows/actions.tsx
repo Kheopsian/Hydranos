@@ -103,7 +103,10 @@ function With(props: { id: string; doing: Doing; label: string; invalid: boolean
   const marks = { name: label, invalid, describedby: `${id}-hint` };
   const grow = "flex-1 basis-40";
   const known = categories.value ?? [];
-  const category = (
+  // None, or not read yet: it can still be typed.
+  const category = !known.length ? (
+    <TextInput {...marks} name={t("torrent.category")} value={doing.to ?? ""} onInput={(to) => set({ to })} class={grow} />
+  ) : (
     <Pick
       {...marks}
       name={t("torrent.category")}

@@ -1,3 +1,4 @@
+import { useId } from "preact/hooks";
 import { t } from "../../i18n";
 import { amountOf, DURATIONS, SIZES, type Wrong } from "../../state/workflows";
 import { TextInput } from "../../ui/text-input";
@@ -92,5 +93,28 @@ export function Pick(props: {
         </option>
       ))}
     </select>
+  );
+}
+
+/** A text, with those that are known to choose from. */
+export function Suggest(props: {
+  name: string;
+  value: string;
+  options: readonly string[];
+  invalid?: boolean;
+  describedby?: string;
+  onChange: (value: string) => void;
+  class?: string;
+}) {
+  const id = useId();
+  return (
+    <>
+      <TextInput list={id} name={props.name} value={props.value} invalid={props.invalid} describedby={props.describedby} onInput={props.onChange} class={props.class} />
+      <datalist id={id}>
+        {props.options.map((value) => (
+          <option key={value} value={value} />
+        ))}
+      </datalist>
+    </>
   );
 }

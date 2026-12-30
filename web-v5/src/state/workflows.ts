@@ -25,6 +25,8 @@ export interface Action {
   urls?: string[];
   list_url?: string;
 }
+/** The activity gives no more lines than this. */
+export const MAX_DEEDS = 500;
 export const TRIGGERS = ["schedule", "completed", "added"] as const;
 export type Trigger = (typeof TRIGGERS)[number];
 
@@ -128,7 +130,13 @@ export interface Group {
 export const isGroup = (item: Rule | Group): item is Group => "of" in item;
 
 /** The daemon has one action to delete, but the files are the whole question. */
-export type Doing = Omit<Action, "tags" | "urls" | "with_files"> & { id: number; tags: string; urls: string };
+export type Doing = Omit<Action, "tags" | "urls" | "with_files"> & {
+  id: number;
+  tags: string;
+  urls: string;
+  /** What was stored, for an action this page does not know. */
+  stored?: Action;
+};
 export const DOINGS = [
   "add_tags",
   "remove_tags",
@@ -176,10 +184,11 @@ function nodeOf(item: Rule | Group, timed: boolean): Node {
     kind: "cond",
     field: item.field,
     op: item.op,
-    value: item.value?.trim() ?? "",
+    // As typed: a space can be what a text is looked for with.
+    value: item.value ?? "",
     // An event happens once: nothing can have held since.
     ...(timed && item.hold && { for: item.hold }),
-    ...(item.field === "tag_age" && { tag: item.tag }),
+    ...(item.tag && { tag: item.tag }),
   };
 }
 
@@ -198,6 +207,7 @@ export function draftOf(from: Workflow | null): Draft {
       type: a.type === "delete" && a.with_files ? "delete_with_files" : a.type,
       tags: (a.tags ?? []).join(", "),
       urls: (a.urls ?? []).join("\n"),
+      stored: a,
     })),
   };
 }
@@ -224,24 +234,31 @@ function actionOf(d: Doing): Action {
       return { type: d.type, urls: pieces(d.urls, /\s+/), list_url: d.list_url?.trim() ?? "" };
     case "webhook":
       return { type: d.type, url: d.url?.trim() ?? "" };
-    default:
+    case "pause":
+    case "resume":
       return { type: d.type };
+    default:
+      return d.stored ?? { type: d.type };
   }
 }
 
 /** What to send for a draft that has nothing wrong. */
-export const bodyOf = (draft: Draft, was: Workflow | null) => ({
-  id: was?.id ?? "",
-  name: draft.name.trim(),
-  // A new one is looked at first, then switched on.
-  enabled: was?.enabled ?? false,
-  position: was?.position ?? 0,
-  trigger: draft.trigger,
-  interval_secs: Math.round(secondsOf(draft.every) ?? 900),
-  cap: Number(draft.cap),
-  when: nodeOf(draft.when, draft.trigger === "schedule"),
-  then: draft.then.map(actionOf),
-});
+export const bodyOf = (draft: Draft, was: Workflow | null) => {
+  const timed = draft.trigger === "schedule";
+  return {
+    id: was?.id ?? "",
+    name: draft.name.trim(),
+    // A new one is looked at first, then switched on.
+    enabled: was?.enabled ?? false,
+    position: was?.position ?? 0,
+    trigger: draft.trigger,
+    // Not on show for an event, so what is typed there may be wrong.
+    interval_secs: timed ? Math.round(secondsOf(draft.every) ?? 900) : (was?.interval_secs ?? 900),
+    cap: timed ? Number(draft.cap) : (was?.cap ?? 500),
+    when: nodeOf(draft.when, timed),
+    then: draft.then.map(actionOf),
+  };
+};
 
 // ---- Numbers with a unit
 
@@ -275,7 +292,7 @@ export const MAX_CAP = 5000;
 export const canBeNone = (rule: Rule) =>
   (rule.op === "eq" || rule.op === "ne") && ["category", "tracker_host", "tracker_error_msg", "tracker_error_class"].includes(rule.field);
 
-export type Wrong = "no_action" | "needed" | "number" | "empty" | "hold" | "timer_only" | "alone" | "timer_webhook" | "url" | "folder" | "announce" | "interval" | "cap" | "percent";
+export type Wrong = "no_action" | "needed" | "number" | "empty" | "hold" | "timer_only" | "alone" | "timer_webhook" | "url" | "folder" | "announce" | "interval" | "cap";
 /** By the id of a rule, group or action, or the name of a field of the form. */
 export function wrongIn(draft: Draft, fields: readonly Field[]): ReadonlyMap<number | string, Wrong> {
   const wrong = new Map<number | string, Wrong>();
@@ -287,7 +304,9 @@ export function wrongIn(draft: Draft, fields: readonly Field[]): ReadonlyMap<num
   }
   const look = (item: Rule | Group) => {
     if (isGroup(item)) {
-      if (!item.of.length) wrong.set(item.id, "empty");
+      // An event is about one torrent: no condition is any of them.
+      const anyone = !timed && item === draft.when && item.kind !== "none";
+      if (!item.of.length && !anyone) wrong.set(item.id, "empty");
       item.of.forEach(look);
       return;
     }
@@ -308,11 +327,9 @@ function wrongRule(rule: Rule, kind: Field["kind"] | undefined, timed: boolean):
   if (kind === "duration" || kind === "size") {
     if (numberOf(amountOf(rule.value, kind)[0]) === null) return "number";
   } else if (kind === "number" || kind === "percent") {
-    const n = numberOf(rule.value.trim());
-    if (n === null) return "number";
-    if (kind === "percent" && n > 100) return "percent";
-  } else if (!rule.value.trim() && !canBeNone(rule)) return "needed";
-  return timed && rule.hold && !secondsOf(rule.hold) ? "hold" : null;
+    if (numberOf(rule.value.trim()) === null) return "number";
+  } else if (!(kind === "text" ? rule.value : rule.value.trim()) && !canBeNone(rule)) return "needed";
+  return timed && rule.hold && secondsOf(rule.hold) === null ? "hold" : null;
 }
 const isWeb = (url: string) => /^https?:\/\/[^/]/i.test(url);
 function wrongDoing(d: Doing, draft: Draft, timed: boolean): Wrong | null {
@@ -323,7 +340,8 @@ function wrongDoing(d: Doing, draft: Draft, timed: boolean): Wrong | null {
     case "graduate":
       return to ? null : "needed";
     case "set_location":
-      return !to.startsWith("/") || to.split("/").includes("..") ? "folder" : null;
+      // The daemon may run on Windows.
+      return !/^(\/|\\\\|[a-z]:[\\/])/i.test(to) || to.split(/[\\/]/).includes("..") ? "folder" : null;
     case "add_tags":
     case "remove_tags":
       return tags.length ? null : "needed";
@@ -348,6 +366,22 @@ export function put(group: Group, id: number, next: Rule | Group | null): Group 
     return inside.of.length || !item.of.length ? [inside] : [];
   });
   return { ...group, of };
+}
+
+const has = (group: Group, id: number): boolean => group.id === id || group.of.some((x) => x.id === id || (isGroup(x) && has(x, id)));
+function beside(group: Group, id: number): number {
+  const at = group.of.findIndex((x) => x.id === id);
+  if (at >= 0) return (group.of[at + 1] ?? group.of[at - 1] ?? group).id;
+  const inside = group.of.find((x) => isGroup(x) && has(x, id));
+  return inside && isGroup(inside) ? beside(inside, id) : group.id;
+}
+/** The item to go to once one is taken out: the next one, or else the group it was in. */
+export function nextTo(root: Group, id: number): number {
+  const left = put(root, id, null);
+  let to = beside(root, id);
+  // Its group may go with it.
+  while (!has(left, to)) to = beside(root, to);
+  return to;
 }
 
 /** What a rule keeps when it is about something else: nothing that would not fit. */
@@ -392,13 +426,16 @@ export class Moved extends Error {
 }
 const kept = ({ name, trigger, interval_secs, cap, when, then }: Workflow) => JSON.stringify([name, trigger, interval_secs, cap, when, then]);
 
+/** The stored one, once it is sure to be the one that was opened. */
+async function unmoved(was: Workflow): Promise<Workflow> {
+  const now = (await api<Workflow[]>("/api/workflows")).find((w) => w.id === was.id) ?? null;
+  if (!now || kept(now) !== kept(was)) throw new Moved(now);
+  return now;
+}
+
 /** `was` is the one the draft started from. Throws `Moved` when that is not what is stored. */
 export async function save(draft: Draft, was: Workflow | null): Promise<Workflow> {
-  let now = was;
-  if (was) {
-    now = (await api<Workflow[]>("/api/workflows")).find((w) => w.id === was.id) ?? null;
-    if (!now || kept(now) !== kept(was)) throw new Moved(now);
-  }
+  const now = was && (await unmoved(was));
   // Switched on or off meanwhile: that is not the draft's to undo.
   const saved = await post<Workflow>("/api/workflows", bodyOf(draft, now));
   order.wrote();
@@ -423,8 +460,10 @@ export interface Ran {
   capped: boolean;
   breaker: boolean;
 }
-export async function runNow(id: string): Promise<Ran> {
-  const ran = await post<Ran | { error: string }>(`/api/workflows/${encodeURIComponent(id)}/run`);
+/** Throws `Moved` when the daemon would run something else than what was opened. */
+export async function runNow(was: Workflow): Promise<Ran> {
+  await unmoved(was);
+  const ran = await post<Ran | { error: string }>(`/api/workflows/${encodeURIComponent(was.id)}/run`);
   void readWorkflows();
   if ("error" in ran) throw new Error(ran.error);
   return ran;

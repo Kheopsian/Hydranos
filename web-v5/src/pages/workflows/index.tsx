@@ -4,12 +4,13 @@ import { count, moment } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
 import { readLabels } from "../../state/labels";
-import { asksLinks, type Deed, deeds, links, readWorkflows, turn, type Workflow, workflows, workflowsFailed } from "../../state/workflows";
+import { asksLinks, type Deed, deeds, MAX_DEEDS, readWorkflows, turn, type Workflow, workflows, workflowsFailed } from "../../state/workflows";
 import { useSaving } from "../../ui/saving";
 import { Toggle } from "../../ui/switch";
 import { useUnsaved } from "../../ui/unsaved";
 import { DeleteDialog } from "./ask";
 import { Editor } from "./editor";
+import { Linked } from "./linked";
 import { does, runs, told } from "./words";
 
 const BUTTON =
@@ -17,13 +18,14 @@ const BUTTON =
 
 export function Workflows() {
   useEffect(() => every(readWorkflows, 15_000), []);
-  useEffect(() => void readLabels(), []);
+  useEffect(() => every(readLabels, 60_000), []);
   const open = useSignal<Workflow | "new" | null>(null);
   const deleting = useSignal<Workflow | null>(null);
   /** Said on the page, as the form is closed by then. */
   const late = useSignal("");
   const page = useRef<HTMLDivElement>(null);
   const { setChanged, unlessKept, question } = useUnsaved();
+  const gone = deleting.value;
   const known = workflows.value;
   const here = open.value === "new" ? "" : open.value?.id;
 
@@ -90,13 +92,14 @@ export function Workflows() {
           onLate={(problem) => (late.value = problem)}
         />
       )}
-      {deleting.value && (
+      {gone && (
         <DeleteDialog
-          workflow={deleting.value}
+          workflow={gone}
           onClose={(done) => {
-            deleting.value = null;
-            // The question gives the focus back first.
-            if (done) setTimeout(() => close(""));
+            if (deleting.value?.id === gone.id) deleting.value = null;
+            // The question gives the focus back first. Another may be open by then.
+            const mine = open.value !== "new" && open.value?.id === gone.id;
+            if (done) setTimeout(() => (mine ? close("") : undefined));
           }}
         />
       )}
@@ -143,20 +146,6 @@ function Line({ workflow, here, onOpen }: { workflow: Workflow; here: boolean; o
   );
 }
 
-/** Rules on hardlinks see only the torrents whose files were looked at. */
-export function Linked() {
-  const known = links.value;
-  if (!known?.catalogue) return null;
-  const { catalogue, measured, data_missing: gone, partly_missing: partly } = known;
-  return (
-    <p class="text-xs text-muted">
-      {measured >= catalogue ? t("wf.links_all") : t("wf.links", { n: count(measured), total: count(catalogue) })}
-      {gone > 0 && ` ${t("wf.links_gone", { count: gone, n: count(gone) })}`}
-      {partly > 0 && ` ${t("wf.links_partly", { count: partly, n: count(partly) })}`}
-    </p>
-  );
-}
-
 const FIRST = 12;
 /** What was done in the last 7 days. */
 function Deeds({ deeds }: { deeds: readonly Deed[] }) {
@@ -168,7 +157,7 @@ function Deeds({ deeds }: { deeds: readonly Deed[] }) {
   return (
     <section class="w-full min-w-0 flex-1 overflow-hidden rounded-xl border border-line bg-surface text-[0.8125rem]">
       <header class="flex min-h-11 items-center gap-2 px-4">
-        <h2 class="flex-1 text-sm font-semibold">{t("wf.recent")}</h2>
+        <h2 class="flex-1 text-sm font-semibold">{deeds.length < MAX_DEEDS ? t("wf.recent") : t("wf.recent_most", { n: count(deeds.length) })}</h2>
         {failed.length > 0 ? (
           <button
             type="button"

@@ -31,7 +31,7 @@ import { TextInput } from "../../ui/text-input";
 import { Actions } from "./actions";
 import { RunDialog } from "./ask";
 import { Amount, Fault, PICK, type Wrongs } from "./fields";
-import { Linked } from ".";
+import { Linked } from "./linked";
 import { Outcome, summary } from "./preview";
 import { Conditions } from "./rules";
 
@@ -230,9 +230,9 @@ export function Editor(props: {
           {outcome}
         </section>
       )}
-      {running.value && stored && (
+      {running.value && was.value && (
         <RunDialog
-          workflow={stored}
+          workflow={was.value}
           onClose={(done) => {
             running.value = false;
             if (!done) return;

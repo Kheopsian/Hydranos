@@ -10,6 +10,8 @@ export function TextInput(props: {
   name?: string;
   placeholder?: string;
   describedby?: string;
+  /** The id of a list to choose from. */
+  list?: string;
   invalid?: boolean;
   autofocus?: boolean;
   /** A phone shows its keys for figures. */
@@ -25,6 +27,7 @@ export function TextInput(props: {
       aria-label={props.name}
       aria-describedby={props.describedby}
       placeholder={props.placeholder}
+      list={props.list}
       autofocus={props.autofocus}
       inputMode={props.decimal ? "decimal" : undefined}
       aria-invalid={props.invalid}

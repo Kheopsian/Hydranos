@@ -43,7 +43,8 @@ export function Outcome(props: {
     found.freed_bytes > 0 && t("wf.frees", { size: bytes(found.freed_bytes) }),
     !!found.waiting &&
       t("wf.waiting", { count: found.waiting, n: count(found.waiting) }) + (first ? ` ${t("wf.waiting_first", { time: moment(first) })}` : ""),
-    !found.matched && !found.waiting && !found.breaker && t("wf.no_match"),
+    // Nothing to look at says nothing of the conditions.
+    !found.matched && !found.waiting && !found.breaker && found.downloading !== 0 && found.recent !== 0 && t("wf.no_match"),
   ].filter(Boolean);
   return (
     <>
