@@ -1,5 +1,6 @@
 import { signal } from "@preact/signals";
 import { api } from "../api/client";
+import { inOrder } from "./order";
 
 export interface Cond {
   kind: "cond";
@@ -82,16 +83,15 @@ export const workflowsFailed = signal(false);
 export const links = signal<Links | null>(null);
 export const catalogue = signal<{ fields: readonly Field[]; groups: readonly string[] } | null>(null);
 
-let reads = 0;
+const order = inOrder();
 export async function readWorkflows(): Promise<void> {
-  const mine = ++reads;
+  const isNewer = order.begin();
   const [rows, done] = await Promise.allSettled([
     api<Workflow[]>("/api/workflows"),
     api<{ activity: Deed[] }>("/api/workflows/activity"),
     readLinks(),
   ]);
-  // One asked for after a change was saved knows better.
-  if (mine !== reads) return;
+  if (!isNewer()) return;
   if (rows.status === "fulfilled") workflows.value = rows.value;
   if (done.status === "fulfilled") deeds.value = done.value.activity;
   workflowsFailed.value = rows.status === "rejected" || done.status === "rejected";
@@ -114,7 +114,8 @@ export interface Rule {
   id: number;
   field: string;
   op: string;
-  value: string;
+  /** Null until one is chosen: for some fields, "" is one. */
+  value: string | null;
   /** "" when it only has to be true now. */
   hold: string;
   tag: string;
@@ -154,7 +155,7 @@ export interface Draft {
 }
 
 let ids = 0;
-export const newRule = (field = "category"): Rule => ({ id: ++ids, field, op: "eq", value: "", hold: "", tag: "" });
+export const newRule = (field = "category"): Rule => ({ id: ++ids, field, op: "eq", value: null, hold: "", tag: "" });
 export const newGroup = (): Group => ({ id: ++ids, kind: "any", of: [newRule()] });
 export const newDoing = (type = "add_tags"): Doing => ({ id: ++ids, type, tags: "", urls: "" });
 
@@ -175,7 +176,7 @@ function nodeOf(item: Rule | Group, timed: boolean): Node {
     kind: "cond",
     field: item.field,
     op: item.op,
-    value: item.value.trim(),
+    value: item.value?.trim() ?? "",
     // An event happens once: nothing can have held since.
     ...(timed && item.hold && { for: item.hold }),
     ...(item.field === "tag_age" && { tag: item.tag }),
@@ -303,7 +304,7 @@ export function wrongIn(draft: Draft, fields: readonly Field[]): ReadonlyMap<num
 }
 function wrongRule(rule: Rule, kind: Field["kind"] | undefined, timed: boolean): Wrong | null {
   if (!timed && (rule.field === "tag_age" || LINKED.includes(rule.field))) return "timer_only";
-  if (rule.field === "tag_age" && !rule.tag) return "needed";
+  if (rule.value === null || (rule.field === "tag_age" && !rule.tag)) return "needed";
   if (kind === "duration" || kind === "size") {
     if (numberOf(amountOf(rule.value, kind)[0]) === null) return "number";
   } else if (kind === "number" || kind === "percent") {
@@ -352,7 +353,7 @@ export function put(group: Group, id: number, next: Rule | Group | null): Group 
 /** What a rule keeps when it is about something else: nothing that would not fit. */
 export function about(rule: Rule, field: Field): Rule {
   const op = field.operators.includes(rule.op) ? rule.op : (field.operators[0] ?? "eq");
-  return { ...newRule(field.name), id: rule.id, op, value: field.kind === "bool" ? "true" : "", hold: rule.hold };
+  return { ...newRule(field.name), id: rule.id, op, value: field.kind === "bool" ? "true" : null, hold: rule.hold };
 }
 
 // ---- Asking the daemon
@@ -400,16 +401,19 @@ export async function save(draft: Draft, was: Workflow | null): Promise<Workflow
   }
   // Switched on or off meanwhile: that is not the draft's to undo.
   const saved = await post<Workflow>("/api/workflows", bodyOf(draft, now));
+  order.wrote();
   await readWorkflows();
   return saved;
 }
 export async function turn(id: string, enabled: boolean): Promise<void> {
   const now = (await api<Workflow[]>("/api/workflows")).find((w) => w.id === id);
   if (now) await post("/api/workflows", { ...now, enabled });
+  order.wrote();
   await readWorkflows();
 }
 export async function remove(id: string): Promise<void> {
   await api(`/api/workflows/${encodeURIComponent(id)}`, { method: "DELETE" });
+  order.wrote();
   await readWorkflows();
 }
 export interface Ran {

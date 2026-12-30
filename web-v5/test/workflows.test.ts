@@ -91,6 +91,10 @@ test("the last condition taken out of a group takes the group too", () => {
   expect(put(when, first!.id, { ...first!, value: "books" }).of[1]).toMatchObject({ of: [{ value: "books" }, second] });
 });
 
+test("a condition just added has nothing chosen, even where empty would do", () => {
+  expect([...wrongIn({ ...draftOf(null), name: "x", then: [{ id: -1, type: "pause", tags: "", urls: "" }] }, fields).values()]).toEqual(["needed"]);
+});
+
 test("a value does not follow a condition to another field", () => {
   const rule = { ...(draftOf(stored).when.of[0] as Rule), op: "ge" };
   expect(about(rule, fields[5]!)).toMatchObject({ id: rule.id, field: "user_paused", op: "eq", value: "true", hold: "7d" });

@@ -8,8 +8,7 @@ import { held, type Orphan, orphans, readCategories } from "../../state/categori
 import { every } from "../../state/drain";
 import { categories, type Category, homesIn, unread } from "../../state/labels";
 import { byRole, ROLES } from "../../state/roles";
-import { holdPage } from "../../state/route";
-import { Dialog, DialogButton } from "../../ui/dialog";
+import { useUnsaved } from "../../ui/unsaved";
 import { DeleteDialog } from "./delete";
 import { Editor } from "./editor";
 
@@ -20,24 +19,12 @@ const keyOf = (subject: Subject) => (subject === "new" ? "" : subject.name);
 export function Categories() {
   useEffect(() => every(readCategories, 60_000), []);
   const open = useSignal<Subject | null>(null);
-  /** What was asked for while the form holds something unsaved. */
-  const next = useSignal<{ go: () => void } | null>(null);
   const late = useSignal("");
   const deleting = useSignal<string | null>(null);
-  const changed = useRef(false);
   const page = useRef<HTMLDivElement>(null);
   const known = categories.value;
 
-  const setChanged = (is: boolean) => {
-    changed.current = is;
-    holdPage(is ? unlessKept : null);
-  };
-  /** At once, or once the user lets go of what is typed. */
-  const unlessKept = (go: () => void) => {
-    if (open.value && changed.current) next.value = { go };
-    else go();
-  };
-  useEffect(() => () => holdPage(null), []);
+  const { setChanged, unlessKept, question } = useUnsaved();
   const show = (subject: Subject) => {
     if (open.value && keyOf(open.value) === keyOf(subject)) return;
     late.value = "";
@@ -114,32 +101,7 @@ export function Categories() {
           }}
         />
       )}
-      {next.value && (
-        <Dialog
-          title={t("cat.discard_title")}
-          onClose={() => (next.value = null)}
-          footer={
-            <>
-              <DialogButton tone="plain" autofocus onClick={() => (next.value = null)}>
-                {t("cat.keep_editing")}
-              </DialogButton>
-              <DialogButton
-                tone="danger"
-                onClick={() => {
-                  const go = next.value?.go;
-                  setChanged(false);
-                  next.value = null;
-                  go?.();
-                }}
-              >
-                {t("cat.discard")}
-              </DialogButton>
-            </>
-          }
-        >
-          <p>{t("cat.discard_body")}</p>
-        </Dialog>
-      )}
+      {question}
     </div>
   );
 }

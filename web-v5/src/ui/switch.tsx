@@ -20,20 +20,35 @@ export function Switch(props: {
           {props.hint}
         </p>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={props.on}
-        aria-labelledby={id}
-        aria-describedby={`${id}-hint`}
-        disabled={props.disabled}
-        onClick={() => props.onChange(!props.on)}
-        class="group -m-1 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center disabled:cursor-default disabled:opacity-60 md:h-8"
-      >
-        <span class="flex h-5 w-8.5 rounded-full border border-line-strong bg-raised p-0.5 group-aria-checked:justify-end group-aria-checked:border-accent group-aria-checked:bg-accent">
-          <span class="aspect-square h-full rounded-full bg-muted group-aria-checked:bg-on-accent" />
-        </span>
-      </button>
+      <Toggle on={props.on} labelledby={id} describedby={`${id}-hint`} disabled={props.disabled} onChange={props.onChange} />
     </div>
+  );
+}
+
+/** The switch alone. */
+export function Toggle(props: {
+  on: boolean;
+  name?: string;
+  labelledby?: string;
+  describedby?: string;
+  disabled?: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.on}
+      aria-label={props.name}
+      aria-labelledby={props.labelledby}
+      aria-describedby={props.describedby}
+      disabled={props.disabled}
+      onClick={() => props.onChange(!props.on)}
+      class="group -m-1 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center disabled:cursor-default disabled:opacity-60 md:h-8"
+    >
+      <span class="flex h-5 w-8.5 rounded-full border border-line-strong bg-raised p-0.5 group-aria-checked:justify-end group-aria-checked:border-accent group-aria-checked:bg-accent">
+        <span class="aspect-square h-full rounded-full bg-muted group-aria-checked:bg-on-accent" />
+      </span>
+    </button>
   );
 }

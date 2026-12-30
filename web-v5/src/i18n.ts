@@ -94,6 +94,9 @@ export async function followLanguage(): Promise<void> {
   });
 }
 
+/** The text of a name the daemon gives. It can have some this interface does not know. */
+export const named = (key: string, otherwise: string) => (i18next.exists(key) ? t(key as Key) : otherwise);
+
 export function t(key: Key, values: Record<string, string | number | boolean> = {}): string {
   // Read so that a component redraws when the language changes.
   void language.value;
