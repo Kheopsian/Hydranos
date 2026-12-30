@@ -101,7 +101,7 @@ find something missing.
 | Speed limits, share limits | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
 | Sequential, first and last piece first, seed only | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
 | Duplicate or move to another engine or node | doing | https://github.com/Kheopsian/Hydranos/pull/333 | Hoard only for now |
-| Export: .torrent files, hash list, CSV | todo | | |
+| Export: .torrent files, hash list, CSV | doing | https://github.com/Kheopsian/Hydranos/pull/335 | Hoard only for now |
 | Remove, with or without files | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 
 ## Torrent panel
