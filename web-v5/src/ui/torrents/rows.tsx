@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import type { Torrent } from "../../api/types";
-import { bytes, count, decimal, moment, percent } from "../../format";
+import { bytes, count, decimal, moment, percent, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import { activity } from "../../state/activity";
 import { REACH, type SortKey, type TorrentList } from "../../state/list";
@@ -148,7 +148,7 @@ function PhoneRow({ row }: { row: Torrent }) {
       </div>
       {!fault && mark !== "idle" && (mark !== "down" || row.download_rate > 0) && (
         <span class={`shrink-0 text-[0.8125rem] font-semibold tabular-nums ${tone(mark)}`}>
-          {mark === "down" ? `${bytes(row.download_rate)}/s` : text}
+          {mark === "down" ? speed(row.download_rate) : text}
         </span>
       )}
     </>
@@ -182,12 +182,21 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: st
     const watcher = new ResizeObserver(measure);
     watcher.observe(node);
     measure();
+    // A new box starts at its top, whatever the previous one had scrolled to.
+    top.value = node.scrollTop;
     return () => watcher.disconnect();
   }, [known === null || known === 0]);
 
   useEffect(() => {
     if (last > first) list.show(first, last);
   }, [first, last]);
+
+  // Rows change height with the screen: stay on the same ones.
+  const was = useRef(each);
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop *= each / was.current;
+    was.current = each;
+  }, [each]);
 
   // Another order starts from its top.
   const { key, ascending } = list.sort.value;
@@ -261,11 +270,12 @@ export function TorrentRows(props: { list: TorrentList; label: string; empty: st
           </table>
         )}
       </div>
-      {(list.failed.value || known > REACH) && (
-        <p class="text-xs text-muted" role="status">
-          {list.failed.value ? t("hoard.not_fresh") : t("hoard.reach", { n: count(REACH) })}
-        </p>
-      )}
+      {/* Always there, or a screen reader would not say what appears in it. */}
+      <p class="text-xs text-muted empty:-mt-3" role="status">
+        {list.failed.value
+          ? t("hoard.not_fresh")
+          : known > REACH && t("hoard.reach", { n: count(REACH) })}
+      </p>
     </>
   );
 }

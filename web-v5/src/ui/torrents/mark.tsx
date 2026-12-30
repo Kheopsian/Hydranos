@@ -8,6 +8,7 @@ import {
   TriangleAlert,
   Unlink,
 } from "lucide-preact";
+import { t } from "../../i18n";
 import type { Mark } from "../../state/activity";
 
 const MARKS: Record<Mark, { icon: typeof Circle; tone: string }> = {
@@ -23,13 +24,14 @@ const MARKS: Record<Mark, { icon: typeof Circle; tone: string }> = {
 
 export const tone = (mark: Mark) => MARKS[mark].tone;
 
-/** Beside words that say the same, so it is hidden from screen readers. */
+/** Said to screen readers only where the words beside it are a bare speed. */
 export function MarkIcon({ mark, size }: { mark: Mark; size: number }) {
   const { icon: Icon, tone } = MARKS[mark];
+  const label = mark === "up" ? t("header.upload") : mark === "down" ? t("header.download") : undefined;
   // An idle torrent is most of the list: its circle is smaller than the rest.
   return (
-    <span class={`flex shrink-0 justify-center ${size > 14 ? "w-4" : "w-3.5"}`} aria-hidden="true">
-      <Icon size={mark === "idle" ? size - 4 : size} class={tone} />
+    <span class={`flex shrink-0 justify-center ${size > 14 ? "w-4" : "w-3.5"}`}>
+      <Icon size={mark === "idle" ? size - 4 : size} class={tone} aria-label={label} aria-hidden={!label} />
     </span>
   );
 }
