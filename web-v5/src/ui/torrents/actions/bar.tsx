@@ -1,16 +1,15 @@
 import { useSignal } from "@preact/signals";
 import { ChevronDown, X } from "lucide-preact";
 import type { ComponentChildren } from "preact";
+import { useEffect } from "preact/hooks";
 import { bytes, count } from "../../../format";
 import { type Key, t } from "../../../i18n";
-import type { TorrentList } from "../../../state/list";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { type Action, run } from "../../../state/tasks";
 import { Menu } from "../../menu";
 import { RemoveDialog } from "./remove";
 
 interface Props {
-  list: TorrentList;
   picks: TorrentPicks;
 }
 
@@ -24,14 +23,14 @@ const MORE: readonly { action: Action; label: Key }[] = [
   { action: "recheck", label: "action.recheck" },
 ];
 
-function Buttons({ list, picks, up }: Props & { up?: boolean }) {
+function Buttons({ picks, up }: Props & { up?: boolean }) {
   const removing = useSignal<Selection | null>(null);
   const none = countOf(picks.now.value) === 0;
   const button = (action: Action, label: Key) => (
     <button
       type="button"
       disabled={none}
-      onClick={() => void run(action, picks.now.value, list)}
+      onClick={() => void run(action, picks.now.value, picks)}
       class={BUTTON}
     >
       {t(label)}
@@ -60,7 +59,7 @@ function Buttons({ list, picks, up }: Props & { up?: boolean }) {
                   disabled={none}
                   onClick={() => {
                     close();
-                    void run(action, picks.now.value, list);
+                    void run(action, picks.now.value, picks);
                   }}
                   class="h-11 w-full cursor-pointer rounded-md px-2 text-left text-[0.8125rem] font-semibold hover:bg-raised md:h-8"
                 >
@@ -81,7 +80,6 @@ function Buttons({ list, picks, up }: Props & { up?: boolean }) {
       </button>
       {removing.value && (
         <RemoveDialog
-          list={list}
           picks={picks}
           selection={removing.value}
           onClose={() => (removing.value = null)}
@@ -92,7 +90,8 @@ function Buttons({ list, picks, up }: Props & { up?: boolean }) {
 }
 
 /** What is selected, in words, and the way to take everything that matches. */
-function Summary({ list, picks, children }: Props & { children?: ComponentChildren }) {
+function Summary({ picks, children }: Props & { children?: ComponentChildren }) {
+  const { list } = picks;
   const now = picks.now.value;
   const n = countOf(now);
   const matched = list.filtered.value ?? 0;
@@ -123,7 +122,7 @@ function Summary({ list, picks, children }: Props & { children?: ComponentChildr
   );
 }
 
-function Leave({ picks }: { picks: TorrentPicks }) {
+function Leave({ picks }: Props) {
   return (
     <button
       type="button"
@@ -139,6 +138,15 @@ function Leave({ picks }: { picks: TorrentPicks }) {
 
 /** In the place of the filters, so the table does not move when a row is pressed. */
 export function ActionBar(props: Props) {
+  // It leaves with its buttons: the keyboard goes on in the table.
+  useEffect(
+    () => () =>
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        document.querySelector<HTMLElement>("[role=grid]")?.focus({ preventScroll: true });
+      }),
+    [],
+  );
   return (
     <div class="-my-1 flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-accent bg-accent/20 py-1 pr-1 pl-3.5">
       <Summary {...props} />

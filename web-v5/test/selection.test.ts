@@ -15,7 +15,7 @@ function setup(size: number) {
   const list = torrentList(ask);
   list.rows.value = Array.from({ length: Math.min(200, size) }, (_, i) => row(i));
   list.filtered.value = size;
-  return { ask, list, picks: torrentPicks(list) };
+  return { ask, list, picks: torrentPicks(list, "hoard") };
 }
 const hashes = (picks: ReturnType<typeof torrentPicks>) => {
   const now = picks.now.value;
@@ -83,4 +83,56 @@ test("other filters drop the selection, and all is refused until their count is 
   list.stale.value = true;
   picks.all();
   expect(countOf(picks.now.value)).toBe(0);
+});
+
+test("a range still starts on its torrent when that one is no longer held and the list moved", async () => {
+  const { ask, list, picks } = setup(5000);
+  picks.only(5, row(5));
+  list.offset.value = 1000;
+  list.rows.value = Array.from({ length: 200 }, (_, i) => row(1000 + i));
+  // Three torrents arrive on top.
+  ask.mockImplementation(async (q) => {
+    const from = Number(q.get("offset"));
+    const n = Math.min(Number(q.get("limit")), 5000 - from);
+    return { total: 5000, filtered: 5000, facets: null, rows: Array.from({ length: n }, (_, i) => row(from + i - 3)) };
+  });
+  list.offset.value = 1003;
+  await picks.to(1005);
+  const got = hashes(picks);
+  expect(got?.[0]).toBe("h5");
+  expect(got?.at(-1)).toBe("h1002");
+  expect(got).toHaveLength(998);
+});
+
+test("a range whose start is gone holds only the row pressed", async () => {
+  const { list, picks } = setup(150);
+  picks.only(5, row(777));
+  await picks.to(8);
+  expect(hashes(picks)).toEqual(["h8"]);
+  list.sort.value = { key: "name", ascending: true };
+  expect(picks.cursor.value).toBeNull();
+});
+
+test("rows of the previous filters cannot be selected", async () => {
+  const { list, picks } = setup(10);
+  list.filters.value = [{ field: "state", value: "stopped" }];
+  list.stale.value = true;
+  picks.only(1, row(1));
+  picks.flip(2, row(2));
+  await picks.to(4);
+  expect(countOf(picks.now.value)).toBe(0);
+});
+
+test("the keyboard stays on its torrent, and a range starts from it", async () => {
+  const { list, picks } = setup(20);
+  picks.only(2, row(2));
+  picks.move(10);
+  await picks.to(11);
+  expect(hashes(picks)).toEqual(["h10", "h11"]);
+  picks.move(5);
+  list.rows.value = [row(99), ...list.rows.value];
+  expect(picks.cursor.value).toBe(6);
+  picks.clear();
+  picks.flipCursor();
+  expect(hashes(picks)).toEqual(["h5"]);
 });

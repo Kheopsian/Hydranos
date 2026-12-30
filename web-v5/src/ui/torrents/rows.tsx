@@ -167,14 +167,14 @@ const rowHeight = () => (phone.value ? 56 : full.value ? 40 : wide.value ? 38 : 
  * others, so the scrollbar is right without a million elements.
  */
 export function TorrentRows(props: {
-  list: TorrentList;
   picks: TorrentPicks;
   /** On a phone, each row is a box to tick. */
   picking: boolean;
   label: string;
   empty: ComponentChildren;
 }) {
-  const { list, picks } = props;
+  const { picks } = props;
+  const { list } = picks;
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
@@ -212,6 +212,21 @@ export function TorrentRows(props: {
   const { key, ascending } = list.sort.value;
   useLayoutEffect(() => box.current?.scrollTo(0, 0), [key, ascending, list.filters.value]);
 
+  // Wherever the focus is on the page, but in a field or a question.
+  useEffect(() => {
+    const keys = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.target as Element).closest("input:not([type=checkbox]), select, textarea, dialog"))
+        return;
+      if (e.key === "Escape") picks.clear();
+      else if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey) && !e.altKey && !phone.value) {
+        e.preventDefault();
+        picks.all();
+      }
+    };
+    document.addEventListener("keydown", keys);
+    return () => document.removeEventListener("keydown", keys);
+  }, [picks]);
+
   if (known === null) return list.failed.value ? <Unread list={list} /> : <Loading />;
   if (known === 0) return <div class={`py-20 text-center text-muted ${list.stale.value ? "opacity-50" : ""}`}>{props.empty}</div>;
 
@@ -237,15 +252,6 @@ export function TorrentRows(props: {
   const keys = (e: KeyboardEvent) => {
     // The titles are buttons of their own.
     if (e.target !== e.currentTarget || !length) return;
-    if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      picks.all();
-      return;
-    }
-    if (e.key === "Escape") {
-      picks.clear();
-      return;
-    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === " ") {
       e.preventDefault();
@@ -303,6 +309,7 @@ export function TorrentRows(props: {
                       <input
                         type="checkbox"
                         checked={has(chosen, row)}
+                        disabled={list.stale.value}
                         onChange={() => picks.flip(place, row)}
                         class="size-5 shrink-0 accent-accent"
                       />

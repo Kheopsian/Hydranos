@@ -2,28 +2,24 @@ import { useSignal } from "@preact/signals";
 import { TriangleAlert } from "lucide-preact";
 import { count } from "../../../format";
 import { t } from "../../../i18n";
-import type { TorrentList } from "../../../state/list";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { run } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
 
 /** Remove a selection, taken when the question opened. Keeping the files is the default. */
 export function RemoveDialog(props: {
-  list: TorrentList;
   picks: TorrentPicks;
   selection: Selection;
   onClose: () => void;
 }) {
   const { selection, onClose } = props;
   const files = useSignal(false);
-  const busy = useSignal(false);
   const n = countOf(selection);
   const one = selection.by === "rows" && n === 1 ? [...selection.rows.values()][0] : undefined;
-  const go = async () => {
-    busy.value = true;
-    const started = await run("remove", selection, props.list, { delete_files: files.value });
-    if (started) props.picks.clear();
+  const go = () => {
+    // Closed first: once it is sent, Cancel is on the task, not here.
     onClose();
+    void run("remove", selection, props.picks, { delete_files: files.value });
   };
   const choice = (deletes: boolean) => {
     const on = files.value === deletes;
@@ -58,7 +54,7 @@ export function RemoveDialog(props: {
           <DialogButton tone="plain" autofocus onClick={onClose}>
             {t("common.cancel")}
           </DialogButton>
-          <DialogButton tone={files.value ? "danger" : "main"} disabled={busy.value} onClick={go}>
+          <DialogButton tone={files.value ? "danger" : "main"} onClick={go}>
             {t(files.value ? "remove.go_delete" : "remove.go_keep", { n: count(n) })}
           </DialogButton>
         </>

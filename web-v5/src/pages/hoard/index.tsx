@@ -69,9 +69,8 @@ function Empty() {
 }
 
 function Bar({ picking }: { picking: boolean }) {
-  const mine = { list: hoard, picks: hoardPicks };
-  if (phone.value) return picking ? <PhoneSummary {...mine} /> : <PhoneBar />;
-  if (picking) return <ActionBar {...mine} />;
+  if (phone.value) return picking ? <PhoneSummary picks={hoardPicks} /> : <PhoneBar />;
+  if (picking) return <ActionBar picks={hoardPicks} />;
   return wide.value ? <Figures /> : <FilterBar list={hoard} />;
 }
 
@@ -83,8 +82,8 @@ export function Hoard() {
       {wide.value && <FilterPanel list={hoard} />}
       <div class="flex min-w-0 flex-1 flex-col gap-3">
         <Bar picking={picking} />
-        <TorrentRows list={hoard} picks={hoardPicks} picking={picking} label={t("nav.hoard")} empty={<Empty />} />
-        {phone.value && picking && <PhoneActions list={hoard} picks={hoardPicks} />}
+        <TorrentRows picks={hoardPicks} picking={picking} label={t("nav.hoard")} empty={<Empty />} />
+        {phone.value && picking && <PhoneActions picks={hoardPicks} />}
       </div>
     </div>
   );

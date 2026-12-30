@@ -252,6 +252,9 @@ export function torrentList(ask: Ask) {
       try {
         return (await ask(query)).rows;
       } catch {
+        // Said under the list, until it can be read again.
+        failed.value = true;
+        plan(REFRESH_SOON_MS);
         return null;
       }
     },

@@ -233,8 +233,8 @@
   "remove.keep_hint_other": "They stop seeding. Their files stay on the disk.",
   "remove.delete_one": "Remove it and delete the files",
   "remove.delete_other": "Remove them and delete the files",
-  "remove.delete_hint_one": "A file that has a hard link elsewhere stays there, and frees no space.",
-  "remove.delete_hint_other": "A file that has a hard link elsewhere stays there, and frees no space.",
+  "remove.delete_hint_one": "A file that another torrent uses is kept. One with a hard link elsewhere stays there, and frees no space.",
+  "remove.delete_hint_other": "A file that another torrent uses is kept. One with a hard link elsewhere stays there, and frees no space.",
   "remove.warning": "Deleted files cannot be brought back.",
   "remove.go_keep": "Remove, keep files",
   "remove.go_delete": "Remove and delete files",
@@ -254,7 +254,11 @@
   "task.not_here_other": "{{n}} not on this node",
   "task.failed": "{{n}} failed",
   "task.more": "and {{n}} more",
-  "task.grown": "The filters now match {{n}} torrents",
+  "task.grown_one": "The filters now match {{n}} torrent",
+  "task.grown_other": "The filters now match {{n}} torrents",
+  "task.nothing": "Nothing matches any more: nothing was done",
+  "task.unsure": "Hydranos did not answer. It may have started: check the list.",
+  "task.uncancelled": "Not cancelled: {{why}}",
   "task.grown_hint": "That is more than when you selected them. Nothing was done yet.",
-  "task.grown_go": "Apply to all {{n}}"
+  "task.grown_go": "{{action}} ({{n}})"
 }

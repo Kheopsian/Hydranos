@@ -1,7 +1,7 @@
-import { effect, signal } from "@preact/signals";
+import { computed, effect, signal, untracked } from "@preact/signals";
 import type { Torrent } from "../api/types";
 import { asQuery, type Filters } from "./filters";
-import type { TorrentList } from "./list";
+import { REACH, type TorrentList } from "./list";
 
 /** One copy of a torrent: two engines can hold the same one. */
 export interface Picked {
@@ -53,29 +53,35 @@ export function asBody(s: Selection, view: string) {
   };
 }
 
-/** What is selected in a list, and the row the keyboard is on. */
-export function torrentPicks(list: TorrentList) {
+/** A row the user went to. The list moves under it, so it is known by its id. */
+interface Spot {
+  place: number;
+  /** Null while the row there is not read yet. */
+  id: string | null;
+}
+
+/** What is selected in a list, and the row the keyboard is on. `view` is the list's name for the daemon. */
+export function torrentPicks(list: TorrentList, view: string) {
   const now = signal<Selection>(NOTHING);
-  /** A place in the list, or null before the keyboard or a press reached it. */
-  const cursor = signal<number | null>(null);
+  const spot = signal<Spot | null>(null);
+  /** The place of the keyboard, or null before it or a press reached the list. */
+  const cursor = computed(() => spot.value?.place ?? null);
   /** On a phone, rows get a box to tick once the user asks to select. */
   const picking = signal(false);
-  /** Where a range starts. The list moves under it, so it is found by its id. */
-  let anchor: { id: string; place: number } | null = null;
+  /** Where a range starts. */
+  let anchor: Spot | null = null;
   /** A range that waits for its rows is dropped when the user goes on. */
   let turn = 0;
 
   const at = (place: number) => list.rows.peek()[place - list.offset.peek()];
-  const settle = (place: number, row: Torrent) => {
-    turn++;
-    cursor.value = place;
-    anchor = { id: idOf(row), place };
+  const spotAt = (place: number): Spot => {
+    const row = at(place);
+    return { place, id: row ? idOf(row) : null };
   };
-  const anchorPlace = () => {
-    if (!anchor) return null;
-    const { id } = anchor;
-    const held = list.rows.peek().findIndex((r) => idOf(r) === id);
-    return held < 0 ? anchor.place : held + list.offset.peek();
+  /** Where it is now, or where it was when its row is not held. */
+  const found = (from: Spot): Spot => {
+    const held = list.rows.peek().findIndex((r) => idOf(r) === from.id);
+    return held < 0 ? from : { ...from, place: held + list.offset.peek() };
   };
 
   const clear = () => {
@@ -88,45 +94,99 @@ export function torrentPicks(list: TorrentList) {
   // Other filters hide what was selected: an action must not reach it.
   effect(() => {
     list.filters.value;
-    clear();
-    cursor.value = null;
+    untracked(clear);
+  });
+  effect(() => {
+    list.filters.value;
+    list.sort.value;
+    spot.value = null;
+  });
+  // The keyboard stays on its torrent when others come above it.
+  effect(() => {
+    list.rows.value;
+    list.offset.value;
+    const was = spot.peek();
+    if (!was) return;
+    const next = was.id === null ? was : found(was);
+    // Gone, or read at last: the row now in its place.
+    const there = at(next.place);
+    const id = there ? idOf(there) : next.id;
+    if (next.place !== was.place || id !== was.id) spot.value = { place: next.place, id };
   });
 
+  /**
+   * The rows from one spot to another. Places alone would be wrong once the
+   * list moved: the ends must be the rows the user went to.
+   */
+  const range = async (from: Spot, to: Spot): Promise<readonly Torrent[] | null> => {
+    const between = (rows: readonly Torrent[]) => {
+      const ends = [from, to].map((s) => (s.id === null ? -1 : rows.findIndex((r) => idOf(r) === s.id)));
+      const [a = -1, b = -1] = ends;
+      return a < 0 || b < 0 ? null : rows.slice(Math.min(a, b), Math.max(a, b) + 1);
+    };
+    const first = Math.min(from.place, to.place);
+    const last = Math.max(from.place, to.place);
+    const near = await list.between(first, last);
+    if (!near) return null;
+    // The far end was never on screen: the keyboard jumped there.
+    if (to.id === null) {
+      const end = near[to.place - first];
+      if (!end) return [];
+      to = { ...to, id: idOf(end) };
+    }
+    const rows = between(near);
+    if (rows) return rows;
+    const all = await list.between(0, REACH - 1);
+    return all && (between(all) ?? all.filter((r) => idOf(r) === to.id));
+  };
+
+  /** Rows of the previous order or filters are only there to be read. */
+  const ready = () => !list.stale.peek();
+
   return {
+    list,
+    view,
     now,
     cursor,
     picking,
     clear,
 
+    /** Drop a selection that was acted on, unless the user made another. */
+    drop(selection: Selection) {
+      if (now.value === selection) clear();
+    },
+
     only(place: number, row: Torrent) {
-      settle(place, row);
+      if (!ready()) return;
+      turn++;
+      anchor = spot.value = { place, id: idOf(row) };
       now.value = { by: "rows", rows: asRows([row]) };
     },
 
     flip(place: number, row: Torrent) {
-      settle(place, row);
+      if (!ready()) return;
+      turn++;
+      anchor = spot.value = { place, id: idOf(row) };
       now.value = flipped(now.value, row);
     },
 
-    /** Select from the last pressed row to this one. */
+    /** Select from the last row pressed, or reached with the keyboard, to this one. */
     async to(place: number) {
+      if (!ready()) return;
       const mine = ++turn;
-      const from = anchorPlace() ?? place;
-      cursor.value = place;
-      if (!anchor) {
-        const row = at(place);
-        if (row) anchor = { id: idOf(row), place };
-      }
-      const rows = await list.between(Math.min(from, place), Math.max(from, place));
-      if (rows && mine === turn) now.value = { by: "rows", rows: asRows(rows) };
+      const goal = spotAt(place);
+      spot.value = goal;
+      anchor = found(anchor ?? goal);
+      const rows = await range(anchor, goal);
+      if (rows && mine === turn && ready()) now.value = { by: "rows", rows: asRows(rows) };
     },
 
-    /** Move the cursor without selecting. */
+    /** Move the keyboard without selecting. A range then starts from there. */
     move(place: number) {
-      cursor.value = place;
+      anchor = spot.value = spotAt(place);
     },
 
-    /** Take in or out the row the cursor is on. */
+    /** Take in or out the row the keyboard is on. */
     flipCursor() {
       const place = cursor.value;
       const row = place === null ? undefined : at(place);
@@ -137,7 +197,7 @@ export function torrentPicks(list: TorrentList) {
     all() {
       const matched = list.filtered.value;
       // The count is still that of the previous filters.
-      if (!matched || list.stale.value) return;
+      if (!matched || !ready()) return;
       turn++;
       now.value = { by: "filters", filters: list.filters.value, matched, except: new Map() };
     },

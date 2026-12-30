@@ -6,7 +6,7 @@ import { torrentPicks } from "./selection";
 
 /** Kept between visits, so the page opens on what it last showed. */
 export const hoard = torrentList((query) => api<TorrentPage>(`/api/hoard/page?${query}`));
-export const hoardPicks = torrentPicks(hoard);
+export const hoardPicks = torrentPicks(hoard, "hoard");
 
 interface Frame {
   mode: string;
