@@ -6,7 +6,8 @@ vi.mock("../src/api/client", () => ({
     init?.method === "POST" ? { job_id: "new" } : path === "/api/trackers/rehost" ? answers.shift() : [],
   ),
 }));
-const { moved, moving, readMove, startMove } = await import("../src/state/rehost");
+const { api } = await import("../src/api/client");
+const { moved, moving, readMove, startMove, stopMove } = await import("../src/state/rehost");
 beforeEach(() => {
   answers.length = 0;
   moved.value = null;
@@ -31,4 +32,15 @@ test("a move too short to be seen is told too", async () => {
   answers.push({ job_id: "new", state: "done" });
   await startMove({ from: "a", to: "b" });
   expect(moved.value?.job_id).toBe("new");
+});
+
+test("a move that ended before it could be stopped is told as ended, not as a failure", async () => {
+  answers.push({ job_id: "a", state: "running" }, { job_id: "a", state: "done" }, { job_id: "b", state: "running" }, { job_id: "b", state: "running" });
+  await readMove();
+  vi.mocked(api).mockRejectedValueOnce(new Error("the job is already done"));
+  await stopMove("a");
+  expect(moved.value?.job_id).toBe("a");
+  await readMove();
+  vi.mocked(api).mockRejectedValueOnce(new Error("no"));
+  await expect(stopMove("b")).rejects.toThrow("no");
 });

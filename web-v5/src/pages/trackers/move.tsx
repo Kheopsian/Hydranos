@@ -10,6 +10,7 @@ import {
   type Found,
   type Move,
   moved,
+  moveUnread,
   moving,
   readMove,
   startMove,
@@ -30,16 +31,18 @@ export function MoveDialog({ host, name: title, onClose }: { host: string; name:
   const after = useSignal("");
   /** What was found for what is typed now. */
   const found = useSignal<Found | null>(null);
-  const busy = useSignal(false);
-  const failed = useSignal("");
-  const way: Way = whole.value
-    ? { from_template: before.value.trim(), to_template: after.value.trim() }
-    : { from: host, to: to.value.trim() };
+  const { busy, failed, reason, run } = useSaving();
+  const wayNow = (): Way =>
+    whole.value ? { from_template: before.value.trim(), to_template: after.value.trim() } : { from: host, to: to.value.trim() };
+  const way = wayNow();
   const ready = Object.values(way).every(Boolean);
   const touch = () => {
     found.value = null;
-    failed.value = "";
+    failed.value = false;
   };
+  // Another move changes what this one would find.
+  const other = !!moving.value;
+  useEffect(() => void (found.value = null), [other]);
   useEffect(
     () =>
       void formatOf(host).then(
@@ -48,29 +51,14 @@ export function MoveDialog({ host, name: title, onClose }: { host: string; name:
       ),
     [],
   );
-  const ask = async (send: () => Promise<void>) => {
-    if (busy.value) return;
-    busy.value = true;
-    failed.value = "";
-    try {
-      await send();
-    } catch (e) {
-      failed.value = e instanceof Error ? e.message : String(e);
-    }
-    busy.value = false;
-  };
   const check = () =>
-    ask(async () => {
-      const sent = JSON.stringify(way);
+    run(async () => {
       const got = await tryMove(way);
-      const now: Way = whole.value
-        ? { from_template: before.value.trim(), to_template: after.value.trim() }
-        : { from: host, to: to.value.trim() };
       // Typed over since: it is about something else.
-      if (JSON.stringify(now) === sent) found.value = got;
+      if (JSON.stringify(wayNow()) === JSON.stringify(way)) found.value = got;
     });
   const go = () =>
-    ask(async () => {
+    run(async () => {
       await startMove(way);
       onClose();
     });
@@ -171,7 +159,8 @@ export function MoveDialog({ host, name: title, onClose }: { host: string; name:
           {!!found.value?.unmatched && (
             <p>{t("trackers.move_unmatched", { count: found.value.unmatched, n: count(found.value.unmatched) })}</p>
           )}
-          {found.value?.samples?.map((sample) => (
+          {/* Once their passkey is masked, several can read the same. */}
+          {[...new Map(found.value?.samples?.map((s) => [s.before, s])).values()].map((sample) => (
             <p key={sample.before} class="font-mono text-xs wrap-anywhere text-muted">
               {sample.before}
               <span class="block text-text">{sample.after}</span>
@@ -182,7 +171,7 @@ export function MoveDialog({ host, name: title, onClose }: { host: string; name:
         <button type="submit" hidden />
         {failed.value && (
           <p role="alert" class="text-bad wrap-anywhere">
-            {t("trackers.move_failed", { reason: failed.value })}
+            {t("trackers.move_failed", { reason: reason.value })}
           </p>
         )}
       </form>
@@ -195,9 +184,12 @@ export function Moving() {
   const now = moving.value;
   const live = now !== null;
   useEffect(() => every(readMove, live ? 2000 : 30_000), [live]);
-  const { busy, failed, run } = useSaving();
   const shown = now ?? moved.value;
-  if (!shown) return null;
+  return shown && <Bar key={shown.job_id} now={now} shown={shown} />;
+}
+
+function Bar({ now, shown }: { now: Move | null; shown: Move }) {
+  const { busy, failed, run } = useSaving();
   return (
     <section class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line-strong bg-surface px-4 py-3 text-[0.8125rem]">
       <div class="min-w-0 flex-1 basis-60">
@@ -220,7 +212,8 @@ export function Moving() {
             {ended(shown)}
           </p>
         )}
-        {failed.value && (
+        {now && moveUnread.value && <p role="status" class="text-bad">{t("trackers.move_unread")}</p>}
+        {now && failed.value && (
           <p role="alert" class="text-bad">
             {t("trackers.move_stop_failed")}
           </p>
@@ -265,6 +258,7 @@ export function ended(move: Move): string {
     move.unmatched ? t("trackers.move_unmatched", { count: move.unmatched, n: count(move.unmatched) }) : "",
     move.skipped ? t("trackers.move_skipped", { count: move.skipped, n: count(move.skipped) }) : "",
     move.failed ? t("trackers.move_errors", { count: move.failed, n: count(move.failed) }) : "",
+    move.settings_kept && move.from !== move.to ? t("trackers.move_kept", { host: bareHost(move.from) }) : "",
   ];
   return said.filter(Boolean).join(" ");
 }

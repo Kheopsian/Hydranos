@@ -39,7 +39,7 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
         <>
           {failed.value && (
             <p role="alert" class="w-full text-[0.8125rem] text-bad">
-              {t("trackers.mute_failed")}
+              {t("trackers.not_saved")}
             </p>
           )}
           <DialogButton tone="plain" busy={busy.value} onClick={() => void run(() => hide([host], !tracker.hidden))}>
@@ -132,7 +132,7 @@ function Standing({ tracker, onRead }: { tracker: Tracker; onRead: () => void })
       </div>
       {failed.value && (
         <p role="alert" class="pt-2 text-bad">
-          {t("trackers.mute_failed")}
+          {t("trackers.not_saved")}
         </p>
       )}
     </section>

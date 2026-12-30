@@ -2,7 +2,7 @@ import { useSignal } from "@preact/signals";
 import { useId } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
-import { bareHost, hide, hostTyped, setPasskey, smallOnes, type Tracker } from "../../state/announce";
+import { bareHost, hide, hostTyped, setFamily, setPasskey, smallOnes, type Tracker, trackers } from "../../state/announce";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { TextInput } from "../../ui/text-input";
@@ -67,7 +67,7 @@ export function HideDialog({ trackers, onClose }: { trackers: readonly Tracker[]
         <p class="text-muted">{t("trackers.hide_about")}</p>
         {failed.value && (
           <p role="alert" class="text-bad">
-            {t("trackers.mute_failed")}
+            {t("trackers.not_saved")}
           </p>
         )}
       </form>
@@ -75,20 +75,28 @@ export function HideDialog({ trackers, onClose }: { trackers: readonly Tracker[]
   );
 }
 
-/** Give a passkey to a tracker no torrent names yet. */
+/** Set up a tracker no torrent names yet. */
 export function AddDialog({ onClose }: { onClose: (host?: string) => void }) {
   const id = useId();
   const typed = useSignal("");
   const passkey = useSignal("");
+  const family = useSignal("auto");
   const tried = useSignal(false);
   const { busy, failed, run } = useSaving();
   const host = hostTyped(typed.value);
   const go = async () => {
     tried.value = true;
-    if (host && passkey.value.trim() && (await run(() => setPasskey(host, passkey.value.trim())))) onClose(host);
+    const key = passkey.value.trim();
+    if (!host || (!key && family.value === "auto")) return;
+    const send = async () => {
+      if (key) await setPasskey(host, key);
+      if (family.value !== "auto") await setFamily(host, family.value);
+    };
+    if (await run(send)) onClose(host);
   };
   const noHost = tried.value && !host;
-  const noKey = tried.value && !passkey.value.trim();
+  const noKey = tried.value && !passkey.value.trim() && family.value === "auto";
+  const replaces = trackers.value?.some((x) => x.host === host && x.passkey_set);
   return (
     <Dialog
       title={t("trackers.add")}
@@ -129,8 +137,8 @@ export function AddDialog({ onClose }: { onClose: (host?: string) => void }) {
             {noHost ? t("trackers.host_wrong") : host && host !== typed.value.trim() ? t("trackers.host_read", { host }) : ""}
           </p>
         </div>
-        <div class="flex flex-col">
-          <label for={`${id}-key`} class="mb-1 font-semibold">
+        <div>
+          <label for={`${id}-key`} class="mb-1 block font-semibold">
             {t("trackers.passkey")}
           </label>
           <SecretInput
@@ -141,13 +149,28 @@ export function AddDialog({ onClose }: { onClose: (host?: string) => void }) {
             describedby={`${id}-key-hint`}
           />
           <p id={`${id}-key-hint`} class={`pt-1 text-xs ${noKey ? "text-bad" : "text-muted"}`}>
-            {t(noKey ? "cat.needed" : "trackers.passkey_typing")}
+            {t(noKey ? "trackers.add_needed" : replaces ? "trackers.add_replaces" : "trackers.passkey_typing")}
           </p>
+        </div>
+        <div>
+          <label for={`${id}-family`} class="mb-1 block font-semibold">
+            {t("trackers.families")}
+          </label>
+          <select
+            id={`${id}-family`}
+            value={family.value}
+            onChange={(e) => (family.value = e.currentTarget.value)}
+            class="h-11 w-full cursor-pointer rounded-md border border-line-strong bg-page px-2.5 text-base md:h-8 md:text-[0.8125rem]"
+          >
+            <option value="auto">{t("trackers.family_auto")}</option>
+            <option value="v4">IPv4</option>
+            <option value="v6">IPv6</option>
+          </select>
         </div>
         <button type="submit" hidden />
         {failed.value && (
           <p role="alert" class="text-bad">
-            {t("trackers.mute_failed")}
+            {t("trackers.not_saved")}
           </p>
         )}
       </form>

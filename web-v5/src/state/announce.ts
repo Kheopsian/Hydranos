@@ -1,6 +1,7 @@
 import { signal } from "@preact/signals";
 import { api } from "../api/client";
 import type { Role } from "../api/types";
+import { inOrder } from "./order";
 import type { Point } from "./roles";
 
 /** One line of /api/trackers. */
@@ -109,13 +110,16 @@ export function trackersOf(
 export const trackers = signal<readonly Tracker[] | null>(null);
 export const trackersFailed = signal(false);
 
+const order = inOrder();
 export async function readTrackers(): Promise<void> {
+  const isNewer = order.begin();
   // Without its errors or its figures, a tracker can still be told of.
   const [rows, health, figures] = await Promise.all([
     api<TrackerRow[]>("/api/trackers").catch(() => null),
     api<Health>("/api/announce/health").catch(() => null),
     api<TrackerFigures[]>("/api/benchmark/trackers/current").catch(() => null),
   ]);
+  if (!isNewer()) return;
   trackersFailed.value = !rows || !health || !figures;
   if (rows) trackers.value = trackersOf(rows, health, figures);
 }
@@ -125,6 +129,7 @@ const post = <T>(what: string, body: object) =>
 /** The daemon answers 200 even when it could not write its settings. */
 async function keep(what: string, body: object): Promise<void> {
   const { persisted } = await post<{ persisted: boolean }>(what, body);
+  order.wrote();
   if (!persisted) throw new Error("not written");
   await readTrackers();
 }
@@ -133,12 +138,13 @@ export const acknowledge = (host: string, muted: boolean) => keep("mute", { host
 /** Null takes the declaration back, which is not 0. */
 export const setMinSeed = (host: string, hours: number | null) =>
   keep("min-seed", hours === null ? { host, clear: true } : { host, hours });
-export const setFamily = (host: string, mode: string) => keep("ip-modes", { host, mode });
+export const setFamily = (host: string, mode: string) => keep("ip-modes", { host: bareHost(host), mode });
 /** Empty to use the one of each torrent again. */
-export const setPasskey = (host: string, passkey: string) => keep("passkeys", { host, passkey });
+export const setPasskey = (host: string, passkey: string) => keep("passkeys", { host: bareHost(host), passkey });
 /** Out of the list, still announced to. */
 export async function hide(hosts: readonly string[], hidden: boolean): Promise<void> {
   const { changed } = await post<{ changed: number }>("hidden", { hosts, hidden });
+  order.wrote();
   await readTrackers();
   if (changed < hosts.length) throw new Error("not written");
 }
@@ -153,7 +159,7 @@ export const smallOnes = (all: readonly Tracker[], below: number) =>
 /** The host in what was typed or pasted, which can be a whole address with a passkey. Empty for none. */
 export function hostTyped(text: string): string {
   const bare = text.trim().toLowerCase().replace(/^\w+:\/\//, "").replace(/[/?#].*$/, "").replace(/^.*@/, "").replace(/:\d+$/, "");
-  return /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(bare) ? bare : "";
+  return /^[a-z0-9_]([a-z0-9_.-]*[a-z0-9])?$/.test(bare) ? bare : "";
 }
 
 /** The upload of a tracker over the last `span` seconds, by role. */

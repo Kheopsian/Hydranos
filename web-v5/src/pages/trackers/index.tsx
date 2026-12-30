@@ -91,7 +91,7 @@ export function Trackers() {
     // A dialog gives it back by itself.
     if (!(had instanceof HTMLElement) || had.isConnected || had.closest("dialog") || document.activeElement !== document.body) return;
     const row = had.dataset.host && rowOf(had.dataset.host);
-    (row || page.current?.querySelector<HTMLElement>("aside"))?.focus({ preventScroll: true });
+    (row || page.current?.querySelector<HTMLElement>("aside") || page.current)?.focus({ preventScroll: true });
   });
   const rowOf = (host: string) =>
     [...(page.current?.querySelectorAll<HTMLElement>("[data-host]") ?? [])].find((b) => b.dataset.host === host);
@@ -115,12 +115,12 @@ export function Trackers() {
   const close = () => {
     const host = open.value;
     open.value = null;
-    if (host) queueMicrotask(() => rowOf(host)?.focus());
+    if (host) queueMicrotask(() => (rowOf(host) ?? page.current)?.focus({ preventScroll: true }));
   };
   const sortBy = (next: SortKey) =>
     (sort.value = next === key ? { key, up: !up } : { key: next, up: next === "host" });
   return (
-    <div ref={page} class="flex items-start gap-4">
+    <div ref={page} tabIndex={-1} class="flex items-start gap-4 outline-none">
       <div class="flex min-w-0 flex-1 flex-col gap-3">
         <div class="flex flex-wrap items-center gap-2 text-[0.8125rem]">
           <p class="min-w-0 flex-1 basis-60 text-muted">
@@ -205,7 +205,7 @@ export function Trackers() {
                       </span>
                       {failed.value && (
                         <span role="alert" class="block pb-1 text-bad">
-                          {t("trackers.mute_failed")}
+                          {t("trackers.not_saved")}
                         </span>
                       )}
                     </th>

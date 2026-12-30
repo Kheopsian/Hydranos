@@ -38,7 +38,7 @@ function Row(props: { id: string; label: string; hint?: string; bad?: boolean; f
       </div>
       {props.failed && (
         <p role="alert" class="pt-1.5 text-bad">
-          {t("trackers.mute_failed")}
+          {t("trackers.not_saved")}
         </p>
       )}
     </div>
@@ -105,6 +105,7 @@ function Passkey({ tracker }: { tracker: Tracker }) {
   const close = () => {
     open.value = false;
     typed.value = "";
+    failed.value = false;
     setTimeout(() => opener.current?.focus());
   };
   const send = async (passkey: string) => {
@@ -180,7 +181,7 @@ export function SecretInput(props: {
       aria-invalid={props.invalid}
       value={props.value}
       onInput={(e) => props.onInput(e.currentTarget.value)}
-      class="h-11 min-w-0 flex-1 rounded-md border border-line-strong bg-page px-2.5 text-base aria-invalid:border-bad md:h-8 md:text-[0.8125rem]"
+      class="h-11 w-full min-w-0 flex-1 rounded-md border border-line-strong bg-page px-2.5 text-base aria-invalid:border-bad md:h-8 md:text-[0.8125rem]"
     />
   );
 }
@@ -188,13 +189,16 @@ export function SecretInput(props: {
 const FAMILIES = ["auto", "v4", "v6"] as const;
 function Family({ host, mode }: { host: string; mode: string }) {
   const id = useId();
-  const { failed, run } = useSaving();
+  const { busy, failed, run } = useSaving();
   /** Shown at once, and until the list is read again. */
   const asked = useSignal<string | null>(null);
   const now = asked.value ?? mode;
   const choose = async (next: string) => {
     asked.value = next;
-    await run(() => setFamily(host, next));
+    // The arrow keys can ask for another one meanwhile: the last one counts.
+    if (busy.value) return;
+    let sent = next;
+    while ((await run(() => setFamily(host, sent))) && asked.value !== sent) sent = asked.value ?? sent;
     asked.value = null;
   };
   return (
@@ -209,7 +213,7 @@ function Family({ host, mode }: { host: string; mode: string }) {
               type="radio"
               name={id}
               checked={now === family}
-              onChange={() => asked.value === null && void choose(family)}
+              onChange={() => void choose(family)}
               class="sr-only"
             />
             {family === "auto" ? t("trackers.family_auto") : family === "v4" ? "IPv4" : "IPv6"}
