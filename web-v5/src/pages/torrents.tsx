@@ -54,7 +54,7 @@ function PhoneBar({ list, picks }: Library) {
         <button
           type="button"
           onClick={() => (picks.picking.value = true)}
-          class="h-9 shrink-0 cursor-pointer rounded-full border border-line-strong px-3.5 text-[0.8125rem] font-semibold text-muted"
+          class="h-11 shrink-0 cursor-pointer rounded-full border border-line-strong px-3.5 text-[0.8125rem] font-semibold text-muted"
         >
           {t("selection.start")}
         </button>

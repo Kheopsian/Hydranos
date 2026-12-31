@@ -28,7 +28,7 @@ export function TabBar() {
           }`}
         >
           <tab.icon size={20} class={lit === tab.page ? "text-accent" : ""} aria-hidden="true" />
-          <span class="max-w-full truncate px-0.5">{t(tab.label)}</span>
+          <span class="max-w-full truncate px-0.5">{t(tab.page === "overview" ? "nav.overview_tab" : tab.label)}</span>
           <HeldDot page={tab.page} class="absolute top-2 left-[calc(50%+0.625rem)]" />
         </a>
       ))}

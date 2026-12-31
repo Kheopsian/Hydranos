@@ -247,7 +247,7 @@ function Title(props: { label: Key; mine: boolean; up: boolean; onPress: () => v
       aria-sort={props.mine ? (props.up ? "ascending" : "descending") : undefined}
       class={`px-2 font-semibold ${props.mine ? "" : "text-muted"} ${props.class}`}
     >
-      <button type="button" onClick={props.onPress} class="inline-flex max-w-full cursor-pointer items-center gap-1 hover:text-text">
+      <button type="button" onClick={props.onPress} class="inline-flex h-11 max-w-full cursor-pointer items-center gap-1 hover:text-text md:h-8">
         <span class="truncate">{t(props.label)}</span>
         {props.mine && <Arrow size={13} class="shrink-0 text-accent" aria-hidden="true" />}
       </button>
@@ -266,7 +266,7 @@ function Line({ tracker, here, onOpen }: { tracker: Tracker; here: boolean; onOp
           type="button"
           data-host={tracker.host}
           aria-current={here || undefined}
-          class="block w-full cursor-pointer truncate text-left text-sm font-semibold"
+          class="-my-1.5 block w-full cursor-pointer truncate py-1.5 text-left text-sm font-semibold max-md:-my-3 max-md:py-3"
         >
           {mask.called(tracker.host, tracker.name)}
         </button>
