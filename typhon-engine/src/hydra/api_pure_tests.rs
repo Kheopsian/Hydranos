@@ -197,6 +197,20 @@ fn a_build_suffix_is_dropped_before_comparing() {
     assert!(version_less("4.27.0-typhon", "4.28.0"));
 }
 
+/// Someone on a candidate has to hear that the final version is out.
+#[test]
+fn a_release_candidate_comes_before_its_final_version() {
+    assert!(version_less("5.0.0-rc.1", "v5.0.0"));
+    assert!(version_less("v5.0.0-rc.12", "5.0.0"));
+    assert!(!version_less("5.0.0", "5.0.0-rc.1"));
+    assert!(!version_less("5.0.0-rc.1", "5.0.0-rc.1"));
+    assert!(version_less("4.15.1", "5.0.0-rc.1"));
+    assert!(
+        !version_less("5.0.0-rc.1", "4.16.0"),
+        "a later v4 is no update"
+    );
+}
+
 #[test]
 fn a_missing_component_counts_as_zero() {
     assert!(version_less("4.27", "4.27.1"));

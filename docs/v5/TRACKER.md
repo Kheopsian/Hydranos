@@ -38,7 +38,7 @@ find something missing.
 | `ghcr_prune.py`: do not count `v5`, keep `:v5` and the newest RCs | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
 | `changelog-assemble.sh`: accept `vX.Y.Z-rc.N` | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
 | `docker.yml`: start test accepts `X.Y.Z-rc.N` | done | https://github.com/Kheopsian/Hydranos/pull/307 | |
-| Update check: tell RC users that the final version is out | todo | | Can go on `v5` |
+| Update check: tell RC users that the final version is out | done | | Not told of a newer candidate |
 | `version_guard.py`: allow a v4 patch once v5 is tagged | todo | | Needed after 5.0, not before |
 
 ## Shell
