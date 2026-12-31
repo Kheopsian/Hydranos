@@ -114,7 +114,7 @@ find something missing.
 | Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | Announced peer ID still to do |
 | Files | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Priority and recheck of one file |
 | Workflows that apply | todo | | With the Workflows page |
-| Race timeline | todo | | With the Race page |
+| Race timeline | doing | https://github.com/Kheopsian/Hydranos/pull/339 | In the torrent panel. Not the speed of each peer, nor the list of announces |
 
 ## Adding torrents
 

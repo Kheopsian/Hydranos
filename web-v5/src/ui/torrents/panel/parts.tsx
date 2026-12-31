@@ -9,7 +9,7 @@ import type { FileList } from "../../../state/files";
 import { engineOf } from "../../../state/selection";
 
 /** A name on the left, what it is on the right. */
-function Line(props: { label: string; children: ComponentChildren; tone?: string }) {
+export function Line(props: { label: string; children: ComponentChildren; tone?: string }) {
   return (
     <div class="flex items-baseline justify-between gap-4 py-1.75">
       <dt class="max-w-3/5 shrink-0 wrap-anywhere text-muted">{props.label}</dt>
@@ -20,7 +20,7 @@ function Line(props: { label: string; children: ComponentChildren; tone?: string
   );
 }
 
-const Note = ({ children }: { children: ComponentChildren }) => <p class="py-2 text-muted">{children}</p>;
+export const Note = ({ children }: { children: ComponentChildren }) => <p class="py-2 text-muted">{children}</p>;
 
 /** Drawn at once when asked for the rest. */
 const MORE = 200;

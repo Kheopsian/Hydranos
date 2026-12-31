@@ -58,6 +58,15 @@ export function uptime(seconds: number): string {
   return t("time.minutes", { m });
 }
 
+/** To the second, as a race counts: "41 s", "6 min 12 s". */
+export function lap(seconds: number): string {
+  const whole = Math.round(seconds);
+  if (whole >= 3600) return uptime(whole);
+  const [m, s] = [Math.floor(whole / 60), whole % 60];
+  if (!m) return t("time.seconds", { s });
+  return s ? t("time.minutes_seconds", { m, s }) : t("time.minutes", { m });
+}
+
 /** English writes the day first, as the design does. */
 const dates = () => (language.value === "en" ? "en-GB" : language.value);
 
