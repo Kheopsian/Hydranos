@@ -3,7 +3,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef } from "preact/hooks";
 import { onFrame, status } from "../../api/stream";
 import type { Status } from "../../api/types";
-import { bytes, count, figure, moment, percent, speed } from "../../format";
+import { bytes, count, figure, percent, speed, stamp } from "../../format";
 import { t } from "../../i18n";
 import { type Announces, announcesOf, eventBars, noteCache, type Past, pauseOf, RACE_EVENTS, readPast, readRecent, smooth, type Span, SPANS, volumes } from "../../state/benchmark";
 import { every } from "../../state/drain";
@@ -23,12 +23,15 @@ const EVENTS = {
 };
 /** The announces go out in waves. */
 const WAVE = 300;
+/** Sooner than the next reading of a long span. */
+const AGAIN_MS = 10_000;
 
 export function Benchmark() {
   const span = useSignal<Span>("24h");
   const past = useSignal<Past | null>(null);
   const failed = useSignal(false);
   const announces = useSignal<Announces | null>(null);
+  const unread = useSignal(false);
   const comparing = useSignal(false);
   const opener = useRef<HTMLButtonElement>(null);
   const known = status.value !== null;
@@ -36,18 +39,24 @@ export function Benchmark() {
   useEffect(() => {
     if (!known) return;
     let late = false;
-    const stop = every(async () => {
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      clearTimeout(again);
       try {
-        const read = await readPast(chosen, status.value?.engines ?? []);
+        const got = await readPast(chosen, status.value?.engines ?? []);
         if (late) return;
-        past.value = read;
+        past.value = got;
         failed.value = false;
       } catch {
-        if (!late) failed.value = true;
+        if (late) return;
+        failed.value = true;
+        again = setTimeout(read, AGAIN_MS);
       }
-    }, pauseOf(chosen));
+    };
+    const stop = every(read, pauseOf(chosen));
     return () => {
       late = true;
+      clearTimeout(again);
       stop();
     };
   }, [chosen, known]);
@@ -56,9 +65,10 @@ export function Benchmark() {
       every(async () => {
         try {
           announces.value = announcesOf(await readRecent());
+          unread.value = false;
         } catch {
-          // Not measured is what it says then.
           announces.value = null;
+          unread.value = true;
         }
       }, 15_000),
     [],
@@ -89,7 +99,7 @@ export function Benchmark() {
             </button>
           ))}
         </div>
-        {read && <p class="text-muted tabular-nums">{t("bench.from_to", { from: moment(read.from), to: moment(read.to) })}</p>}
+        {read && <p class="text-muted tabular-nums">{t("bench.from_to", { from: stamp(read.from), to: stamp(read.to) })}</p>}
         <button ref={opener} type="button" aria-expanded={comparing.value} onClick={() => (comparing.value = !comparing.value)} class={`${BUTTON} md:ml-auto`}>
           {t("bench.compare")}
         </button>
@@ -111,7 +121,7 @@ export function Benchmark() {
       <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_21rem] wide:grid-cols-[minmax(0,1fr)_24.5rem] wide:gap-3.5 full:grid-cols-[minmax(0,1fr)_30rem] huge:grid-cols-[minmax(0,1fr)_42rem] huge:items-start">
         <Upload s={s} read={read} busy={read?.span !== chosen && !failed.value} />
         <div class="huge:row-span-2">
-          <KeepUp performance={s.performance} announces={announces.value} />
+          <KeepUp performance={s.performance} announces={announces.value} unread={unread.value} />
         </div>
         <div class="grid gap-3 sm:grid-cols-2 lg:col-span-2 xl:grid-cols-3 wide:gap-3.5 huge:col-span-1">{read && <Charts read={read} performance={s.performance} />}</div>
       </div>

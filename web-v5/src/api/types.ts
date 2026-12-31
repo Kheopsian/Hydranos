@@ -33,7 +33,7 @@ export interface Engine {
 
 /** How the machine does. The counters of the read cache are since the start. */
 export interface Performance {
-  /** The disks and the cache of ZFS were looked at. */
+  /** The cache of ZFS was looked at. The wait for the disks has `has_iowait`. */
   measured: boolean;
   zfs: boolean;
   has_iowait?: boolean;

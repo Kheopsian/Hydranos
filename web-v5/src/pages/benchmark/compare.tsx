@@ -1,6 +1,7 @@
 import { useSignal } from "@preact/signals";
 import { X } from "lucide-preact";
-import { useId } from "preact/hooks";
+import { useId, useRef } from "preact/hooks";
+import { status } from "../../api/stream";
 import { bytes, count, figure, NONE, percent, speed } from "../../format";
 import { t } from "../../i18n";
 import { compare, type Metric, METRICS, moved, type Side, verdict } from "../../state/benchmark";
@@ -33,13 +34,17 @@ export function Compare({ span, onClose }: { span: number; onClose: () => void }
   const wrong = useSignal<"bench.missing" | "bench.order" | null>(null);
   const found = useSignal<Awaited<ReturnType<typeof compare>> | null>(null);
   const { busy, failed, reason, run } = useSaving();
+  /** Goes up when the dates change: an answer still to come is of the others. */
+  const turn = useRef(0);
   const go = async () => {
     if (busy.value) return;
     const [start, mid, end] = FIELDS.map((f) => secondsOf(at.value[f])) as [number, number, number];
     wrong.value = [start, mid, end].some(Number.isNaN) ? "bench.missing" : start < mid && mid < end ? null : "bench.order";
     if (wrong.value) return;
+    const mine = ++turn.current;
     await run(async () => {
-      found.value = await compare(start, mid, end);
+      const got = await compare(start, mid, end);
+      if (mine === turn.current) found.value = got;
     });
   };
   const answer = found.value;
@@ -51,7 +56,10 @@ export function Compare({ span, onClose }: { span: number; onClose: () => void }
           <X size={18} aria-hidden="true" />
         </button>
       </div>
-      <p class="text-muted">{t("bench.compare_about")}</p>
+      <p class="text-muted">
+        {t("bench.compare_about")}
+        {status.value?.engines.some((e) => e.id !== "race" && e.id !== "hoard") && ` ${t("bench.main_only")}`}
+      </p>
       <form
         class="flex flex-wrap items-end gap-3 pt-3"
         onSubmit={(e) => {
@@ -71,6 +79,7 @@ export function Compare({ span, onClose }: { span: number; onClose: () => void }
                 at.value = { ...at.value, [f]: e.currentTarget.value };
                 wrong.value = null;
                 // They are of the other dates.
+                turn.current++;
                 found.value = null;
               }}
               class="h-11 rounded-md border border-line-strong bg-page px-2.5 text-base text-text aria-invalid:border-bad md:h-8 md:text-[0.8125rem]"
@@ -88,6 +97,7 @@ export function Compare({ span, onClose }: { span: number; onClose: () => void }
           </p>
         )}
         {failed.value && <p class="pt-2 text-bad wrap-anywhere">{t("bench.not_compared", { reason: reason.value })}</p>}
+        {answer?.metrics && <p class="sr-only">{t("bench.compared")}</p>}
         {answer && !answer.metrics && <p class="pt-3">{t(!answer.p1_count && !answer.p2_count ? "bench.none_both" : answer.p1_count ? "bench.none_second" : "bench.none_first")}</p>}
       </div>
       {answer?.metrics && <Table metrics={answer.metrics} />}

@@ -1,17 +1,17 @@
-import { beforeEach, expect, test } from "vitest";
-import { announcesOf, BARS, cache, eventBars, type Measured, moved, noteCache, smooth, stepOf, verdict, volumes } from "../src/state/benchmark";
+import { beforeEach, expect, test, vi } from "vitest";
+import { announcesOf, BARS, cache, eventBars, type Measured, moved, noteCache, readPast, smooth, stepOf, verdict, volumes } from "../src/state/benchmark";
 import { byteUnit, pathOf, topOf } from "../src/ui/chart";
 
 const sample = (ts: number, more: Partial<Measured> = {}): Measured => ({ ts, race_upload_rate: 0, hoard_upload_rate: 0, ...more });
 const side = (avg: number) => ({ avg, max: avg, p95: avg });
 
-test("adds up what was sent, and nothing across a hole", () => {
+test("adds up what was sent, and a hole counts as one step", () => {
   const points = [0, 10, 20, 30, 1000, 1010].map((ts) => ({ ts, race: 2, hoard: 1 }));
   const bars = volumes(points, 0, 2000);
   expect(bars).toHaveLength(BARS);
-  expect(bars.reduce((n, b) => n + b.race, 0)).toBe(80);
+  expect(bars.reduce((n, b) => n + b.race, 0)).toBe(100);
   expect(bars[0]).toEqual({ race: 60, hoard: 30 });
-  expect(bars[10]).toEqual({ race: 20, hoard: 10 });
+  expect(bars[10]).toEqual({ race: 40, hoard: 20 });
 });
 
 test("counts the race events in their part of the span, the last second with them", () => {
@@ -24,6 +24,21 @@ test("counts the race events in their part of the span, the last second with the
 test("smooths over the time before a point", () => {
   const points = [0, 100, 200, 300].map((ts, i) => ({ ts, value: i * 10 }));
   expect(smooth(points, 100).map((p) => p.value)).toEqual([0, 5, 15, 25]);
+});
+
+test("smoothing never ends under 0", () => {
+  const points = [0.1, 0.7, 0.2, 0, 0, 0].map((value, ts) => ({ ts, value }));
+  expect(smooth(points, 1).every((p) => p.value >= 0)).toBe(true);
+});
+
+test("the shortest span asks for points that the other engines match", async () => {
+  const asked: string[] = [];
+  for (const store of ["localStorage", "sessionStorage"]) vi.stubGlobal(store, { getItem: () => null });
+  vi.stubGlobal("fetch", async (url: string) => (asked.push(url), new Response("[]")));
+  await readPast("15m", []);
+  await readPast("30d", []);
+  vi.unstubAllGlobals();
+  expect(asked.map((u) => /points=(\d+)/.exec(u)?.[1])).toEqual(["150", "150", undefined, "600", "600", undefined]);
 });
 
 test("the usual step does not mind a hole", () => {

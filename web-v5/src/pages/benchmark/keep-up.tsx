@@ -6,7 +6,8 @@ import { type Announces, cache, type Tone } from "../../state/benchmark";
 import { Card, CardTitle } from "../../ui/card";
 
 /** What can hold the uploads back. Only the announces have a known limit; the rest is there to read. */
-export function KeepUp({ performance: p, announces: a }: { performance?: Performance; announces: Announces | null }) {
+export function KeepUp({ performance: p, announces: a, unread }: { performance?: Performance; announces: Announces | null; unread: boolean }) {
+  const none = t(unread ? "bench.not_read" : "bench.not_measured");
   const read = p?.read_cache;
   const { hit, wasted } = cache.value;
   return (
@@ -16,16 +17,16 @@ export function KeepUp({ performance: p, announces: a }: { performance?: Perform
         <Check
           name={t("bench.announces_short")}
           tone={a?.pace}
-          about={a ? t("bench.announces_about", { needed: figure(a.needed), refused: percent(a.refused, 1) }) : t("bench.not_measured")}
+          about={a ? t("bench.announces_about", { needed: figure(a.needed), refused: percent(a.refused, 1) }) : none}
           value={a && t("bench.per_second", { n: figure(a.rate) })}
         />
         <Check
           name={t("bench.late")}
           tone={a?.delay}
-          about={!a ? t("bench.not_measured") : a.late ? t("bench.late_about", { time: lap(a.lag) }) : t("bench.on_time")}
+          about={!a ? none : a.late ? t("bench.late_about", { time: lap(a.lag) }) : t("bench.on_time")}
           value={a && count(a.late)}
         />
-        {p?.has_iowait !== false && <Check name={t("bench.wait")} about={p?.measured ? t("bench.wait_about") : t("bench.not_measured")} value={p?.measured ? percent(p.iowait_pct / 100, 1) : null} />}
+        {p?.has_iowait !== false && <Check name={t("bench.wait")} about={p ? t("bench.wait_about") : t("bench.not_measured")} value={p ? percent(p.iowait_pct / 100, 1) : null} />}
         {p?.zfs !== false && (
           <Check
             name={t("bench.arc")}

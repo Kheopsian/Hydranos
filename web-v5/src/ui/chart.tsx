@@ -1,7 +1,7 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useMemo, useRef } from "preact/hooks";
-import { hour, moment } from "../format";
+import { hour, stamp } from "../format";
 import { t } from "../i18n";
 import { GAP, stepOf } from "../state/benchmark";
 
@@ -62,17 +62,22 @@ interface Frame {
 function Plot({ name, from, to, top, format, large, stops, at, near, children }: Frame) {
   const box = useRef<HTMLDivElement>(null);
   const stop = useSignal<number | null>(null);
+  /** The pointer put it there, and takes it away. */
+  const pointed = useRef(false);
   const on = stop.value !== null && stop.value < stops ? stop.value : null;
   const mark = on === null ? null : at(on);
   const point = (e: PointerEvent) => {
     const edge = box.current?.getBoundingClientRect();
-    if (edge?.width && stops) stop.value = near(Math.min(1, Math.max(0, (e.clientX - edge.left) / edge.width)));
+    if (!edge?.width || !stops) return;
+    pointed.current = true;
+    stop.value = near(Math.min(1, Math.max(0, (e.clientX - edge.left) / edge.width)));
   };
   const key = (e: KeyboardEvent) => {
     const now = on ?? stops - 1;
-    const next = { ArrowLeft: now - 1, ArrowRight: now + 1, PageUp: now + 10, PageDown: now - 10, Home: 0, End: stops - 1 }[e.key];
+    const next = { ArrowLeft: now - 1, ArrowDown: now - 1, ArrowRight: now + 1, ArrowUp: now + 1, PageUp: now + 10, PageDown: now - 10, Home: 0, End: stops - 1 }[e.key];
     if (next === undefined || !stops) return;
     e.preventDefault();
+    pointed.current = false;
     stop.value = Math.min(stops - 1, Math.max(0, next));
   };
   const long = to - from > 86_400;
@@ -106,7 +111,7 @@ function Plot({ name, from, to, top, format, large, stops, at, near, children }:
           aria-valuetext={[mark ?? (stops ? at(stops - 1) : null)].map((m) => m && [m.title, ...m.rows.map((r) => `${r.name} ${r.value}`)].join(", ")).join("")}
           onPointerMove={point}
           onPointerDown={point}
-          onPointerLeave={() => (stop.value = null)}
+          onPointerLeave={() => pointed.current && (stop.value = null)}
           onBlur={() => (stop.value = null)}
           onKeyDown={key}
           class="relative min-w-0 flex-1 touch-pan-y"
@@ -143,7 +148,7 @@ function Plot({ name, from, to, top, format, large, stops, at, near, children }:
         <p aria-hidden="true" class="flex justify-between text-xs text-muted tabular-nums md:pl-20">
           {ticks.map((share, i) => (
             <span key={share} class={i % 2 ? "max-md:hidden" : ""}>
-              {long ? moment(from + (to - from) * share).split(",")[0] : hour(from + (to - from) * share)}
+              {long ? stamp(from + (to - from) * share).split(",")[0] : hour(from + (to - from) * share)}
             </span>
           ))}
         </p>
@@ -171,7 +176,7 @@ export function Lines(props: { name: string; lines: readonly Line[]; from: numbe
       stops={times.length}
       at={(i) => ({
         x: Math.min(1, Math.max(0, ((times[i] ?? from) - from) / (to - from))),
-        title: moment(times[i] ?? from),
+        title: stamp(times[i] ?? from),
         rows: lines.map((l) => ({ name: l.name, fill: lines.length > 1 ? l.fill : undefined, value: l.points[i]?.value == null ? t("bench.not_measured") : format(l.points[i]?.value ?? 0) })),
       })}
       near={(x) => {
@@ -204,7 +209,7 @@ export function Bars(props: { name: string; names: readonly { name: string; fill
       stops={bars.length}
       at={(i) => ({
         x: (i + 0.5) / bars.length,
-        title: t("bench.from_to", { from: moment(from + i * each), to: to - from > 86_400 ? moment(from + (i + 1) * each) : hour(from + (i + 1) * each) }),
+        title: t("bench.from_to", { from: stamp(from + i * each), to: to - from > 86_400 ? stamp(from + (i + 1) * each) : hour(from + (i + 1) * each) }),
         rows: names.map((n, k) => ({ name: n.name, fill: n.fill, value: format(bars[i]?.[k] ?? 0) })),
       })}
       near={(x) => Math.min(bars.length - 1, Math.floor(x * bars.length))}

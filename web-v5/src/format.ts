@@ -90,6 +90,9 @@ export function moment(seconds: number, now = new Date()): string {
   return dateFormat({ day: "numeric", month: "short", ...rest }).format(day);
 }
 
+/** "20 Dec, 14:10", in any year: for what is recent. */
+export const stamp = (seconds: number) => dateFormat({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(seconds * 1000));
+
 /** "14:29", of the time given in seconds since 1970. */
 export const hour = (seconds: number) => dateFormat({ hour: "2-digit", minute: "2-digit" }).format(new Date(seconds * 1000));
 

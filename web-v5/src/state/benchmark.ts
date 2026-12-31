@@ -39,13 +39,16 @@ export interface Past {
 
 /** More could not be told apart on most screens. */
 const POINTS = 600;
+/** Up to 5 s each, the samples keep times of their own, and those of the other engines match none of them. */
+const CLOSEST = 6;
 export async function readPast(span: Span, engines: readonly Engine[]): Promise<Past> {
   const to = Math.floor(Date.now() / 1000);
   const from = to - SPANS[span];
   const window = `start=${from}&end=${to}`;
+  const points = Math.min(POINTS, SPANS[span] / CLOSEST);
   const [samples, extra, events] = await Promise.all([
-    api<Measured[]>(`/api/benchmark/range?${window}&points=${POINTS}`),
-    api<EngineSamples>(`/api/benchmark/engines?${window}&points=${POINTS}`),
+    api<Measured[]>(`/api/benchmark/range?${window}&points=${points}`),
+    api<EngineSamples>(`/api/benchmark/engines?${window}&points=${points}`),
     api<RaceEvent[] | null>(`/api/benchmark/race-events?${window}`),
   ]);
   return { span, from, to, samples, upload: history(samples, extra, engines), peers: history(samples, extra, engines, "peers"), events: events ?? [] };
@@ -66,21 +69,23 @@ export function smooth(points: readonly { ts: number; value: number }[], window:
   return points.map(({ ts, value }, i) => {
     sum += value;
     while (ts - (points[first]?.ts ?? ts) > window) sum -= points[first++]?.value ?? 0;
-    return { ts, value: sum / (i - first + 1) };
+    // Adding and taking away can end a hair under 0.
+    return { ts, value: Math.max(0, sum / (i - first + 1)) };
   });
 }
 
 export const BARS = 20;
-/** What was sent in each part of the span. A gap in the history adds nothing. */
+/** What was sent in each part of the span. A hole in the history counts as one step. */
 export function volumes(points: readonly Point[], from: number, to: number): { race: number; hoard: number }[] {
   const bars = Array.from({ length: BARS }, () => ({ race: 0, hoard: 0 }));
   const step = stepOf(points);
   points.forEach((p, i) => {
     const bar = bars[Math.min(BARS - 1, Math.floor(((p.ts - from) / (to - from)) * BARS))];
     const before = points[i - 1];
-    if (!bar || !before || p.ts - before.ts > GAP * step) return;
-    bar.race += p.race * (p.ts - before.ts);
-    bar.hoard += p.hoard * (p.ts - before.ts);
+    if (!bar || !before) return;
+    const time = Math.min(step, p.ts - before.ts);
+    bar.race += p.race * time;
+    bar.hoard += p.hoard * time;
   });
   return bars;
 }
