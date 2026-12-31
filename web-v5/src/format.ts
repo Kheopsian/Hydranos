@@ -49,6 +49,12 @@ export function speed(n: number | null | undefined): string {
   return n == null ? NONE : `${bytes(n)}/s`;
 }
 
+/** Of a link, in megabits per second: "9.1 Gbps". */
+export function linkSpeed(mbps: number | null): string {
+  if (mbps === null) return NONE;
+  return mbps >= 1000 ? `${decimal(mbps / 1000, 1)} Gbps` : `${count(mbps)} Mbps`;
+}
+
 export function uptime(seconds: number): string {
   const d = Math.floor(seconds / 86_400);
   const h = Math.floor((seconds % 86_400) / 3600);

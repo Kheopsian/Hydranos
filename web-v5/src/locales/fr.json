@@ -1663,5 +1663,20 @@
   "bench.m_arc_demand_hit_rate_pct": "Succès de l'ARC, à la demande",
   "bench.m_arc_miss_per_sec": "Échecs de l'ARC",
   "bench.m_arc_demand_miss_per_sec": "Échecs de l'ARC, à la demande",
-  "bench.m_arc_ghost_hits_per_sec": "Succès fantômes de l'ARC"
+  "bench.m_arc_ghost_hits_per_sec": "Succès fantômes de l'ARC",
+  "speed.title": "Test de débit",
+  "speed.about": "Mesure la connexion avec iperf3. La ligne est saturée pendant le test.",
+  "speed.week": "7 derniers jours",
+  "speed.run": "Lancer",
+  "speed.running": "En cours",
+  "speed.now": "L'envoi est mesuré, puis le téléchargement.",
+  "speed.none_set": "Il est désactivé, ou n'a pas de serveur iperf3 : les deux se règlent dans la configuration, sous vpn_speedtest.",
+  "speed.failed": "Le test n'a pas abouti : {{reason}}",
+  "speed.busy": "Un autre test était en cours. Son résultat s'affichera ici une fois terminé.",
+  "speed.unread": "Les tests passés n'ont pas pu être lus.",
+  "speed.none": "Aucun test ces 7 derniers jours.",
+  "speed.table": "Ce que le test a atteint, avec en dessous ce que les torrents utilisaient alors.",
+  "speed.when": "Test",
+  "speed.torrents": "{{speed}} pour les torrents, {{all}} en tout",
+  "speed.done": "Terminé : envoi {{up}}, téléchargement {{down}}"
 }

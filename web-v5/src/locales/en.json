@@ -1579,5 +1579,20 @@
   "bench.m_arc_demand_hit_rate_pct": "ARC hits, asked for",
   "bench.m_arc_miss_per_sec": "ARC misses",
   "bench.m_arc_demand_miss_per_sec": "ARC misses, asked for",
-  "bench.m_arc_ghost_hits_per_sec": "ARC ghost hits"
+  "bench.m_arc_ghost_hits_per_sec": "ARC ghost hits",
+  "speed.title": "Speed test",
+  "speed.about": "Measures the link with iperf3. It fills the line while it runs.",
+  "speed.week": "Last 7 days",
+  "speed.run": "Run now",
+  "speed.running": "Running",
+  "speed.now": "It measures the upload, then the download.",
+  "speed.none_set": "It is off, or has no iperf3 server: both are in the settings, under vpn_speedtest.",
+  "speed.failed": "The test did not go through: {{reason}}",
+  "speed.busy": "Another test was running. Its result shows here once it is done.",
+  "speed.unread": "The past tests could not be read.",
+  "speed.none": "No test in the last 7 days.",
+  "speed.table": "What the test reached, with what the torrents used at that time under it.",
+  "speed.when": "Test",
+  "speed.torrents": "{{speed}} for torrents, {{all}} in all",
+  "speed.done": "Done: upload {{up}}, download {{down}}"
 }
