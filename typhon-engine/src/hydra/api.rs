@@ -3007,7 +3007,8 @@ fn is_semver_tag(name: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Compare two versions numerically, ignoring a leading "v" and any suffix.
+/// Compare two versions numerically, ignoring a leading "v" and any suffix but
+/// a release candidate's: "5.0.0-rc.1" comes before "5.0.0".
 ///
 /// String comparison is what makes this subtly wrong: "3.9.0" sorts after
 /// "3.180.0" lexically, so a naive check would announce a downgrade as an
@@ -3028,7 +3029,8 @@ fn version_less(a: &str, b: &str) -> bool {
             return l < r;
         }
     }
-    false
+    let is_candidate = |v: &str| v.split_once('-').is_some_and(|(_, s)| s.starts_with("rc."));
+    is_candidate(a) && !is_candidate(b)
 }
 
 /// The whole configuration file, as generic JSON.
