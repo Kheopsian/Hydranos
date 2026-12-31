@@ -1,9 +1,10 @@
-import { ArrowDown, ArrowUp, Plus } from "lucide-preact";
+import { ArrowDown, ArrowUp, Eye, EyeOff, Plus } from "lucide-preact";
 import { live, status } from "../api/stream";
 import { bytes, count, speed, uptime } from "../format";
 import { languageFailed, t } from "../i18n";
 import { addFiles } from "../state/add";
 import { libraries } from "../state/libraries";
+import { isPrivate, privateRefused, setPrivate } from "../state/private";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
@@ -28,6 +29,24 @@ function Traffic(props: { up: boolean; rate: number; today: number; total: numbe
         {t("header.total", { size: bytes(props.total) })}
       </p>
     </div>
+  );
+}
+
+/** On a phone it is there only while the mode is on: Config turns it on. */
+function PrivateButton() {
+  const on = isPrivate.value;
+  const Icon = on ? EyeOff : Eye;
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={t("private.name")}
+      title={t(on ? "private.is_on" : "private.hint")}
+      onClick={() => void setPrivate(!on)}
+      class={`-mr-2 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg md:mr-0 md:h-9 md:w-9 ${on ? "bg-accent/20 text-accent" : "text-muted hover:text-text max-md:hidden"}`}
+    >
+      <Icon size={18} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -73,6 +92,7 @@ export function Header() {
             />
           </div>
         )}
+        <PrivateButton />
         <button
           type="button"
           aria-label={t("add.go")}
@@ -86,6 +106,9 @@ export function Header() {
       <div role="status">
         {!live.value && (
           <p class="bg-alert px-4 py-2 text-[0.8125rem] text-on-alert wide:px-5">{t("stream.lost")}</p>
+        )}
+        {privateRefused.value && (
+          <p class="bg-alert px-4 py-2 text-[0.8125rem] text-on-alert wide:px-5">{t(isPrivate.value ? "private.refused_off" : "private.refused")}</p>
         )}
         {languageFailed.value && (
           <p class="bg-alert px-4 py-2 text-[0.8125rem] text-on-alert wide:px-5">{t("language.failed")}</p>
