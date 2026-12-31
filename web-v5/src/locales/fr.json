@@ -124,6 +124,8 @@
   "torrent.checking_at": "Vérification, {{percent}}",
   "torrent.check_waiting": "Attend sa vérification",
   "torrent.dead": "Mort sur le tracker",
+  "torrent.unknown_somewhere": "Inconnu d'un tracker",
+  "torrent.refused_somewhere": "Refusé par un tracker",
   "torrent.refused": "Refusé par le tracker",
   "torrent.error": "Erreur",
   "torrent.disk_absent": "Disque non monté",

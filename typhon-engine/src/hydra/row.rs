@@ -398,6 +398,13 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
         "tracker_error_class".into(),
         s(engine, "tracker_error_class").into(),
     );
+    // The class of that one message, as the `error_class` filter and its counts
+    // read it. `tracker_error_class` is the verdict on every tracker instead.
+    let message = s(engine, "tracker_error_msg");
+    row.insert(
+        "tracker_message_class".into(),
+        crate::errclass::classify(&message).into(),
+    );
     row.insert("tracker_host".into(), s(engine, "tracker_host").into());
     row.insert("upload_rate".into(), i(engine, "upload_rate").into());
     row.insert("uploader".into(), "".into());
@@ -624,11 +631,28 @@ mod tests {
                 "tracker_error_class",
                 "tracker_error_msg",
                 "tracker_host",
+                "tracker_message_class",
                 "upload_rate",
                 "uploader",
                 "user_paused",
             ]
         );
+    }
+
+    /// The filter counts a torrent by its message, so its row says the same.
+    #[test]
+    fn a_row_carries_the_class_of_its_tracker_message() {
+        let class = |msg: &str| {
+            let row = build(
+                &json!({"tracker_error_msg": msg}),
+                &StoreFacts::default(),
+                "",
+            );
+            row["tracker_message_class"].clone()
+        };
+        assert_eq!(class(""), "");
+        assert_eq!(class("tracker: Unregistered torrent"), "dead");
+        assert_eq!(class("tracker: Invalid passkey"), "auth");
     }
 
     // Absent values are null, not omitted: a 3.x row always carries the key.

@@ -5177,6 +5177,7 @@ const TEXT_ROW_FIELDS: &[&str] = &[
     "tracker_error_class",
     "tracker_error_msg",
     "tracker_host",
+    "tracker_message_class",
     "uploader",
 ];
 
