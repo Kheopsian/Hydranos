@@ -540,6 +540,13 @@ pub fn start(
             });
         }));
     }
+    // A torrent just added announces now, not when a reconcile finds it. Its
+    // own queue, so a bulk add takes no room from the events above; what does
+    // not fit joins with the catalogue.
+    let (added_tx, added_rx) = tokio::sync::mpsc::channel(64);
+    hook_manager.set_added_hook(Arc::new(move |ih: [u8; 20]| {
+        let _ = added_tx.try_send(ih);
+    }));
     // A new forwarded port (NAT-PMP renewal, gluetun, the API) reaches every
     // tracker now, spread out, not at each torrent's next interval (#116).
     let port_changed = Arc::new(tokio::sync::Notify::new());
@@ -548,7 +555,15 @@ pub fn start(
         hook_manager.set_port_change_hook(Arc::new(move || port_changed.notify_one()));
     }
     tokio::spawn(async move {
-        scheduler::run(catalogue, announce, bump_rx, port_changed, admission).await;
+        scheduler::run(
+            catalogue,
+            announce,
+            bump_rx,
+            added_rx,
+            port_changed,
+            admission,
+        )
+        .await;
     });
     bump_tx
 }
@@ -2755,15 +2770,30 @@ mod announce_one_tests {
                 cells.extend(EVENTS.map(|events| (v4, v6, events)));
             }
         }
+        // A task per visit, and none sends before all are set up: on one task,
+        // the setup of the others ran on the clock of a request already sent. On
+        // a loaded machine that passed the announce client's 15 s, and a request
+        // that times out is sent again. A `JoinSet`, so that a visit failing in
+        // its setup fails the test instead of leaving the others at the barrier.
         for some in cells.chunks(25) {
-            let run = some
-                .iter()
-                .map(|&(v4, v6, events)| one_visit_over_both(v4, v6, events));
-            futures::future::join_all(run).await;
+            let ready = Arc::new(tokio::sync::Barrier::new(some.len()));
+            let mut visits = tokio::task::JoinSet::new();
+            for &(v4, v6, events) in some {
+                visits.spawn(one_visit_over_both(v4, v6, events, ready.clone()));
+            }
+            while let Some(visit) = visits.join_next().await {
+                visit.expect("a visit failed, see its own message above");
+            }
         }
     }
 
-    async fn one_visit_over_both(v4: Over, v6: Over, events: &[&str]) {
+    /// `ready` is passed once every visit of the batch is set up.
+    async fn one_visit_over_both(
+        v4: Over,
+        v6: Over,
+        events: &'static [&'static str],
+        ready: Arc<tokio::sync::Barrier>,
+    ) {
         use std::sync::atomic::Ordering;
         use typhon_engine::torrent::meta::{ANNOUNCE_EVENT_COMPLETED, ANNOUNCE_EVENT_STOPPED};
         let cell = format!("v4 {v4:?}, v6 {v6:?}, {events:?}");
@@ -2823,6 +2853,7 @@ mod announce_one_tests {
                 job(&hash),
             )
         };
+        ready.wait().await;
         let outcome = visit().await;
         assert_eq!(outcome.gone, leaving, "{cell}");
         if !leaving {
@@ -4254,9 +4285,15 @@ mod announce_one_tests {
     /// new port still reaches the tracker at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dual_stack_port_change_is_not_held_by_a_family_that_failed() {
-        for mode in [Mode::Race, Mode::Hoard] {
-            let (heard, queries) =
-                port_heard_after_a_port_change(mode, true, Duration::from_secs(60)).await;
+        // Both at once: each waits for the scheduler's own re-announce window.
+        let runs = [Mode::Race, Mode::Hoard].map(|mode| async move {
+            let watch = Duration::from_secs(60);
+            (
+                mode,
+                port_heard_after_a_port_change(mode, true, watch).await,
+            )
+        });
+        for (mode, (heard, queries)) in futures::future::join_all(runs).await {
             assert!(
                 heard,
                 "{mode:?}: the new port reached the tracker inside the window: {queries:?}"

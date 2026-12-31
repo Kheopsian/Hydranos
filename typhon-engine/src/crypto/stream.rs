@@ -37,7 +37,16 @@ pub struct CryptoStream {
     decrypt: Option<Mutex<Rc4>>,
     pending_write: Vec<u8>,
     stall: WriteStall,
+    #[cfg(test)]
+    pub(crate) calls: std::sync::Arc<Calls>,
 }
+
+/// Reads that returned and writes made, for the tests that count them.
+#[cfg(test)]
+pub(crate) type Calls = (
+    std::sync::atomic::AtomicUsize,
+    std::sync::atomic::AtomicUsize,
+);
 
 /// Notices a peer that has stopped taking what we write. Counted from the last
 /// byte the transport took, never over a whole message, so a slow peer that
@@ -107,6 +116,8 @@ impl CryptoStream {
             decrypt: decrypt.map(Mutex::new),
             pending_write: Vec::new(),
             stall: WriteStall::default(),
+            #[cfg(test)]
+            calls: Default::default(),
         }
     }
 
@@ -118,6 +129,8 @@ impl CryptoStream {
             decrypt: None,
             pending_write: Vec::new(),
             stall: WriteStall::default(),
+            #[cfg(test)]
+            calls: Default::default(),
         }
     }
 
@@ -162,6 +175,12 @@ impl AsyncRead for CryptoStream {
         this.stall.check()?;
         let before = buf.filled().len();
         let result = Pin::new(&mut this.inner).poll_read(cx, buf);
+        #[cfg(test)]
+        if result.is_ready() {
+            this.calls
+                .0
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
 
         if let Poll::Ready(Ok(())) = &result {
             let after = buf.filled().len();
@@ -184,6 +203,10 @@ impl AsyncWrite for CryptoStream {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         this.stall.check()?;
+        #[cfg(test)]
+        this.calls
+            .1
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // Plaintext path: forward as-is — keystream desync isn't possible
         // when there's no keystream.

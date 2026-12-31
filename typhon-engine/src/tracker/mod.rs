@@ -1547,10 +1547,9 @@ mod self_dial_tests {
             pushed.iter().any(|s| s == "93.184.216.34"),
             "got {pushed:?}"
         );
-        assert_eq!(
-            own.len(),
-            own.len(),
-            "the observed set is reported separately"
+        assert!(
+            !own.iter().any(|s| s == "93.184.216.34"),
+            "a pushed address is not reported as observed: {own:?}"
         );
 
         // Replacing the set REPLACES it: an address that is no longer ours
@@ -1589,10 +1588,19 @@ mod self_dial_tests {
     #[test]
     fn an_empty_env_seed_leaves_the_pushed_set_alone() {
         let _lock = ip_guard();
+        let pushed: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+        set_self_ips(vec![pushed]);
         std::env::remove_var("TYPHON_SELF_IPS");
         seed_self_ips_from_env();
-        // Nothing to assert about the contents -- the point is that it did not
-        // panic and did not clear anything it was not given.
+        assert!(is_self_ip(pushed), "unset: the pushed address is kept");
+        // Set and empty, or with nothing in it that is an address.
+        for empty in ["", " , ", "not-an-ip"] {
+            std::env::set_var("TYPHON_SELF_IPS", empty);
+            seed_self_ips_from_env();
+            assert!(is_self_ip(pushed), "{empty:?}: the pushed address is kept");
+        }
+        std::env::remove_var("TYPHON_SELF_IPS");
+        set_self_ips(vec![]);
     }
 
     #[test]
@@ -1905,10 +1913,11 @@ mod per_engine_dial_tests {
     async fn a_peer_named_on_purpose_is_dialled_despite_its_backoff() {
         let limiter = engine(0.0);
         let t = torrent_of(&limiter, 34);
-        // A port nobody listens on, so the first dial fails.
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
+        // Bound and not listening: the first dial fails, and no other test can
+        // take the port before the peer comes up on it.
+        let peer = tokio::net::TcpSocket::new_v4().unwrap();
+        peer.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = peer.local_addr().unwrap();
         let before = DIAL_SKIPPED_BACKOFF.load(AtomicOrdering::Relaxed);
         enqueue_dial(addr, t.clone());
         until(30, "the failed peer to be skipped on a repeat", || {
@@ -1917,7 +1926,7 @@ mod per_engine_dial_tests {
         })
         .await;
         // Backing off now. The peer comes up, and is named again on purpose.
-        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let listener = peer.listen(16).unwrap();
         enqueue_explicit_dial(addr, t.clone());
         let accepted = tokio::time::timeout(Duration::from_secs(30), listener.accept()).await;
         assert!(

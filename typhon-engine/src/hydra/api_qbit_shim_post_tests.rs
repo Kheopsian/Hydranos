@@ -838,3 +838,106 @@ async fn saving_sam_keeps_the_running_engines_encryption_until_restart() {
         assert_eq!(engine.manager.policy().encryption(), encryption);
     }
 }
+
+const TRACKER_URL: &str = "http://tracker.invalid/announce";
+
+fn one_tracker_bytes(private: bool) -> Vec<u8> {
+    let mut out = format!(
+        "d8:announce{}4:infod6:lengthi16384e4:name{}12:piece lengthi16384e6:pieces20:",
+        bstr(TRACKER_URL),
+        bstr(if private { "closed.mkv" } else { "open.mkv" })
+    )
+    .into_bytes();
+    out.extend_from_slice(&[if private { 2u8 } else { 3u8 }; 20]);
+    if private {
+        out.extend_from_slice(b"7:privatei1e");
+    }
+    out.extend_from_slice(b"ee");
+    out
+}
+
+/// `(url, status, msg)` of every row of `torrents/trackers`.
+async fn tracker_rows(s: &TestState, hash: &str) -> Vec<(String, i64, String)> {
+    let uri = format!("/api/v2/torrents/trackers?hash={hash}");
+    let (_, b) = call(s, "GET", &uri, "").await;
+    json(&b)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["url"].as_str().unwrap().to_string(),
+                r["status"].as_i64().unwrap(),
+                r["msg"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn row_of(rows: &[(String, i64, String)], url: &str) -> (i64, String) {
+    let row = rows.iter().find(|r| r.0 == url).expect("the row");
+    (row.1, row.2.clone())
+}
+
+/// A client looking for a working tracker must not stop on a peer source row:
+/// none of them works for a private torrent.
+#[tokio::test]
+async fn a_private_torrent_has_no_working_peer_source_row() {
+    let (s, hash) = populated("shim-rows-private", &one_tracker_bytes(true));
+    let rows = tracker_rows(&s, &hash).await;
+    assert!(rows.iter().all(|r| r.1 != 2), "{rows:?}");
+    for url in ["** [DHT] **", "** [PeX] **"] {
+        assert_eq!(
+            row_of(&rows, url),
+            (0, "This torrent is private".to_string()),
+            "{url}"
+        );
+    }
+    assert_eq!(row_of(&rows, TRACKER_URL).0, 1, "not contacted yet");
+}
+
+/// The `[DHT]` and `[PeX]` rows each follow what the torrent's engine runs.
+#[tokio::test]
+async fn the_dht_and_pex_rows_are_disabled_when_the_engine_runs_without_them() {
+    let (s, hash) = populated("shim-rows-off", &one_tracker_bytes(false));
+    // The fixture's engine has no DHT node.
+    let rows = tracker_rows(&s, &hash).await;
+    assert_eq!(row_of(&rows, "** [DHT] **"), (0, String::new()));
+    assert_eq!(row_of(&rows, "** [PeX] **"), (2, String::new()));
+
+    let race = s.state.engines.get("race").unwrap();
+    race.manager.policy().set_pex(false);
+    let rows = tracker_rows(&s, &hash).await;
+    assert_eq!(row_of(&rows, "** [PeX] **"), (0, String::new()));
+}
+
+/// A DHT node pinned to loopback talks to nobody.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_dht_and_pex_rows_work_for_a_public_torrent_with_both_on() {
+    let (s, hash) = populated("shim-rows-on", &one_tracker_bytes(false));
+    let (closed, _) = add_torrent_bytes(
+        &s.state,
+        &one_tracker_bytes(true),
+        "",
+        "/tmp",
+        "",
+        true,
+        true,
+        "race",
+    )
+    .expect("added");
+    let dht = typhon_engine::dht::DhtSession::start(Some("lo"))
+        .await
+        .expect("a DHT node");
+    s.state.engines.get("race").unwrap().manager.set_dht(dht);
+
+    let rows = tracker_rows(&s, &hash).await;
+    for url in ["** [DHT] **", "** [PeX] **"] {
+        assert_eq!(row_of(&rows, url), (2, String::new()), "{url}");
+    }
+    let rows = tracker_rows(&s, &closed).await;
+    for url in ["** [DHT] **", "** [PeX] **"] {
+        assert_eq!(row_of(&rows, url).0, 0, "private: {url}");
+    }
+}

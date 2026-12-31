@@ -264,11 +264,13 @@ async fn testing_a_node_on_loopback_is_refused_and_nothing_is_probed() {
     }
 }
 
-/// ⭐ A node that is down must render as down rather than take the page
-/// with it: the probe never fails, an error IS the answer.
+/// ⭐ A node that cannot be used must render as down rather than take the
+/// page with it: the test never fails, an error IS the answer. Over plain
+/// http:// nothing is even sent (a node that does not answer is `probe`'s
+/// own test).
 #[tokio::test]
-async fn testing_a_node_that_is_not_there_reports_it_offline_rather_than_failing() {
-    let s = st("node-test-dead");
+async fn testing_a_node_over_cleartext_reports_it_offline_and_says_why() {
+    let s = st("node-test-cleartext");
     let resp = super::post_node_test(
         State(s.state.clone()),
         RawQuery(None),
@@ -276,9 +278,13 @@ async fn testing_a_node_that_is_not_there_reports_it_offline_rather_than_failing
         serde_json::json!({"url": "http://10.255.255.1:9", "api_key": "k"}).to_string(),
     )
     .await;
-    // The route answers; whether it is 200 with online:false or a 4xx, what
-    // matters is that it came back at all.
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body["online"], false, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("cleartext"),
+        "{body}"
+    );
 }
 
 /// Deleting a node that was declared removes it; deleting one that was not
@@ -322,11 +328,13 @@ async fn enrolment_mints_a_token_and_the_command_to_spend_it() {
     let resp = super::post_node_enrol(State(s.state.clone()), RawQuery(None), h).await;
     assert!(resp.status().is_success(), "got {:?}", resp.status());
     let body = body_json(resp).await;
-    let text = body.to_string();
-    assert!(
-        body.get("token").is_some() || text.contains("token"),
-        "a token was minted: {body}"
-    );
+    let command = body["command"].as_str().unwrap_or_default();
+    let token = command
+        .split("HYDRANOS_ENROL_TOKEN=")
+        .nth(1)
+        .and_then(|t| t.split_whitespace().next())
+        .unwrap_or_default();
+    assert!(token.len() >= 32, "the command carries a token: {body}");
 }
 
 /// The command checks the script against the hash of the one this binary
@@ -477,12 +485,19 @@ async fn registering_with_a_token_that_was_never_minted_is_refused() {
         serde_json::json!({
             "token": "never-minted",
             "name": "newbie",
-            "url": "http://10.0.0.9:8199"
+            "url": "https://10.0.0.9:8199",
+            "fingerprint": "ab".repeat(32)
         })
         .to_string(),
     )
     .await;
-    assert!(!resp.status().is_success(), "got {:?}", resp.status());
+    let status = resp.status();
+    let body = body_json(resp).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("token"),
+        "refused for its token: {body}"
+    );
 }
 
 /// The network the register tests declare their nodes on, listed in
@@ -625,7 +640,7 @@ async fn opening_a_node_that_does_not_exist_is_refused() {
         keyed(KEY),
     )
     .await;
-    assert!(!resp.status().is_success(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 /// The install script is served so a new machine can bootstrap itself. It

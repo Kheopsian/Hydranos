@@ -390,8 +390,11 @@ impl EngineHost {
             match crate::store::Store::open(&blob_db, true) {
                 Ok(store) => {
                     let store = Arc::new(std::sync::Mutex::new(store));
+                    let (engine_id, failed) =
+                        (id.to_string(), std::sync::atomic::AtomicU64::new(0));
                     manager.set_blob_source(Arc::new(move |hash: &str| {
-                        store.lock().ok()?.torrent_blob(hash).ok().flatten()
+                        let store = store.lock().unwrap_or_else(|e| e.into_inner());
+                        read_metainfo(&engine_id, &failed, || store.torrent_blob(hash))
                     }));
                 }
                 Err(e) => tracing::warn!(
@@ -1090,6 +1093,78 @@ impl EngineHost {
     /// counted from the live maps at the moment of asking.
     pub fn total_torrents(&self) -> usize {
         self.engines.iter().map(|e| e.manager.len()).sum()
+    }
+}
+
+/// One torrent's metainfo, read from the store.
+///
+/// `None` means "not there" to every caller, so a read the store FAILED must
+/// not pass for it in silence: it is asked once more, then logged (the first
+/// ones, then one in a thousand: a start reads a million of them).
+fn read_metainfo(
+    engine: &str,
+    failed: &std::sync::atomic::AtomicU64,
+    mut read: impl FnMut() -> anyhow::Result<Option<Vec<u8>>>,
+) -> Option<Vec<u8>> {
+    match read().or_else(|_| read()) {
+        Ok(blob) => blob,
+        Err(e) => {
+            let n = failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 10 || n.is_multiple_of(1000) {
+                tracing::warn!(
+                    engine,
+                    failed = n,
+                    "cannot read a torrent's metainfo from the store: {e:#}"
+                );
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod metainfo_read_tests {
+    use super::read_metainfo;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// ⭐ A read the store fails once is asked again: taken for "no metainfo",
+    /// it leaves the torrent out of the engine until the next start.
+    #[test]
+    fn a_failed_read_is_asked_again() {
+        let failed = AtomicU64::new(0);
+        let mut asked = 0;
+        let got = read_metainfo("hoard", &failed, || {
+            asked += 1;
+            if asked == 1 {
+                anyhow::bail!("disk I/O error");
+            }
+            Ok(Some(vec![1, 2, 3]))
+        });
+        assert_eq!(got, Some(vec![1, 2, 3]));
+        assert_eq!(asked, 2);
+        assert_eq!(failed.load(Ordering::Relaxed), 0, "it was read in the end");
+    }
+
+    /// A row that is not there is an answer, not a failure: asked once.
+    #[test]
+    fn a_missing_row_is_not_asked_again() {
+        let failed = AtomicU64::new(0);
+        let mut asked = 0;
+        let got = read_metainfo("hoard", &failed, || {
+            asked += 1;
+            Ok(None)
+        });
+        assert_eq!((got, asked), (None, 1));
+        assert_eq!(failed.load(Ordering::Relaxed), 0);
+    }
+
+    /// A read that fails again is counted, so that it is logged.
+    #[test]
+    fn a_read_that_keeps_failing_is_counted() {
+        let failed = AtomicU64::new(0);
+        let got = read_metainfo("hoard", &failed, || anyhow::bail!("disk I/O error"));
+        assert_eq!(got, None);
+        assert_eq!(failed.load(Ordering::Relaxed), 1);
     }
 }
 

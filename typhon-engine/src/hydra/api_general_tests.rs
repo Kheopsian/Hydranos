@@ -685,11 +685,6 @@ fn percent_encoding_is_decoded_in_the_query_fallback() {
     assert!(authorised(&s, &HeaderMap::new(), "apikey=a%20b"));
     assert!(authorised(&s, &HeaderMap::new(), "apikey=a+b"));
 }
-#[test]
-fn agent_ids_carry_the_local_prefix() {
-    assert_eq!(local_agent("race"), "local-race");
-    assert_eq!(local_agent("hoard"), "local-hoard");
-}
 
 /// Finished import jobs are not kept forever (#102): starting a new one keeps
 /// only the newest few, and only the newest keeps its retry kit.

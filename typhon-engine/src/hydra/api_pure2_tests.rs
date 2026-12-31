@@ -188,7 +188,9 @@ fn a_malformed_page_from_another_node_is_skipped_not_fatal() {
         serde_json::json!({"no_rows_here": true}),
         serde_json::json!({"rows": "not an array"}),
     ];
+    let sent = pages.clone();
     enforce_error_class(&mut pages, &[], &["whatever".to_string()], 100);
+    assert_eq!(pages, sent, "left as they came");
 }
 
 /// ⭐ A category carries a MODE ("hoard" or "race"), which names a

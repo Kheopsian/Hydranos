@@ -11,7 +11,7 @@ fn st(tag: &str) -> TestState {
 /// `(State, RawQuery, HeaderMap, body)` routes: refused without a key, and
 /// answering -- not panicking -- on a body they cannot use.
 macro_rules! body_routes {
-    ($($t:ident => $name:ident, $body:expr);+ $(;)?) => {
+    ($($t:ident => $name:ident, $body:expr, $ok:ident, $junk:ident);+ $(;)?) => {
         $(
             #[tokio::test]
             async fn $t() {
@@ -25,16 +25,15 @@ macro_rules! body_routes {
                 let ok = super::$name(
                     State(s.state.clone()), RawQuery(None), keyed(KEY), $body.to_string(),
                 ).await;
-                assert!(ok.status().is_success() || ok.status().is_client_error(),
-                    concat!(stringify!($name), " answered {:?}"), ok.status());
+                assert_eq!(ok.status(), StatusCode::$ok, stringify!($name));
 
-                // ⭐ A body that is not JSON must be a 4xx, never a panic:
-                // it arrives straight off the network.
+                // ⭐ A body that is not JSON is answered, never a panic: it
+                // arrives straight off the network.
                 let junk = super::$name(
                     State(s.state.clone()), RawQuery(None), keyed(KEY), "{not json".to_string(),
                 ).await;
-                assert!(junk.status().is_client_error() || junk.status().is_success(),
-                    concat!(stringify!($name), " on junk answered {:?}"), junk.status());
+                assert_eq!(junk.status(), StatusCode::$junk,
+                    concat!(stringify!($name), " on junk"));
             }
         )+
     };
@@ -61,7 +60,7 @@ macro_rules! body_gate_only {
 /// `(State, Path, RawQuery, HeaderMap)` routes, addressed at something
 /// this node does not hold.
 macro_rules! path_routes {
-    ($($t:ident => $name:ident, $arg:expr);+ $(;)?) => {
+    ($($t:ident => $name:ident, $arg:expr, $missing:ident);+ $(;)?) => {
         $(
             #[tokio::test]
             async fn $t() {
@@ -74,15 +73,13 @@ macro_rules! path_routes {
                     concat!(stringify!($name), " must refuse a caller with no key"));
 
                 // ⭐ Addressed at something that is not here: an answer,
-                // never a panic -- and never a success for work not done.
+                // never a panic -- and a success only where there was
+                // nothing to do.
                 let missing = super::$name(
                     State(s.state.clone()), axum::extract::Path($arg.to_string()),
                     RawQuery(None), keyed(KEY),
                 ).await;
-                assert!(missing.status().is_client_error()
-                        || missing.status().is_success()
-                        || missing.status().is_server_error(),
-                    concat!(stringify!($name), " answered {:?}"), missing.status());
+                assert_eq!(missing.status(), StatusCode::$missing, stringify!($name));
             }
         )+
     };
@@ -90,7 +87,7 @@ macro_rules! path_routes {
 
 /// `(State, Path, RawQuery, HeaderMap, body)`.
 macro_rules! path_body_routes {
-    ($($t:ident => $name:ident, $arg:expr, $body:expr);+ $(;)?) => {
+    ($($t:ident => $name:ident, $arg:expr, $body:expr, $missing:ident);+ $(;)?) => {
         $(
             #[tokio::test]
             async fn $t() {
@@ -106,30 +103,29 @@ macro_rules! path_body_routes {
                     State(s.state.clone()), axum::extract::Path($arg.to_string()),
                     RawQuery(None), keyed(KEY), $body.to_string(),
                 ).await;
-                assert!(!missing.status().is_informational(),
-                    concat!(stringify!($name), " answered {:?}"), missing.status());
+                assert_eq!(missing.status(), StatusCode::$missing, stringify!($name));
             }
         )+
     };
 }
 
 body_routes!(
-    b_set_announce_min_seed => set_announce_min_seed, r#"{"host":"tracker.example","hours":"2"}"#;
-    b_set_announce_hidden => set_announce_hidden, r#"{"host":"tracker.example","hidden":true}"#;
-    b_set_announce_mute => set_announce_mute, r#"{"host":"tracker.example","muted":true}"#;
-    b_post_dedup_config => post_dedup_config, r#"{"enabled":true}"#;
-    b_category_create => category_create, r#"{"name":"films","save_path":"/data/films","mode":"hoard"}"#;
-    b_set_announce_ip_mode => set_announce_ip_mode, r#"{"host":"tracker.example","mode":"v4"}"#;
-    b_set_announce_passkey => set_announce_passkey, r#"{"host":"tracker.example","passkey":"abc"}"#;
-    b_hoard_pause_bulk => hoard_pause_bulk, r#"{"hashes":[]}"#;
-    b_race_pause_bulk => race_pause_bulk, r#"{"hashes":[]}"#;
-    b_qbit_torrents_info => qbit_torrents_info, "";
-    b_hoard_bulk => hoard_bulk, r#"{"hashes":[],"action":"pause"}"#;
-    b_race_bulk => race_bulk, r#"{"hashes":[],"action":"pause"}"#;
-    b_post_baseline => post_baseline, r#"{}"#;
-    b_import_check_paths => import_check_paths, r#"{"paths":[]}"#;
-    b_qbit_set_preferences => qbit_set_preferences, r#"{}"#;
-    b_post_engine_create => post_engine_create, r#"{}"#;
+    b_set_announce_min_seed => set_announce_min_seed, r#"{"host":"tracker.example","hours":2}"#, OK, BAD_REQUEST;
+    b_set_announce_hidden => set_announce_hidden, r#"{"host":"tracker.example","hidden":true}"#, OK, BAD_REQUEST;
+    b_set_announce_mute => set_announce_mute, r#"{"host":"tracker.example","muted":true}"#, OK, BAD_REQUEST;
+    b_post_dedup_config => post_dedup_config, r#"{"enabled":true}"#, OK, BAD_REQUEST;
+    b_category_create => category_create, r#"{"name":"films","save_path":"/data/films","mode":"hoard"}"#, CREATED, BAD_REQUEST;
+    b_set_announce_ip_mode => set_announce_ip_mode, r#"{"host":"tracker.example","mode":"v4"}"#, OK, BAD_REQUEST;
+    b_set_announce_passkey => set_announce_passkey, r#"{"host":"tracker.example","passkey":"abc"}"#, OK, BAD_REQUEST;
+    b_hoard_pause_bulk => hoard_pause_bulk, r#"{"hashes":[]}"#, OK, BAD_REQUEST;
+    b_race_pause_bulk => race_pause_bulk, r#"{"hashes":[]}"#, OK, BAD_REQUEST;
+    b_qbit_torrents_info => qbit_torrents_info, "", OK, OK;
+    b_hoard_bulk => hoard_bulk, r#"{"all":true,"action":"stop"}"#, OK, BAD_REQUEST;
+    b_race_bulk => race_bulk, r#"{"all":true,"action":"stop"}"#, OK, BAD_REQUEST;
+    b_post_baseline => post_baseline, r#"{}"#, OK, BAD_REQUEST;
+    b_import_check_paths => import_check_paths, r#"{"paths":[]}"#, OK, OK;
+    b_qbit_set_preferences => qbit_set_preferences, r#"{}"#, OK, BAD_REQUEST;
+    b_post_engine_create => post_engine_create, r#"{}"#, BAD_REQUEST, BAD_REQUEST;
 );
 
 body_gate_only!(
@@ -144,37 +140,37 @@ body_gate_only!(
 );
 
 path_routes!(
-    p_delete_node => delete_node, "nobody";
-    p_get_node_open => get_node_open, "nobody";
-    p_hoard_unpin_one => hoard_unpin_one, ABSENT;
-    p_category_delete => category_delete, "no-such-category";
-    p_get_torrent_file => get_torrent_file, ABSENT;
-    p_get_torrent_files => get_torrent_files, ABSENT;
-    p_get_torrent_trackers => get_torrent_trackers, ABSENT;
-    p_race_pause_one => race_pause_one, ABSENT;
-    p_race_resume_one => race_resume_one, ABSENT;
-    p_get_job => get_job, "no-such-job";
-    p_hoard_verify_one => hoard_verify_one, ABSENT;
-    p_reannounce_one => reannounce_one, ABSENT;
-    p_get_race_torrent => get_race_torrent, ABSENT;
-    p_get_hoard_torrent => get_hoard_torrent, ABSENT;
-    p_delete_torrent => delete_torrent, ABSENT;
-    p_purge_race_torrent => purge_race_torrent, ABSENT;
-    p_get_race_timeline => get_race_timeline, ABSENT;
-    p_delete_job => delete_job, "no-such-job";
-    p_delete_engine => delete_engine, "no-such-engine";
-    p_move_preview => move_preview, ABSENT;
-    p_race_snapshots => race_snapshots, ABSENT;
+    p_delete_node => delete_node, "nobody", NOT_FOUND;
+    p_get_node_open => get_node_open, "nobody", NOT_FOUND;
+    p_hoard_unpin_one => hoard_unpin_one, ABSENT, OK;
+    p_category_delete => category_delete, "no-such-category", OK;
+    p_get_torrent_file => get_torrent_file, ABSENT, NOT_FOUND;
+    p_get_torrent_files => get_torrent_files, ABSENT, NOT_FOUND;
+    p_get_torrent_trackers => get_torrent_trackers, ABSENT, NOT_FOUND;
+    p_race_pause_one => race_pause_one, ABSENT, NOT_FOUND;
+    p_race_resume_one => race_resume_one, ABSENT, NOT_FOUND;
+    p_get_job => get_job, "no-such-job", NOT_FOUND;
+    p_hoard_verify_one => hoard_verify_one, ABSENT, NOT_FOUND;
+    p_reannounce_one => reannounce_one, ABSENT, NOT_FOUND;
+    p_get_race_torrent => get_race_torrent, ABSENT, NOT_FOUND;
+    p_get_hoard_torrent => get_hoard_torrent, ABSENT, NOT_FOUND;
+    p_delete_torrent => delete_torrent, ABSENT, NOT_FOUND;
+    p_purge_race_torrent => purge_race_torrent, ABSENT, NOT_FOUND;
+    p_get_race_timeline => get_race_timeline, ABSENT, OK;
+    p_delete_job => delete_job, "no-such-job", NOT_FOUND;
+    p_delete_engine => delete_engine, "no-such-engine", NOT_FOUND;
+    p_move_preview => move_preview, ABSENT, BAD_REQUEST;
+    p_race_snapshots => race_snapshots, ABSENT, OK;
 );
 
 path_body_routes!(
-    pb_category_update => category_update, "no-such-category", r#"{"save_path":"/data/x"}"#;
-    pb_engine_pause_bulk => engine_pause_bulk, "race", r#"{"hashes":[]}"#;
-    pb_post_torrent_trackers => post_torrent_trackers, ABSENT, r#"{"trackers":[]}"#;
-    pb_post_add_tracker => post_add_tracker, ABSENT, r#"{"url":"https://tracker.example/announce"}"#;
-    pb_post_torrent_copy => post_torrent_copy, ABSENT, r#"{"to":"hoard"}"#;
-    pb_post_torrent_graduate => post_torrent_graduate, ABSENT, r#"{}"#;
-    pb_post_torrent_engine => post_torrent_engine, ABSENT, r#"{"engine":"hoard"}"#;
+    pb_category_update => category_update, "no-such-category", r#"{"save_path":"/data/x"}"#, OK;
+    pb_engine_pause_bulk => engine_pause_bulk, "race", r#"{"hashes":[]}"#, OK;
+    pb_post_torrent_trackers => post_torrent_trackers, ABSENT, r#"{"trackers":[]}"#, NOT_FOUND;
+    pb_post_add_tracker => post_add_tracker, ABSENT, r#"{"url":"https://tracker.example/announce"}"#, NOT_FOUND;
+    pb_post_torrent_copy => post_torrent_copy, ABSENT, r#"{"engine":"hoard"}"#, NOT_FOUND;
+    pb_post_torrent_graduate => post_torrent_graduate, ABSENT, r#"{}"#, NOT_FOUND;
+    pb_post_torrent_engine => post_torrent_engine, ABSENT, r#"{"engine":"hoard"}"#, NOT_FOUND;
 );
 
 /// ⭐⭐ These four routes WERE stubs: they validated the body and then
@@ -1020,11 +1016,7 @@ async fn deleting_a_torrent_that_is_not_here_is_not_reported_as_done() {
         keyed(KEY),
     )
     .await;
-    assert!(
-        !resp.status().is_success(),
-        "a torrent that is not here cannot have been deleted: {:?}",
-        resp.status()
-    );
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 /// A category is created, listed, and refuses to be created twice under

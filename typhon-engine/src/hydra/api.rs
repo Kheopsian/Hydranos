@@ -35,7 +35,7 @@ use crate::config::Config;
 /// It must stay in lockstep with internal/version/version.go for as long as the
 /// two binaries coexist: /api/update-check publishes it, and the release
 /// pipeline compares it against the changelog.
-pub const HYDRANOS_VERSION: &str = "4.15.0";
+pub const HYDRANOS_VERSION: &str = "4.15.1";
 
 type UpdateCheckCache = Option<(std::time::Instant, String, String)>;
 
@@ -453,10 +453,7 @@ pub fn authorised(state: &AppState, headers: &HeaderMap, query: &str) -> bool {
     // A caller that logged in carries a cookie instead. This is the only path
     // the *arr stack has: its qBittorrent form holds a username and a password
     // and has nowhere to put a key.
-    match session_of(headers) {
-        Some(sid) => state.sessions.validate(&sid),
-        None => false,
-    }
+    state.sessions.validate_any(sessions_of(headers))
 }
 
 /// Whether the request carries the API key, in the header or the query.
@@ -489,13 +486,20 @@ pub(crate) fn key_authorised(state: &AppState, headers: &HeaderMap, query: &str)
     !provided.is_empty() && constant_time_eq(provided.as_bytes(), expected.as_bytes())
 }
 
-/// The session id this request carries, if it carries one.
-fn session_of(headers: &HeaderMap) -> Option<String> {
+/// How many `SID` cookies of one request are tried. A client that logs in
+/// again may send stale ones next to the live one; this bounds what a request
+/// full of them costs.
+const MAX_SESSION_COOKIES: usize = 16;
+
+/// The session ids this request carries, over all its `Cookie` headers.
+fn sessions_of(headers: &HeaderMap) -> impl Iterator<Item = &str> {
     headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| crate::session::cookie_value(v, crate::session::COOKIE_NAME))
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| crate::session::cookie_values(v, crate::session::COOKIE_NAME))
         .filter(|v| !v.is_empty())
+        .take(MAX_SESSION_COOKIES)
 }
 
 /// Compare two secrets without returning early on the first difference.
@@ -3753,6 +3757,10 @@ pub(crate) fn place_torrent_bytes(
     // order they end, and the earlier, emptier one could land last.
     if !claim.hold && add_recheck_wanted(seed_mode, engine.manager.any_file_exists(&info_hash)) {
         let _ = engine.manager.recheck(&info_hash);
+    } else if !paused {
+        // Nothing to wait for: neither a check, nor a proof (a held torrent is
+        // paused, and its start announces it), nor a person.
+        engine.manager.announce_added(&info_hash);
     }
 
     if claim.hold {
@@ -12541,6 +12549,38 @@ fn file_piece_range(offset: u64, len: u64, piece_len: u64) -> (u64, u64) {
         (offset + len - 1) / piece_len
     };
     (first, last)
+}
+
+/// The `** [DHT] **` and `** [PeX] **` rows of a torrent's trackers, by
+/// qBittorrent's rule: disabled (status 0) when the torrent is private or its
+/// engine runs without that source, else working.
+fn dht_pex_pseudo_rows(
+    state: &AppState,
+    engine_id: &str,
+    torrent: &typhon_engine::torrent::meta::TorrentState,
+) -> [serde_json::Value; 2] {
+    let engines = state.engines.engines();
+    let manager = engines
+        .iter()
+        .find(|e| e.id == engine_id)
+        .map(|e| &e.manager);
+    let private = !torrent.meta.allows_peer_discovery();
+    let msg = if private {
+        "This torrent is private"
+    } else {
+        ""
+    };
+    let row = |url: &str, on: bool| {
+        let status = if on && !private { 2 } else { 0 };
+        serde_json::json!({
+            "msg": msg, "num_downloaded": 0, "num_leeches": 0, "num_peers": 0,
+            "num_seeds": 0, "status": status, "tier": "", "url": url,
+        })
+    };
+    [
+        row("** [DHT] **", manager.is_some_and(|m| m.dht().is_some())),
+        row("** [PeX] **", manager.is_some_and(|m| m.policy().pex())),
+    ]
 }
 
 /// The `** [LSD] **` row of a torrent's trackers, as LSD really stands for it:

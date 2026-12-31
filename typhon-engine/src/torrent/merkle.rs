@@ -13,6 +13,7 @@
 //!   tree of the next power of two of its block count -- NOT of a whole
 //!   piece's worth of leaves.
 
+use crate::torrent::piece_bytes::PieceBytes;
 use sha2::{Digest, Sha256};
 
 pub const BLOCK: usize = 16 * 1024;
@@ -31,7 +32,11 @@ fn sha256(parts: &[&[u8]]) -> Hash {
 /// then zero hashes up to `leaves`. `leaves` must be a power of two no smaller
 /// than the block count.
 pub fn root(data: &[u8], leaves: usize) -> Hash {
-    let mut layer: Vec<Hash> = data.chunks(BLOCK).map(|b| sha256(&[b])).collect();
+    root_of(data.chunks(BLOCK).map(|b| sha256(&[b])).collect(), leaves)
+}
+
+/// `root`, from the hashes of the blocks.
+fn root_of(mut layer: Vec<Hash>, leaves: usize) -> Hash {
     if layer.is_empty() {
         layer.push([0u8; 32]);
     }
@@ -63,6 +68,19 @@ impl PieceCheck {
     pub fn matches(&self, piece: &[u8]) -> bool {
         let n = (self.data_len as usize).min(piece.len());
         root(&piece[..n], self.leaves as usize) == self.hash
+    }
+
+    /// `matches`, for a piece still in its blocks.
+    pub fn matches_bytes(&self, piece: &PieceBytes) -> bool {
+        let n = (self.data_len as usize).min(piece.len());
+        let hashes = (0..n).step_by(BLOCK).map(|at| {
+            let mut h = Sha256::new();
+            piece
+                .parts(at..(at + BLOCK).min(n))
+                .for_each(|p| h.update(p));
+            h.finalize().into()
+        });
+        root_of(hashes.collect(), self.leaves as usize) == self.hash
     }
 }
 
@@ -108,8 +126,13 @@ mod tests {
         };
         let mut padded = d.clone();
         padded.resize(4 * BLOCK, 0);
+        let cut = |d: &[u8], n| PieceBytes::new(d.chunks(n).map(Box::from).collect());
         assert!(c.matches(&padded));
+        assert!(
+            [BLOCK, 1000, padded.len()].map(|n| c.matches_bytes(&cut(&padded, n))) == [true; 3]
+        );
         padded[3] ^= 1;
         assert!(!c.matches(&padded));
+        assert!(!c.matches_bytes(&cut(&padded, BLOCK)));
     }
 }

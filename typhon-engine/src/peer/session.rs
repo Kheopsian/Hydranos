@@ -144,6 +144,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::stream::FuturesUnordered;
 use futures::{SinkExt, StreamExt};
 use librqbit_utp::UtpSocketUdp;
 use tokio_util::codec::Framed;
@@ -151,12 +152,12 @@ use tokio_util::codec::Framed;
 use crate::crypto::stream::CryptoStream;
 use crate::disk::DiskManager;
 use crate::peer::choking;
-use crate::peer::download::DownloadState;
+use crate::peer::download::{self, DownloadState, Landed};
 use crate::peer::extension::{self, PeerExt, OUR_UT_PEX_ID};
 use crate::peer::message::Message;
 use crate::torrent::meta::{PeerGuard, PeerStats, TorrentState, TorrentStatus};
 use crate::torrent::ratelimit::{Admit, Dir, Gate};
-use crate::wire::codec::BtCodec;
+use crate::wire::codec::{give_back_read_buffer, holds_a_message, BtCodec};
 
 /// Build the BEP 9 reply for one requested block, or a reject if we cannot
 /// serve it.
@@ -845,7 +846,34 @@ pub async fn run_noting_seed(
     let mut rendezvous_budget = crate::peer::holepunch::ConnectBudget::default();
     let mut pex_budget = extension::PexDialBudget::default();
 
+    // This peer's pieces being verified and written. Dropped with the session,
+    // which stops nothing: each one still ends, and answers for itself.
+    let mut landing: FuturesUnordered<tokio::task::JoinHandle<Landed>> = FuturesUnordered::new();
+    let mut landed = None;
     loop {
+        match landed.take() {
+            Some(Ok(done)) => {
+                if let Some(piece) = dl.on_landed(done) {
+                    framed.send(Message::Have { piece }).await.ok();
+                }
+                if dl.cut_off() {
+                    if let Some(p) = torrent.picker.get() {
+                        p.lock().unwrap().ban(addr.ip());
+                    }
+                    tracing::debug!("[peer-debug] {} BREAK cut off for bad pieces", addr);
+                    break;
+                }
+            }
+            Some(Err(e)) => {
+                tracing::warn!(
+                    "[peer-debug] {} BREAK a piece's write ended early: {}",
+                    addr,
+                    e
+                );
+                break;
+            }
+            None => {}
+        }
         // A ban has to reach the peers already connected, not only the next
         // ones. Re-checked once per change of the list, never per message.
         let g = Some(crate::ipfilter::generation());
@@ -1038,7 +1066,12 @@ pub async fn run_noting_seed(
             dl.am_interested = true;
             framed.send(Message::Interested).await.ok();
         }
-        if dl.is_downloading()
+        // While a whole message waits in the read buffer, the next turn comes at
+        // once: blocks are asked for after the last of them, in one write,
+        // rather than in one write per block received.
+        let all_read = !holds_a_message(framed.read_buffer());
+        if all_read
+            && dl.is_downloading()
             && !dl.peer_choking
             && dl_wait.is_none_or(|t| tokio::time::Instant::now() >= t)
         {
@@ -1074,6 +1107,13 @@ pub async fn run_noting_seed(
                 tracing::debug!("[peer-debug] {} BREAK flush-requests failed", addr);
             }
         }
+        if all_read && dl.is_fast_source() != framed.codec().is_bulk() {
+            let bulk = dl.is_fast_source();
+            framed.codec_mut().set_bulk(bulk);
+            if !bulk {
+                give_back_read_buffer(framed.read_buffer_mut());
+            }
+        }
 
         // A slot that came while this turn was under way (a short wait, a busy
         // machine): the top of the loop serves it now. Left to the timer below,
@@ -1084,7 +1124,7 @@ pub async fn run_noting_seed(
         let now = tokio::time::Instant::now();
         let came = |t: &Option<tokio::time::Instant>| t.is_some_and(|t| t <= now);
         if (!ul_queue.is_empty() && came(&ul_wait))
-            || (dl.is_downloading() && !dl.peer_choking && came(&dl_wait))
+            || (all_read && dl.is_downloading() && !dl.peer_choking && came(&dl_wait))
         {
             continue;
         }
@@ -1119,6 +1159,11 @@ pub async fn run_noting_seed(
         let budget_wait = dl.held_back_by();
 
         tokio::select! {
+            // A piece of this peer's is verified and written, or is not.
+            Some(done) = landing.next(), if !landing.is_empty() => {
+                landed = Some(done);
+                continue;
+            }
             _ = async {
                 match budget_wait.as_ref() {
                     Some(m) => m.freed().await,
@@ -1325,8 +1370,14 @@ pub async fn run_noting_seed(
                             }
                             Message::Piece { index, begin, data } => {
                                 let len = data.len() as u64;
-                                if let Some(completed) = dl.on_piece(index, begin, &data).await {
-                                    framed.send(Message::Have { piece: completed }).await.ok();
+                                // Verified and written beside the session,
+                                // which goes on reading: waiting here left the
+                                // peer idle for as long as every piece took.
+                                if let Some(work) = dl.receive(index, begin, &data) {
+                                    landing.push(tokio::spawn(work));
+                                    if landing.len() >= download::MAX_LANDING {
+                                        landed = landing.next().await;
+                                    }
                                 }
                                 stats.total_downloaded.fetch_add(len, Ordering::Relaxed);
                                 if dl.cut_off() {
@@ -2709,6 +2760,8 @@ mod stalled_write_tests {
 mod far_peer_tests {
     use super::*;
     use crate::torrent::meta::TorrentMeta;
+    use tokio::io::AsyncWriteExt;
+    use tokio_util::codec::Encoder;
 
     const BLOCK: u32 = 16384;
 
@@ -2716,6 +2769,12 @@ mod far_peer_tests {
     /// `reqq` requests, and answers what it was asked 50 ms later. The most
     /// requests it had waiting at once, over a second and a half.
     async fn most_waiting(reqq: Option<u32>) -> usize {
+        far_peer(reqq).await.0
+    }
+
+    /// `most_waiting`, then the blocks sent, and how many times the session
+    /// read from and wrote to its socket.
+    async fn far_peer(reqq: Option<u32>) -> (usize, usize, usize, usize) {
         // Pieces of 64 MiB: none completes here, so no hash is asked for.
         let meta = TorrentMeta {
             info_hash: [7u8; 20],
@@ -2743,22 +2802,15 @@ mod far_peer_tests {
                 BtCodec::new(),
             )
         };
+        let calls = Arc::<crate::crypto::stream::Calls>::default();
+        let counted = calls.clone();
         let session = tokio::spawn(async move {
             let (s, addr) = listener.accept().await.unwrap();
             let disk = Arc::new(DiskManager::new(4));
+            let mut ours = framed(s);
+            ours.get_mut().calls = counted;
             run(
-                framed(s),
-                addr,
-                t,
-                disk,
-                [7u8; 20],
-                [9u8; 20],
-                false,
-                true,
-                true,
-                None,
-                0,
-                false,
+                ours, addr, t, disk, [7u8; 20], [9u8; 20], false, true, true, None, 0, false,
             )
             .await;
         });
@@ -2778,7 +2830,7 @@ mod far_peer_tests {
         }
         c.send(Message::Unchoke).await.unwrap();
         let end = tokio::time::Instant::now() + Duration::from_millis(1500);
-        let mut most = 0;
+        let (mut most, mut sent) = (0, 0);
         while tokio::time::Instant::now() < end {
             let mut asked = Vec::new();
             let answer_at = tokio::time::Instant::now() + Duration::from_millis(50);
@@ -2794,20 +2846,32 @@ mod far_peer_tests {
                 }
             }
             most = most.max(asked.len());
+            sent += asked.len();
+            let mut answer = bytes::BytesMut::new();
             for (index, begin) in asked {
-                c.feed(Message::Piece {
-                    index,
-                    begin,
-                    data: vec![0u8; BLOCK as usize].into(),
-                })
-                .await
-                .unwrap();
+                let data = vec![0u8; BLOCK as usize].into();
+                let piece = Message::Piece { index, begin, data };
+                BtCodec::new().encode(piece, &mut answer).unwrap();
             }
-            c.flush().await.unwrap();
+            c.get_mut().write_all(&answer).await.unwrap();
         }
         drop(c);
         let _ = tokio::time::timeout(Duration::from_secs(5), session).await;
-        most
+        let n = |c: &std::sync::atomic::AtomicUsize| c.load(Ordering::Relaxed);
+        (most, sent, n(&calls.0), n(&calls.1))
+    }
+
+    /// Every block received used to cost one write for the request it made room
+    /// for, and nearly one read: a third of a fast download's time went there.
+    /// One thread, so the peer's whole answer is there when the session reads.
+    #[tokio::test]
+    async fn blocks_that_come_together_are_read_and_asked_for_together() {
+        let (_, blocks, reads, writes) = far_peer(Some(240)).await;
+        assert!(blocks > 1000, "{blocks} blocks only");
+        assert!(
+            writes * 4 < blocks && reads * 4 < blocks,
+            "{blocks} blocks took {reads} reads and {writes} writes"
+        );
     }
 
     /// ⭐ 32 requests at a time held a peer 50 ms away to 10 MB/s, whatever its
@@ -2821,5 +2885,181 @@ mod far_peer_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_peer_that_does_not_say_is_asked_as_before() {
         assert_eq!(most_waiting(None).await, 32);
+    }
+}
+
+/// What a session does while its pieces are verified and written.
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+    use crate::disk::{held_writes_for_test, release_writes_for_test, stall_writes_for_test};
+    use crate::torrent::meta::TorrentMeta;
+    use sha1::{Digest, Sha1};
+    use std::path::PathBuf;
+
+    const BLOCK: u32 = 16384;
+
+    struct Swarm {
+        root: PathBuf,
+        torrent: Arc<TorrentState>,
+        session: tokio::task::JoinHandle<()>,
+        peer: Framed<CryptoStream, BtCodec>,
+    }
+
+    /// Lets the folder go however the test ends: a write still held would keep
+    /// the runtime from shutting down.
+    impl Drop for Swarm {
+        fn drop(&mut self) {
+            release_writes_for_test(&self.root);
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    impl Swarm {
+        /// A session fetching `pieces` pieces of one block, all of 0x5A, from
+        /// a peer that has them all, onto a disk whose writes do not return.
+        async fn new(tag: &str, pieces: u32) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("typhon-landing-{tag}-{}", std::process::id()));
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::create_dir_all(&root).unwrap();
+            let meta = TorrentMeta {
+                info_hash: [8u8; 20],
+                name: "landing".into(),
+                num_pieces: pieces,
+                piece_length: BLOCK,
+                total_size: (pieces * BLOCK) as u64,
+                files: vec![crate::torrent::meta::FileEntry {
+                    path: "landing.bin".into(),
+                    offset: 0,
+                    length: (pieces * BLOCK) as u64,
+                }],
+                trackers: Vec::new(),
+                url_list: Vec::new(),
+                private: true,
+                multi_file: false,
+                info_dict_len: 0,
+                v2: false,
+                renames: Default::default(),
+            };
+            let torrent = Arc::new(TorrentState::new(meta, root.clone(), false));
+            torrent
+                .status
+                .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+            let h = Sha1::digest(vec![0x5A; BLOCK as usize]);
+            let mut blob = format!("d4:infod6:pieces{}:", pieces * 20).into_bytes();
+            (0..pieces).for_each(|_| blob.extend_from_slice(&h));
+            blob.extend_from_slice(b"ee");
+            torrent
+                .blob_source
+                .set(Arc::new(move |_: &str| Some(blob.clone())))
+                .ok();
+            stall_writes_for_test(&root);
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let to = listener.local_addr().unwrap();
+            let framed = |s| {
+                Framed::new(
+                    CryptoStream::plain(crate::peer::PeerTransport::Tcp(s)),
+                    BtCodec::new(),
+                )
+            };
+            let mut peer = framed(tokio::net::TcpStream::connect(to).await.unwrap());
+            let (s, at) = listener.accept().await.unwrap();
+            let (t, disk) = (torrent.clone(), Arc::new(DiskManager::new(4)));
+            let session = tokio::spawn(run(
+                framed(s),
+                at,
+                t,
+                disk,
+                [7u8; 20],
+                [9u8; 20],
+                false,
+                true,
+                true,
+                None,
+                0,
+                false,
+            ));
+            peer.send(Message::HaveAll).await.unwrap();
+            peer.send(Message::Unchoke).await.unwrap();
+            Self {
+                root,
+                torrent,
+                session,
+                peer,
+            }
+        }
+
+        /// Answer the next `n` requests.
+        async fn answer(&mut self, n: usize) {
+            let mut done = 0;
+            while done < n {
+                let m = tokio::time::timeout(Duration::from_secs(10), self.peer.next()).await;
+                if let Message::Request { index, begin, .. } =
+                    m.expect("asked for no more").unwrap().unwrap()
+                {
+                    let data = Bytes::from(vec![0x5A; BLOCK as usize]);
+                    self.peer
+                        .send(Message::Piece { index, begin, data })
+                        .await
+                        .unwrap();
+                    done += 1;
+                }
+            }
+        }
+
+        fn have(&self) -> u32 {
+            let p = self.torrent.picker.get().unwrap().lock().unwrap();
+            p.num_have()
+        }
+    }
+
+    async fn until(mut ok: impl FnMut() -> bool) -> bool {
+        for _ in 0..500 {
+            if ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// ⭐ A peer goes on being read while the pieces it sent are written, up to
+    /// a number of them; past it the session waits, and all of them land.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_reads_on_while_its_pieces_are_written() {
+        const PIECES: u32 = download::MAX_LANDING as u32 + 4;
+        let mut s = Swarm::new("reads-on", PIECES).await;
+        s.answer(PIECES as usize).await;
+        let root = s.root.clone();
+        assert!(
+            until(|| held_writes_for_test(&root) == download::MAX_LANDING).await,
+            "{} writes under way",
+            held_writes_for_test(&root)
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            held_writes_for_test(&root),
+            download::MAX_LANDING,
+            "no more than that"
+        );
+        assert_eq!(s.have(), 0, "none is ours before it is written");
+        release_writes_for_test(&root);
+        assert!(until(|| s.have() == PIECES).await, "{} pieces", s.have());
+    }
+
+    /// A peer that leaves takes nothing back: the pieces it had sent whole are
+    /// written and kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pieces_being_written_are_kept_when_the_peer_leaves() {
+        let mut s = Swarm::new("leaves", 4).await;
+        s.answer(3).await;
+        let root = s.root.clone();
+        assert!(until(|| held_writes_for_test(&root) == 3).await);
+        s.peer.close().await.unwrap();
+        assert!(until(|| s.session.is_finished()).await, "the session ends");
+        release_writes_for_test(&root);
+        assert!(until(|| s.have() == 3).await, "{} pieces", s.have());
     }
 }

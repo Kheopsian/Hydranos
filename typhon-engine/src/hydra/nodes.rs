@@ -1641,7 +1641,8 @@ mod relay_tests {
         let app = Router::new().route("/api/status", get(|| async { "this is not json" }));
         let node = fake_node(app).await;
         let h = probe(&node.url, "key").await;
-        assert!(!h.error.is_empty() || !h.online, "got {h:?}");
+        assert!(!h.online, "got {h:?}");
+        assert!(!h.error.is_empty(), "and says why: {h:?}");
     }
 
     /// A trailing slash on the declared URL must not produce `//api/status`.

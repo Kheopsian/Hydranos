@@ -437,11 +437,60 @@ fn open_rw_fresh(path: &std::path::Path) -> std::io::Result<Arc<File>> {
 /// pwrite, sendfile, fsync, fdatasync) at once, all volumes and all callers
 /// together.
 pub const VOLUME_LANE: usize = 32;
+/// Turns of a volume's lane that writes may hold at once: the others are left
+/// to reads. One fast peer has several pieces written at the same time, so a
+/// few of them would otherwise take the whole lane, and what we send to others
+/// from that disk would wait behind what we receive.
+pub const WRITE_LANE: usize = VOLUME_LANE / 2;
+
+/// `write_piece` gave up because the torrent was removed, or its folder
+/// changed, while the piece waited or was written: no fault of the disk, and
+/// the piece is missing where the torrent now is.
+pub const LEFT: &str = "the torrent left this folder before the piece was written";
 
 /// The lane of each volume, by `lane_key`.
 fn lanes() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>> {
     static L: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The turns writes may hold in the lane of each volume, by `lane_key`.
+fn write_lanes() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>> {
+    static L: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `on_volume` for a write: it first takes one of the `WRITE_LANE` turns
+/// writes share, always before the volume's own, so neither waits for the
+/// other in a circle.
+async fn write_on_volume<T, F>(
+    save_path: &std::path::Path,
+    f: F,
+) -> Result<T, tokio::task::JoinError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let share = lane_key(save_path).map(|key| {
+        write_lanes()
+            .lock()
+            .entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(WRITE_LANE)))
+            .clone()
+    });
+    let turn = match share {
+        Some(lane) => Some(
+            lane.acquire_owned()
+                .await
+                .expect("volume lanes are never closed"),
+        ),
+        None => None,
+    };
+    on_volume(save_path, move || {
+        let _turn = turn;
+        f()
+    })
+    .await
 }
 
 /// The lane of the volume holding `save_path`, or none when the volume
@@ -584,6 +633,20 @@ where
         f()
     })
     .await
+}
+
+/// `write_stall` for the tests of what sits above the disk.
+#[cfg(test)]
+pub(crate) fn stall_writes_for_test(root: &std::path::Path) {
+    write_stall::stall(root);
+}
+#[cfg(test)]
+pub(crate) fn held_writes_for_test(root: &std::path::Path) -> usize {
+    write_stall::held(root)
+}
+#[cfg(test)]
+pub(crate) fn release_writes_for_test(root: &std::path::Path) {
+    write_stall::release(root);
 }
 
 /// A write held at the disk, for tests: every write below a stalled folder
@@ -947,6 +1010,7 @@ use lru::LruCache;
 use std::num::NonZeroUsize;
 
 use crate::torrent::meta::TorrentState;
+use crate::torrent::piece_bytes::PieceBytes;
 
 pub mod readcache;
 pub use readcache::ReadCache;
@@ -1354,10 +1418,11 @@ impl DiskManager {
     /// Write a complete piece to disk and verify SHA1.
     pub async fn write_piece(
         &self,
-        torrent: &TorrentState,
+        torrent: &Arc<TorrentState>,
         piece: u32,
-        data: Vec<u8>,
+        data: impl Into<PieceBytes>,
     ) -> Result<bool, String> {
+        let data: PieceBytes = data.into();
         // Before anything below can touch the disk: while the host has not said
         // how to find the files other torrents name, an existing file cannot
         // be told from the torrent's own.
@@ -1406,7 +1471,7 @@ impl DiskManager {
             (check, data)
         } else {
             let (check, data, good) = tokio::task::spawn_blocking(move || {
-                let good = check.matches(&data);
+                let good = check.matches_bytes(&data);
                 (check, data, good)
             })
             .await
@@ -1446,9 +1511,18 @@ impl DiskManager {
         let picker = torrent.picker.get().cloned();
         let (free_task, spans_task) = (free.clone(), free_spans.clone());
         let lane_path = save_path.clone();
-        let outcome = on_volume(&lane_path, move || {
-            if !check.matches(&data) {
+        let owner = torrent.clone();
+        let outcome = write_on_volume(&lane_path, move || {
+            if !check.matches_bytes(&data) {
                 return Ok(false);
+            }
+            // Asked here, once the turn has come: the wait for it can be long,
+            // and a write that starts after the torrent was removed creates
+            // again the files just deleted.
+            let left =
+                || owner.is_removed.load(Ordering::Relaxed) || *owner.save_path.read() != save_path;
+            if left() {
+                return Err(LEFT.to_string());
             }
             // A piece over a free link is written by one task at a time, from
             // the comparison to the last byte: two edge pieces of the same
@@ -1484,7 +1558,7 @@ impl DiskManager {
                             || must_compare(&verdicts, &probe, &info_hash, &save_path, &op.path))
                     {
                         let full_path = save_path.join(&op.path);
-                        match holds_bytes(&full_path, op.file_offset, &data[at..at + len]) {
+                        match holds_bytes(&full_path, op.file_offset, &data, at..at + len) {
                             Ok(Some(true)) => same[i] = true,
                             // Not there: creating it overwrites nothing.
                             Ok(None) => {}
@@ -1584,10 +1658,10 @@ impl DiskManager {
                 .map_err(|e| format!("open write {:?}: {}", full_path, e))?;
 
                 {
-                    let chunk = &data[data_offset..data_offset + op.length as usize];
+                    let bytes = data_offset..data_offset + op.length as usize;
                     #[cfg(test)]
                     write_stall::wait(&full_path);
-                    pwrite_all(&file, chunk, op.file_offset)
+                    write_bytes(&file, &data, bytes, op.file_offset)
                         .map_err(|e| format!("pwrite {:?}: {}", full_path, e))?;
                 }
                 {
@@ -1605,6 +1679,11 @@ impl DiskManager {
                 data_offset += op.length as usize;
             }
 
+            // Moved while it was being written: the piece is not where the
+            // torrent now looks for it.
+            if left() {
+                return Err(LEFT.to_string());
+            }
             Ok(true)
         })
         .await
@@ -1870,11 +1949,16 @@ fn give_up_free_link(
     Ok(())
 }
 
-/// Whether the file at `path` holds exactly `want` from `offset`: `None` when
+/// Whether the file at `path` holds exactly `range` of `piece` from `offset`: `None` when
 /// there is no such file, `Some(false)` when it is shorter than that or any
 /// byte differs. Reads through a handle of its own, read-only: never the cached
 /// one, which may be on a file replaced since.
-fn holds_bytes(path: &std::path::Path, offset: u64, want: &[u8]) -> std::io::Result<Option<bool>> {
+fn holds_bytes(
+    path: &std::path::Path,
+    offset: u64,
+    piece: &PieceBytes,
+    range: Range<usize>,
+) -> std::io::Result<Option<bool>> {
     let file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1883,17 +1967,23 @@ fn holds_bytes(path: &std::path::Path, offset: u64, want: &[u8]) -> std::io::Res
     // Judged as any data file opened: the answer tells what the file holds, so
     // it must not be given about one the torrent may not reach.
     vet_opened(path, &file)?;
-    let mut buf = vec![0u8; want.len().min(1 << 20)];
+    let len = range.len();
+    let mut buf = vec![0u8; len.min(1 << 20)];
     let mut done = 0usize;
-    while done < want.len() {
-        let n = (want.len() - done).min(buf.len());
+    while done < len {
+        let n = (len - done).min(buf.len());
         match pread_exact(&file, &mut buf[..n], offset + done as u64) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Some(false)),
             Err(e) => return Err(e),
         }
-        if buf[..n] != want[done..done + n] {
-            return Ok(Some(false));
+        let mut read = &buf[..n];
+        for want in piece.parts(range.start + done..range.start + done + n) {
+            let (head, tail) = read.split_at(want.len());
+            if head != want {
+                return Ok(Some(false));
+            }
+            read = tail;
         }
         done += n;
     }
@@ -1924,7 +2014,7 @@ pub fn path_is_zfs(path: &std::path::Path) -> bool {
     if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
         return false;
     }
-    st.f_type as u64 == 0x2fc12fc1 // ZFS_SUPER_MAGIC
+    st.f_type as u64 == ZFS_SUPER_MAGIC
 }
 #[cfg(not(unix))]
 pub fn path_is_zfs(_path: &std::path::Path) -> bool {
@@ -2314,9 +2404,195 @@ pub(crate) fn fail_read_of(path: PathBuf) {
 // Cross-platform positional file I/O. Unix uses pread/pwrite (FileExt);
 // Windows uses seek_read/seek_write (looped to match all/exact semantics).
 #[cfg(unix)]
-fn pwrite_all(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.write_all_at(buf, offset)
+fn write_bytes(
+    file: &std::fs::File,
+    piece: &PieceBytes,
+    range: Range<usize>,
+    offset: u64,
+) -> std::io::Result<()> {
+    let step = if range.len() as u64 > WRITE_STEP && file_is_zfs(file) {
+        ZFS_WRITE_STEP
+    } else {
+        WRITE_STEP
+    };
+    in_write_steps(range, offset, step, |part, at| {
+        let mut slices: Vec<_> = piece.parts(part).map(std::io::IoSlice::new).collect();
+        write_slices(file, &mut slices, at)
+    })
+}
+
+/// Write all of `slices`, one after the other, from `offset`.
+#[cfg(unix)]
+fn write_slices(
+    file: &std::fs::File,
+    mut slices: &mut [std::io::IoSlice<'_>],
+    mut offset: u64,
+) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    while !slices.is_empty() {
+        // The most one call takes, on every system.
+        let count = slices.len().min(1024) as libc::c_int;
+        // SAFETY: `IoSlice` has the layout of `iovec`, `count` of them are
+        // there, and what they point to is borrowed for the call.
+        let n = unsafe {
+            libc::pwritev(
+                file.as_raw_fd(),
+                slices.as_ptr().cast(),
+                count,
+                offset as libc::off_t,
+            )
+        };
+        match n {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            1.. => {
+                std::io::IoSlice::advance_slices(&mut slices, n as usize);
+                offset += n as u64;
+            }
+            _ => {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Most bytes handed to the kernel in one write.
+///
+/// A page cache with large folios (XFS, ext4) looks for one contiguous run of
+/// memory as long as the write. On a host whose free memory is in small
+/// pieces, a whole piece per write made it compact memory for each one: most
+/// of the CPU of a download, and over half its speed. Runs of 128 KiB are
+/// still found there.
+#[cfg(unix)]
+const WRITE_STEP: u64 = 128 << 10;
+
+/// The same for ZFS, which has no folios to find: a record rewritten in parts
+/// is first read back from the disk when it is not cached, so no part ends
+/// inside one of up to 8 MiB.
+#[cfg(unix)]
+const ZFS_WRITE_STEP: u64 = 8 << 20;
+
+/// Hand `range` to `write` in parts that end on multiples of `step` in the
+/// file, so that no part straddles two folios.
+fn in_write_steps(
+    mut range: Range<usize>,
+    mut offset: u64,
+    step: u64,
+    mut write: impl FnMut(Range<usize>, u64) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    while !range.is_empty() {
+        let n = (step - offset % step).min(range.len() as u64);
+        let next = range.start + n as usize;
+        write(range.start..next, offset)?;
+        range.start = next;
+        offset += n;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_is_zfs(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: a zeroed `statfs` is a valid out-parameter and the fd is open.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) }) == 0
+        && st.f_type as u64 == ZFS_SUPER_MAGIC
+}
+#[cfg(unix)]
+const ZFS_SUPER_MAGIC: u64 = 0x2fc12fc1;
+
+#[cfg(all(test, unix))]
+mod write_step_tests {
+    use super::*;
+
+    /// A piece goes down in parts of 128 KiB at most, cut on the file's own
+    /// boundaries wherever the piece starts, and none of it is lost.
+    #[test]
+    fn a_large_write_is_cut_on_the_files_boundaries() {
+        let data: Vec<u8> = (0..(1usize << 20) + 777).map(|i| (i % 251) as u8).collect();
+        for start in [0u64, 5, WRITE_STEP - 1, 3 * WRITE_STEP + 4096] {
+            let (mut next, mut got) = (start, Vec::new());
+            in_write_steps(0..data.len(), start, WRITE_STEP, |part, at| {
+                let part = &data[part];
+                assert_eq!(at, next, "no gap, no overlap");
+                assert!(part.len() as u64 <= WRITE_STEP);
+                assert_eq!(at / WRITE_STEP, (at + part.len() as u64 - 1) / WRITE_STEP);
+                next = at + part.len() as u64;
+                got.extend_from_slice(part);
+                Ok(())
+            })
+            .unwrap();
+            assert!(got == data, "every byte, in order");
+        }
+    }
+
+    /// The first part refused ends the write with its error.
+    #[test]
+    fn a_refused_part_ends_the_write() {
+        let mut asked = 0;
+        let r = in_write_steps(0..1 << 20, 0, WRITE_STEP, |_, _| {
+            asked += 1;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        });
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(asked, 1);
+    }
+
+    /// A part of a piece, whatever its blocks and wherever it goes in the
+    /// file, is written byte for byte, and nothing around it.
+    #[test]
+    fn a_piece_in_blocks_is_written_as_it_is() {
+        let path = std::env::temp_dir().join(format!("write-bytes-{}", std::process::id()));
+        let data: Vec<u8> = (0..(3usize << 20) + 777).map(|i| (i % 251) as u8).collect();
+        // Blocks of 512 bytes: more slices than one call takes.
+        for (block, step) in [
+            (512, 8 << 20),
+            (16384, WRITE_STEP),
+            (data.len(), WRITE_STEP),
+        ] {
+            let piece = PieceBytes::new(data.chunks(block).map(Box::from).collect());
+            for (range, at) in [(0..data.len(), 0), (5..data.len() - 9, 70_001), (7..7, 3)] {
+                std::fs::write(&path, vec![0xFFu8; data.len() + 80_000]).unwrap();
+                let file = File::options().write(true).open(&path).unwrap();
+                write_bytes(&file, &piece, range.clone(), at as u64).unwrap();
+                in_write_steps(range.clone(), at as u64, step, |part, at| {
+                    let mut s: Vec<_> = piece.parts(part).map(std::io::IoSlice::new).collect();
+                    write_slices(&file, &mut s, at)
+                })
+                .unwrap();
+                let mut want = vec![0xFFu8; data.len() + 80_000];
+                want[at..at + range.len()].copy_from_slice(&data[range]);
+                assert!(std::fs::read(&path).unwrap() == want, "{block} at {at}");
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A write the system refuses is an error, not a short piece.
+    #[test]
+    fn a_write_into_a_file_open_for_reading_fails() {
+        let file = File::open(std::env::current_exe().unwrap()).unwrap();
+        let e = write_bytes(&file, &vec![1; 100].into(), 0..100, 0).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EBADF));
+    }
+}
+#[cfg(windows)]
+fn write_bytes(
+    file: &std::fs::File,
+    piece: &PieceBytes,
+    range: Range<usize>,
+    offset: u64,
+) -> std::io::Result<()> {
+    // No call here writes several slices at a place: joined 1 MiB at a time.
+    let mut buf = Vec::with_capacity(range.len().min(1 << 20));
+    in_write_steps(range, offset, 1 << 20, |part, at| {
+        buf.clear();
+        piece.parts(part).for_each(|p| buf.extend_from_slice(p));
+        pwrite_all(file, &buf, at)
+    })
 }
 #[cfg(windows)]
 fn pwrite_all(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
@@ -4782,6 +5058,84 @@ garbage
         rt.shutdown_timeout(Duration::from_secs(5));
     }
 
+    /// Two torrents on one volume whose writes, for the first, do not come
+    /// back: as many are asked for as the whole lane, and more.
+    async fn a_volume_full_of_writes(tag: &str) -> (Fixture, Fixture, Vec<u8>, LetGo) {
+        let content = pattern(5, 4096);
+        let (busy, other) = (
+            fixture(&format!("{tag}-busy"), &content),
+            fixture(&format!("{tag}-other"), &content),
+        );
+        for f in [&busy, &other] {
+            let at = f.torrent.save_path.read().clone();
+            lane_keys_for_test()
+                .lock()
+                .insert(at, format!("test:{tag}"));
+        }
+        write_stall::stall(&busy.root);
+        let let_go = LetGo(busy.root.clone());
+        for _ in 0..VOLUME_LANE + 16 {
+            let (disk, t, c) = (busy.disk.clone(), busy.torrent.clone(), content.clone());
+            tokio::spawn(async move { disk.write_piece(&t, 0, c).await });
+        }
+        for _ in 0..500 {
+            if write_stall::held(&busy.root) == WRITE_LANE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (busy, other, content, let_go)
+    }
+
+    /// ⭐ However many pieces are being written on a volume, what is read
+    /// from it still gets a turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writes_leave_turns_to_the_reads_of_their_volume() {
+        let (busy, other, content, _let_go) = a_volume_full_of_writes("lane-shared").await;
+        std::fs::write(other.torrent.save_path.read().join("payload.bin"), &content).unwrap();
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_range(&other.torrent, 0, 0, 4096),
+        )
+        .await;
+        assert!(
+            matches!(&read, Ok(Ok(b)) if b[..] == content[..]),
+            "a read waits behind the writes"
+        );
+        assert_eq!(write_stall::most_held(&busy.root), WRITE_LANE);
+    }
+
+    /// A piece waiting for its turn when its torrent goes (removed, or given
+    /// another folder) is not written: nothing comes back where it was, and
+    /// it is not taken for a piece we hold.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_whose_torrent_left_while_it_waited_is_not_written() {
+        type Leave = fn(&TorrentState);
+        let cases: [(&str, Leave); 2] = [
+            ("removed", |t| t.is_removed.store(true, Ordering::Relaxed)),
+            ("moved", |t| {
+                let to = t.save_path.read().join("elsewhere");
+                *t.save_path.write() = to;
+            }),
+        ];
+        for (name, leave) in cases {
+            let (_busy, other, content, let_go) = a_volume_full_of_writes(name).await;
+            let was = other.torrent.save_path.read().join("payload.bin");
+            let (disk, t) = (other.disk.clone(), other.torrent.clone());
+            let waiting = tokio::spawn(async move { disk.write_piece(&t, 0, content).await });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!waiting.is_finished(), "{name}: it waits for its turn");
+            leave(&other.torrent);
+            drop(let_go);
+            let r = tokio::time::timeout(Duration::from_secs(10), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(r, Err(LEFT.to_string()), "{name}");
+            assert!(!was.exists(), "{name}: the file is back");
+        }
+    }
+
     /// Lets a stalled folder go however the test ends: a blocking task still
     /// held would keep the runtime from shutting down.
     struct LetGo(std::path::PathBuf);
@@ -5222,16 +5576,22 @@ mod link_tests {
         symlink(daemon.join("config.toml"), dl.join("piece.dat")).unwrap();
         symlink(&daemon, dl.join("dir")).unwrap();
         symlink(lib.join("movie.mkv"), dl.join("movie.mkv")).unwrap();
+        // In blocks of two bytes, inside a larger piece.
+        let holds = |p: &std::path::Path, at, want: &[u8]| {
+            let piece = [b"-", want, b"-"].concat();
+            let piece = PieceBytes::new(piece.chunks(2).map(Box::from).collect());
+            holds_bytes(p, at, &piece, 1..1 + want.len())
+        };
         for p in [dl.join("piece.dat"), dl.join("dir").join("config.toml")] {
             for guess in [b"secret", b"public"] {
-                let e = holds_bytes(&p, 0, guess).expect_err("the file was read");
+                let e = holds(&p, 0, guess).expect_err("the file was read");
                 assert!(e.to_string().contains("refused"), "{e}");
             }
         }
         let movie = dl.join("movie.mkv");
-        assert_eq!(holds_bytes(&movie, 2, b"234").unwrap(), Some(true));
-        assert_eq!(holds_bytes(&movie, 2, b"235").unwrap(), Some(false));
-        assert_eq!(holds_bytes(&dl.join("none"), 0, b"x").unwrap(), None);
+        assert_eq!(holds(&movie, 2, b"234").unwrap(), Some(true));
+        assert_eq!(holds(&movie, 2, b"235").unwrap(), Some(false));
+        assert_eq!(holds(&dl.join("none"), 0, b"x").unwrap(), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

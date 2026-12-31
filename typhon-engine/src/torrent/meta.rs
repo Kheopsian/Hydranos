@@ -516,6 +516,14 @@ impl PieceCheck {
             PieceCheck::V2(c) => c.matches(piece),
         }
     }
+
+    /// `matches`, for a piece still in its blocks.
+    pub fn matches_bytes(&self, piece: &crate::torrent::piece_bytes::PieceBytes) -> bool {
+        match self {
+            PieceCheck::V1(want) => piece.sha1(0..piece.len()) == *want,
+            PieceCheck::V2(c) => c.matches_bytes(piece),
+        }
+    }
 }
 
 #[derive(Debug)]

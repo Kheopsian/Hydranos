@@ -1426,9 +1426,15 @@ input[type="file"] {
     background: var(--bg-tertiary);
     border-left: 1px solid var(--border-strong);
     box-shadow: -12px 0 40px rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
     animation: slideInRight 0.22s ease;
+}
+
+/* The panel is opaque in every theme: a blur in it has nothing to show, and a
+   browser may paint stray colours over the row scrolled half out of view. */
+.detail-panel .card,
+.detail-panel table {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
 }
 
 @keyframes slideInRight {
