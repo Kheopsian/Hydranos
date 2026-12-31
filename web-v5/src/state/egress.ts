@@ -2,8 +2,8 @@ import { signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
 import { restartFor } from "./config";
-import { configPart, type Form } from "./config-part";
-import { isPort, listOf, readNetwork } from "./network";
+import { configPart, type Form, newest } from "./config-part";
+import { isPort, listOf, networkPart, readNetwork } from "./network";
 
 /** /api/network/egress: what is kept from leaving by the default route, and where the requests of Hydranos itself go. */
 export interface Egress {
@@ -69,14 +69,26 @@ export function egressWrong(form: Form): ReadonlyMap<string, Key> {
   return wrong;
 }
 
+/** Whether an engine with nothing else to leave by is held, with the choices as they are. */
+export const armedBy = ({ kill }: Form, mode: string) => kill === "on" || (kill === "auto" && mode !== "direct");
+/** WireGuard asks it with the tunnel of each engine, and Gluetun is the default route. */
+export const asksDirect = (mode: string) => mode !== "wireguard" && mode !== "gluetun";
+
 /** Null until read. */
 export const egress = signal<Egress | null>(null);
-export const readEgress = async () => void (egress.value = await api<Egress>("/api/network/egress"));
+const last = newest();
+export const readEgress = () => last(api<Egress>("/api/network/egress"), (now) => void (egress.value = now));
 
 export const egressPart = configPart({
   id: "egress",
   saved: () => (egress.value ? egressForm(egress.value) : {}),
-  counts: (field, form) => !PROXY.has(field) || form.egress === "proxy",
+  // What is not on screen is not saved: a choice made for another mode would let an engine out.
+  counts: (field, form) =>
+    field.startsWith("direct:")
+      ? asksDirect(String(networkPart.form.value.mode))
+      : field === "bind_interface"
+        ? !String(form.egress).startsWith("engine:")
+        : !PROXY.has(field) || form.egress === "proxy",
   // Where the requests go changes at once. Which engines are held is settled when they start.
   later: (field) => field === "kill" || field.startsWith("direct:"),
   wrongIn: egressWrong,

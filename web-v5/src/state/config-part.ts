@@ -11,6 +11,7 @@ export interface ConfigPart {
   id: string;
   /** What is typed and not saved. */
   draft: Signal<Form>;
+  saved: ReadonlySignal<Form>;
   form: ReadonlySignal<Form>;
   /** The fields a save would change. */
   changes: ReadonlySignal<readonly string[]>;
@@ -20,6 +21,16 @@ export interface ConfigPart {
   wrong: ReadonlySignal<Wrong>;
   set: (field: string, value: string | boolean) => void;
   save: () => Promise<void>;
+}
+
+/** Keeps the answer of the last one asked, when an older one comes after it. */
+export function newest() {
+  let turn = 0;
+  return async <T>(answer: Promise<T>, use: (value: T) => void): Promise<void> => {
+    const mine = ++turn;
+    const value = await answer;
+    if (mine === turn) use(value);
+  };
 }
 
 export function configPart(of: {
@@ -38,6 +49,7 @@ export function configPart(of: {
   return {
     id: of.id,
     draft,
+    saved,
     form,
     changes,
     later: computed(() => changes.value.some(of.later)),

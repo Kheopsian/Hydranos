@@ -1,8 +1,8 @@
 import type { ComponentProps } from "preact";
 import { useId } from "preact/hooks";
 import { type Key, t } from "../../i18n";
-import { egress, egressPart, type Egress } from "../../state/egress";
-import { interfaces, type Mode } from "../../state/network";
+import { armedBy, asksDirect, egress, egressPart, type Egress } from "../../state/egress";
+import { interfaces, type Mode, networkPart } from "../../state/network";
 import { Switch } from "../../ui/switch";
 import { PICK } from "../../ui/value-fields";
 import { Block } from "./list";
@@ -35,16 +35,14 @@ function Choice(props: { field: string; name: string; hint: string; options: rea
 export function KillSwitch({ mode }: { mode: Mode }) {
   const now = egress.value;
   if (!now) return null;
-  const { kill } = form.value;
-  const armed = kill === "on" || (kill === "auto" && mode !== "direct");
-  // WireGuard asks it with the tunnel of each engine, and Gluetun is the default route.
-  const each = mode === "wireguard" || mode === "gluetun" ? [] : now.engines.filter((e) => armed || form.value[`direct:${e.engine}`]);
+  const armed = armedBy(form.value, mode);
+  const each = asksDirect(mode) ? now.engines.filter((e) => armed || e.allow_direct || form.value[`direct:${e.engine}`]) : [];
   return (
     <Block title={t("kill.title")} about={t("kill.about")}>
       <Choice
         field="kill"
         name={t("kill.when")}
-        hint={t(armed ? "kill.armed" : "kill.disarmed")}
+        hint={t(mode === "gluetun" ? (armed ? "kill.gluetun_armed" : "kill.gluetun_disarmed") : armed ? "kill.armed" : "kill.disarmed")}
         options={[
           ["auto", t(mode === "direct" ? "kill.auto_off" : "kill.auto_on")],
           ["on", t("kill.on")],
@@ -84,17 +82,21 @@ const VIA: Readonly<Record<string, Key>> = {
   engine_direct: "req.via_engine_direct",
   gluetun: "req.via_gluetun",
 };
-const viaOf = ({ via_kind, via_engine }: Egress["daemon"]) => t(VIA[via_kind] ?? "req.via_nothing", { engine: nameOf(via_engine ?? "") });
+const viaOf = ({ via_kind, via_engine, bind_interface }: Egress["daemon"]) =>
+  bind_interface && (via_kind === "direct" || via_kind === "gluetun") ? t("req.via_own", { name: bind_interface }) : t(VIA[via_kind] ?? "req.via_nothing", { engine: nameOf(via_engine ?? "") });
 
 /** Where Hydranos itself goes out: tracker and block lists, updates, webhooks, .torrent links. */
 export function Requests() {
   const now = egress.value;
   if (!now) return null;
   const at = String(form.value.egress);
-  const own = at === "direct" || at === "proxy";
+  // Followed too by those that go as the engines do, where these leave by the default route.
+  const { mode } = networkPart.form.value;
+  const own = at === "direct" || at === "proxy" || (at === "auto" && (mode === "direct" || mode === "gluetun" || form.value.bind_interface !== "" || now.daemon.bind_interface !== ""));
   return (
     <Block title={t("req.title")} about={t("req.about")}>
-      <p class="border-t border-line py-2.5">{viaOf(now.daemon)}</p>
+      {/* Said of the mode in use. */}
+      {!networkPart.changes.value.includes("mode") && <p class="border-t border-line py-2.5">{viaOf(now.daemon)}</p>}
       {now.daemon.error && (
         <p role="alert" class="pb-2.5 text-bad wrap-anywhere">
           {t("req.refused", { reason: now.daemon.error })}

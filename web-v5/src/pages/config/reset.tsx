@@ -5,6 +5,7 @@ import { BUTTON } from "../../ui/button";
 import { Card } from "../../ui/card";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
+import { discard, reread } from "./parts";
 import { Setting } from "./section";
 
 /** Every setting back to what a new install has. */
@@ -16,7 +17,12 @@ export function Reset() {
   const go = async () => {
     const done = await run(async () => {
       // Done once, when only the restart failed.
-      backup.value ||= await resetFile();
+      if (!backup.value) {
+        backup.value = await resetFile();
+        // What is typed was about the settings of before.
+        discard();
+        await reread();
+      }
       await restart();
     });
     if (done) asking.value = false;

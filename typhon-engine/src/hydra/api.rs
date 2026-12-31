@@ -7366,17 +7366,29 @@ async fn get_network_mode(
     // so a node running one engine per tunnel -- the entire point of the model
     // -- showed two of them in the network panel and hid the rest. The front
     // has rendered and collected these rows all along; nothing ever filled them.
-    let extra_engines: Vec<serde_json::Value> = state
-        .engines
-        .engines()
-        .iter()
+    //
+    // Read from the file, as race and hoard are, never from the running engine:
+    // the page sends these back with its next save, which put the interface of
+    // before the restart over the one just chosen -- and the engine then left
+    // by the default route.
+    let resolved = cfg.local_engines();
+    let extra_engines: Vec<serde_json::Value> = cfg
+        .local_engines_as_written()
+        .into_iter()
         .filter(|e| e.id != "race" && e.id != "hoard")
         .map(|e| {
+            // A block with no port of its own is given a free one.
+            let port = cfg.own_listen_port(&e.id).unwrap_or_else(|| {
+                resolved
+                    .iter()
+                    .find(|r| r.id == e.id)
+                    .map_or(0, |r| r.session.listen_port)
+            });
             serde_json::json!({
                 "id": e.id,
                 "role": e.role,
-                "bind_interface": e.bind_interface,
-                "listen_port": e.listen_port,
+                "bind_interface": e.session.bind_interface,
+                "listen_port": port,
             })
         })
         .collect();

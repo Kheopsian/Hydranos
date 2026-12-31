@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { newest, type Form } from "../src/state/config-part";
 import { bodyOf, formOf, network, networkPart, type Network, wrongIn } from "../src/state/network";
 
 const net = (over: Partial<Network> = {}, fields: Network["fields"] = {}): Network => ({
@@ -15,7 +16,6 @@ const net = (over: Partial<Network> = {}, fields: Network["fields"] = {}): Netwo
   warnings: null,
   extra_engines: [{ id: "vpn1", role: "hoard", bind_interface: "unreadable/key", listen_port: 16173 }],
   wireguard: { supported: true, reason: null },
-  engine_state: [],
   bind_interface: { supported: true, reason: null },
   kill_switch: { armed: false, engines: [] },
   ...over,
@@ -26,7 +26,8 @@ test("only what the mode has of its own is sent", () => {
   expect(bodyOf({ ...formOf(was), socks5_host: "typed before", "port:race": "7000" }, was)).toEqual({
     mode: "direct",
     fields: { race_listen_port: 7000, hoard_listen_port: 16172, enable_ipv6: false, race_bind_interface: "eth0", hoard_bind_interface: "" },
-    extra_engines: [{ id: "vpn1", role: "hoard", bind_interface: "unreadable/key", listen_port: 16173 }],
+    // What cannot be read is nobody's choice.
+    extra_engines: [{ id: "vpn1", role: "hoard", listen_port: 16173 }],
   });
   const relay = bodyOf({ ...formOf(was), mode: "proxy_v2", race_proxy_v2_port: "9000", proxy_v2_trusted_sources: "192.0.2.1, 192.0.2.2" }, was).fields as Record<string, unknown>;
   expect([relay.race_proxy_v2_port, relay.hoard_proxy_v2_port, relay.proxy_v2_trusted_sources]).toEqual([9000, 0, ["192.0.2.1", "192.0.2.2"]]);
@@ -34,10 +35,11 @@ test("only what the mode has of its own is sent", () => {
   expect("trusted_proxies" in relay || "gluetun_url" in relay).toBe(false);
 });
 
-test("no interface is sent where the system cannot keep to one, but what cannot be read stays", () => {
+test("an interface that cannot be used here holds its engine, until it is taken out", () => {
   const was = net({ bind_interface: { supported: false, reason: "Linux only" } });
-  const { fields, extra_engines } = bodyOf(formOf(was), was) as { fields: Record<string, unknown>; extra_engines: { bind_interface: string }[] };
-  expect([fields.race_bind_interface, extra_engines[0]?.bind_interface]).toEqual(["", "unreadable/key"]);
+  const sent = (form: Form) => (bodyOf(form, was) as { fields: Record<string, unknown> }).fields;
+  expect("race_bind_interface" in sent(formOf(was)) || "hoard_bind_interface" in sent(formOf(was))).toBe(false);
+  expect(sent({ ...formOf(was), "interface:race": "" }).race_bind_interface).toBe("");
 });
 
 test("ports are numbers, and each has one engine", () => {
@@ -62,4 +64,15 @@ test("what is typed for another mode is no change, and a port alone needs no res
   expect([changes.value, later.value, form.value.socks5_host]).toEqual([["port:race"], false, "proxy"]);
   network.value = null;
   draft.value = {};
+});
+
+test("an answer that comes after a newer one is dropped", async () => {
+  const last = newest();
+  const got: number[] = [];
+  let late = (_: number) => {};
+  const first = last(new Promise<number>((done) => (late = done)), (n) => got.push(n));
+  await last(Promise.resolve(2), (n) => got.push(n));
+  late(1);
+  await first;
+  expect(got).toEqual([2]);
 });
