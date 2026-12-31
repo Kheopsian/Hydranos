@@ -21,7 +21,7 @@ interface Shown {
   page: () => VNode | null;
 }
 const settings = (page: ConfigPage) => () => <Settings page={page} />;
-const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: boolean }[] = [
+const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: boolean; /** Its cards sit side by side. */ columns?: boolean }[] = [
   {
     label: "config.everyday",
     together: true,
@@ -32,6 +32,7 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
   },
   {
     label: "config.engines",
+    columns: true,
     sections: [
       { id: "race", label: "nav.race", page: settings("race") },
       { id: "hoard", label: "nav.hoard", page: settings("hoard") },
@@ -43,6 +44,7 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
   },
   {
     label: "config.server",
+    columns: true,
     sections: [
       { id: "general", label: "config.general", page: General },
       { id: "speedtest", label: "config.speedtest", page: settings("speedtest") },
@@ -107,7 +109,7 @@ export function Config() {
         {search}
         <Menu current={text ? "" : (chosen?.id ?? group?.sections[0]?.id ?? "")} onPick={() => (looked.value = "")} />
       </div>
-      <div class={`flex min-w-0 flex-1 flex-col gap-4 ${group?.together && !text ? "max-w-5xl" : "max-w-5xl full:max-w-none"}`}>
+      <div class={`flex min-w-0 flex-1 flex-col gap-4 ${text || group?.columns ? "max-w-5xl full:max-w-none" : "max-w-5xl"}`}>
         {text ? <Found text={text} /> : shown?.map((s) => <s.page key={s.id} />)}
         {end}
       </div>
