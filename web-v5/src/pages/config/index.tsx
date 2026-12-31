@@ -10,6 +10,7 @@ import { TextInput } from "../../ui/text-input";
 import { useUnsaved } from "../../ui/unsaved";
 import { Account } from "./account";
 import { Duplicates } from "./duplicates";
+import { Import } from "./import";
 import { Interface } from "./interface";
 import { IpFilterSection } from "./ip-filter";
 import { Network } from "./network";
@@ -52,6 +53,7 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
     sections: [
       { id: "general", label: "config.general", page: General },
       { id: "speedtest", label: "config.speedtest", page: settings("speedtest") },
+      { id: "import", label: "imp.title", page: Import },
     ],
   },
 ];
@@ -180,12 +182,6 @@ function Menu({ current, onPick }: { current: string; onPick?: () => void }) {
           </ul>
         </section>
       ))}
-      <p class="px-2.5 text-xs text-muted">
-        {t("config.rest")}{" "}
-        <a href="../#config" class="font-semibold text-accent hover:underline">
-          {t("config.rest_open")}
-        </a>
-      </p>
     </nav>
   );
 }

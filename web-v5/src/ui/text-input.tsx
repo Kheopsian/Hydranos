@@ -4,7 +4,7 @@ import type { Ref } from "preact";
 export function TextInput(props: {
   value: string;
   onInput: (value: string) => void;
-  type?: "text" | "search";
+  type?: "text" | "search" | "password";
   id?: string;
   /** Read out where no label is on screen. */
   name?: string;
@@ -31,7 +31,7 @@ export function TextInput(props: {
       autofocus={props.autofocus}
       inputMode={props.decimal ? "decimal" : undefined}
       aria-invalid={props.invalid}
-      autocomplete="off"
+      autocomplete={props.type === "password" ? "new-password" : "off"}
       autocapitalize="none"
       spellcheck={false}
       value={props.value}
