@@ -7,7 +7,7 @@ type File = Readonly<Record<string, unknown>>;
 export type Value = string | number | boolean;
 /** A field holds a text, a switch does not. */
 type Draft = string | boolean;
-export type Wrong = "number" | "whole" | "low" | "high";
+export type Wrong = "number" | "whole" | "low" | "high" | "order";
 
 interface About {
   /** Its texts, when another setting has the same name. */
@@ -58,9 +58,8 @@ const ENGINE: Readonly<Record<string, Readonly<Record<string, About>>>> = {
     enable_udp_trackers: { usual: true },
     max_connections: { least: 0 },
     peer_encryption: { usual: "allow", choices: ["allow", "prefer", "require"] },
-    max_dials_per_sec: { usual: 50, least: 0, advanced: true },
+    max_dials_per_sec: { usual: 50, least: 0, parts: true, advanced: true },
     peer_timeout: { usual: 300, unit: "s", least: 0, advanced: true },
-    inactivity_timeout: { usual: 20, unit: "s", least: 0, advanced: true },
     max_unknown_infohash_per_ip: { usual: 20, least: 0, advanced: true },
     choking: { usual: false, advanced: true },
     max_uploads_per_torrent: { ...LIMITLESS, advanced: true },
@@ -69,7 +68,6 @@ const ENGINE: Readonly<Record<string, Readonly<Record<string, About>>>> = {
   work: {
     default_save_path: { usual: "" },
     announce_sort: { usual: "default", choices: ["default", "size", "ratio"] },
-    announce_rate_limit: { usual: 0, least: 0, parts: true, advanced: true },
     registration_retry_minutes: { usual: 6, unit: "min", least: 0, advanced: true },
     piece_memory_mb: { usual: 0, unit: "mib", least: 0, advanced: true },
     resume_fast_secs: { usual: 60, unit: "s", least: 0, advanced: true },
@@ -139,6 +137,8 @@ const LIVE_ENGINE: ReadonlySet<string> = new Set([
   ...[...Object.keys(ENGINE.speed ?? {}), ...Object.keys(ENGINE.queue ?? {}), ...Object.keys(ENGINE.share ?? {})],
 ]);
 const LIVE_DAEMON: ReadonlySet<string> = new Set(["recheck_torrents", "recheck_per_disk", "recheck_pieces", "read_cache_mb", "verify_on_upload"]);
+/** Read from the file each time they are used. The daemon asks for a restart all the same. */
+const READ_LIVE = /^(race_drain\.(enabled|high_watermark_pct|low_watermark_pct)|daemon\.create_torrent_folder|vpn_speedtest\.\w+)$/;
 /** What an engine goes by when its file says nothing, where it is not the usual. */
 const ABSENT: Readonly<Record<string, Value>> = { "race.enable_lsd": true, "hoard.enable_lsd": false, max_uploads_per_torrent: 0 };
 
@@ -152,7 +152,8 @@ const ELSEWHERE: ReadonlySet<string> = new Set([
 const NOT_HERE = /^(network|proxy|dedup|announce_\w+)(\.|$)/;
 /** Of older versions: nothing reads them any more. */
 const DEAD_TABLES = /^(bench|metrics|peer_intel|arr_cleanup|notify)(\.|$)|^(race|hoard)\.(custom_choking|disk_slots)(\.|$)/;
-const DEAD: ReadonlySet<string> = new Set(["daemon.agent_token", "race.file_pool_size", "hoard.file_pool_size", "race_drain.min_age_minutes"]);
+/** Nothing reads these, though some are in the file of a new install. */
+const DEAD: ReadonlySet<string> = new Set(["daemon.agent_token", "race.file_pool_size", "hoard.file_pool_size", "race_drain.min_age_minutes", ...["race", "hoard"].flatMap((e) => [`${e}.inactivity_timeout`, `${e}.announce_rate_limit`])]);
 
 export interface Setting {
   /** Its table and its name. */
@@ -183,8 +184,9 @@ const isLive = (section: string, name: string) => (section === "daemon" ? LIVE_D
 function settingOf(section: string, name: string, held: unknown, about: About): Setting | null {
   const id = `${section}.${name}`;
   const engine = section === "race" || section === "hoard";
-  const live = isLive(section, name);
-  const can = (live && (engine || section === "daemon")) || (engine && name === "enable_lsd");
+  const added = isLive(section, name);
+  const live = added || READ_LIVE.test(id);
+  const can = (added && (engine || section === "daemon")) || (engine && name === "enable_lsd");
   const value = held ?? (can ? (ABSENT[id] ?? ABSENT[name] ?? about.usual) : undefined);
   if (value === undefined || value === null) return null;
   const base = { id, section, name, live, about };
@@ -232,7 +234,8 @@ export function valueOf({ value, about }: Setting, draft: Draft): { value: Value
   const n = Number(text);
   if (!text || !Number.isFinite(n)) return { wrong: "number" };
   const known = about.least !== undefined;
-  if (known && !about.parts && !Number.isInteger(n)) return { wrong: "whole" };
+  // "5,000" is not 5.
+  if (known && !about.parts && (!Number.isInteger(n) || text.includes("."))) return { wrong: "whole" };
   if (known && n < (about.least ?? 0)) return { wrong: "low" };
   if (about.most !== undefined && n > about.most) return { wrong: "high" };
   return { value: about.each ? Math.round(n * about.each) : n };
@@ -261,11 +264,25 @@ export function change(setting: Setting, draft: Draft | null): void {
   const { [setting.id]: _, ...rest } = drafts.value;
   drafts.value = draft === null || draft === draftOf(setting) ? rest : { ...rest, [setting.id]: draft };
 }
+const MARKS = ["race_drain.low_watermark_pct", "race_drain.high_watermark_pct"];
+/** The drain has to stop lower than it starts. */
+const marksCross = computed(() => {
+  const [low = -Infinity, high = Infinity] = MARKS.map((id) => {
+    const setting = byId.value.get(id);
+    return setting && Number(drafts.value[id] ?? setting.value);
+  });
+  return low >= high;
+});
+/** What the file would get for what is typed. */
+export function judged(setting: Setting, draft: Draft): ReturnType<typeof valueOf> {
+  const now = valueOf(setting, draft);
+  return "value" in now && MARKS.includes(setting.id) && marksCross.value ? { wrong: "order" } : now;
+}
 export const changed = computed(() =>
   Object.entries(drafts.value).flatMap(([id, draft]) => {
     const setting = byId.value.get(id);
     if (!setting) return [];
-    const now = valueOf(setting, draft);
+    const now = judged(setting, draft);
     return "value" in now && now.value === setting.value ? [] : [{ setting, ...now }];
   }),
 );

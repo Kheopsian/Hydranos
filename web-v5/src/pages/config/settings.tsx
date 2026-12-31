@@ -2,7 +2,7 @@ import { useSignal } from "@preact/signals";
 import { useId } from "preact/hooks";
 import { percent } from "../../format";
 import { named, t } from "../../i18n";
-import { type Cardful, cards, change, type ConfigPage, draftOf, drafts, readFile, type Setting as One, unread, valueOf, waiting } from "../../state/config";
+import { type Cardful, cards, change, type ConfigPage, draftOf, drafts, readFile, type Setting as One, unread, judged, waiting } from "../../state/config";
 import { BUTTON } from "../../ui/button";
 import { Card } from "../../ui/card";
 import { Toggle } from "../../ui/switch";
@@ -108,8 +108,10 @@ const shownAs = (s: One, value: One["value"]) => {
 function Field({ of }: { of: One }) {
   const id = useId();
   const { value, about } = of;
-  const draft = drafts.value[of.id] ?? draftOf(of);
-  const result = valueOf(of, draft);
+  const typed = drafts.value[of.id];
+  const draft = typed ?? draftOf(of);
+  // What is in the file is in use: only what is typed can be wrong.
+  const result = typed === undefined ? { value } : judged(of, typed);
   const wrong = "wrong" in result ? result.wrong : null;
   const name = nameOf(of);
   const set = (next: string | boolean) => change(of, next);
