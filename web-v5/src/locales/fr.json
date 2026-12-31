@@ -1677,5 +1677,6 @@
   "speed.none": "Aucun test ces 7 derniers jours.",
   "speed.table": "Ce que le test a atteint, avec en dessous ce que les torrents utilisaient alors.",
   "speed.when": "Test",
-  "speed.torrents": "{{speed}} pour les torrents"
+  "speed.torrents": "{{speed}} pour les torrents, {{all}} en tout",
+  "speed.done": "Terminé : envoi {{up}}, téléchargement {{down}}"
 }

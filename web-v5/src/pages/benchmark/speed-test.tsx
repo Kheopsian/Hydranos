@@ -4,7 +4,7 @@ import { linkSpeed, moment } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
 import { huge } from "../../state/screen";
-import { canTest, measured, readSpeedTests, runSpeedTest, type SpeedTest as Test, speedTests, testFailed, testing } from "../../state/speed-test";
+import { canTest, measured, ofTheWeek, readSpeedTests, runSpeedTest, type SpeedTest as Test, speedTests, testDone, testFailed, testing } from "../../state/speed-test";
 import { BUTTON } from "../../ui/button";
 import { Card } from "../../ui/card";
 
@@ -30,6 +30,8 @@ export function SpeedTest() {
   const all = huge.value || open.value;
   const off = testing.value || !canTest.value;
   const failed = testFailed.value;
+  const done = testDone.value;
+  const week = tests && ofTheWeek(tests);
   return (
     <Card label={t("speed.title")} class="lg:col-span-2 huge:col-span-1">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -38,10 +40,13 @@ export function SpeedTest() {
           <p class="text-muted">{t("speed.about")}</p>
         </div>
         {last && !huge.value && (
-          <dl class="flex gap-6">
-            <Latest name={t("header.upload")} mbps={last.ul_mbps} />
-            <Latest name={t("header.download")} mbps={last.dl_mbps} />
-          </dl>
+          <div>
+            <dl class="flex gap-6">
+              <Latest name={t("header.upload")} mbps={last.ul_mbps} />
+              <Latest name={t("header.download")} mbps={last.dl_mbps} />
+            </dl>
+            <p class="text-xs text-muted tabular-nums">{moment(last.ts)}</p>
+          </div>
         )}
         <div class="flex gap-2">
           {!huge.value && (
@@ -56,10 +61,11 @@ export function SpeedTest() {
       </div>
       <p role="status" class="pt-2 text-muted empty:hidden">
         {testing.value ? t("speed.now") : !canTest.value ? t("speed.none_set") : ""}
+        {done && <span class="sr-only">{t("speed.done", { up: linkSpeed(measured(done.ul_mbps)), down: linkSpeed(measured(done.dl_mbps)) })}</span>}
       </p>
-      {failed !== null && (
+      {failed && (
         <p role="alert" class="pt-2 text-bad wrap-anywhere">
-          {failed ? t("speed.failed", { reason: failed }) : t("speed.busy")}
+          {"known" in failed ? t(`speed.${failed.known}`) : t("speed.failed", { reason: failed.reason })}
         </p>
       )}
       {unread.value && (
@@ -68,7 +74,7 @@ export function SpeedTest() {
         </p>
       )}
       <div id={id} hidden={!all}>
-        {all && tests && (tests.length ? <Week tests={tests} /> : <p class="pt-4 text-muted">{t("speed.none")}</p>)}
+        {all && week && (week.length ? <Week tests={week} /> : <p class="pt-4 text-muted">{t("speed.none")}</p>)}
       </div>
     </Card>
   );
@@ -121,7 +127,7 @@ function Cell({ mbps, torrents }: { mbps: number; torrents: number }) {
   return (
     <td class="py-2 pl-4 whitespace-nowrap">
       <span class="font-semibold">{linkSpeed(measured(mbps))}</span>
-      {torrents >= 1 && <span class="block text-xs text-muted">{t("speed.torrents", { speed: linkSpeed(torrents) })}</span>}
+      {torrents >= 1 && <span class="block text-xs text-muted">{t("speed.torrents", { speed: linkSpeed(torrents), all: linkSpeed(mbps + torrents) })}</span>}
     </td>
   );
 }
