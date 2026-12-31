@@ -1,7 +1,9 @@
 import { beforeEach, expect, test, vi } from "vitest";
 
 const api = vi.hoisted(() => vi.fn());
-vi.mock("../src/api/client", () => ({ api }));
+const { signal } = await import("@preact/signals");
+const access = signal("signed_in");
+vi.mock("../src/api/client", () => ({ api, access }));
 vi.stubGlobal("document", { documentElement: {} });
 const { receive } = await import("../src/state/settings");
 const { isPrivate, mask, privateRefused, setPrivate } = await import("../src/state/private");
@@ -113,23 +115,6 @@ test("a text of any length is masked at once", () => {
   expect(performance.now() - start).toBeLessThan(200);
 });
 
-test("hidden until the server says what it holds, then as this browser last saw it", async () => {
-  const attributes: boolean[] = [];
-  const held = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => held.set(k, v) });
-  vi.stubGlobal("document", { documentElement: { toggleAttribute: (_: string, on: boolean) => attributes.push(on) } });
-  vi.resetModules();
-  const fresh = await import("../src/state/private");
-  const server = await import("../src/state/settings");
-  fresh.followPrivate();
-  expect(fresh.isPrivate.value).toBe(true);
-  server.receive({});
-  expect([fresh.isPrivate.value, held.get("hydranos_private")]).toEqual([false, "0"]);
-  server.receive({ private_mode: true });
-  expect([fresh.isPrivate.value, held.get("hydranos_private")]).toEqual([true, "1"]);
-  expect(attributes).toEqual([true, false, true]);
-});
-
 test("a condition is masked by its field", () => {
   expect(mask.value("category", "TV")).toBe(mask.category("TV"));
   expect(mask.value("tracker", "a.host.org")).toBe(mask.tracker("a.host.org"));
@@ -160,4 +145,33 @@ test("the end of a tracker move names neither host", async () => {
   const { ended } = await import("../src/pages/trackers/move");
   const move = { state: "done", from: "old.secret.org", to: "new.secret.org", total: 2, done: 2, changed: 2, skipped: 0, failed: 0, settings_kept: true };
   expect(ended(move as Parameters<typeof ended>[0])).not.toContain("secret");
+});
+
+test("what a workflow does names no folder as a category", async () => {
+  const { does } = await import("../src/ui/workflow-words");
+  expect(does([{ type: "set_location", to: "/mnt/secret" }] as Parameters<typeof does>[0])).toContain(mask.folder("/mnt/secret"));
+  expect(does([{ type: "set_category", to: "Series" }] as Parameters<typeof does>[0])).toContain(mask.category("Series"));
+});
+
+// Last: it loads the modules anew.
+test("hidden until the server says what it holds, then as this browser last saw it", async () => {
+  const attributes: boolean[] = [];
+  const held = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => held.set(k, v) });
+  vi.stubGlobal("document", { documentElement: { toggleAttribute: (_: string, on: boolean) => attributes.push(on) } });
+  vi.resetModules();
+  const fresh = await import("../src/state/private");
+  const server = await import("../src/state/settings");
+  fresh.followPrivate();
+  expect(fresh.isPrivate.value).toBe(true);
+  server.receive({});
+  expect([fresh.isPrivate.value, held.get("hydranos_private")]).toEqual([false, "0"]);
+  server.receive({ private_mode: true });
+  expect([fresh.isPrivate.value, held.get("hydranos_private")]).toEqual([true, "1"]);
+  expect(attributes).toEqual([true, false, true]);
+  // The sign-in page has fields one has to see.
+  access.value = "signed_out";
+  expect(attributes.at(-1)).toBe(false);
+  access.value = "signed_in";
+  expect(attributes.at(-1)).toBe(true);
 });

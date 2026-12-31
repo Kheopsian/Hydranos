@@ -1,4 +1,5 @@
 import { computed, effect, signal } from "@preact/signals";
+import { access } from "../api/client";
 import { arrived, save, saved, settings } from "./settings";
 
 /** For the moment before the server's settings are read: nothing real may flash by. */
@@ -17,8 +18,9 @@ export function followPrivate(): void {
   const last = localStorage.getItem(SEEN) ?? localStorage.getItem("hydra_incognito");
   before.value = last === null ? null : last === "1";
   effect(() => {
-    // The fields one types in are hidden by the style sheet.
-    document.documentElement.toggleAttribute("data-private", isPrivate.value);
+    // The fields one types in are hidden by the style sheet. Not before
+    // signing in: they hold nothing of the server, and one has to see them.
+    document.documentElement.toggleAttribute("data-private", isPrivate.value && access.value === "signed_in");
     if (!arrived.value) return;
     // Not a choice still being saved: the server may refuse it.
     const held = saved.value.private_mode ?? before.value;
