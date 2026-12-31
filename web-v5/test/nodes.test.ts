@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Engine } from "../src/api/types";
-import { addEngine, type EngineDraft, isOlder, type Node, nodeDraft, NodeTaken, problemOf, removeEngine, rotateKey, saveNode, stillWaiting, waiting, wrongEngine, wrongNode } from "../src/state/nodes";
+import { addEngine, type EngineDraft, forgetWaiting, isOlder, type Node, nodeDraft, NodeTaken, problemOf, removeEngine, rotateKey, saveNode, stillWaiting, waiting, wrongEngine, wrongNode } from "../src/state/nodes";
 
 const PIN = "ab".repeat(32);
 const node: Node = { name: "nas", url: "https://10.0.0.2:8199", enabled: true, fingerprint: PIN, health: { online: true } };
@@ -10,7 +10,7 @@ let sent: [string, string, unknown][];
 let answer: (path: string, method: string) => [number, unknown];
 beforeEach(() => {
   sent = [];
-  waiting.value = { added: [], removed: [] };
+  waiting.value = { added: [], removed: [], at: 0 };
   answer = () => [200, [node]];
   for (const store of ["localStorage", "sessionStorage"]) vi.stubGlobal(store, { getItem: () => null });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -86,4 +86,11 @@ test("an engine has a name and a port of its own, and comes with the restart", a
   expect(stillWaiting(here).added).toHaveLength(1);
   // It restarted.
   expect(stillWaiting([engine("vpn2", 1)])).toEqual({ added: [], removed: [] });
+  // One that does not start would hold its name and its port.
+  forgetWaiting(60);
+  expect(wrong({})).toBe("taken");
+  vi.useFakeTimers({ now: Date.now() + 60_000 });
+  forgetWaiting(30);
+  vi.useRealTimers();
+  expect(wrong({})).toBeNull();
 });

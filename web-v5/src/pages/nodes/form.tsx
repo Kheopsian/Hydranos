@@ -20,6 +20,8 @@ export function NodeForm(props: {
   onChanged: (is: boolean) => void;
   onLeave: () => void;
   onSaved: (name: string) => void;
+  /** It is saved, but the form stays open with more to save. */
+  onKept: (node: Node) => void;
   onRemove: (node: Node) => void;
   onRotate: (node: Node) => void;
 }) {
@@ -72,6 +74,7 @@ export function NodeForm(props: {
     // Something was typed meanwhile: that is still to be saved.
     start.current = { ...sent, name, key: "" };
     was.current = nodes.value?.find((n) => n.name === name) ?? null;
+    if (was.current) props.onKept(was.current);
     put({ key: draft.value.key === sent.key ? "" : draft.value.key });
   };
   const input = (name: keyof NodeDraft, label: string, hint: string, placeholder?: string) => (

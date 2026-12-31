@@ -5,7 +5,7 @@ import { status } from "../../api/stream";
 import type { Engine, Role } from "../../api/types";
 import { count, NONE, speed } from "../../format";
 import { t } from "../../i18n";
-import { addEngine, type EngineDraft, type EngineWrong, NO_WAY_OUT, readInterfaces, removeEngine, stillWaiting, wrongEngine } from "../../state/nodes";
+import { addEngine, type EngineDraft, type EngineWrong, forgetWaiting, NO_WAY_OUT, readInterfaces, removeEngine, stillWaiting, wrongEngine } from "../../state/nodes";
 import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -22,6 +22,8 @@ export function Engines() {
   const asked = asking.value;
   const { added, removed } = stillWaiting(engines ?? []);
   const add = useRef<HTMLButtonElement>(null);
+  const up = status.value?.uptime;
+  useEffect(() => void (up !== undefined && forgetWaiting(up)), [up]);
   return (
     <>
       <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -65,12 +67,17 @@ export function Engines() {
       ) : asked === "restart" ? (
         <RestartDialog onClose={() => (asking.value = null)} />
       ) : (
-        asked && <RemoveEngine id={asked.remove} onAct={() => removeEngine(asked.remove)}
+        asked && (
+          <RemoveEngine
+            id={asked.remove}
+            onAct={() => removeEngine(asked.remove)}
             onClose={(done) => {
               asking.value = null;
               // Its button is gone.
               if (done) setTimeout(() => add.current?.focus());
-            }} />
+            }}
+          />
+        )
       )}
     </>
   );
@@ -104,22 +111,22 @@ function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean;
         <span class={`ml-auto ${up ? "text-muted" : "text-bad"}`}>{t(i2p ? (up ? "nodes.i2p_up" : "nodes.i2p_down") : up ? "nodes.listening" : "nodes.not_listening")}</span>
       </div>
       <div class="flex flex-wrap items-end justify-between gap-2">
-      <dl class="flex min-w-0 flex-wrap gap-x-4 gap-y-2 pt-2.5 wide:gap-x-3 full:gap-x-5">
-        {facts.map(([label, value]) => (
-          <div key={label} class="flex flex-col">
-            <dt class="text-xs text-muted">{label}</dt>
-            <dd class="font-semibold tabular-nums wrap-anywhere">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {!own &&
-        (leaving ? (
-          <span class="ml-auto text-muted">{t("nodes.leaving")}</span>
-        ) : (
-          <button type="button" aria-label={t("nodes.remove_engine", { name: id })} onClick={onRemove} class={`ml-auto ${BUTTON}`}>
-            {t("nodes.remove_do")}
-          </button>
-        ))}
+        <dl class="flex min-w-0 flex-wrap gap-x-4 gap-y-2 pt-2.5 wide:gap-x-3 full:gap-x-5">
+          {facts.map(([label, value]) => (
+            <div key={label} class="flex flex-col">
+              <dt class="text-xs text-muted">{label}</dt>
+              <dd class="font-semibold tabular-nums wrap-anywhere">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {!own &&
+          (leaving ? (
+            <span class="ml-auto text-muted">{t("nodes.leaving")}</span>
+          ) : (
+            <button type="button" aria-label={t("nodes.remove_engine", { name: id })} onClick={onRemove} class={`ml-auto ${BUTTON}`}>
+              {t("nodes.remove_do")}
+            </button>
+          ))}
       </div>
     </li>
   );
@@ -132,8 +139,16 @@ function AddEngine({ engines, onClose }: { engines: readonly Engine[]; onClose: 
   const { busy, failed, reason, run } = useSaving();
   const net = useSignal<{ names: string[]; bindable: boolean } | null>(null);
   const reading = useSaving();
-  const read = () => void reading.run(async () => (net.value = await readInterfaces()));
-  useEffect(read, []);
+  /** Its button stays while it is pressed. */
+  const again = useSignal(false);
+  const read = async () => {
+    if (await reading.run(async () => (net.value = await readInterfaces()))) {
+      // It opens with the answer.
+      if (again.value) setTimeout(() => document.getElementById(`${id}-interface`)?.focus());
+      again.value = false;
+    } else again.value = true;
+  };
+  useEffect(() => void read(), []);
   const d = draft.value;
   const wrong = tried.value ? wrongEngine(d, engines) : null;
   const put = (part: Partial<EngineDraft>) => (draft.value = { ...draft.value, ...part });
@@ -227,8 +242,8 @@ function AddEngine({ engines, onClose }: { engines: readonly Engine[]; onClose: 
               )}
           {row("port", t("nodes.port"), t("nodes.port_hint"), <TextInput {...field("port")} decimal value={d.port} onInput={(port) => put({ port })} class="w-28 text-right tabular-nums" />)}
         </div>
-        {reading.failed.value && !d.i2p && (
-          <button type="button" onClick={read} class="cursor-pointer self-start py-1 font-semibold text-accent hover:underline">
+        {again.value && !d.i2p && (
+          <button type="button" aria-disabled={reading.busy.value} onClick={() => void read()} class="cursor-pointer self-start py-1 font-semibold text-accent hover:underline">
             {t("nodes.interface_retry")}
           </button>
         )}

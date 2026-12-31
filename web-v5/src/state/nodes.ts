@@ -139,9 +139,11 @@ export { type Node, nodes, readNodes };
 export interface Waiting {
   added: readonly { id: string; port: number }[];
   removed: readonly string[];
+  /** When the last of them was asked for. */
+  at: number;
 }
 const KEPT = "hydranos.engines_waiting";
-const NONE_WAIT: Waiting = { added: [], removed: [] };
+const NONE_WAIT: Waiting = { added: [], removed: [], at: 0 };
 function kept(): Waiting {
   try {
     return { ...NONE_WAIT, ...(JSON.parse(sessionStorage.getItem(KEPT) ?? "{}") as Partial<Waiting>) };
@@ -158,8 +160,13 @@ effect(() => {
     // No storage: they are known until then.
   }
 });
+/** It started again since: an engine that is not there now did not make it. `uptime` in seconds. */
+export function forgetWaiting(uptime: number): void {
+  const { at } = waiting.value;
+  if (at && Date.now() - uptime * 1000 > at + 2000) waiting.value = NONE_WAIT;
+}
 /** What is left to come with the next start. */
-export function stillWaiting(engines: readonly Engine[]): Waiting {
+export function stillWaiting(engines: readonly Engine[]): Omit<Waiting, "at"> {
   const has = (id: string) => engines.some((e) => e.id === id);
   const { added, removed } = waiting.value;
   return { added: added.filter(({ id }) => !has(id)), removed: removed.filter(has) };
@@ -191,12 +198,12 @@ export async function addEngine(draft: EngineDraft): Promise<void> {
     ...(draft.i2p ? { i2p_sam: draft.sam.trim() } : draft.interface && { bind_interface: draft.interface }),
   });
   const { added, removed } = waiting.value;
-  waiting.value = { added: [...added, { id, port: Number(draft.port) }], removed: removed.filter((x) => x !== id) };
+  waiting.value = { added: [...added, { id, port: Number(draft.port) }], removed: removed.filter((x) => x !== id), at: Date.now() };
 }
 export async function removeEngine(id: string): Promise<void> {
   await send("DELETE", `/api/engines/${encodeURIComponent(id)}`);
   const { added, removed } = waiting.value;
-  waiting.value = { added: added.filter((x) => x.id !== id), removed: [...removed, id] };
+  waiting.value = { added: added.filter((x) => x.id !== id), removed: [...removed, id], at: Date.now() };
 }
 /** The network interfaces that are up, and whether an engine can be kept to one here. */
 export async function readInterfaces(): Promise<{ names: string[]; bindable: boolean }> {

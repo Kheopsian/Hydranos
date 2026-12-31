@@ -20,21 +20,30 @@ export const nodes = signal<readonly Node[] | null>(null);
 export const nodesUnread = signal(false);
 
 let reading: Promise<void> | null = null;
+/** What a read under way will tell is from before a change. */
+let late = false;
 /** The daemon asks each node, which takes seconds when one is down: one read serves all who ask. */
 export function readNodes(): Promise<void> {
   reading ??= api<Node[]>("/api/nodes")
     .then(
       (all) => {
-        nodes.value = all;
+        if (!late) nodes.value = all;
         nodesUnread.value = false;
       },
       () => void (nodesUnread.value = true),
     )
-    .finally(() => (reading = null));
+    .finally(() => {
+      reading = null;
+      late = false;
+    });
   return reading;
 }
 /** A read that starts after now, for what has just changed. */
-export const readNodesAgain = () => (reading ? reading.then(readNodes) : readNodes());
+export function readNodesAgain(): Promise<void> {
+  if (!reading) return readNodes();
+  late = true;
+  return reading.then(readNodes);
+}
 
 /** With one engine and no node, there is nothing to choose. */
 export const elsewhere = (engines: readonly Engine[]) =>

@@ -22,6 +22,8 @@ const LOOK_MS = 30_000;
 export function Nodes() {
   useEffect(() => every(readNodes, LOOK_MS), []);
   const open = useSignal<Node | "new" | null>(null);
+  /** One form for each time it is opened, whatever its node is called by then. */
+  const form = useRef(0);
   const asking = useSignal<{ about: "remove" | "rotate"; node: Node } | "enrol" | null>(null);
   const page = useRef<HTMLDivElement>(null);
   const { setChanged, unlessKept, question } = useUnsaved();
@@ -30,7 +32,10 @@ export function Nodes() {
 
   const show = (next: Node | "new") => {
     if (open.value && here === (next === "new" ? "" : next.name)) return;
-    unlessKept(() => (open.value = next));
+    unlessKept(() => {
+      form.current++;
+      open.value = next;
+    });
   };
   const close = (name = here) => {
     open.value = null;
@@ -82,11 +87,12 @@ export function Nodes() {
       </div>
       {open.value && (
         <NodeForm
-          key={here}
+          key={form.current}
           node={open.value === "new" ? null : (all?.find((n) => n.name === here) ?? open.value)}
           onChanged={setChanged}
           onLeave={() => unlessKept(() => close())}
           onSaved={close}
+          onKept={(node) => (open.value = node)}
           onRemove={(node) => (asking.value = { about: "remove", node })}
           onRotate={(node) => (asking.value = { about: "rotate", node })}
         />
