@@ -254,7 +254,7 @@ export function ended(move: Move): string {
     t(move.from === move.to ? "trackers.move_reformed" : "trackers.move_ended", {
       count: move.changed,
       n: count(move.changed),
-      to: move.to,
+      to: mask.tracker(move.to),
     }),
     move.unmatched ? t("trackers.move_unmatched", { count: move.unmatched, n: count(move.unmatched) }) : "",
     move.skipped ? t("trackers.move_skipped", { count: move.skipped, n: count(move.skipped) }) : "",

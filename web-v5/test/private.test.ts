@@ -155,3 +155,9 @@ test("a choice the server refuses is taken back, and told", async () => {
   await setPrivate(true);
   expect([isPrivate.value, privateRefused.value]).toEqual([true, false]);
 });
+
+test("the end of a tracker move names neither host", async () => {
+  const { ended } = await import("../src/pages/trackers/move");
+  const move = { state: "done", from: "old.secret.org", to: "new.secret.org", total: 2, done: 2, changed: 2, skipped: 0, failed: 0, settings_kept: true };
+  expect(ended(move as Parameters<typeof ended>[0])).not.toContain("secret");
+});
