@@ -53,7 +53,7 @@ fn the_job_under_way_leads_the_active_ones_and_the_ended_ones_are_apart() {
     let active = names(store.list_active_jobs(10).unwrap());
     assert_eq!((active.len(), &active[0]), (3, &running));
     assert!(!active.contains(ended));
-    assert_eq!(names(store.list_ended_jobs(10).unwrap()), [ended.clone()]);
+    assert_eq!(names(store.list_ended_jobs(10).unwrap()), [ended.as_str()]);
     assert_eq!(store.list_jobs(10).unwrap().len(), 4);
 }
 
