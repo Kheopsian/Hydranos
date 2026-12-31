@@ -1929,7 +1929,6 @@
   "ip.address_hint": "Une adresse, ou une plage : 203.0.113.0/24 ou 203.0.113.5-203.0.113.9.",
   "ip.reason": "Raison, si vous voulez",
   "ip.wrong_address": "Ce n'est ni une adresse ni une plage.",
-  "config.files": "Fichiers",
   "watch.title": "Dossiers surveillés",
   "watch.about_one": "Un fichier .torrent ou .magnet déposé ici est ajouté. Ils sont relus chaque seconde.",
   "watch.about_many": "Un fichier .torrent ou .magnet déposé ici est ajouté. Ils sont relus toutes les {{count}} secondes.",

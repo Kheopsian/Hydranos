@@ -1834,7 +1834,6 @@
   "ip.address_hint": "One address, or a range: 203.0.113.0/24 or 203.0.113.5-203.0.113.9.",
   "ip.reason": "Reason, if you like",
   "ip.wrong_address": "This is not an address or a range.",
-  "config.files": "Files",
   "watch.title": "Watched folders",
   "watch.about_one": "A .torrent or .magnet file dropped here is added. They are looked at every second.",
   "watch.about_other": "A .torrent or .magnet file dropped here is added. They are looked at every {{count}} seconds.",

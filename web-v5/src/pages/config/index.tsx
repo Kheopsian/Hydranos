@@ -29,6 +29,9 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
     together: true,
     sections: [
       { id: "account", label: "account.title", page: Account },
+      { id: "ipfilter", label: "ip.title", page: IpFilterSection },
+      { id: "watch", label: "watch.title", page: Watch },
+      { id: "duplicates", label: "dup.title", page: Duplicates },
       { id: "interface", label: "config.interface", page: Interface },
     ],
   },
@@ -38,17 +41,6 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
     sections: [
       { id: "race", label: "nav.race", page: settings("race") },
       { id: "hoard", label: "nav.hoard", page: settings("hoard") },
-    ],
-  },
-  {
-    label: "config.network",
-    sections: [{ id: "ipfilter", label: "ip.title", page: IpFilterSection }],
-  },
-  {
-    label: "config.files",
-    sections: [
-      { id: "watch", label: "watch.title", page: Watch },
-      { id: "duplicates", label: "dup.title", page: Duplicates },
     ],
   },
   {
