@@ -4022,9 +4022,17 @@ async fn get_jobs(
         .filter(|n| *n >= 0)
         .unwrap_or(100);
 
+    let active = query_param(&query, "active");
+    let unsettled = query_param(&query, "unsettled");
     let jobs = {
         let store = state.store.lock().unwrap();
-        store.list_jobs(limit)
+        match (active.as_deref(), unsettled.as_deref()) {
+            (None, Some("1" | "true")) => store.list_unsettled_jobs(limit),
+            (Some("1" | "true"), None) => store.list_active_jobs(limit),
+            (Some("0" | "false"), None) => store.list_ended_jobs(limit),
+            (None, None) => store.list_jobs(limit),
+            _ => return bad_request("give either active=1, active=0 or unsettled=1"),
+        }
     };
     let jobs = match jobs {
         Ok(j) => j,
@@ -16542,7 +16550,8 @@ async fn post_torrent_graduate(
     guard!(state, headers, query);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
     let hash = info_hash.to_lowercase();
-    let Some((current, torrent)) = find_torrent(&state, &hash) else {
+    // The copy that moves: two engines can have this torrent.
+    let Some((current, torrent)) = find_selected(&state, &query, &hash) else {
         return not_found();
     };
     let to = v
@@ -16560,8 +16569,9 @@ async fn post_torrent_graduate(
     let mut save_path = v
         .get("save_path")
         .and_then(|x| x.as_str())
+        // As it is written: a folder can end in a space.
+        .filter(|x| !x.trim().is_empty())
         .unwrap_or("")
-        .trim()
         .to_string();
     if to.is_empty() {
         return (

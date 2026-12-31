@@ -115,6 +115,8 @@ export interface Volume {
   paths: string[];
   available: boolean;
   free?: number;
+  used?: number;
+  total?: number;
 }
 /** The space left where a folder is, or null when nobody knows. */
 export function freeAt(folder: string, volumes: readonly Volume[]): number | null {
