@@ -10,6 +10,9 @@
 //! not undo each other; `null` removes one. Each change goes to the open pages
 //! as a `ui_settings` frame of `/api/events`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::extract::rejection::StringRejection;
 use axum::extract::{DefaultBodyLimit, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -32,8 +35,9 @@ fn read(store: &Store) -> anyhow::Result<Map<String, Value>> {
     let Some(text) = store.setting(SETTINGS_KEY)? else {
         return Ok(Map::new());
     };
-    // Only `patch_route` writes it. Were it damaged all the same, starting
-    // again from nothing beats an interface that can never save.
+    // Only `patch_route` writes it. Were the JSON damaged all the same,
+    // starting again from nothing beats refusing every change. A value that
+    // SQLite cannot give as text is an error above, for a change too.
     Ok(serde_json::from_str(&text).unwrap_or_else(|e| {
         tracing::warn!("the saved interface settings are unreadable, using none: {e}");
         Map::new()
@@ -41,14 +45,37 @@ fn read(store: &Store) -> anyhow::Result<Map<String, Value>> {
 }
 
 /// The settings as a frame of `/api/events`, or `None` when the store cannot
-/// be read: the page keeps those it has.
+/// be read: the page keeps those it has, and the stream asks again.
 pub fn frame(state: &AppState) -> Option<Value> {
-    let settings = read(&*state.store.read().ok()?).ok()?;
-    Some(serde_json::json!({"event": "ui_settings", "data": settings}))
+    // Every open page asks each second until it gets them: said once.
+    static UNREADABLE: AtomicBool = AtomicBool::new(false);
+    let settings = match state.store.read() {
+        Ok(store) => read(&store),
+        Err(_) => Err(anyhow::anyhow!("store lock")),
+    };
+    match settings {
+        Ok(settings) => {
+            UNREADABLE.store(false, Ordering::Relaxed);
+            Some(serde_json::json!({"event": "ui_settings", "data": settings}))
+        }
+        Err(e) => {
+            if !UNREADABLE.swap(true, Ordering::Relaxed) {
+                tracing::warn!("cannot read the interface settings for the open pages: {e}");
+            }
+            None
+        }
+    }
 }
 
 fn refuse(code: StatusCode, why: impl std::fmt::Display) -> Response {
     (code, Json(serde_json::json!({"error": why.to_string()}))).into_response()
+}
+
+fn too_large() -> Response {
+    refuse(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("the settings would take more than {MAX_BYTES} bytes"),
+    )
 }
 
 fn valid_name(name: &str) -> bool {
@@ -78,9 +105,14 @@ async fn patch_route(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-    body: String,
+    body: Result<String, StringRejection>,
 ) -> Response {
     guard!(state, headers, query.unwrap_or_default());
+    let body = match body {
+        Ok(body) => body,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return too_large(),
+        Err(e) => return refuse(e.status(), e.body_text()),
+    };
     let changes: Map<String, Value> = match serde_json::from_str(&body) {
         Ok(changes) => changes,
         Err(e) => {
@@ -116,10 +148,7 @@ async fn patch_route(
     if settings != before {
         let text = Value::Object(settings.clone()).to_string();
         if text.len() > MAX_BYTES {
-            return refuse(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("the settings would take more than {MAX_BYTES} bytes"),
-            );
+            return too_large();
         }
         if let Err(e) = store.put_setting(SETTINGS_KEY, &text) {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);

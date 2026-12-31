@@ -1,6 +1,8 @@
 use super::*;
 use crate::api::testing::{body_json, keyed, state_from, TestState};
+use futures::{Stream, StreamExt};
 use serde_json::json;
+use tower::ServiceExt;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 
@@ -13,7 +15,7 @@ async fn patch(s: &TestState, body: &str) -> (StatusCode, Value) {
         State(s.state.clone()),
         RawQuery(None),
         keyed(KEY),
-        body.to_string(),
+        Ok(body.to_string()),
     )
     .await;
     (r.status(), body_json(r).await)
@@ -41,6 +43,24 @@ async fn a_change_touches_only_the_settings_it_names() {
     assert_eq!(get(&s).await, json!({"theme": "daylight"}));
 }
 
+/// Two devices saving at the same moment: neither undoes the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn changes_made_at_once_are_all_kept() {
+    let s = st("ui-at-once");
+    let changes = (0..200).map(|i| {
+        let state = s.state.clone();
+        let body = format!(r#"{{"k{i}":{i}}}"#);
+        tokio::spawn(async move {
+            patch_route(State(state), RawQuery(None), keyed(KEY), Ok(body)).await
+        })
+    });
+    for r in futures::future::join_all(changes).await {
+        assert_eq!(r.unwrap().status(), StatusCode::OK);
+    }
+    let all: Map<String, Value> = (0..200).map(|i| (format!("k{i}"), json!(i))).collect();
+    assert_eq!(get(&s).await, Value::Object(all));
+}
+
 #[tokio::test]
 async fn both_routes_want_the_key() {
     let s = st("ui-key");
@@ -51,7 +71,7 @@ async fn both_routes_want_the_key() {
         State(s.state.clone()),
         RawQuery(None),
         none,
-        r#"{"theme":"abyss"}"#.into(),
+        Ok(r#"{"theme":"abyss"}"#.into()),
     )
     .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
@@ -84,6 +104,35 @@ async fn a_refused_change_leaves_everything_as_it_was() {
     assert_eq!(code, StatusCode::PAYLOAD_TOO_LARGE);
 
     assert_eq!(get(&s).await, json!({"theme": "abyss", "a": half}));
+}
+
+/// Through the real router: a body over the limit gets the answer of settings
+/// over the limit, and is not read to its end.
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused_like_settings_over_it() {
+    const CHUNK: usize = 16 * 1024;
+    let s = st("ui-body");
+    for chunks in [MAX_BYTES / CHUNK + 1, 1024] {
+        let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = taken.clone();
+        let body = futures::stream::iter(0..chunks).map(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, std::convert::Infallible>(vec![b' '; CHUNK])
+        });
+        let ask = axum::http::Request::patch("/api/ui/settings")
+            .header("x-api-key", KEY)
+            .body(axum::body::Body::from_stream(body))
+            .unwrap();
+        let r = crate::api::router(s.state.clone())
+            .oneshot(ask)
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let wanted = format!("the settings would take more than {MAX_BYTES} bytes");
+        assert_eq!(body_json(r).await, json!({"error": wanted}));
+        assert_eq!(taken.load(Ordering::Relaxed), MAX_BYTES / CHUNK + 1);
+    }
+    assert_eq!(get(&s).await, json!({}));
 }
 
 #[tokio::test]
@@ -122,6 +171,84 @@ async fn saving_the_same_value_tells_nobody() {
     pages.mark_unchanged();
     patch(&s, r#"{"theme":"abyss"}"#).await;
     assert!(!pages.has_changed().unwrap());
+}
+
+/// The live stream of a page, through the real router.
+async fn open_page(s: &TestState) -> impl Stream<Item = String> + Unpin + Send + 'static {
+    let ask = axum::http::Request::get("/api/events?hydrate=0")
+        .header("x-api-key", KEY)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let r = crate::api::router(s.state.clone())
+        .oneshot(ask)
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    r.into_body()
+        .into_data_stream()
+        .map(|chunk| String::from_utf8_lossy(&chunk.unwrap()).into_owned())
+}
+
+/// A change made while a page connects is not missed: the page listens before
+/// it reads. The read is held here, and the page is listening all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_listens_before_it_reads() {
+    let s = st("ui-listen");
+    let mut page = open_page(&s).await;
+    // The two frames sent before the settings.
+    page.next().await.unwrap();
+    page.next().await.unwrap();
+    assert_eq!(s.state.ui_settings.receiver_count(), 0);
+
+    let state = s.state.clone();
+    let listening = tokio::task::spawn_blocking(move || {
+        let _held = state.store.read().unwrap();
+        let next = tokio::spawn(async move { page.next().await });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.ui_settings.receiver_count() == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let listening = state.ui_settings.receiver_count();
+        assert!(!next.is_finished(), "the read was not held");
+        listening
+    });
+    assert_eq!(listening.await.unwrap(), 1);
+}
+
+/// Settings the store could not give, when a page connects or after a change,
+/// are sent once it can, with no other change to wake the page.
+#[tokio::test]
+async fn an_unreadable_store_only_delays_the_settings() {
+    async fn until(page: &mut (impl Stream<Item = String> + Unpin), wanted: &str, times: usize) {
+        let mut seen = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while seen.matches(wanted).count() < times {
+                seen += &page.next().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never got {wanted}"));
+    }
+    let s = st("ui-unreadable");
+    let store = |sql: &str| {
+        s.state.store.lock().unwrap().execute_batch_for_tests(sql);
+    };
+    let breaks = "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ui_settings', x'ff');";
+
+    store(breaks);
+    let mut page = open_page(&s).await;
+    // Past the read made on connecting, and one of the live loop.
+    until(&mut page, "status_snapshot", 3).await;
+    store(r#"UPDATE app_settings SET value = '{"theme":"abyss"}' WHERE key = 'ui_settings';"#);
+    let frame = r#"{"data":{"theme":"abyss"},"event":"ui_settings"}"#;
+    until(&mut page, frame, 1).await;
+
+    store(breaks);
+    s.state.ui_settings.send_replace(());
+    until(&mut page, "status_snapshot", 2).await;
+    store(r#"UPDATE app_settings SET value = '{"theme":"daylight"}' WHERE key = 'ui_settings';"#);
+    let frame = r#"{"data":{"theme":"daylight"},"event":"ui_settings"}"#;
+    until(&mut page, frame, 1).await;
 }
 
 /// Through the real router: the stream gives the settings when a page

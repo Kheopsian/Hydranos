@@ -8245,6 +8245,9 @@ async fn stream_events(
                 axum::response::sse::Event::default()
                     .data(serde_json::to_string(&frame).unwrap_or_default()),
             );
+        } else {
+            // Not read: still owed, the live loop asks again.
+            ui_settings.mark_changed();
         }
 
         // `hydrate=0`: the client pages the list itself through
@@ -8504,6 +8507,8 @@ async fn stream_events(
         // two seconds, which halved how often every header figure moved -- not
         // visible as a bug, just as an interface that feels a beat behind.
         let mut status_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        // The settings could not be read: not asked again before the next tick.
+        let mut ui_settings_wait = false;
         loop {
             // Ends itself within a second of a stop, rather than holding the
             // drain (see `shutdown::begin_stop`).
@@ -8515,15 +8520,20 @@ async fn stream_events(
                 // status frame the header lives on.
                 biased;
                 _ = status_tick.tick() => {
+                    ui_settings_wait = false;
                     serde_json::json!({
                         "data": status_payload(&state),
                         "event": "status_snapshot",
                     })
                 }
-                Ok(()) = ui_settings.changed() => {
+                Ok(()) = ui_settings.changed(), if !ui_settings_wait => {
                     match crate::uisettings::frame(&state) {
                         Some(frame) => frame,
-                        None => continue,
+                        None => {
+                            ui_settings.mark_changed();
+                            ui_settings_wait = true;
+                            continue;
+                        }
                     }
                 }
                 Some(update) = rx.recv() => update,
