@@ -1,0 +1,129 @@
+import { useSignal } from "@preact/signals";
+import { useEffect, useId } from "preact/hooks";
+import { api } from "../../api/client";
+import { status } from "../../api/stream";
+import { bytes, percent } from "../../format";
+import { t } from "../../i18n";
+import { freeAt, type Volume } from "../../state/add";
+import { failureOf, graduateAgain, HardLinks, type Job, nameOf, placeOf, readJobs } from "../../state/jobs";
+import { libraries } from "../../state/libraries";
+import { run as runOn } from "../../state/tasks";
+import { DialogButton } from "../../ui/dialog";
+import { Folder } from "../../ui/folder";
+import { useSaving } from "../../ui/saving";
+import { Side } from "../../ui/side";
+
+/** Why it failed, in the daemon's words when there are no others. */
+export function Reason({ job }: { job: Job }) {
+  const { room, reason: of } = failureOf(job);
+  if (room) return <>{t("jobs.no_room", { need: bytes(room.need), free: bytes(room.free) })}</>;
+  return of ? <span lang="en">{`${of.charAt(0).toUpperCase()}${of.slice(1)}${/[.?!)]$/.test(of) ? "" : "."}`}</span> : <>{t("jobs.no_reason")}</>;
+}
+
+/** A move that failed, to the same folder once there is room, or to another one. */
+export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) => void }) {
+  const id = useId();
+  const folder = useSignal(job.params?.target ?? "");
+  const links = useSignal(false);
+  const volumes = useSignal<readonly Volume[] | null>(null);
+  const { busy, failed, reason, run } = useSaving();
+  useEffect(() => {
+    api<{ volumes: Volume[] }>("/api/storage/volumes").then(
+      (got) => (volumes.value = got.volumes),
+      // It only helps to choose.
+      () => (volumes.value = []),
+    );
+  }, []);
+  const to = folder.value.trim();
+  const free = to && volumes.value ? freeAt(to, volumes.value) : null;
+  const tight = free !== null && job.total_bytes > free;
+  const go = async () => {
+    const place = placeOf(job, status.value?.engines ?? []);
+    if (!to || !place) return;
+    const done = await run(async () => {
+      if (job.type === "graduate") {
+        try {
+          await graduateAgain(job, to, links.value);
+        } catch (e) {
+          links.value = e instanceof HardLinks;
+          throw links.value ? new Error(t("jobs.links")) : e;
+        }
+        return;
+      }
+      const row = { hash: place.hash, agent: place.agent, name: nameOf(job), size: job.total_bytes, category: job.params?.category ?? "", tags: [], folder: "", stopped: null, done: true };
+      // Its progress, its questions and its refusal are told where those of all actions are.
+      void runOn("location", { by: "rows", rows: new Map([[job.id, row]]) }, libraries[place.page].picks, { location: to }, to);
+    });
+    if (!done) return;
+    void readJobs();
+    onClose(true);
+  };
+  const disks = volumes.value?.filter((v) => v.available && v.total) ?? [];
+  return (
+    <Side
+      form
+      title={nameOf(job)}
+      about={job.total_bytes ? bytes(job.total_bytes) : undefined}
+      onClose={() => onClose()}
+      footer={
+        <>
+          <DialogButton tone="plain" onClick={() => onClose()}>
+            {t("jobs.leave")}
+          </DialogButton>
+          <DialogButton tone="main" busy={busy.value} disabled={!to} onClick={() => void go()}>
+            {t(links.value ? "jobs.go_links" : "jobs.go")}
+          </DialogButton>
+        </>
+      }
+    >
+      <form
+        class="flex flex-col gap-4 text-[0.8125rem]"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void go();
+        }}
+      >
+        <p class="rounded-lg bg-raised px-3 py-2.5 wrap-anywhere"><Reason job={job} /></p>
+        <div>
+          <label for={id} class="mb-1 block font-semibold">
+            {t("jobs.folder")}
+          </label>
+          <Folder
+            id={id}
+            value={folder.value}
+            invalid={false}
+            onInput={(value) => {
+              folder.value = value;
+              links.value = failed.value = false;
+            }}
+          />
+          <p id={`${id}-hint`} class={`pt-1 text-xs ${tight ? "text-warn" : "text-muted"}`}>
+            {free === null ? t("jobs.folder_hint") : t(tight ? "jobs.tight" : "add.free", { free: bytes(free) })}
+          </p>
+        </div>
+        {failed.value && (
+          <p role="alert" class="text-bad wrap-anywhere">
+            {reason.value}
+          </p>
+        )}
+        {disks.length > 0 && (
+          <section class="flex flex-col gap-3 border-t border-line pt-4">
+            <h3 class="font-semibold">{t("jobs.disks")}</h3>
+            {disks.map(({ paths, free = 0, total = 0 }) => (
+              <div key={paths[0]}>
+                <p class="flex flex-wrap justify-between gap-x-3">
+                  <span class="wrap-anywhere">{paths.join(", ")}</span>
+                  <span class="text-muted tabular-nums">{t("jobs.free_of", { free: bytes(free), total: bytes(total) })}</span>
+                </p>
+                <div role="img" aria-label={t("jobs.full", { share: percent(1 - free / total) })} class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-raised">
+                  <div class="h-full bg-accent" style={{ width: `${(1 - free / total) * 100}%` }} />
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+        <button type="submit" hidden />
+      </form>
+    </Side>
+  );
+}
