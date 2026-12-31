@@ -87,6 +87,31 @@ async fn the_tracker_row_flags_a_passkey_that_could_not_be_placed() {
     );
 }
 
+/// An acknowledged tracker says so with no recent error, so that it can be
+/// taken back: `/api/announce/health` no longer lists it by then.
+#[tokio::test]
+async fn the_tracker_row_says_it_is_acknowledged_without_an_error() {
+    let s = state_from(
+        "row-muted",
+        &format!(
+            "[daemon]\napi_key = \"{KEY}\"\n\
+             [announce_ip_modes]\n\"muted.example.invalid\" = \"v4\"\n\
+             \"plain.example.invalid\" = \"v4\"\n\
+             [announce_muted]\n\"muted.example.invalid\" = \"1\"\n"
+        ),
+    );
+    let body =
+        body_json(super::get_trackers(State(s.state.clone()), RawQuery(None), keyed(KEY)).await)
+            .await;
+    let muted = |h: &str| {
+        body.as_array()
+            .and_then(|a| a.iter().find(|r| r["host"] == h))
+            .map(|r| r["muted"].clone())
+    };
+    assert_eq!(muted("muted.example.invalid"), Some(true.into()), "{body}");
+    assert_eq!(muted("plain.example.invalid"), Some(false.into()), "{body}");
+}
+
 /// The writes that come AFTER the engine has acted -- a copy, a move, a
 /// removal -- and the ones on the side (counters, a pause, the references
 /// a rename follows): when the store refuses them the answer is not 2xx,

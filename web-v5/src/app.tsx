@@ -12,6 +12,7 @@ import { SignIn } from "./pages/sign-in";
 import { Starting, Unreachable } from "./pages/starting";
 import { Todo } from "./pages/todo";
 import { Hoard, Race } from "./pages/torrents";
+import { Trackers } from "./pages/trackers";
 import { Header } from "./shell/header";
 import { SideMenu } from "./shell/menu";
 import { TabBar } from "./shell/tabbar";
@@ -22,7 +23,7 @@ import { phone } from "./state/screen";
 import { AddWindow } from "./ui/add";
 import { DropAnywhere } from "./ui/add/drop";
 
-const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, categories: Categories, config: Config, more: More };
+const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, categories: Categories, trackers: Trackers, config: Config, more: More };
 
 function Shell() {
   useEffect(follow, []);
