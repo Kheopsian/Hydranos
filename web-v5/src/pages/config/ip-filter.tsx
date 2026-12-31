@@ -133,7 +133,7 @@ export function IpFilterSection() {
   );
 }
 
-const aboutBan = ({ reason, added_at }: Ban) => (reason ? t("ip.why", { reason, when: moment(added_at) }) : moment(added_at));
+const aboutBan = ({ reason, added_at }: Ban) => (reason ? t("ip.why", { reason: mask.hidden(reason), when: moment(added_at) }) : moment(added_at));
 
 function Reading({ read, on }: { read?: ListStatus; on: boolean }) {
   if (!on) return <>{t("ip.not_used")}</>;
