@@ -14,6 +14,7 @@ import { Logs } from "./pages/logs";
 import { Nodes } from "./pages/nodes";
 import { Overview } from "./pages/overview";
 import { SignIn } from "./pages/sign-in";
+import { Repair } from "./pages/repair";
 import { Starting, Unreachable } from "./pages/starting";
 import { Todo } from "./pages/todo";
 import { Hoard, Race } from "./pages/torrents";
@@ -60,7 +61,7 @@ function Shell() {
   );
 }
 
-type Boot = { at: "asking" } | { at: "unreachable" } | { at: "starting"; startup: Startup } | { at: "ready" };
+type Boot = { at: "asking" } | { at: "unreachable" } | { at: "starting"; startup: Startup } | { at: "repair"; startup: Startup } | { at: "ready" };
 
 export function App() {
   const boot = useSignal<Boot>({ at: "asking" });
@@ -69,6 +70,10 @@ export function App() {
   const ask = async () => {
     try {
       const startup = await open<Startup>("/api/startup");
+      if (startup.phase === "rescue") {
+        boot.value = { at: "repair", startup };
+        return;
+      }
       if (!startup.ready) {
         boot.value = { at: "starting", startup };
         setTimeout(ask, 1000);
@@ -100,6 +105,7 @@ export function App() {
   if (now.at === "asking") return null;
   if (now.at === "unreachable") return <Unreachable retry={ask} />;
   if (now.at === "starting") return <Starting startup={now.startup} />;
+  if (now.at === "repair") return <Repair key={now.startup.uptime} onBack={ask} />;
   if (access.value === "signed_in") return <Shell />;
   const entered = () => {
     setup.value = false;

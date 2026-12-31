@@ -62,6 +62,7 @@ find something missing.
 | Startup progress | done | https://github.com/Kheopsian/Hydranos/pull/317 | Not drawn in the design |
 | Startup pause | done | | On every page until the engines are started. Not in the design |
 | Launch notices | todo | | Not in the design |
+| Database repair screen | done | | The page also opens when the database does not. Not in the design |
 | Restart needed banner | done | | On every page, and the same on every device. Config says it in its save bar |
 | Controller without engines | todo | | Not in the design. Overview shows zeros for now |
 

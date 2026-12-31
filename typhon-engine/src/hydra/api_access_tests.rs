@@ -698,13 +698,50 @@ async fn the_rescue_router_wants_the_key_for_repair_and_restart() {
         StatusCode::OK
     );
     // Open: the explanation, the probe and the page.
-    for uri in ["/health", "/", "/api/setup", "/api/store/repair"] {
+    for uri in [
+        "/health",
+        "/",
+        "/api/setup",
+        "/api/startup",
+        "/api/store/repair",
+    ] {
         assert_eq!(
             rescue_call(&app, "GET", uri, None).await,
             StatusCode::OK,
             "{uri}"
         );
     }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The v5 page draws the repair screen, so the rescue router serves it as the
+/// normal one does. A build without the page says so instead.
+#[tokio::test]
+async fn the_rescue_router_serves_the_v5_page() {
+    use axum::response::IntoResponse;
+    let (app, path) = rescue_over("v5", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+    let served = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = axum::http::Request::builder()
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            let code = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+                .await
+                .unwrap();
+            (code, bytes)
+        }
+    };
+    let page = crate::web_v5::index().await.into_response();
+    let code = page.status();
+    let bytes = axum::body::to_bytes(page.into_body(), 1 << 24)
+        .await
+        .unwrap();
+    assert_eq!(served("/v5/").await, (code, bytes));
+    assert_eq!(served("/v5").await.0, StatusCode::PERMANENT_REDIRECT);
     let _ = std::fs::remove_file(&path);
 }
 

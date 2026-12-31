@@ -19947,14 +19947,24 @@ async fn rescue_restart(State(state): State<RescueState>, headers: HeaderMap) ->
     Json(serde_json::json!({"status": "restarting"})).into_response()
 }
 
-/// The rescue surface. Six routes, no more. The two that act (repair and
-/// restart) want the key of the config file; the rest only explain.
+/// The rescue surface: the v5 page, which draws the repair screen, and what it
+/// asks. The two routes that act (repair and restart) want the key of the
+/// config file; the rest only explain.
 pub fn rescue_router(state: RescueState) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route(
             "/",
             get(|| async { "hydra: the store could not be opened" }),
+        )
+        .route("/v5", get(crate::web_v5::to_index))
+        .route("/v5/", get(crate::web_v5::index))
+        .route("/v5/*path", get(crate::web_v5::file))
+        // The page opens the repair screen on the `rescue` phase, and knows a
+        // restarted daemon by its uptime.
+        .route(
+            "/api/startup",
+            get(|| async { Json(crate::startup::snapshot()) }),
         )
         .route("/api/setup", get(rescue_setup))
         .route("/api/store/repair", get(rescue_status).post(rescue_repair))
