@@ -59,17 +59,18 @@ export function history(
   samples: readonly Sample[],
   extra: EngineSamples,
   engines: readonly Engine[],
+  of: "upload_rate" | "peers" = "upload_rate",
 ): Point[] {
   const points = new Map<number, Point>();
   for (const s of samples) {
-    points.set(s.ts, { ts: s.ts, race: s.race_upload_rate, hoard: s.hoard_upload_rate });
+    points.set(s.ts, { ts: s.ts, race: s[`race_${of}`] ?? 0, hoard: s[`hoard_${of}`] ?? 0 });
   }
   for (const [id, rows] of Object.entries(extra)) {
     // An engine removed since then has no role any more; it counts as hoard.
     const role: Role = engines.find((e) => e.id === id)?.role === "race" ? "race" : "hoard";
     for (const row of rows) {
       const point = points.get(row.ts);
-      if (point) point[role] += row.upload_rate;
+      if (point) point[role] += row[of] ?? 0;
     }
   }
   return [...points.values()].sort((a, b) => a.ts - b.ts);
