@@ -82,10 +82,13 @@ type Ask = (query: URLSearchParams) => Promise<TorrentPage>;
  * A list the daemon sorts and pages. It holds the rows around what is on
  * screen, and asks again as the screen moves, as time passes, and when the
  * library changes. One request at a time.
+ *
+ * `kept` are filters it starts with. A `brief` one is read often, without the
+ * figures of the filters.
  */
-export function torrentList(ask: Ask) {
+export function torrentList(ask: Ask, { kept = [], brief = false }: { kept?: Filters; brief?: boolean } = {}) {
   const sort = signal<Sort>({ key: "added_time", ascending: false });
-  const filters = signal<Filters>([]);
+  const filters = signal<Filters>(kept);
   const facets = signal<Facets | null>(null);
   /** The first facets of this visit without a filter: they order the filters. */
   const whole = signal<Facets | null>(null);
@@ -152,7 +155,7 @@ export function torrentList(ask: Ask) {
     query.set("offset", String(from));
     query.set("limit", String(SPAN));
     // A scroll asks for rows only.
-    if (counted.question !== asked || Date.now() - counted.at >= REFRESH_SOON_MS) query.set("facets", "1");
+    if (!brief && (counted.question !== asked || Date.now() - counted.at >= REFRESH_SOON_MS)) query.set("facets", "1");
     try {
       const page = await ask(query);
       // An answer to the previous question is dropped; `again` is set by then.
@@ -185,7 +188,7 @@ export function torrentList(ask: Ask) {
     }
     if (again || (!failed.value && !inHand())) void load();
     else if (missed && !failed.value) plan(CHANGED_MS);
-    else plan(failed.value || MOVING.includes(sort.value.key) ? REFRESH_SOON_MS : REFRESH_MS);
+    else plan(failed.value || brief || MOVING.includes(sort.value.key) ? REFRESH_SOON_MS : REFRESH_MS);
   };
 
   /** Another question: its answer starts from the top. */

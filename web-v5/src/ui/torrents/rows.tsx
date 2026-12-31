@@ -349,7 +349,7 @@ export function TorrentRows(props: {
         ref={box}
         aria-busy={list.stale.value}
         onScroll={(e) => (top.value = e.currentTarget.scrollTop)}
-        class="min-h-0 overflow-y-auto rounded-xl border border-line bg-surface has-[table:focus-visible]:outline-2 has-[table:focus-visible]:outline-accent"
+        class="min-h-0 overflow-y-auto rounded-xl [@media(height<50rem)]:min-h-48 border border-line bg-surface has-[table:focus-visible]:outline-2 has-[table:focus-visible]:outline-accent"
       >
         {phone.value ? (
           <ul data-list tabIndex={-1} class={`outline-none ${dim}`} aria-label={props.label}>
