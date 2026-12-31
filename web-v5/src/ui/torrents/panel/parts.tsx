@@ -6,6 +6,7 @@ import { bytes, count, decimal, moment, NONE, percent, speed, uptime } from "../
 import { type Key, t } from "../../../i18n";
 import { announces, atLeastOne, hostOf, narrower } from "../../../state/detail";
 import type { FileList } from "../../../state/files";
+import { isPrivate, mask } from "../../../state/private";
 import { engineOf } from "../../../state/selection";
 
 /** A name on the left, what it is on the right. */
@@ -47,16 +48,16 @@ function Some<T>(props: { items: readonly T[]; first: number; children: (item: T
 export function Where({ row, detail }: { row: Torrent; detail: Detail | null }) {
   return (
     <dl>
-      <Line label={t("panel.folder")}>{row.save_path || NONE}</Line>
+      <Line label={t("panel.folder")}>{mask.folder(row.save_path) || NONE}</Line>
       {detail?.isolated_from && (
         <>
-          <Line label={t("panel.asked_folder")}>{detail.isolated_from}</Line>
+          <Line label={t("panel.asked_folder")}>{mask.folder(detail.isolated_from)}</Line>
           <p class="pb-1.75 text-xs text-muted">{t("panel.asked_folder_hint")}</p>
         </>
       )}
-      <Line label={t("torrent.category")}>{row.category || t("filter.no_category")}</Line>
-      <Line label={t("torrent.tags")}>{row.tags?.join(", ") || t("filter.no_tag")}</Line>
-      <Line label={t("panel.engine")}>{engineOf(row) ?? row.agent}</Line>
+      <Line label={t("torrent.category")}>{mask.category(row.category) || t("filter.no_category")}</Line>
+      <Line label={t("torrent.tags")}>{row.tags?.map(mask.tag).join(", ") || t("filter.no_tag")}</Line>
+      <Line label={t("panel.engine")}>{engineOf(row) ?? mask.node(row.agent)}</Line>
     </dl>
   );
 }
@@ -71,7 +72,7 @@ export function TrackerLines({ trackers, stopped }: Announced) {
   const { bad, text } = announces(trackers, stopped);
   return (
     <dl>
-      <Line label={t("panel.trackers")}>{[...new Set(trackers.map((x) => hostOf(x.url)))].join(", ")}</Line>
+      <Line label={t("panel.trackers")}>{[...new Set(trackers.map((x) => mask.tracker(hostOf(x.url))))].join(", ")}</Line>
       <Line label={t("tracker.announces")} tone={bad ? "text-bad" : ""}>
         {text}
       </Line>
@@ -102,12 +103,12 @@ export function Trackers({ trackers, stopped, edit }: Announced & { edit: () => 
       <ul class="py-1">
         {trackers.map((tracker, i) => (
           <li key={i} class="py-0.75 wrap-anywhere">
-            {hostOf(tracker.url)}
+            {mask.tracker(hostOf(tracker.url))}
           </li>
         ))}
       </ul>
       <p class={`font-semibold ${bad ? "text-bad" : ""}`}>{text}</p>
-      {message && <p class="wrap-anywhere">{message}</p>}
+      {message && <p class="wrap-anywhere">{mask.text(message)}</p>}
       {last >= 0 && <p class="text-xs text-muted">{t("tracker.last", { time: atLeastOne(last) })}</p>}
       {trackers.length > 1 && <p class="text-xs text-muted">{t("tracker.shared")}</p>}
       {button}
@@ -132,7 +133,7 @@ const meaning = (flags: string) =>
 
 export function Peers({ peers, first }: { peers: readonly Peer[]; first: number }) {
   if (!peers.length) return <Note>{t("panel.no_peers")}</Note>;
-  const name = (p: Peer) => `${p.ip.includes(":") ? `[${p.ip}]` : p.ip}:${p.port}`;
+  const name = (p: Peer, ip = p.ip) => `${ip.includes(":") ? `[${ip}]` : ip}:${p.port}`;
   // The fastest first; those that send nothing keep their place.
   const sorted = [...peers].sort(
     (a, b) => b.ul_rate + b.dl_rate - (a.ul_rate + a.dl_rate) || name(a).localeCompare(name(b)),
@@ -142,7 +143,7 @@ export function Peers({ peers, first }: { peers: readonly Peer[]; first: number 
       {(p) => (
         <li key={name(p)} class="flex items-center justify-between gap-4 py-1.25">
           <div class="min-w-0">
-            <p class="truncate">{name(p)}</p>
+            <p class="truncate">{name(p, mask.address(p.ip))}</p>
             <p class="truncate text-xs text-muted">
               {p.client && `${p.client}, `}
               {p.progress >= 1 ? t("peer.seed") : percent(p.progress)}
@@ -197,7 +198,7 @@ export function Files({ list, downloads, first }: { list: FileList; downloads: b
         {(f) => (
           <li key={f.index} class="flex items-center gap-3 py-1.25">
             <div class="min-w-0 flex-1">
-              <p class="wrap-anywhere">{f.path}</p>
+              <p class="wrap-anywhere">{mask.file(f.path)}</p>
               <p class="text-xs text-muted tabular-nums">
                 {f.checking && f.done !== null
                   ? t("torrent.checking_at", { percent: percent(f.size ? f.done / f.size : 1) })
@@ -208,7 +209,7 @@ export function Files({ list, downloads, first }: { list: FileList; downloads: b
             </div>
             {downloads && !now.complete && !whole(f) && (
               <select
-                aria-label={t("file.priority", { name: f.path })}
+                aria-label={t("file.priority", { name: mask.file(f.path) })}
                 title={t("file.order_hint")}
                 value={f.priority}
                 onChange={(e) => void list.setPriority(f.index, Number(e.currentTarget.value))}
@@ -224,8 +225,8 @@ export function Files({ list, downloads, first }: { list: FileList; downloads: b
             {f.size > 0 && (
               <button
                 type="button"
-                aria-label={t("file.recheck", { name: f.path })}
-                title={t("file.recheck", { name: f.path })}
+                aria-label={t("file.recheck", { name: mask.file(f.path) })}
+                title={t("file.recheck", { name: mask.file(f.path) })}
                 // Not disabled, or it would lose the focus.
                 aria-disabled={f.checking}
                 onClick={() => !f.checking && void list.recheck(f.index)}
@@ -304,7 +305,7 @@ export function Figures({ hash, detail: d }: { hash: string; detail: Detail }) {
         </div>
       )}
       {d.completed_time > 0 && <Line label={t("panel.finished")}>{moment(d.completed_time)}</Line>}
-      <Line label={t("copy.hash")}>{hash}</Line>
+      <Line label={t("copy.hash")}>{isPrivate.value ? "•••" : hash}</Line>
     </dl>
   );
 }

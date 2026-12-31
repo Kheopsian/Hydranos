@@ -4,6 +4,7 @@ import { useId, useRef } from "preact/hooks";
 import { lap } from "../../format";
 import { type Key, t } from "../../i18n";
 import { networkPart } from "../../state/network";
+import { mask } from "../../state/private";
 import { addFile, FILE, portBy, removeFile, type Tunnel, usersOf, wireguard, wireguardPart } from "../../state/wireguard";
 import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
@@ -56,8 +57,8 @@ export function Files() {
       {now.configs.map((c) => (
         <Line
           key={c.name}
-          name={c.name}
-          about={c.error ? <span class="text-bad">{c.error}</span> : [c.endpoint && t("wg.server", { at: c.endpoint }), c.address, ...usersOf(c.name).map(nameOf)].filter(Boolean).join(" · ")}
+          name={mask.file(c.name)}
+          about={c.error ? <span class="text-bad">{mask.text(c.error)}</span> : [c.endpoint && t("wg.server", { at: mask.text(c.endpoint) }), mask.text(c.address ?? ""), ...usersOf(c.name).map(nameOf)].filter(Boolean).join(" · ")}
           busy={busy.value}
           onRemove={() => (ask.value = { name: c.name })}
         />
@@ -65,7 +66,7 @@ export function Files() {
       {!now.configs.length && <p class="border-t border-line py-3 text-muted">{t("wg.no_file")}</p>}
       {ask.value && (
         <Dialog
-          title={t(ask.value.by ? "wg.replace_title" : "wg.remove_title", { name: ask.value.name })}
+          title={t(ask.value.by ? "wg.replace_title" : "wg.remove_title", { name: mask.file(ask.value.name) })}
           onClose={() => (ask.value = null)}
           footer={
             <>
@@ -115,7 +116,7 @@ export function WayOut({ id, listens }: { id: string; listens: ComponentChildren
           <option value="direct">{t("net.default_route")}</option>
           {files.map((f) => (
             <option key={f} value={FILE + f}>
-              {f}
+              {mask.file(f)}
             </option>
           ))}
         </select>
@@ -124,10 +125,10 @@ export function WayOut({ id, listens }: { id: string; listens: ComponentChildren
         <label class="flex min-w-0 items-center gap-2">
           <span class="text-muted">{t("wg.provider")}</span>
           <select value={at} onChange={(e) => set(`provider:${id}`, e.currentTarget.value)} class={`${PICK} max-w-44`}>
-            {!now.providers.some((p) => p.ID === at) && <option value={at}>{at}</option>}
+            {!now.providers.some((p) => p.ID === at) && <option value={at}>{mask.title(at)}</option>}
             {now.providers.map((p) => (
               <option key={p.ID} value={p.ID}>
-                {p.Label}
+                {mask.title(p.Label)}
               </option>
             ))}
           </select>
@@ -162,7 +163,7 @@ export function TunnelState({ id, saved, held }: { id: string; saved: boolean; /
 function Live({ of }: { of: Tunnel }) {
   const down = !of.created || !of.present;
   const facts = [
-    of.endpoint && t("wg.server", { at: of.endpoint }),
+    of.endpoint && t("wg.server", { at: mask.text(of.endpoint) }),
     of.handshake_age_seconds !== null && t("wg.answered", { ago: lap(of.handshake_age_seconds) }),
     of.forwarded_port ? t("net.given_port", { port: of.forwarded_port }) : t("wg.no_port"),
   ].filter(Boolean);
@@ -172,13 +173,13 @@ function Live({ of }: { of: Tunnel }) {
       {!down && <p class="text-muted wrap-anywhere">{facts.join(" · ")}</p>}
       {!of.up && of.last_error && (
         <p lang="en" class="text-bad wrap-anywhere">
-          {of.last_error}
+          {mask.text(of.last_error)}
         </p>
       )}
       {of.dns_leak && <p class="text-warn">{t("wg.dns")}</p>}
       {of.degraded && (
         <p lang="en" class="text-muted wrap-anywhere">
-          {of.degraded}
+          {mask.text(of.degraded)}
         </p>
       )}
     </div>

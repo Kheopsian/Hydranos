@@ -1,6 +1,7 @@
 import { useSignal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import { foldersUnder } from "../state/categories";
+import { isPrivate } from "../state/private";
 
 /** A path on the server, with the folders that are there to choose from. Its hint is `id`-hint. */
 export function Folder(props: { id: string; /** Where it has no label on screen. */ name?: string; value: string; invalid: boolean; autofocus?: boolean; onInput: (value: string) => void }) {
@@ -33,7 +34,7 @@ export function Folder(props: { id: string; /** Where it has no label on screen.
         class="h-11 w-full min-w-0 rounded-md border border-line-strong bg-page px-2.5 text-base aria-invalid:border-bad md:h-9 md:text-[0.8125rem]"
       />
       <datalist id={`${id}-there`}>
-        {there.value.map((path) => (
+        {!isPrivate.value && there.value.map((path) => (
           <option key={path} value={path} />
         ))}
       </datalist>

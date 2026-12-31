@@ -7,6 +7,7 @@ import { count } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
 import { isOlder, type Node, nodes, openNode, readNodes } from "../../state/nodes";
+import { mask } from "../../state/private";
 import { nodesUnread } from "../../state/send";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
@@ -159,8 +160,8 @@ function Line({ node, here, onOpen }: { node: Node; here: boolean; onOpen: () =>
             class={`size-2 shrink-0 rounded-full ${health.online ? "bg-good" : "bg-bad"}`}
           />
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-semibold text-text">{name}</span>
-            <span class="block truncate">{url}</span>
+            <span class="block truncate text-sm font-semibold text-text">{mask.node(name)}</span>
+            <span class="block truncate">{mask.url(url)}</span>
             {health.online ? (
               <span class={`block tabular-nums ${old ? "text-warn" : ""}`}>{facts.join(" · ")}</span>
             ) : (
@@ -170,7 +171,7 @@ function Line({ node, here, onOpen }: { node: Node; here: boolean; onOpen: () =>
           <ChevronRight size={16} aria-hidden="true" class="shrink-0" />
         </button>
         {health.online && (
-          <button type="button" aria-label={t("nodes.open_named", { name })} aria-disabled={busy.value} onClick={() => void run(() => openNode(name))} class={BUTTON}>
+          <button type="button" aria-label={t("nodes.open_named", { name: mask.node(name) })} aria-disabled={busy.value} onClick={() => void run(() => openNode(name))} class={BUTTON}>
             {t("nodes.open")}
           </button>
         )}

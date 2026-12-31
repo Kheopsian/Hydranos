@@ -5,6 +5,7 @@ import { t } from "../../i18n";
 import { type Faults, readFaults } from "../../state/announce";
 import { cleaned, once } from "../../state/detail";
 import { libraries } from "../../state/libraries";
+import { mask } from "../../state/private";
 import { linkTo } from "../../state/route";
 import { Dialog } from "../../ui/dialog";
 import { faultWords, nameOf, roleOf } from ".";
@@ -70,12 +71,12 @@ export function ErrorsDialog({ host, name, onClose }: { host: string; name: stri
                   <ul class="pt-1">
                     {kind.samples.map((s, i) => (
                       <li key={i} class="border-t border-line py-1.5 first:border-t-0">
-                        <p class="wrap-anywhere">{once(cleaned(s.message))}</p>
-                        <p class="truncate text-xs text-muted" title={s.name}>
+                        <p class="wrap-anywhere">{mask.text(once(cleaned(s.message)))}</p>
+                        <p class="truncate text-xs text-muted" title={mask.name(s.name)}>
                           {[
                             t("trackers.times", { count: s.count, n: count(s.count) }),
                             s.ago_mins > 0 ? t("trackers.ago", { time: uptime(s.ago_mins * 60) }) : t("trackers.just_now"),
-                            s.name,
+                            mask.name(s.name),
                           ]
                             .filter(Boolean)
                             .join(", ")}

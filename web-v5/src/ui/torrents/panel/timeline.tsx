@@ -3,6 +3,7 @@ import { useEffect, useMemo } from "preact/hooks";
 import type { Torrent } from "../../../api/types";
 import { count, decimal, lap, percent, speed } from "../../../format";
 import { t } from "../../../i18n";
+import { mask } from "../../../state/private";
 import { momentAt, type Race, raceOf, readTimeline, RECORDED, type Timeline as Read, thin } from "../../../state/timeline";
 import { Line, Note } from "./parts";
 
@@ -240,7 +241,7 @@ function Graph({ race }: { race: Race }) {
             {moment.senders.map((s, i) => (
               <li key={i} class="flex items-center justify-between gap-4 py-1.25">
                 <div class="min-w-0">
-                  <p class="truncate">{s.ip}</p>
+                  <p class="truncate">{mask.address(s.ip)}</p>
                   <p class="truncate text-xs text-muted">
                     {s.client && `${s.client}, `}
                     {s.progress >= 1 ? t("peer.seed") : percent(s.progress)}

@@ -1,6 +1,7 @@
 import { signal } from "@preact/signals";
 import { api, ApiError, send } from "../api/client";
 import type { Engine, Role } from "../api/types";
+import { mask } from "./private";
 
 /** A long piece of work, one line of /api/jobs. */
 export interface Job {
@@ -66,6 +67,8 @@ async function read(): Promise<void> {
 }
 
 export const nameOf = ({ params, info_hash }: Job) => params?.name || info_hash || "?";
+/** The same, to draw. The job of a tracker is named by its hosts. */
+export const called = (job: Job) => mask[job.type === "tracker_rehost" ? "text" : "name"](nameOf(job));
 /** Files that go to another folder of this machine. */
 export const movesFiles = ({ type }: Job) => type === "graduate" || type === "move_data";
 /** A move inside an engine goes on to its end, or files would be in two places. */

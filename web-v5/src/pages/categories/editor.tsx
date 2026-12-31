@@ -20,6 +20,7 @@ import {
   type Target,
 } from "../../state/categories";
 import { categories, homesIn } from "../../state/labels";
+import { mask } from "../../state/private";
 import { ROLES } from "../../state/roles";
 import { DialogButton } from "../../ui/dialog";
 import { Folder } from "../../ui/folder";
@@ -40,7 +41,7 @@ export function Editor(props: {
   onLeave: () => void;
   onSaved: (name: string) => void;
   /** It could not be saved, and the form is closed by now. */
-  onLate: (problem: string) => void;
+  onLate: (said: () => string) => void;
 }) {
   const { subject, onLeave } = props;
   const from = useRef(subject === "new" ? null : subject).current;
@@ -79,14 +80,15 @@ export function Editor(props: {
     } catch (e) {
       if (e instanceof Gone) gone.value = true;
       const reason = e instanceof Gone ? t("cat.gone") : e instanceof Error ? e.message : String(e);
-      if (closed.current) return props.onLate(t("cat.late", { name: draft.value.name.trim(), reason }));
-      failed.value = t("cat.not_saved", { reason });
+      const name = draft.value.name.trim();
+      if (closed.current) return props.onLate(() => t("cat.late", { name: mask.category(name), reason }));
+      failed.value = reason;
       saving.value = false;
     }
   };
 
   const n = was ? held.value?.[was.name] : undefined;
-  const heading = from ? from.name : t("cat.new");
+  const heading = from ? mask.category(from.name) : t("cat.new");
   const about =
     n !== undefined && was
       ? `${t("header.torrents", { count: n, n: count(n) })}, ${t(`nav.${was.mode}`)}`
@@ -108,7 +110,7 @@ export function Editor(props: {
     <>
       {failed.value && (
         <p role="alert" class="w-full text-[0.8125rem] text-bad wrap-anywhere">
-          {failed.value}
+          {t("cat.not_saved", { reason: failed.value })}
         </p>
       )}
       {was && (
@@ -222,11 +224,11 @@ function Fields(props: { draft: CategoryDraft; put: Put; tried: boolean; was: st
             <option value="">{t("cat.nowhere")}</option>
             {/* One that is gone stays shown: saving must not drop it unseen. */}
             {draft.next && !homes.includes(draft.next) && (
-              <option value={draft.next}>{t("cat.next_gone", { name: draft.next })}</option>
+              <option value={draft.next}>{t("cat.next_gone", { name: mask.category(draft.next) })}</option>
             )}
             {homes.map((name) => (
               <option key={name} value={name}>
-                {name}
+                {mask.category(name)}
               </option>
             ))}
           </select>
@@ -258,7 +260,7 @@ function Engines(props: { draft: CategoryDraft; put: Put; targets: readonly Targ
   const list = useRef<HTMLUListElement>(null);
   const nameOf = (key: string) => {
     const known = props.targets.find((x) => x.target === key);
-    return known?.node ? t("cat.on_node", { engine: known.engine, node: known.node }) : (known?.engine ?? key);
+    return known?.node ? t("cat.on_node", { engine: known.engine, node: mask.node(known.node) }) : (known?.engine ?? key);
   };
   const others = props.targets.filter((x) => x.role === draft.mode && !chosen.includes(x.target)).map((x) => x.target);
   const far = chosen.length > 0 && chosen.every((key) => props.targets.find((x) => x.target === key)?.node);
@@ -324,7 +326,7 @@ function Engines(props: { draft: CategoryDraft; put: Put; targets: readonly Targ
           {chosen.length
             ? t(chosen.length > 1 ? "cat.engines_order" : "cat.engines_single")
             : t(spread ? "cat.engines_all" : "cat.engines_role", { role: t(`nav.${draft.mode}`), engine: draft.mode })}
-          {props.away.length > 0 && ` ${t("cat.engines_away", { count: props.away.length, nodes: props.away.join(", ") })}`}
+          {props.away.length > 0 && ` ${t("cat.engines_away", { count: props.away.length, nodes: props.away.map(mask.node).join(", ") })}`}
           {far && ` ${t("cat.engines_far")}`}
           {props.unread && <span class="block pt-1 text-bad">{t("cat.engines_unread")}</span>}
         </p>

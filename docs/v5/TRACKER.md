@@ -57,7 +57,7 @@ find something missing.
 | Add torrent button | doing | https://github.com/Kheopsian/Hydranos/pull/336 | A "+" on phones |
 | Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |
 | Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
-| Private mode | todo | | Called Incognito in v4 |
+| Private mode | done | https://github.com/Kheopsian/Hydranos/pull/366 | Called Incognito in v4. Kept on the server |
 | Units, hidden tabs, landing page | todo | | Not in the design |
 | Startup progress, startup pause, launch notices | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Progress done, not drawn in the design |
 | Restart needed banner | todo | | |

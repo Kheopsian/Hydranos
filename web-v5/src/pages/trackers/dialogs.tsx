@@ -3,6 +3,7 @@ import { useId } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
 import { bareHost, hide, hostTyped, setFamily, setPasskey, smallOnes, type Tracker, trackers } from "../../state/announce";
+import { mask } from "../../state/private";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { TextInput } from "../../ui/text-input";
@@ -60,7 +61,7 @@ export function HideDialog({ trackers, onClose }: { trackers: readonly Tracker[]
           {wrong
             ? t("trackers.hide_wrong")
             : hosts.length
-              ? hosts.slice(0, NAMED).map(bareHost).join(", ") +
+              ? hosts.slice(0, NAMED).map((h) => mask.tracker(bareHost(h))).join(", ") +
                 (hosts.length > NAMED ? ` ${t("trackers.hide_more", { n: count(hosts.length - NAMED) })}` : "")
               : t("trackers.hide_nothing")}
         </p>
@@ -134,7 +135,7 @@ export function AddDialog({ onClose }: { onClose: (host?: string) => void }) {
             autofocus
           />
           <p id={`${id}-hint`} class={`pt-1 text-xs ${noHost ? "text-bad" : "text-muted"}`}>
-            {noHost ? t("trackers.host_wrong") : host && host !== typed.value.trim() ? t("trackers.host_read", { host }) : ""}
+            {noHost ? t("trackers.host_wrong") : host && host !== typed.value.trim() ? t("trackers.host_read", { host: mask.tracker(host) }) : ""}
           </p>
         </div>
         <div>

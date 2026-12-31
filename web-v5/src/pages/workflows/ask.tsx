@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { mask } from "../../state/private";
 import { type Action, deletes, Moved, type Ran, remove, runNow, type Workflow } from "../../state/workflows";
 import { count } from "../../format";
 import { Dialog, DialogButton } from "../../ui/dialog";
@@ -9,7 +10,7 @@ export function DeleteDialog({ workflow, onClose }: { workflow: Workflow; onClos
   const { busy, failed, reason, run } = useSaving();
   return (
     <Dialog
-      title={t("wf.delete_title", { name: workflow.name })}
+      title={t("wf.delete_title", { name: mask.title(workflow.name) })}
       onClose={() => onClose(false)}
       footer={
         <>
@@ -45,7 +46,7 @@ export function RunDialog({ workflow, onClose }: { workflow: Workflow; onClose: 
     });
   return (
     <Dialog
-      title={t("wf.run_title", { name: workflow.name })}
+      title={t("wf.run_title", { name: mask.title(workflow.name) })}
       onClose={() => onClose(null)}
       footer={
         <>

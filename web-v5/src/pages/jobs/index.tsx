@@ -6,7 +6,8 @@ import { status } from "../../api/stream";
 import { bytes, count, moment, percent } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
-import { active, canStop, ended, failureOf, type Job, jobsUnread, MOST, movesFiles, nameOf, placeOf, readJobs, stopJob, unsettled } from "../../state/jobs";
+import { active, canStop, ended, failureOf, type Job, jobsUnread, MOST, movesFiles, called, placeOf, readJobs, stopJob, unsettled } from "../../state/jobs";
+import { mask } from "../../state/private";
 import { linkTo } from "../../state/route";
 import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
@@ -153,7 +154,7 @@ function To({ job, class: more = "" }: { job: Job; class?: string }) {
   return (
     <span class={`flex min-w-0 items-start gap-1.5 text-muted ${more}`}>
       <ArrowRight size={14} aria-label={t("jobs.to")} class="mt-0.5 shrink-0" />
-      <span class="min-w-0 wrap-anywhere">{to}</span>
+      <span class="min-w-0 wrap-anywhere">{movesFiles(job) ? mask.folder(to) : mask.node(to)}</span>
     </span>
   );
 }
@@ -164,7 +165,7 @@ function Failed({ job, open, onRetry }: { job: Job; open: boolean; onRetry: () =
     <article class="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-bad/50 bg-surface px-4 py-3">
       <CircleAlert size={20} aria-hidden="true" class="shrink-0 self-start text-bad" />
       <div class="min-w-0 flex-1 basis-60 wrap-anywhere">
-        <h3 class="text-[0.9375rem] font-semibold">{t(movesFiles(job) ? "jobs.not_moved" : "jobs.broke", { name: nameOf(job) })}</h3>
+        <h3 class="text-[0.9375rem] font-semibold">{t(movesFiles(job) ? "jobs.not_moved" : "jobs.broke", { name: called(job) })}</h3>
         <p>
           <Reason job={job} />
           {failureOf(job).unmoved && ` ${t("jobs.unmoved")}`}
@@ -199,12 +200,12 @@ function Active({ job, onStop, onStopped }: { job: Job; onStop: () => void; onSt
       : waits
         ? t("jobs.queued")
         : state === "waiting"
-          ? t("jobs.waits_node", { node: job.params?.node ?? "?", share: percent(share) })
+          ? t("jobs.waits_node", { node: mask.node(job.params?.node ?? "?"), share: percent(share) })
           : percent(share);
   return (
     <li class="grid items-center gap-x-6 gap-y-2 border-t border-line px-4 py-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,18rem)_6rem] @5xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)_7rem_6rem]">
       <div class="min-w-0">
-        <p class="text-sm font-semibold wrap-anywhere">{nameOf(job)}</p>
+        <p class="text-sm font-semibold wrap-anywhere">{called(job)}</p>
         <To job={job} class="text-xs" />
       </div>
       <div class="min-w-0">
@@ -214,7 +215,7 @@ function Active({ job, onStop, onStopped }: { job: Job; onStop: () => void; onSt
         </p>
         <div
           role="progressbar"
-          aria-label={nameOf(job)}
+          aria-label={called(job)}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.floor(share * 100)}
@@ -230,7 +231,7 @@ function Active({ job, onStop, onStopped }: { job: Job; onStop: () => void; onSt
           <button
             type="button"
             aria-disabled={busy.value}
-            aria-label={t("jobs.stop_name", { name: nameOf(job) })}
+            aria-label={t("jobs.stop_name", { name: called(job) })}
             // Nothing was done yet: nothing to ask.
             onClick={async () => {
               if (!waits) return onStop();
@@ -266,7 +267,7 @@ function Ended({ job }: { job: Job }) {
       <div class="min-w-0">
         <p class="text-sm wrap-anywhere">
           {mark && job.state !== "done" && <span class="text-muted">{t(mark.label)} </span>}
-          {nameOf(job)}
+          {called(job)}
         </p>
         {job.state === "failed" && (
           <p class="text-xs text-bad wrap-anywhere">
@@ -301,7 +302,7 @@ function Stop({ job, onClose }: { job: Job; onClose: (done?: boolean) => void })
         </>
       }
     >
-      <p class="font-semibold wrap-anywhere">{nameOf(job)}</p>
+      <p class="font-semibold wrap-anywhere">{called(job)}</p>
       <p class="pt-2">{t(job.type === "handoff" ? "jobs.stop_handoff" : job.type === "tracker_rehost" ? "jobs.stop_tracker" : "jobs.stop_move")}</p>
       {failed.value && (
         <p role="alert" class="pt-3 text-bad wrap-anywhere">

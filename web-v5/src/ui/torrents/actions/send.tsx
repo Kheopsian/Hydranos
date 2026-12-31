@@ -3,8 +3,9 @@ import { useEffect } from "preact/hooks";
 import { status } from "../../../api/stream";
 import { count } from "../../../format";
 import { type Key, t } from "../../../i18n";
+import { mask } from "../../../state/private";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
-import { type Kind, type Node, nodes, nodesUnread, readNodes, type Target, targets } from "../../../state/send";
+import { drawn, type Kind, type Node, nodes, nodesUnread, readNodes, type Target, targets } from "../../../state/send";
 import { run } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
 import { MENU_ITEM } from "../../menu";
@@ -35,7 +36,7 @@ export function SendChoice(props: { picks: TorrentPicks; close: () => void; ask:
     ? [t(nodesUnread.value ? "send.unread" : "send.reading")]
     : [
         !some.length && t("send.nowhere"),
-        down.length > 0 && t("send.down", { count: down.length, names: down.join(", ") }),
+        down.length > 0 && t("send.down", { count: down.length, names: down.map(mask.node).join(", ") }),
       ];
   return (
     <>
@@ -49,7 +50,7 @@ export function SendChoice(props: { picks: TorrentPicks; close: () => void; ask:
                 {mine.map((target) => (
                   <li key={target.label}>
                     <button type="button" onClick={() => press(target)} class={MENU_ITEM}>
-                      <span class="min-w-0 flex-1 truncate">{target.label}</span>
+                      <span class="min-w-0 flex-1 truncate">{drawn(target)}</span>
                     </button>
                   </li>
                 ))}
@@ -76,7 +77,7 @@ export function LeaveDialog(props: { picks: TorrentPicks; selection: Selection; 
   };
   return (
     <Dialog
-      title={t("send.leave_title", { count: n, n: count(n), to: target.label })}
+      title={t("send.leave_title", { count: n, n: count(n), to: drawn(target) })}
       onClose={onClose}
       footer={
         <>
@@ -90,7 +91,7 @@ export function LeaveDialog(props: { picks: TorrentPicks; selection: Selection; 
       }
     >
       <div class="flex flex-col gap-2">
-        <p>{t("send.leave_hint", { node: target.params.node ?? "" })}</p>
+        <p>{t("send.leave_hint", { node: mask.node(target.params.node ?? "") })}</p>
         {stopped && <p class="font-semibold">{t("send.leave_stopped")}</p>}
         {selection.by === "filters" && <p>{t("send.leave_here")}</p>}
         <p class="text-muted">{t("send.leave_late")}</p>

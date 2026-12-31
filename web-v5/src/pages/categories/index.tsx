@@ -7,6 +7,7 @@ import { t } from "../../i18n";
 import { held, type Orphan, orphans, readCategories } from "../../state/categories";
 import { every } from "../../state/drain";
 import { categories, type Category, homesIn, unread } from "../../state/labels";
+import { mask } from "../../state/private";
 import { byRole, ROLES } from "../../state/roles";
 import { useUnsaved } from "../../ui/unsaved";
 import { DeleteDialog } from "./delete";
@@ -19,7 +20,8 @@ const keyOf = (subject: Subject) => (subject === "new" ? "" : subject.name);
 export function Categories() {
   useEffect(() => every(readCategories, 60_000), []);
   const open = useSignal<Subject | null>(null);
-  const late = useSignal("");
+  /** Told again at each drawing: private mode can change it. */
+  const late = useSignal<(() => string) | null>(null);
   const deleting = useSignal<string | null>(null);
   const page = useRef<HTMLDivElement>(null);
   const known = categories.value;
@@ -27,7 +29,7 @@ export function Categories() {
   const { setChanged, unlessKept, question } = useUnsaved();
   const show = (subject: Subject) => {
     if (open.value && keyOf(open.value) === keyOf(subject)) return;
-    late.value = "";
+    late.value = null;
     unlessKept(() => (open.value = subject));
   };
   const close = (name = open.value ? keyOf(open.value) : "") => {
@@ -61,7 +63,7 @@ export function Categories() {
         )}
         {late.value && (
           <p role="alert" class="text-[0.8125rem] text-bad wrap-anywhere">
-            {late.value}
+            {late.value()}
           </p>
         )}
         {known ? (
@@ -85,7 +87,7 @@ export function Categories() {
           onDelete={(name) => (deleting.value = name)}
           onLeave={() => unlessKept(close)}
           onSaved={close}
-          onLate={(problem) => (late.value = problem)}
+          onLate={(said) => (late.value = said)}
         />
       )}
       {deleting.value !== null && (
@@ -163,8 +165,8 @@ function Line(props: { category: Category; homes: readonly string[]; fed: boolea
   const lost = goes && !props.homes.includes(goes);
   const after = goes
     ? lost
-      ? t("cat.next_gone", { name: goes })
-      : goes
+      ? t("cat.next_gone", { name: mask.category(goes) })
+      : mask.category(goes)
     : t(category.mode === "race" ? "cat.nowhere" : category.transit && props.fed ? "cat.transits" : "cat.stays");
   return (
     <tr
@@ -178,11 +180,11 @@ function Line(props: { category: Category; homes: readonly string[]; fed: boolea
           aria-current={here || undefined}
           class="block w-full cursor-pointer truncate text-left text-sm font-semibold"
         >
-          {category.name}
+          {mask.category(category.name)}
         </button>
         <p class="truncate text-xs text-muted">
           {goes ? <span class={`md:hidden ${lost ? "text-warn" : ""}`}>{t("cat.then", { category: after })}</span> : null}
-          <span class={goes ? "max-md:hidden" : ""}>{category.save_path}</span>
+          <span class={goes ? "max-md:hidden" : ""}>{mask.folder(category.save_path)}</span>
         </p>
       </td>
       <td class="px-2 max-md:hidden">
@@ -207,13 +209,13 @@ function Lost(props: { orphan: Orphan; onAdopt: () => void; onDelete: () => void
   return (
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warn/60 bg-surface px-4 py-3 text-[0.8125rem]">
       <div class="min-w-0 flex-1 basis-50">
-        <p class="text-sm font-semibold wrap-anywhere">{t("cat.lost", { name })}</p>
+        <p class="text-sm font-semibold wrap-anywhere">{t("cat.lost", { name: mask.category(name) })}</p>
         <p class="text-muted">{t("cat.lost_hint", { count: torrents, n: count(torrents) })}</p>
       </div>
-      <button type="button" data-name={name} aria-label={t("cat.adopt_named", { name })} onClick={props.onAdopt} class={button}>
+      <button type="button" data-name={name} aria-label={t("cat.adopt_named", { name: mask.category(name) })} onClick={props.onAdopt} class={button}>
         {t("cat.adopt")}
       </button>
-      <button type="button" aria-label={t("cat.delete_label_named", { name })} onClick={props.onDelete} class={button}>
+      <button type="button" aria-label={t("cat.delete_label_named", { name: mask.category(name) })} onClick={props.onDelete} class={button}>
         {t("cat.delete_label")}
       </button>
     </div>

@@ -3,6 +3,7 @@ import { useEffect, useId, useRef } from "preact/hooks";
 import { status } from "../../api/stream";
 import { named, t } from "../../i18n";
 import { categories } from "../../state/labels";
+import { mask } from "../../state/private";
 import { type Doing, DOINGS, newDoing, type Wrong } from "../../state/workflows";
 import { Folder } from "../../ui/folder";
 import { TextInput } from "../../ui/text-input";
@@ -111,7 +112,8 @@ function With(props: { id: string; doing: Doing; label: string; invalid: boolean
       {...marks}
       name={t("torrent.category")}
       value={doing.to || null}
-      options={known.map((c) => ({ value: c.name, label: c.name }))}
+      masked={mask.category}
+      options={known.map((c) => ({ value: c.name, label: mask.category(c.name) }))}
       onChange={(to) => set({ to })}
       class={grow}
     />

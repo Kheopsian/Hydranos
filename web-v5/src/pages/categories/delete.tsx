@@ -2,6 +2,7 @@ import { useSignal } from "@preact/signals";
 import { t } from "../../i18n";
 import { deleteCategory } from "../../state/categories";
 import { categories } from "../../state/labels";
+import { mask } from "../../state/private";
 import { Dialog, DialogButton } from "../../ui/dialog";
 
 /** Delete a category, or a label that has none any more. */
@@ -24,7 +25,7 @@ export function DeleteDialog({ name, onClose }: { name: string; onClose: (done: 
   };
   return (
     <Dialog
-      title={t(real ? "cat.delete_title" : "cat.delete_label_title", { name })}
+      title={t(real ? "cat.delete_title" : "cat.delete_label_title", { name: mask.category(name) })}
       onClose={() => onClose(false)}
       footer={
         <>
@@ -40,7 +41,7 @@ export function DeleteDialog({ name, onClose }: { name: string; onClose: (done: 
       <div class="flex flex-col gap-2 text-[0.8125rem]">
         <p>{t("cat.delete_body")}</p>
         {senders.length > 0 && (
-          <p class="text-warn">{t("cat.delete_senders", { count: senders.length, names: senders.join(", ") })}</p>
+          <p class="text-warn">{t("cat.delete_senders", { count: senders.length, names: senders.map(mask.category).join(", ") })}</p>
         )}
         {real && <p class="text-muted">{t("cat.delete_rules")}</p>}
         {failed.value && (

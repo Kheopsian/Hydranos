@@ -21,6 +21,7 @@ import {
   type Volume,
 } from "../../state/add";
 import { categories, readLabels, unread } from "../../state/labels";
+import { mask } from "../../state/private";
 import { Dialog, DialogButton } from "../dialog";
 import { dragging } from "./drop";
 import { Magnets } from "./magnets";
@@ -136,7 +137,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
             <option value="">{t(categories.value || unread.value ? "add.no_category" : "add.reading")}</option>
             {known.map(({ name }) => (
               <option key={name} value={name}>
-                {name}
+                {mask.category(name)}
               </option>
             ))}
           </select>
@@ -235,7 +236,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
                 <FileIcon size={16} class="shrink-0 text-muted" aria-hidden="true" />
               )}
               <span class="min-w-0">
-                <span class="block truncate text-[0.8125rem] font-semibold">{meta?.name ?? file.name}</span>
+                <span class="block truncate text-[0.8125rem] font-semibold">{mask.name(meta?.name ?? file.name)}</span>
                 <span class={`block text-xs ${wrong ? "text-bad" : "text-muted"}`}>
                   {wrong
                     ? t(`add.${wrong}`)
@@ -247,7 +248,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
             </button>
             <button
               type="button"
-              aria-label={t("add.leave_out", { name: meta?.name ?? file.name })}
+              aria-label={t("add.leave_out", { name: mask.name(meta?.name ?? file.name) })}
               data-out
               onClick={() => {
                 next.current = i;
@@ -263,7 +264,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
               <ul>
                 {meta.files.slice(0, LISTED).map((f, at) => (
                   <li key={at} class="flex gap-3 py-0.5">
-                    <span class="min-w-0 flex-1 wrap-anywhere">{f.path}</span>
+                    <span class="min-w-0 flex-1 wrap-anywhere">{mask.file(f.path)}</span>
                     <span class="shrink-0 text-muted tabular-nums">{bytes(f.size)}</span>
                   </li>
                 ))}
@@ -273,7 +274,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
               )}
               <p class="pt-1 wrap-anywhere text-muted">
                 {meta.private && `${t("add.private")} `}
-                {meta.trackers.length ? t("add.trackers", { hosts: meta.trackers.join(", ") }) : t("add.no_trackers")}
+                {meta.trackers.length ? t("add.trackers", { hosts: meta.trackers.map(mask.tracker).join(", ") }) : t("add.no_trackers")}
               </p>
             </div>
           )}
@@ -297,8 +298,11 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
   );
 }
 
-const nameOf = (engine: string) =>
-  engine === "race" ? t("nav.race") : engine === "hoard" ? t("nav.hoard") : engine.replace(":", ": ");
+function nameOf(engine: string): string {
+  if (engine === "race" || engine === "hoard") return t(`nav.${engine}`);
+  const [node, there] = engine.split(":");
+  return node && there ? `${mask.node(node)}: ${there}` : engine;
+}
 
 /** Said before Add is pressed. */
 function Where(props: {
@@ -324,7 +328,7 @@ function Where(props: {
   const free = folder === null || engines.some(isAway) ? null : freeAt(folder, volumes);
   const short = !props.there && free !== null && size > free;
   const words = [
-    then && t("add.then", { category: then }),
+    then && t("add.then", { category: mask.category(then) }),
     short
       ? t("add.short", { size: bytes(size), free: bytes(free) })
       : free !== null && t(files.length > 1 && props.known ? "add.size_free" : "add.free", { size: bytes(size), free: bytes(free) }),
@@ -336,7 +340,7 @@ function Where(props: {
         <p class="text-[0.8125rem] font-semibold">
           {folder === null
             ? t(engines.length > 1 ? "add.goes_one_of_nodes" : "add.goes_node", { engine: nameOf(only), engines: names })
-            : t(engines.length > 1 ? "add.goes_one_of" : "add.goes", { engine: nameOf(only), engines: names, folder })}
+            : t(engines.length > 1 ? "add.goes_one_of" : "add.goes", { engine: nameOf(only), engines: names, folder: mask.folder(folder) })}
         </p>
         <p class={`text-xs empty:hidden ${short ? "text-bad" : "text-muted"}`}>{words.filter(Boolean).join(" ")}</p>
       </div>
@@ -378,7 +382,7 @@ function Options(props: { choice: Choice; ready: boolean; set: (next: Partial<Ch
             id={`${id}-folder`}
             value={choice.folder}
             onInput={(folder) => set({ folder })}
-            placeholder={fallback || t("add.from_category")}
+            placeholder={mask.folder(fallback ?? "") || t("add.from_category")}
             class="w-full md:h-9"
           />
         </div>

@@ -5,9 +5,10 @@ import { status } from "../../api/stream";
 import { bytes, percent } from "../../format";
 import { t } from "../../i18n";
 import { freeAt, type Volume } from "../../state/add";
-import { failureOf, graduateAgain, HardLinks, inFolderOf, type Job, nameOf, placeOf, readJobsAnew } from "../../state/jobs";
+import { failureOf, graduateAgain, HardLinks, inFolderOf, type Job, called, nameOf, placeOf, readJobsAnew } from "../../state/jobs";
 import { asRead, type Category } from "../../state/labels";
 import { libraries } from "../../state/libraries";
+import { mask } from "../../state/private";
 import { run as runOn } from "../../state/tasks";
 import { DialogButton } from "../../ui/dialog";
 import { Folder } from "../../ui/folder";
@@ -18,7 +19,14 @@ import { Side } from "../../ui/side";
 export function Reason({ job }: { job: Job }) {
   const { room, reason: of } = failureOf(job);
   if (room) return <>{t("jobs.no_room", { need: bytes(room.need), free: bytes(room.free) })}</>;
-  return of ? <span lang="en">{`${of.charAt(0).toUpperCase()}${of.slice(1)}${/[.?!)]$/.test(of) ? "" : "."}`}</span> : <>{t("jobs.no_reason")}</>;
+  if (!of) return <>{t("jobs.no_reason")}</>;
+  // The reason can name what only the job holds: met first, it is masked there too.
+  const { node, category } = job.params ?? {};
+  mask.name(nameOf(job));
+  if (node) mask.node(node);
+  if (category) mask.category(category);
+  const said = mask.text(of);
+  return <span lang="en">{`${said.charAt(0).toUpperCase()}${said.slice(1)}${/[.?!)]$/.test(said) ? "" : "."}`}</span>;
 }
 
 /** A move that failed, to the same folder once there is room, or to another one. */
@@ -80,7 +88,7 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
   return (
     <Side
       form
-      title={nameOf(job)}
+      title={called(job)}
       about={job.total_bytes ? bytes(job.total_bytes) : undefined}
       onClose={() => onClose()}
       footer={
@@ -119,10 +127,10 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
             {free === null ? t("jobs.folder_hint") : t(tight ? "jobs.tight" : "add.free", { free: bytes(free) })}
           </p>
         </div>
-        {category && !withIt && <p class="text-muted">{t("jobs.no_category", { category })}</p>}
+        {category && !withIt && <p class="text-muted">{t("jobs.no_category", { category: mask.category(category) })}</p>}
         {failed.value && (
           <p role="alert" class="text-bad wrap-anywhere">
-            {reason.value}
+            {mask.text(reason.value)}
           </p>
         )}
         {disks.length > 0 && (
@@ -131,7 +139,7 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
             {disks.map(({ paths, free = 0, total = 0 }) => (
               <div key={paths[0]}>
                 <p class="flex flex-wrap justify-between gap-x-3">
-                  <span class="wrap-anywhere">{paths.join(", ")}</span>
+                  <span class="wrap-anywhere">{paths.map(mask.folder).join(", ")}</span>
                   <span class="text-muted tabular-nums">{t("jobs.free_of", { free: bytes(free), total: bytes(total) })}</span>
                 </p>
                 <div role="img" aria-label={t("jobs.full", { share: percent(1 - free / total) })} class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-raised">

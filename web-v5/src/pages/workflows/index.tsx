@@ -4,6 +4,7 @@ import { count, moment } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
 import { readLabels } from "../../state/labels";
+import { mask } from "../../state/private";
 import { asksLinks, type Deed, deeds, MAX_DEEDS, readWorkflows, turn, type Workflow, workflows, workflowsFailed } from "../../state/workflows";
 import { useSaving } from "../../ui/saving";
 import { Toggle } from "../../ui/switch";
@@ -22,7 +23,8 @@ export function Workflows() {
   const open = useSignal<Workflow | "new" | null>(null);
   const deleting = useSignal<Workflow | null>(null);
   /** Said on the page, as the form is closed by then. */
-  const late = useSignal("");
+  /** Told again at each drawing: private mode can change it. */
+  const late = useSignal<(() => string) | null>(null);
   const page = useRef<HTMLDivElement>(null);
   const { setChanged, unlessKept, question } = useUnsaved();
   const gone = deleting.value;
@@ -31,7 +33,7 @@ export function Workflows() {
 
   const show = (subject: Workflow | "new") => {
     if (open.value && here === (subject === "new" ? "" : subject.id)) return;
-    late.value = "";
+    late.value = null;
     unlessKept(() => (open.value = subject));
   };
   const close = (id = here ?? "") => {
@@ -61,7 +63,7 @@ export function Workflows() {
           )}
           {late.value && (
             <p role="alert" class="text-[0.8125rem] text-bad wrap-anywhere">
-              {late.value}
+              {late.value()}
             </p>
           )}
           {known ? (
@@ -89,7 +91,7 @@ export function Workflows() {
           onDelete={(w) => (deleting.value = w)}
           onLeave={() => unlessKept(close)}
           onSaved={close}
-          onLate={(problem) => (late.value = problem)}
+          onLate={(said) => (late.value = said)}
         />
       )}
       {gone && (
@@ -130,11 +132,11 @@ function Line({ workflow, here, onOpen }: { workflow: Workflow; here: boolean; o
           onClick={onOpen}
           class="min-w-0 flex-1 cursor-pointer py-2.5 pl-4 text-left text-xs text-muted -outline-offset-2 hover:text-text"
         >
-          <span class="block truncate text-sm font-semibold text-text">{name}</span>
+          <span class="block truncate text-sm font-semibold text-text">{mask.title(name)}</span>
           <span class="block truncate">{does(workflow.then)}</span>
           <span class="block truncate tabular-nums">{runs(workflow)}</span>
         </button>
-        <Toggle on={on} name={t("wf.switch", { name })} onChange={(to) => void flip(to)} />
+        <Toggle on={on} name={t("wf.switch", { name: mask.title(name) })} onChange={(to) => void flip(to)} />
       </div>
       {problem && <p class="px-4 pb-2.5 text-xs text-bad wrap-anywhere">{t("wf.problem", { reason: problem })}</p>}
       {failed.value && (
@@ -176,14 +178,14 @@ function Deeds({ deeds }: { deeds: readonly Deed[] }) {
           {shown.slice(0, most.value).map((d) => (
             <li key={`${d.at}${d.info_hash}${d.action}${d.workflow_name}`} class="border-t border-line px-4 py-2">
               <p class="flex gap-3">
-                <span class="min-w-0 flex-1 truncate" title={d.torrent_name}>
-                  {d.torrent_name || d.workflow_name}
+                <span class="min-w-0 flex-1 truncate" title={mask.name(d.torrent_name)}>
+                  {mask.name(d.torrent_name) || mask.title(d.workflow_name)}
                 </span>
                 <span class="shrink-0 text-xs leading-5 text-muted tabular-nums">{moment(d.at)}</span>
               </p>
               <p class={`text-xs wrap-anywhere ${d.outcome === "failed" ? "text-bad" : "text-muted"}`}>
                 {told(d)}
-                {d.torrent_name && <span class="block truncate text-muted">{d.workflow_name}</span>}
+                {d.torrent_name && <span class="block truncate text-muted">{mask.title(d.workflow_name)}</span>}
               </p>
             </li>
           ))}

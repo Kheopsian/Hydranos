@@ -9,6 +9,7 @@ import { Toggle } from "../../ui/switch";
 import { TextInput } from "../../ui/text-input";
 import { Pick } from "../../ui/value-fields";
 import { Setting } from "./section";
+import { mask } from "../../state/private";
 
 /** Without accents or capitals. */
 const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -119,7 +120,7 @@ function Field({ of }: { of: One }) {
   const note = wrong
     ? t(`config.wrong_${wrong}`, { n: (wrong === "high" ? about.most : about.least) ?? 0 })
     : !of.fixed && "value" in result && result.value !== value
-      ? t("config.was", { value: shownAs(of, value) || t("config.empty") })
+      ? t("config.was", { value: (typeof value === "string" && !about.choices ? mask.hidden(value) : shownAs(of, value)) || t("config.empty") })
       : waiting.value.includes(of.id)
         ? t("config.waits")
         : "";
@@ -137,7 +138,7 @@ function Field({ of }: { of: One }) {
       {of.fixed ? (
         <span class="text-right">
           <output id={id} class="font-mono text-xs wrap-anywhere">
-            {of.fixed}
+            {mask.hidden(of.fixed)}
           </output>
           <span class="block text-xs text-muted">{t("config.list")}</span>
         </span>
@@ -151,6 +152,7 @@ function Field({ of }: { of: One }) {
           value={String(draft)}
           describedby={said}
           invalid={wrong !== null}
+          decimal={typeof value === "number"}
           onInput={set}
           class={typeof value === "number" ? "w-24 text-right tabular-nums" : "w-56 max-w-full"}
         />

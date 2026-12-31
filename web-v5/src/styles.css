@@ -82,6 +82,11 @@
     line-height: 1.25rem;
   }
 
+  /* Private mode: what a field holds shows as dots. Not figures, nor what one looks for. */
+  [data-private] :is(input:not([type="search"], [role="combobox"], [inputmode="decimal"], [inputmode="numeric"], [type="number"], [type="datetime-local"]), textarea) {
+    -webkit-text-security: disc;
+  }
+
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;

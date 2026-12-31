@@ -4,6 +4,7 @@ import { useEffect, useId, useRef } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
 import { isSecure, type Node, type NodeDraft, nodeDraft, nodes, NodeTaken, type NodeWrong, problemOf, saveNode, testNode, wrongNode } from "../../state/nodes";
+import { mask } from "../../state/private";
 import { phone } from "../../state/screen";
 import { BUTTON } from "../../ui/button";
 import { DialogButton } from "../../ui/dialog";
@@ -100,7 +101,7 @@ export function NodeForm(props: {
   return (
     <Side
       form={!node}
-      title={was.current?.name ?? t("nodes.connect_title")}
+      title={(was.current && mask.node(was.current.name)) ?? t("nodes.connect_title")}
       onClose={props.onLeave}
       footer={
         <>
@@ -150,7 +151,7 @@ export function NodeForm(props: {
               {testing.busy.value
                 ? t("nodes.testing")
                 : testing.failed.value
-                  ? testing.reason.value
+                  ? mask.text(testing.reason.value)
                   : found
                     ? found.online
                       ? t("nodes.answers", { version: found.version ?? "", engines: (found.engines ?? []).join(", "), count: found.torrents ?? 0, n: count(found.torrents ?? 0) })

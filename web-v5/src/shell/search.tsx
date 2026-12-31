@@ -7,6 +7,7 @@ import { bytes, count, decimal } from "../format";
 import { t } from "../i18n";
 import { activity } from "../state/activity";
 import { libraries } from "../state/libraries";
+import { mask } from "../state/private";
 import { linkTo, openTorrent, page } from "../state/route";
 import { ROLES } from "../state/roles";
 import { torrentSearch } from "../state/search";
@@ -106,7 +107,7 @@ function Finder({ leave, page }: { leave: () => void; page?: boolean }) {
                 <>
                   <MarkIcon mark={activity(hit.row).mark} size={14} />
                   <span class="min-w-0 flex-1">
-                    <span class="block truncate font-semibold">{hit.row.name}</span>
+                    <span class="block truncate font-semibold">{mask.name(hit.row.name)}</span>
                     <span class="block truncate text-xs text-muted">
                       {t("torrent.size_ratio", {
                         size: bytes(hit.row.total_size),

@@ -2,7 +2,9 @@ import { useSignal } from "@preact/signals";
 import { language, languageFrom, languages, t } from "../../i18n";
 import { save, settings } from "../../state/settings";
 import { theme, themes } from "../../theme";
+import { isPrivate, setPrivate } from "../../state/private";
 import { Select } from "../../ui/select";
+import { Switch } from "../../ui/switch";
 import { Section } from "./section";
 
 export function Interface() {
@@ -26,6 +28,7 @@ export function Interface() {
         options={languages}
         onChange={(v) => change("language", v)}
       />
+      <Switch label={t("private.name")} hint={t("private.hint")} on={isPrivate.value} onChange={(on) => void setPrivate(on)} />
       <p role="alert" class="text-bad empty:hidden">
         {refused.value.length > 0 && t("config.not_saved")}
       </p>

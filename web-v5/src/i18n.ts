@@ -1,6 +1,7 @@
 import { effect, signal } from "@preact/signals";
 import i18next from "i18next";
 import en from "./locales/en.json";
+import { isPrivate, mask } from "./state/private";
 import { saved, settings } from "./state/settings";
 
 /** Every language Hydranos ships, by its own name. */
@@ -97,8 +98,15 @@ export async function followLanguage(): Promise<void> {
 /** The text of a name the daemon gives. It can have some this interface does not know. */
 export const named = (key: string, otherwise: string) => (i18next.exists(key) ? t(key as Key) : otherwise);
 
+/** Values that hold what the daemon, a node or a tracker wrote. */
+const WRITTEN = ["reason", "why", "error", "message", "about"];
+
 export function t(key: Key, values: Record<string, string | number | boolean> = {}): string {
   // Read so that a component redraws when the language changes.
   void language.value;
+  if (isPrivate.value) {
+    values = { ...values };
+    for (const name of WRITTEN) if (typeof values[name] === "string") values[name] = mask.text(values[name]);
+  }
   return i18next.t(key as string, values) as string;
 }

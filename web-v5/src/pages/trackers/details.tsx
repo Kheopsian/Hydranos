@@ -4,6 +4,7 @@ import { bytes, count, decimal, NONE, speed } from "../../format";
 import { t } from "../../i18n";
 import { acknowledge, hide, type Tracker, uploadOf } from "../../state/announce";
 import { every } from "../../state/drain";
+import { mask } from "../../state/private";
 import type { Point } from "../../state/roles";
 import { DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -29,7 +30,7 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
   ];
   return (
     <Side
-      title={tracker.name}
+      title={mask.called(tracker.host, tracker.name)}
       about={[
         t("header.torrents", { count: torrents, n: count(torrents) }),
         ...(seedSize ? [t("trackers.seeding", { size: bytes(seedSize) })] : []),
@@ -62,12 +63,12 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
           ))}
           <p class="col-span-full -mt-1 text-xs text-muted">{t("trackers.first_only")}</p>
         </dl>
-        <Upload host={host} name={tracker.name} />
+        <Upload host={host} name={mask.called(tracker.host, tracker.name)} />
         {tracker.figures.length > 1 && <ByEngine tracker={tracker} />}
         <Settings tracker={tracker} />
       </div>
-      {leaving.value && <MoveDialog host={host} name={tracker.name} onClose={() => (leaving.value = false)} />}
-      {reading.value && <ErrorsDialog host={host} name={tracker.name} onClose={() => (reading.value = false)} />}
+      {leaving.value && <MoveDialog host={host} name={mask.called(tracker.host, tracker.name)} onClose={() => (leaving.value = false)} />}
+      {reading.value && <ErrorsDialog host={host} name={mask.called(tracker.host, tracker.name)} onClose={() => (reading.value = false)} />}
     </Side>
   );
 }

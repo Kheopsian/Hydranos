@@ -4,6 +4,7 @@ import { count, moment } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
 import { addList, ban, type Ban, changeIpFilter, dropList, ipFilter, isSource, type ListStatus, listsOf, readIpFilter, readListsAgain, shownSource, unban } from "../../state/ip-filter";
+import { mask } from "../../state/private";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
 import { Switch } from "../../ui/switch";
@@ -89,7 +90,7 @@ export function IpFilterSection() {
         }
       >
         {lists.map(({ source, read }) => (
-          <Line key={source} name={shownSource(source)} about={<Reading read={read} on={settings.enabled} />} busy={busy.value} onRemove={() => act(() => dropList(source))} />
+          <Line key={source} name={mask.url(shownSource(source))} about={<Reading read={read} on={settings.enabled} />} busy={busy.value} onRemove={() => act(() => dropList(source))} />
         ))}
         {!lists.length && <p class="border-t border-line py-3 text-muted">{t("ip.no_list")}</p>}
         <Setting name={t("ip.again")} labels="ip-again">
@@ -122,7 +123,7 @@ export function IpFilterSection() {
         {[...now.bans]
           .sort((a, b) => b.added_at - a.added_at)
           .map((b) => (
-            <Line key={b.ip} name={b.ip} about={aboutBan(b)} busy={busy.value} onRemove={() => act(() => unban(b.ip))} />
+            <Line key={b.ip} name={mask.address(b.ip)} about={aboutBan(b)} busy={busy.value} onRemove={() => act(() => unban(b.ip))} />
           ))}
         {!now.bans.length && <p class="border-t border-line py-3 text-muted">{t("ip.no_ban")}</p>}
       </Block>
@@ -132,7 +133,7 @@ export function IpFilterSection() {
   );
 }
 
-const aboutBan = ({ reason, added_at }: Ban) => (reason ? t("ip.why", { reason, when: moment(added_at) }) : moment(added_at));
+const aboutBan = ({ reason, added_at }: Ban) => (reason ? t("ip.why", { reason: mask.hidden(reason), when: moment(added_at) }) : moment(added_at));
 
 function Reading({ read, on }: { read?: ListStatus; on: boolean }) {
   if (!on) return <>{t("ip.not_used")}</>;

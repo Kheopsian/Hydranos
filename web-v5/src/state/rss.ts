@@ -2,6 +2,7 @@ import { signal } from "@preact/signals";
 import { api, send as ask } from "../api/client";
 import { inOrder } from "./order";
 import type { RssRule } from "./rss-rules";
+import { isPrivate, mask } from "./private";
 
 /** One feed of /api/rss. */
 export interface Feed {
@@ -96,6 +97,8 @@ export interface FeedDraft {
 }
 /** As it is read: "a / b / Name". */
 export const shownPath = (path: string) => path.split("\\").join(" / ");
+/** What a feed is called, to draw. */
+export const feedName = (path: string) => (isPrivate.value ? mask.title(path) : shownPath(path));
 /** "a\b\Name" is Name in a\b. */
 export const splitPath = (path: string) => {
   const at = path.lastIndexOf("\\");
