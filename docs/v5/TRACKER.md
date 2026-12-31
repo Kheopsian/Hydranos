@@ -85,7 +85,7 @@ find something missing.
 | Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Not kept after a reload |
 | Select several, select all matching | doing | https://github.com/Kheopsian/Hydranos/pull/328 | |
 | Bulk action progress | doing | https://github.com/Kheopsian/Hydranos/pull/328 | Lost on a reload of the page |
-| Storage volumes | doing | https://github.com/Kheopsian/Hydranos/pull/340 | Race disks of this node, over the Race list. The Hoard volumes are still to do |
+| Storage volumes | doing | https://github.com/Kheopsian/Hydranos/pull/340, https://github.com/Kheopsian/Hydranos/pull/364 | |
 | Race drain per volume, with history | doing | https://github.com/Kheopsian/Hydranos/pull/340 | "Drain now" asks first |
 
 ## Torrent actions
