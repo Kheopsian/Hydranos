@@ -1477,7 +1477,12 @@ pub async fn download(
         .ok()
         .and_then(|s| s.rss_articles(feed_id).ok())
         .and_then(|arts| arts.into_iter().find(|a| a.guid == guid))
-        .ok_or_else(|| AddError::Refused(format!("no article {guid:?} in feed {feed_id}")))?;
+        // Its id can be its address, with a passkey in it.
+        .ok_or_else(|| {
+            AddError::Refused(format!(
+                "feed {feed_id} does not hold this article any more"
+            ))
+        })?;
     let exits = Exits::new(state);
     let res = add_article(state, &exits, &a, category, save_path, "", paused, None).await;
     record(state, "(manual)", &a, &res);
