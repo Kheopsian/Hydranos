@@ -81,8 +81,32 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build:
+  # The v5 interface, built once: every archive carries the same files.
+  ui:
     needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: web-v5/package.json
+      - name: Build the interface
+        working-directory: web-v5
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ui
+          path: web-v5/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [meta, ui]
     strategy:
       # One architecture failing must not cancel the other: a fail-fast matrix
       # turned a broken arm64 build into a release with no Linux tarball at all.
@@ -102,6 +126,10 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.inputs.tag || github.ref_name }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui
+          path: web-v5/dist
 
       # The engine is built against musl so the tarball is a static binary.
       # Built against the runner's glibc it inherited that glibc's symbol
@@ -137,6 +165,7 @@ jobs:
             -v "$PWD/.cargo-home":/cargo-home \
             -e CARGO_HOME=/cargo-home \
             -e RUSTFLAGS="--cfg tokio_unstable" \
+            -e HYDRANOS_REQUIRE_UI=1 \
             rust:alpine@sha256:557a94c82b485a14b569120e00867267108c734efe33f10cc31ca0cd5dd1eca9 sh -c '
               set -e
               apk add --no-cache build-base musl-dev cmake perl
@@ -209,13 +238,18 @@ jobs:
           retention-days: 1
 
   build-windows:
-    needs: meta
+    needs: [meta, ui]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui
+          path: web-v5/dist
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch of the action; the compiler is pinned below
@@ -250,6 +284,8 @@ jobs:
         working-directory: typhon-engine
         env:
           RUSTFLAGS: "--cfg tokio_unstable"
+          # An archive without the interface is a failed build.
+          HYDRANOS_REQUIRE_UI: "1"
         run: cargo build --release --locked --bin hydranos --bin hydranos-update
 
       # The image job learned this the hard way: building an artefact proves
