@@ -133,7 +133,7 @@ find something missing.
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
 | Categories: list and form | doing | https://github.com/Kheopsian/Hydranos/pull/342 | Beside the list. Folders are suggested as you type |
-| Workflows: list, editor, preview, activity | todo | | |
+| Workflows: list, editor, preview, activity | doing | https://github.com/Kheopsian/Hydranos/pull/345 | |
 | RSS: feeds, articles, rules | todo | | |
 | Trackers: figures, chart, errors | doing | https://github.com/Kheopsian/Hydranos/pull/343 | |
 | Trackers: passkeys, moving host, hidden trackers | doing | https://github.com/Kheopsian/Hydranos/pull/344 | |

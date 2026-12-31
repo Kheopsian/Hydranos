@@ -12,6 +12,8 @@ export function Side(props: {
   onClose: () => void;
   /** It is there to be filled in: its first field takes the focus. */
   form?: boolean;
+  /** It takes the room there is, and the list has a width of its own. */
+  roomy?: boolean;
   footer?: ComponentChildren;
   children: ComponentChildren;
 }) {
@@ -38,7 +40,7 @@ export function Side(props: {
         // A dialog opened from here closes alone.
         if (e.key === "Escape" && !(e.target as Element).closest("dialog")) onClose();
       }}
-      class="sticky top-0 flex max-h-[calc(100dvh-7rem)] w-111 shrink-0 flex-col overflow-hidden rounded-xl border border-line-strong bg-surface outline-none"
+      class={`sticky top-0 flex max-h-[calc(100dvh-7rem)] flex-col overflow-hidden ${props.roomy ? "min-w-0 flex-1" : "w-111 shrink-0"} rounded-xl border border-line-strong bg-surface outline-none`}
     >
       <header class="flex items-start gap-2 pt-4 pr-2 pb-3 pl-5">
         <div class="min-w-0 flex-1">
