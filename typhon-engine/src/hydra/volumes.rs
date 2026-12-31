@@ -487,6 +487,8 @@ pub fn device_of(p: &Path) -> Option<u64> {
 /// A save path can point at a directory that has not been created yet; that is
 /// not a reason to lose the torrent from its volume.
 pub fn device_of_nearest(p: &Path) -> Option<u64> {
+    #[cfg(test)]
+    LOOKED_UP.with_borrow_mut(|l| l.push(p.to_path_buf()));
     let mut cur = p;
     loop {
         if let Some(dev) = device_of(cur) {
@@ -494,6 +496,35 @@ pub fn device_of_nearest(p: &Path) -> Option<u64> {
         }
         cur = cur.parent()?;
     }
+}
+
+/// `device_of_nearest` for one walk of a catalogue, asking the system once per
+/// distinct path: hundreds of torrents share a few save folders, and one answer
+/// costs over a millisecond on Windows.
+///
+/// ⚠ Made for one walk and dropped with it, never kept: a disk mounted or
+/// removed later changes the answer.
+#[derive(Default)]
+pub struct DeviceLookup {
+    seen: HashMap<PathBuf, Option<u64>>,
+}
+
+impl DeviceLookup {
+    pub fn nearest(&mut self, p: &Path) -> Option<u64> {
+        if let Some(dev) = self.seen.get(p) {
+            return *dev;
+        }
+        let dev = device_of_nearest(p);
+        self.seen.insert(p.to_path_buf(), dev);
+        dev
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every path this thread asked `device_of_nearest` about.
+    pub(crate) static LOOKED_UP: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Bytes used, total and available on the filesystem holding `path`.
@@ -545,9 +576,10 @@ pub fn discover(
     cfg: &crate::config::RaceDrain,
 ) -> Vec<Volume> {
     let mut by_dev: HashMap<u64, (PathBuf, Tally)> = HashMap::new();
+    let mut devices = DeviceLookup::default();
     for t in manager.all() {
         let path = t.save_path.read().clone();
-        let Some(dev) = device_of_nearest(&path) else {
+        let Some(dev) = devices.nearest(&path) else {
             continue;
         };
         let entry = by_dev
@@ -584,12 +616,13 @@ pub fn volume_at(
     target: &Path,
     cfg: &crate::config::RaceDrain,
 ) -> Option<Volume> {
-    let dev = device_of_nearest(target)?;
+    let mut devices = DeviceLookup::default();
+    let dev = devices.nearest(target)?;
     let mount = mount_point_of(target);
     let mut tally = Tally::default();
     for t in manager.all() {
         let path = t.save_path.read().clone();
-        if device_of_nearest(&path) == Some(dev) {
+        if devices.nearest(&path) == Some(dev) {
             tally.add(&t);
         }
     }
