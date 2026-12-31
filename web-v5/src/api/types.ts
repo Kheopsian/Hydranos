@@ -31,10 +31,24 @@ export interface Engine {
   figures: { ratio_uploaded: number | null; ratio_base: number | null };
 }
 
+/** How the machine does. The counters of the read cache are since the start. */
+export interface Performance {
+  /** The disks and the cache of ZFS were looked at. */
+  measured: boolean;
+  zfs: boolean;
+  has_iowait?: boolean;
+  iowait_pct: number;
+  arc_hit_rate_pct: number;
+  arc_miss_per_sec: number;
+  arc_size_bytes: number;
+  read_cache?: { hits: number; reads: number; prefetch_issued: number; prefetch_wasted: number; bytes: number; budget_bytes: number };
+}
+
 export interface Status {
   version: string;
   uptime: number;
   engines: Engine[];
+  performance?: Performance;
   /** The most one request with .torrent files can hold. */
   upload_limit_bytes?: number;
   day_uploaded: number;
@@ -66,10 +80,12 @@ export interface Sample {
   ts: number;
   race_upload_rate: number;
   hoard_upload_rate: number;
+  race_peers?: number;
+  hoard_peers?: number;
 }
 
 /** /api/benchmark/engines: the engines beyond `race` and `hoard`, by id. */
-export type EngineSamples = Record<string, { ts: number; upload_rate: number }[]>;
+export type EngineSamples = Record<string, { ts: number; upload_rate: number; peers?: number }[]>;
 
 export interface NetworkEngines {
   exits: string[];
