@@ -151,7 +151,7 @@ find something missing.
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
 | Account: password, API key | doing | https://github.com/Kheopsian/Hydranos/pull/355 | |
-| All settings: search, advanced, save, reset | todo | | |
+| All settings: search, advanced, save, reset | doing | https://github.com/Kheopsian/Hydranos/pull/356 | |
 | Network per engine | todo | | |
 | WireGuard | todo | | |
 | IP filter and bans | todo | | |
