@@ -4,6 +4,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { bytes, count, percent } from "../../format";
 import { t } from "../../i18n";
 import { type Drain, drains, drainsFailed, every, held, type RaceDisk, readDrains } from "../../state/drain";
+import { mask } from "../../state/private";
 import { DrainDialog } from "./dialog";
 
 const LOOK_MS = 10_000;
@@ -48,7 +49,7 @@ export function RaceDisks() {
           const jam = held.value.get(disk.id);
           return (
             <li key={disk.id} class="flex flex-wrap items-center gap-x-3 border-t border-line px-3.5 py-1 first:border-t-0">
-              <span class="max-w-full truncate text-sm font-semibold">{disk.id}</span>
+              <span class="max-w-full truncate text-sm font-semibold">{mask.folder(disk.id)}</span>
               <Gauge disk={disk} class="w-37.5 max-md:order-last max-md:mb-2 max-md:w-full" />
               <span class="font-semibold tabular-nums">{percent(disk.used_pct / 100)}</span>
               <span class="text-muted tabular-nums">{t("drain.free", { size: bytes(disk.free) })}</span>
@@ -63,7 +64,7 @@ export function RaceDisks() {
               </span>
               <button
                 type="button"
-                aria-label={t("drain.edit_of", { disk: disk.id })}
+                aria-label={t("drain.edit_of", { disk: mask.folder(disk.id) })}
                 onClick={() => (editing.value = disk.id)}
                 class="h-11 cursor-pointer font-semibold text-accent hover:underline max-md:ml-auto md:h-8"
               >

@@ -7,6 +7,7 @@ import { bytes, count, decimal, moment, percent, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import { activity } from "../../state/activity";
 import type { Place } from "../../state/detail";
+import { mask } from "../../state/private";
 import { countOf, has, type TorrentPicks } from "../../state/selection";
 import { REACH, type SortKey, type TorrentList } from "../../state/list";
 import { full, phone, wide } from "../../state/screen";
@@ -35,8 +36,8 @@ const COLUMNS: readonly Column[] = [
       return (
         <span class="flex items-center gap-2.5">
           <MarkIcon mark={mark} size={14} />
-          <span class="min-w-0 truncate text-sm font-semibold text-text" title={row.name}>
-            {row.name}
+          <span class="min-w-0 truncate text-sm font-semibold text-text" title={mask.name(row.name)}>
+            {mask.name(row.name)}
           </span>
         </span>
       );
@@ -53,7 +54,7 @@ const COLUMNS: readonly Column[] = [
     sort: "tracker_host",
     ascending: true,
     class: "w-40 hidden lg:table-cell",
-    cell: (row) => row.tracker_host,
+    cell: (row) => mask.tracker(row.tracker_host),
   },
   {
     label: "torrent.category",
@@ -61,12 +62,12 @@ const COLUMNS: readonly Column[] = [
     ascending: true,
     // The filter panel takes its room between the two widths.
     class: "w-28 hidden lg:table-cell wide:hidden full:table-cell",
-    cell: (row) => row.category,
+    cell: (row) => mask.category(row.category),
   },
   {
     label: "torrent.tags",
     class: "w-28 hidden full:table-cell",
-    cell: (row) => row.tags?.join(", "),
+    cell: (row) => row.tags?.map(mask.tag).join(", "),
   },
   {
     label: "torrent.seeds",
@@ -140,7 +141,7 @@ function PhoneRow({ row }: { row: Torrent }) {
     <>
       <MarkIcon mark={mark} size={16} />
       <div class="min-w-0 flex-1">
-        <p class="truncate font-semibold">{row.name}</p>
+        <p class="truncate font-semibold">{mask.name(row.name)}</p>
         <p class={`truncate text-xs ${fault ? "text-bad" : "text-muted"}`}>
           {fault
             ? `${text}, ${size}`

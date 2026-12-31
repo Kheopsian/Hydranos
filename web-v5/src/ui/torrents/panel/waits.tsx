@@ -3,6 +3,7 @@ import { usePolled } from "../../../api/poll";
 import { lap, moment } from "../../../format";
 import { t } from "../../../i18n";
 import { atLeastOne } from "../../../state/detail";
+import { mask } from "../../../state/private";
 import { readWaits, type Stand, type Wait } from "../../../state/workflows";
 import { condition, current, does, span } from "../../workflow-words";
 import { Note } from "./parts";
@@ -21,7 +22,7 @@ export function Waits({ hash, engine }: { hash: string; engine: string }) {
       <ul class="divide-y divide-line">
         {data.workflows.map((wait) => (
           <li key={wait.id} class="flex flex-col gap-1 py-2.5 first:pt-1">
-            <p class="font-semibold wrap-anywhere">{wait.name}</p>
+            <p class="font-semibold wrap-anywhere">{mask.title(wait.name)}</p>
             <p class="text-muted wrap-anywhere">{does(wait.then)}</p>
             <p>{when(wait, data.computed_at)}</p>
             <ul class="flex flex-col gap-1.5 pt-1">

@@ -1,5 +1,6 @@
 import { bytes, figure, lap, moment, NONE, speed } from "../format";
 import { named, t } from "../i18n";
+import { mask } from "../state/private";
 import { type Action, amountOf, type Deed, DURATIONS, lengthOf, type Stand, type Workflow } from "../state/workflows";
 
 /** "15 min": a length of time as the daemon writes it. */
@@ -20,7 +21,7 @@ export const does = (actions: readonly Action[] | null) =>
   (actions ?? [])
     .map((a) => {
       const type = a.type === "delete" && a.with_files ? "delete_with_files" : a.type;
-      const about = a.to || a.tags?.join(", ");
+      const about = a.to ? mask.value(a.type === "move_files" ? "folder" : "category", a.to) : a.tags?.map(mask.tag).join(", ");
       const name = named(`wf.do_${type}`, type);
       return about ? t("wf.about", { name, about }) : name;
     })
@@ -56,13 +57,13 @@ function than({ field, value, kind }: Stand): string {
     case "bool":
       return yesNo(value === "true");
     default:
-      return NAMED.includes(field) && value ? named(`wf.value.${value}`, value) : said(value);
+      return NAMED.includes(field) && value ? named(`wf.value.${value}`, value) : said(mask.value(field, value));
   }
 }
 /** "Ratio is at least 1" */
 export function condition(stand: Stand): string {
   const { field, op, tag, for_secs, due, negated } = stand;
-  const about = named(`wf.field_${field}`, field) + (tag ? ` (${tag})` : "");
+  const about = named(`wf.field_${field}`, field) + (tag ? ` (${mask.tag(tag)})` : "");
   const text = `${about} ${named(`wf.op_${op}`, op)} ${than(stand)}`;
   // Once it counts, how far it is says the same.
   const lasting = for_secs && due === undefined && field !== "tag_age" ? t("wf.wait_for", { condition: text, time: span(for_secs) }) : text;
@@ -78,7 +79,7 @@ export function current({ field, current: is, kind }: Stand): string {
     return kind === "percent" ? percent(is) : figure(is);
   }
   const value = Array.isArray(is) ? is.join(", ") : is;
-  return NAMED.includes(field) && value ? named(`wf.value.${value}`, value) : said(value);
+  return NAMED.includes(field) && value ? named(`wf.value.${value}`, value) : said(mask.value(field, value));
 }
 /** "7 d", or "10 d 2 h" for what is no whole number of minutes. */
 export const span = (seconds: number) => (seconds % 60 ? lap(seconds) : spell(lengthOf(seconds)));

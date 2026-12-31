@@ -3,6 +3,7 @@ import { type Key, t } from "../../../i18n";
 import type { Mark } from "../../../state/activity";
 import type { TorrentList } from "../../../state/list";
 import { type Family, type Field, type Filter, type Filters, held, NONE, options } from "../../../state/filters";
+import { mask } from "../../../state/private";
 
 /** One value to filter on. */
 export interface Choice {
@@ -75,6 +76,7 @@ function nameOf(field: Field, value: string): string {
   if (fixed) return t(fixed.label);
   const none = value === NONE && field in NAMES ? NAMES[field as Family].none : undefined;
   if (none) return t(none);
+  if (field === "tracker" || field === "category" || field === "tag") return mask[field](value);
   // A whole hash says nothing more than its start.
   return field === "search" && /^[0-9a-f]{40,}$/i.test(value) ? `${value.slice(0, 12)}…` : value;
 }

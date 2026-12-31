@@ -5,6 +5,7 @@ import { status } from "../api/stream";
 import { t } from "../i18n";
 import type { Category } from "./labels";
 import { type Metainfo, metainfo } from "./metainfo";
+import { mask } from "./private";
 import { watch } from "./tasks";
 
 export interface AddedFile {
@@ -217,6 +218,8 @@ const isThere = ({ file }: AddedFile) =>
 async function sendFiles(files: readonly AddedFile[], fields: Fields, { say, lost }: Report): Promise<void> {
   // One that is gone from the disk would take the others with it.
   const there = await Promise.all(files.map(isThere));
+  // What is told of them is masked when it is drawn, by the names met before.
+  for (const { file, meta } of files) [file.name, meta?.name ?? ""].forEach(mask.name);
   const group = files.filter((_, i) => there[i]);
   for (const { file } of files.filter((_, i) => !there[i])) say("failed", 1, t("add.gone", { name: file.name }));
   if (!group.length) return;
@@ -238,6 +241,7 @@ async function sendFiles(files: readonly AddedFile[], fields: Fields, { say, los
 }
 
 async function sendLink(link: string, fields: Fields, { say, lost }: Report): Promise<void> {
+  if (/[?&]dn=/i.test(link)) mask.name(nameOf(link));
   try {
     const got = await api<{ status?: string; node?: string }>("/api/torrents", {
       method: "POST",

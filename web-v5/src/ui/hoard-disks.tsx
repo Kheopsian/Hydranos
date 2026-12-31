@@ -5,6 +5,7 @@ import { bytes, percent } from "../format";
 import { t } from "../i18n";
 import { type Disk, diskName, disks, disksFailed, readDisks } from "../state/disks";
 import { every } from "../state/drain";
+import { mask } from "../state/private";
 import { phone } from "../state/screen";
 
 const EVERY_MS = 30_000;
@@ -42,7 +43,7 @@ function One({ disk }: { disk: Disk }) {
   const { available, used = 0, total = 0, free = 0 } = disk;
   const share = total ? Math.min(1, used / total) : 0;
   const full = share >= FULL;
-  const name = diskName(disk);
+  const name = mask.folder(diskName(disk));
   return (
     <li class="min-w-0 py-1">
       <p class="flex items-baseline gap-2">

@@ -3,6 +3,7 @@ import { useEffect, useId, useRef } from "preact/hooks";
 import { count } from "../../../format";
 import { t } from "../../../i18n";
 import { hostOf } from "../../../state/detail";
+import { mask } from "../../../state/private";
 import { countOf, engineOf, type Picked, type Selection, type TorrentPicks } from "../../../state/selection";
 import { complain, run } from "../../../state/tasks";
 import { asText, asTiers, isAnnounce, passkeysOf, readTiers, saveTiers, type Tiers } from "../../../state/trackers";
@@ -29,7 +30,7 @@ function useTiers(row: Picked) {
 export function TrackerChoice({ row, close, edit }: { row: Picked; close: () => void; edit: () => void }) {
   const tiers = useTiers(row);
   const keys = passkeysOf(tiers ?? []).map(({ host, key }) => ({
-    label: t("tracker.passkey", { host }),
+    label: t("tracker.passkey", { host: mask.tracker(host) }),
     text: key,
     secret: true,
   }));
@@ -95,7 +96,7 @@ export function TrackersDialog({ row, picks, onClose }: { row: Picked; picks: To
   };
   return (
     <Dialog
-      title={t("tracker.edit_title", { name: row.name })}
+      title={t("tracker.edit_title", { name: mask.name(row.name) })}
       onClose={onClose}
       footer={
         <>
@@ -113,7 +114,7 @@ export function TrackersDialog({ row, picks, onClose }: { row: Picked; picks: To
       ) : (
         <>
           <label for={id} class="mb-1 block text-[0.8125rem] font-semibold">
-            {t("tracker.addresses", { engine: engineOf(row) ?? row.agent })}
+            {t("tracker.addresses", { engine: engineOf(row) ?? mask.node(row.agent) })}
           </label>
           <textarea
             ref={box}
@@ -140,7 +141,7 @@ export function TrackersDialog({ row, picks, onClose }: { row: Picked; picks: To
         </>
       )}
       <p role="alert" class="mt-2 text-[0.8125rem] wrap-anywhere text-bad empty:hidden">
-        {trouble.value}
+        {mask.text(trouble.value)}
       </p>
     </Dialog>
   );

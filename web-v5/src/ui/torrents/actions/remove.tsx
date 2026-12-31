@@ -2,6 +2,7 @@ import { useSignal } from "@preact/signals";
 import { TriangleAlert } from "lucide-preact";
 import { count } from "../../../format";
 import { t } from "../../../i18n";
+import { mask } from "../../../state/private";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { run } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
@@ -47,7 +48,7 @@ export function RemoveDialog(props: {
   };
   return (
     <Dialog
-      title={one ? t("remove.title_named", { name: one.name }) : t("remove.title", { count: n, n: count(n) })}
+      title={one ? t("remove.title_named", { name: mask.name(one.name) }) : t("remove.title", { count: n, n: count(n) })}
       onClose={onClose}
       footer={
         <>

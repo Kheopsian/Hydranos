@@ -1,5 +1,6 @@
 import { useId } from "preact/hooks";
 import { t } from "../i18n";
+import { isPrivate, mask } from "../state/private";
 import { amountOf, DURATIONS, SIZES, type Wrong } from "../state/workflows";
 import { TextInput } from "./text-input";
 
@@ -88,7 +89,7 @@ export function Pick(props: {
         </option>
       )}
       {none && <option value="">{none}</option>}
-      {lost && <option value={value}>{t("wf.lost", { name: value })}</option>}
+      {lost && <option value={value}>{t("wf.lost", { name: mask.text(value) })}</option>}
       {options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
@@ -113,7 +114,7 @@ export function Suggest(props: {
     <>
       <TextInput list={id} name={props.name} value={props.value} invalid={props.invalid} describedby={props.describedby} onInput={props.onChange} class={props.class} />
       <datalist id={id}>
-        {props.options.map((value) => (
+        {!isPrivate.value && props.options.map((value) => (
           <option key={value} value={value} />
         ))}
       </datalist>

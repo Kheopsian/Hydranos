@@ -4,6 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { t } from "../../../i18n";
 import { categories, readLabels, tags, type Ticked, unread, worn } from "../../../state/labels";
+import { mask } from "../../../state/private";
 import type { TorrentPicks } from "../../../state/selection";
 import { run, tasks } from "../../../state/tasks";
 import { MENU_ITEM } from "../../menu";
@@ -78,14 +79,14 @@ export function CategoryChoice({ picks, close }: { picks: TorrentPicks; close: (
             <li key={name}>
               <button
                 type="button"
-                title={folder || undefined}
+                title={mask.folder(folder) || undefined}
                 // Without a folder, there is nowhere to move the files.
                 disabled={busy || off || (moves.value && !folder)}
                 onClick={() => pick(name)}
                 class={MENU_ITEM}
               >
                 <Tick on={on} />
-                <span class="min-w-0 flex-1 truncate">{name || t("filter.no_category")}</span>
+                <span class="min-w-0 flex-1 truncate">{mask.category(name) || t("filter.no_category")}</span>
                 {on === true && <span class="sr-only">{t("label.current")}</span>}
                 {folder && mode !== picks.view && (
                   <span class="text-xs font-normal text-muted">{t("label.other_engine")}</span>
@@ -161,7 +162,7 @@ export function TagChoice({ picks }: { picks: TorrentPicks }) {
                   class={MENU_ITEM}
                 >
                   <Tick on={state(tag)} />
-                  <span class="min-w-0 flex-1 truncate">{tag}</span>
+                  <span class="min-w-0 flex-1 truncate">{mask.tag(tag)}</span>
                 </button>
               </li>
             ))}

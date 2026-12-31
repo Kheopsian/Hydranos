@@ -10,6 +10,7 @@ import { t } from "../../../i18n";
 import { activity } from "../../../state/activity";
 import { type Place, readDetail, rowOf } from "../../../state/detail";
 import { torrentFiles } from "../../../state/files";
+import { mask } from "../../../state/private";
 import { huge, phone } from "../../../state/screen";
 import { engineOf, onePick, type TorrentPicks } from "../../../state/selection";
 import { Buttons } from "../actions/bar";
@@ -120,7 +121,7 @@ function Inside({ picks, at, onClose }: Props) {
         {detail?.torrent_error && (
           <div class="rounded-lg bg-alert p-3 text-on-alert">
             <p class="font-semibold">{t("panel.cannot_read")}</p>
-            {detail.torrent_error_msg && <p class="wrap-anywhere">{detail.torrent_error_msg}</p>}
+            {detail.torrent_error_msg && <p class="wrap-anywhere">{mask.text(detail.torrent_error_msg)}</p>}
             <p>{t(row?.files_absent ? "panel.disk_back" : "panel.restore")}</p>
           </div>
         )}
@@ -167,7 +168,7 @@ function Title({ row, onClose }: { row: Torrent | null; onClose: () => void }) {
     <header class="flex shrink-0 items-start gap-1 pt-3 pr-2 pb-3.5 pl-4.5 max-md:border-b max-md:border-line max-md:pb-2 max-md:pl-1 huge:pt-5 huge:pl-6">
       {phone.value && leave}
       <div class="min-w-0 flex-1 pt-1.5">
-        <h2 class="text-base leading-5.5 font-semibold wrap-anywhere huge:text-lg">{row?.name ?? t("panel.label")}</h2>
+        <h2 class="text-base leading-5.5 font-semibold wrap-anywhere huge:text-lg">{row ? mask.name(row.name) : t("panel.label")}</h2>
         {now && (
           <p class={`flex items-center gap-1.5 pt-0.5 ${tone(now.mark)}`}>
             <MarkIcon mark={now.mark} size={14} />

@@ -4,6 +4,7 @@ import type { Torrent } from "../../api/types";
 import { count, lap, NONE, percent, speed } from "../../format";
 import { t } from "../../i18n";
 import type { TorrentList } from "../../state/list";
+import { mask } from "../../state/private";
 import { opened, openTorrent } from "../../state/route";
 import { phone } from "../../state/screen";
 import { secondsLeft, underWay } from "../../state/running";
@@ -89,8 +90,8 @@ function Line({ row }: { row: Torrent }) {
       class={`h-11 cursor-pointer border-t border-line md:h-8.5 ${here ? "bg-raised" : "hover:bg-raised/60"}`}
     >
       <td class="px-3.5">
-        <button type="button" aria-current={here || undefined} title={row.name} class="block w-full cursor-pointer truncate text-left font-semibold">
-          {row.name}
+        <button type="button" aria-current={here || undefined} title={mask.name(row.name)} class="block w-full cursor-pointer truncate text-left font-semibold">
+          {mask.name(row.name)}
         </button>
       </td>
       <td class="px-2">

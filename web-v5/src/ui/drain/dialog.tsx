@@ -21,6 +21,7 @@ import {
   savePolicy,
   wrongMarks,
 } from "../../state/drain";
+import { mask } from "../../state/private";
 import { Dialog, DialogButton } from "../dialog";
 import { Switch } from "../switch";
 import { TextInput } from "../text-input";
@@ -61,7 +62,7 @@ export function DrainDialog({ disk, gone, onClose }: { disk: RaceDisk; gone: boo
   const jam = held.value.get(disk.id);
   return (
     <Dialog
-      title={t("drain.title", { disk: disk.id })}
+      title={t("drain.title", { disk: mask.folder(disk.id) })}
       onClose={onClose}
       footer={
         <>
@@ -309,7 +310,7 @@ function Done({ disk }: { disk: RaceDisk }) {
           <ul class="pt-1 pb-3">
             {leaving.map((g) => (
               <li key={g.info_hash} class="flex items-baseline justify-between gap-4 py-0.75">
-                <span class="truncate">{g.name || g.info_hash}</span>
+                <span class="truncate">{mask.name(g.name || g.info_hash)}</span>
                 <span class="shrink-0 text-muted tabular-nums">
                   {g.state === "queued"
                     ? t("drain.queued")

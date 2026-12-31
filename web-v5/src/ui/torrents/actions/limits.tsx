@@ -17,6 +17,7 @@ import {
   readLimits,
   readOrder,
 } from "../../../state/limits";
+import { mask } from "../../../state/private";
 import { countOf, engineOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { run, tasks } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
@@ -135,7 +136,7 @@ export function LimitDialog(props: {
     <Dialog
       title={t("task.about", {
         action: t(KINDS[kind].title),
-        about: one?.name ?? t("limit.torrents", { count: n, n: count(n) }),
+        about: (one && mask.name(one.name)) ?? t("limit.torrents", { count: n, n: count(n) }),
       })}
       onClose={onClose}
       footer={

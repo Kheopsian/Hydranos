@@ -3,6 +3,7 @@ import { Check } from "lucide-preact";
 import { useEffect, useRef } from "preact/hooks";
 import { t } from "../../../i18n";
 import type { Picked } from "../../../state/selection";
+import { isPrivate } from "../../../state/private";
 import { copy } from "../../copy";
 import { MENU_ITEM } from "../../menu";
 
@@ -28,7 +29,7 @@ export function CopyLines({ lines, close }: { lines: readonly Line[]; close: () 
       <ul>
         {lines.map(({ label, text, secret }, i) => (
           <li key={i}>
-            <button type="button" title={secret ? undefined : text} onClick={() => void press(i, text)} class={MENU_ITEM}>
+            <button type="button" title={secret || isPrivate.value ? undefined : text} onClick={() => void press(i, text)} class={MENU_ITEM}>
               <span class="min-w-0 flex-1 truncate">{label}</span>
               {done.value?.ok && done.value.at === i && <Check size={15} class="text-accent" aria-hidden="true" />}
             </button>

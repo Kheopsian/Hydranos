@@ -1,6 +1,7 @@
 import { X } from "lucide-preact";
 import { bytes, count } from "../format";
 import { type Key, t } from "../i18n";
+import { isPrivate, mask } from "../state/private";
 import { type Asked, cancel, dismiss, questions, type Task, tasks } from "../state/tasks";
 import { Dialog, DialogButton } from "../ui/dialog";
 
@@ -71,8 +72,17 @@ function account(task: Task): string {
     .join(", ");
 }
 
-const name = ({ action, about }: Pick<Task, "action" | "about">) =>
-  about ? t("task.about", { action: t(NAMES[action]), about }) : t(NAMES[action]);
+/** What it is about. A tag or a folder can be new: only its place says what it is. */
+function aboutOf({ about, params = {}, action }: Named): string {
+  if (!about || !isPrivate.value) return about ?? "";
+  if (params.category === about) return mask.category(about);
+  if (params.location === about) return mask.folder(about);
+  if (action === "tags") return mask.tag(about);
+  if (action === "trackers") return mask.name(about);
+  return params.node && params.engine ? `${mask.node(String(params.node))}: ${params.engine}` : mask.text(about);
+}
+type Named = Pick<Task, "action" | "about"> & Partial<Pick<Task, "params">>;
+const name = (of: Named) => (of.about ? t("task.about", { action: t(NAMES[of.action]), about: aboutOf(of) }) : t(NAMES[of.action]));
 
 function Card({ task }: { task: Task }) {
   const { total, done, finished } = task;
@@ -80,7 +90,7 @@ function Card({ task }: { task: Task }) {
   return (
     <li class="pointer-events-auto rounded-xl border border-line-strong bg-raised p-3 pr-1.5 shadow-lg">
       <div class="flex items-center gap-2">
-        <p class="min-w-0 flex-1 truncate font-semibold" title={task.about}>
+        <p class="min-w-0 flex-1 truncate font-semibold" title={aboutOf(task) || undefined}>
           {name(task)}
         </p>
         {finished ? (
@@ -114,13 +124,13 @@ function Card({ task }: { task: Task }) {
       <p class="pr-2 text-[0.8125rem] text-muted">{account(task)}</p>
       {trouble && (
         <p class="pr-2 text-[0.8125rem] wrap-anywhere text-bad">
-          {task.uncancelled && !task.trouble ? t("task.uncancelled", { why: trouble }) : trouble}
+          {task.uncancelled && !task.trouble ? t("task.uncancelled", { why: trouble }) : mask.text(trouble)}
         </p>
       )}
       {task.errors.length > 0 && (
         <ul class="mt-1 pr-2 text-xs wrap-anywhere text-bad">
           {task.errors.slice(0, SHOWN).map((e, i) => (
-            <li key={i}>{e}</li>
+            <li key={i}>{mask.text(e)}</li>
           ))}
           {Math.max(task.failed, task.errors.length) > SHOWN && (
             <li>{t("task.more", { n: count(Math.max(task.failed, task.errors.length) - SHOWN) })}</li>
@@ -177,7 +187,7 @@ export function Tasks() {
       <p class="sr-only" role="status">
         {tasks.value
           .filter((task) => task.finished)
-          .map((task) => `${name(task)}: ${account(task)} ${task.trouble ?? ""}`)
+          .map((task) => `${name(task)}: ${account(task)} ${mask.text(task.trouble ?? "")}`)
           .join(". ")}
       </p>
       {asked && <Question key={asked} asked={asked} />}

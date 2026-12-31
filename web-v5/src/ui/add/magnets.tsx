@@ -12,6 +12,7 @@ import {
   waitOf,
   watchMagnets,
 } from "../../state/magnets";
+import { mask } from "../../state/private";
 
 function say(magnet: Magnet): string {
   if (magnet.state === "failed") return t("magnet.failed", { why: magnet.error });
@@ -44,15 +45,15 @@ export function Magnets({ spare }: { spare: string }) {
           <li key={magnet.info_hash} onFocusIn={() => (held.current = i)} class="flex items-center border-t border-line pl-3 first:border-t-0">
             <MagnetIcon size={16} class="shrink-0 text-muted" aria-hidden="true" />
             <div class="min-w-0 flex-1 py-1.5 pl-2.5">
-              <p class="truncate text-[0.8125rem] font-semibold" title={magnet.name}>
-                {magnet.name}
+              <p class="truncate text-[0.8125rem] font-semibold" title={mask.name(magnet.name)}>
+                {mask.name(magnet.name)}
               </p>
               <p class={`text-xs wrap-anywhere ${magnet.state === "failed" ? "text-bad" : "text-muted"}`}>{say(magnet)}</p>
             </div>
             {magnet.state === "failed" && (
               <button
                 type="button"
-                aria-label={t("magnet.retry", { name: magnet.name })}
+                aria-label={t("magnet.retry", { name: mask.name(magnet.name) })}
                 title={t("magnet.retry_short")}
                 onClick={() => void retryMagnet(magnet)}
                 class={BUTTON}
@@ -63,7 +64,7 @@ export function Magnets({ spare }: { spare: string }) {
             <button
               type="button"
               data-out
-              aria-label={t("magnet.forget", { name: magnet.name })}
+              aria-label={t("magnet.forget", { name: mask.name(magnet.name) })}
               title={t("magnet.forget_short")}
               onClick={() => void forgetMagnet(magnet)}
               class={BUTTON}
@@ -74,7 +75,7 @@ export function Magnets({ spare }: { spare: string }) {
         ))}
       </ul>
       <p role="alert" class="mt-1 text-xs text-bad empty:hidden">
-        {magnetTrouble.value ?? (magnetsUnread.value && t("magnet.unread"))}
+        {(magnetTrouble.value && mask.text(magnetTrouble.value)) ?? (magnetsUnread.value && t("magnet.unread"))}
       </p>
     </section>
   );

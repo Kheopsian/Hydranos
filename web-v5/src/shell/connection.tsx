@@ -4,6 +4,7 @@ import { type Polled, usePolled } from "../api/poll";
 import { status } from "../api/stream";
 import type { NetworkEngines, UpdateCheck } from "../api/types";
 import { t } from "../i18n";
+import { isPrivate } from "../state/private";
 
 const MINUTE = 60_000;
 
@@ -42,7 +43,7 @@ export function exitText({ data, failed }: Polled<NetworkEngines>): string | nul
   if (!first) return t("exit.unknown");
   return others.length
     ? t("exit.count", { count: data.exits.length })
-    : t("exit.one", { ip: first });
+    : t("exit.one", { ip: isPrivate.value ? "•••" : first });
 }
 
 export function Connection() {
