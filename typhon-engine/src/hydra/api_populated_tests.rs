@@ -1427,6 +1427,58 @@ async fn local_engine_tab_scopes_pages_and_selection_hashes() {
     }
 }
 
+/// With the torrent in two engines, the copy that is named is the one that moves.
+#[tokio::test]
+async fn a_graduation_moves_the_copy_that_is_named() {
+    let s = st("graduate-named-copy");
+    let mut hash = String::new();
+    for engine in ["race", "hoard"] {
+        hash = add_torrent_bytes(
+            &s.state,
+            &torrent_bytes("graduate-copy"),
+            "",
+            "/tmp",
+            "",
+            true,
+            true,
+            engine,
+        )
+        .unwrap()
+        .0;
+    }
+    for (query, to, status, error) in [
+        (
+            Some("engine=hoard"),
+            "hoard",
+            StatusCode::BAD_REQUEST,
+            "already in hoard",
+        ),
+        (
+            Some("engine=race"),
+            "race",
+            StatusCode::BAD_REQUEST,
+            "already in race",
+        ),
+        (
+            Some("engine=gone"),
+            "hoard",
+            StatusCode::NOT_FOUND,
+            "torrent not found",
+        ),
+    ] {
+        let response = post_torrent_graduate(
+            State(s.state.clone()),
+            Path(hash.clone()),
+            RawQuery(query.map(Into::into)),
+            keyed(KEY),
+            serde_json::json!({"engine": to, "save_path": "/tmp/elsewhere"}).to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        assert_eq!(body_json(response).await["error"], error);
+    }
+}
+
 #[tokio::test]
 async fn tracker_editor_changes_only_the_selected_copy() {
     let s = st("tracker-edit-selected");

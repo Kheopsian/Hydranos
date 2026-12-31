@@ -333,6 +333,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at INTEGER NOT NULL DEFAULT 0);
 ";
 
+/// The name a job carries in its params, for those about no torrent.
+const JOB_NAME: &str = "CASE WHEN json_valid(@.params) THEN json_extract(@.params, '$.name') END";
+
 /// A page of rows and their tags, in the order of the index that covers it: in
 /// the order of the table, every page of the .torrent files is read as well.
 const WEARING_PAGE: &str = "SELECT rowid, tags, session, info_hash FROM torrents
@@ -1939,6 +1942,14 @@ impl Store {
              ON torrents(session, category, info_hash);
              CREATE INDEX IF NOT EXISTS idx_torrents_paused
              ON torrents(session, info_hash, paused) WHERE paused <> 0;",
+        )?;
+        // The Jobs page asks every two seconds, and jobs are never deleted.
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_active
+             ON jobs(created_at) WHERE state NOT IN ('done','failed','cancelled');
+             CREATE INDEX IF NOT EXISTS idx_jobs_ended
+             ON jobs(updated_at) WHERE state IN ('done','failed','cancelled');
+             CREATE INDEX IF NOT EXISTS idx_jobs_hash ON jobs(info_hash, created_at);",
         )?;
         // Which labels the torrents wear, label first: what the Categories
         // tab asks to list the labels no category defines. Without it the
@@ -4039,11 +4050,25 @@ impl Store {
         self.jobs_by("ORDER BY created_at DESC", limit)
     }
 
-    /// The jobs still to end: the one under way first, then in the order they
-    /// are taken. The latest first would hide it behind a long queue.
+    /// A job as it would be after a while: tests do not wait for it.
+    #[cfg(test)]
+    pub fn set_job_for_test(&self, id: &str, state: &str, at: i64) {
+        self.conn
+            .execute(
+                "UPDATE jobs SET state = ?2, created_at = ?3, updated_at = ?3 WHERE id = ?1",
+                rusqlite::params![id, state, at],
+            )
+            .unwrap();
+    }
+
+    /// The jobs still to end: the one under way first, then those that wait for
+    /// a node, then the queue in its order. Any other order hides the one under
+    /// way as soon as there are more than `limit`.
     pub fn list_active_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
         self.jobs_by(
-            "WHERE state NOT IN ('done','failed','cancelled') ORDER BY state = 'queued', created_at",
+            "WHERE state NOT IN ('done','failed','cancelled') 
+             ORDER BY CASE WHEN state IN ('running','cancelling') THEN 0
+                           WHEN state = 'queued' THEN 2 ELSE 1 END, created_at, rowid",
             limit,
         )
     }
@@ -4052,6 +4077,32 @@ impl Store {
     pub fn list_ended_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
         self.jobs_by(
             "WHERE state IN ('done','failed','cancelled') ORDER BY updated_at DESC",
+            limit,
+        )
+    }
+
+    /// The failures of the last week that nothing newer settled: another job
+    /// about the files of the same torrent (a move, to an engine or inside one),
+    /// or one of the same kind about the same torrent or tracker. Apart, since
+    /// a drain that moves hundreds after a failure pushes it far down the ended.
+    pub fn list_unsettled_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
+        let week_ago = now_secs() - 7 * 86_400;
+        self.jobs_by(
+            &format!(
+                "WHERE state IN ('done','failed','cancelled') AND state = 'failed'
+                   AND updated_at > {week_ago}
+                   AND NOT EXISTS (
+                     SELECT 1 FROM jobs AS newer
+                      WHERE newer.info_hash = jobs.info_hash
+                        AND newer.created_at > jobs.created_at
+                        AND (newer.type = jobs.type
+                             OR (newer.type IN ('graduate','move_data')
+                                 AND jobs.type IN ('graduate','move_data')))
+                        AND (jobs.info_hash <> '' OR {name_newer} IS {name_jobs}))
+                 ORDER BY updated_at DESC",
+                name_newer = JOB_NAME.replace('@', "newer"),
+                name_jobs = JOB_NAME.replace('@', "jobs"),
+            ),
             limit,
         )
     }

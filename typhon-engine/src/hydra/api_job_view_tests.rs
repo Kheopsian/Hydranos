@@ -46,10 +46,90 @@ fn the_job_under_way_leads_the_active_ones_and_the_ended_ones_are_apart() {
     store.cancel_job(ended).unwrap();
 
     let names = |jobs: Vec<crate::store::Job>| jobs.into_iter().map(|j| j.id).collect::<Vec<_>>();
-    assert_eq!(names(store.list_active_jobs(1).unwrap()), [running.clone()]);
+    assert_eq!(
+        names(store.list_active_jobs(1).unwrap()),
+        std::slice::from_ref(&running)
+    );
     let active = names(store.list_active_jobs(10).unwrap());
     assert_eq!((active.len(), &active[0]), (3, &running));
     assert!(!active.contains(ended));
     assert_eq!(names(store.list_ended_jobs(10).unwrap()), [ended.clone()]);
     assert_eq!(store.list_jobs(10).unwrap().len(), 4);
+}
+
+fn job_ids(jobs: Vec<crate::store::Job>) -> Vec<String> {
+    jobs.into_iter().map(|j| j.id).collect()
+}
+
+/// Moves to a node wait for hours, and can be many: the one job under way
+/// stands before them.
+#[test]
+fn the_job_under_way_leads_those_that_wait_for_a_node() {
+    let store = crate::store::Store::open_in_memory().unwrap();
+    store.ensure_schema().unwrap();
+    for n in 0..3 {
+        let id = store
+            .create_job("handoff", &format!("{n:040}"), "{}", 1)
+            .unwrap();
+        store.set_job_for_test(&id, "waiting", crate::store::now_secs() - 60);
+    }
+    let queued = store
+        .create_job("graduate", &"a".repeat(40), "{}", 1)
+        .unwrap();
+    let running = store.claim_next_job().unwrap().id;
+    assert_eq!(running, queued);
+    let later = store
+        .create_job("graduate", &"b".repeat(40), "{}", 1)
+        .unwrap();
+    assert_eq!(
+        job_ids(store.list_active_jobs(1).unwrap()),
+        std::slice::from_ref(&running)
+    );
+    let all = job_ids(store.list_active_jobs(10).unwrap());
+    assert_eq!((all.len(), &all[0], &all[4]), (5, &running, &later));
+}
+
+/// A failure stays until something newer about the same files, however many
+/// jobs ended since.
+#[test]
+fn a_failure_is_listed_until_something_newer_settles_it() {
+    let store = crate::store::Store::open_in_memory().unwrap();
+    store.ensure_schema().unwrap();
+    let hash = "a".repeat(40);
+    let add = |kind: &str, hash: &str, name: &str, state: &str, at: i64| {
+        let id = store
+            .create_job(
+                kind,
+                hash,
+                &serde_json::json!({ "name": name }).to_string(),
+                1,
+            )
+            .unwrap();
+        store.set_job_for_test(&id, state, at);
+        id
+    };
+    let now = crate::store::now_secs();
+    let moved = add("graduate", &hash, "film", "failed", now - 500);
+    let host = add("tracker_rehost", "", "a -> b", "failed", now - 400);
+    add(
+        "graduate",
+        &"c".repeat(40),
+        "old",
+        "failed",
+        now - 8 * 86_400,
+    );
+    for n in 0..5 {
+        add("graduate", &format!("{n:040}"), "x", "done", now - 100);
+    }
+    // Sent to a node, or another tracker: they say nothing of these two.
+    add("handoff", &hash, "film", "done", now - 300);
+    add("tracker_rehost", "", "c -> d", "done", now - 300);
+    assert_eq!(
+        job_ids(store.list_unsettled_jobs(10).unwrap()),
+        [host.clone(), moved]
+    );
+    add("move_data", &hash, "film", "queued", now - 50);
+    assert_eq!(job_ids(store.list_unsettled_jobs(10).unwrap()), [host]);
+    add("tracker_rehost", "", "a -> b", "done", now - 50);
+    assert!(store.list_unsettled_jobs(10).unwrap().is_empty());
 }
