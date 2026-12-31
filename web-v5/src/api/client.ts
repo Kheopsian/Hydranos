@@ -1,7 +1,7 @@
 import { signal } from "@preact/signals";
 
 /** The name v4 uses, so signing in to one interface opens the other. */
-const KEY = "hydra_api_key";
+export const KEY = "hydra_api_key";
 
 export type Access = "unknown" | "signed_out" | "signed_in";
 export const access = signal<Access>("unknown");
@@ -69,8 +69,42 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers });
   // Only if the key was not replaced meanwhile: a late answer to an old key
   // must not sign out the new one.
-  if (res.status === 401 && key === heldKey()) access.value = "signed_out";
+  if (res.status === 401 && key === heldKey() && !replacing) access.value = "signed_out";
   return read<T>(res);
+}
+
+const PATIENCE_MS = 1000;
+/** Whether the daemon takes this key. Asked again for a while when it does not answer. */
+async function opens(key: string, tries = 5): Promise<boolean> {
+  try {
+    const { ok, status } = await fetch("/api/provenance", { credentials: "omit", headers: { "X-Api-Key": key } });
+    if (status < 500) return ok;
+  } catch {
+    // Not reached.
+  }
+  if (tries <= 1) return false;
+  await new Promise((then) => setTimeout(then, PATIENCE_MS));
+  return opens(key, tries - 1);
+}
+
+/** The daemon refuses the old key a moment before this browser has the new one. */
+let replacing = false;
+/** Has the daemon take a new key of its own making, and keeps it where the old one was. */
+export async function renewKey(): Promise<void> {
+  replacing = true;
+  try {
+    const { pending_key } = await send<{ pending_key: string }>("POST", "/api/auth/api-key/rotate", {});
+    try {
+      // The new key itself says that it arrived.
+      await read(await fetch("/api/auth/api-key/confirm", { method: "POST", headers: { "X-Api-Key": pending_key } }));
+    } catch (e) {
+      // The daemon can have taken it and its answer been lost: without the new key, nobody would get in.
+      if (!(await opens(pending_key))) throw e;
+    }
+    keepKey(pending_key, localStorage.getItem(KEY) !== null);
+  } finally {
+    replacing = false;
+  }
 }
 
 /** A request that changes something, or asks with more than an address can hold. */

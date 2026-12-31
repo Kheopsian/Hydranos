@@ -1,7 +1,7 @@
 import { useSignal } from "@preact/signals";
 import type { VNode } from "preact";
 import { useEffect } from "preact/hooks";
-import { access, api, ApiError, heldKey, open } from "./api/client";
+import { access, api, ApiError, heldKey, KEY, open } from "./api/client";
 import { follow } from "./api/stream";
 import type { Startup } from "./api/types";
 import { Benchmark } from "./pages/benchmark";
@@ -88,7 +88,13 @@ export function App() {
       boot.value = { at: refused ? "ready" : "unreachable" };
     }
   };
-  useEffect(() => void ask(), []);
+  useEffect(() => {
+    void ask();
+    // Another tab signed in, or has a new key: this one can go on with it.
+    const taken = (e: StorageEvent) => e.key === KEY && e.newValue && access.value === "signed_out" && void ask();
+    addEventListener("storage", taken);
+    return () => removeEventListener("storage", taken);
+  }, []);
 
   const now = boot.value;
   if (now.at === "asking") return null;
