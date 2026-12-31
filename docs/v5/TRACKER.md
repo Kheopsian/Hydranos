@@ -138,8 +138,8 @@ find something missing.
 | RSS: rules | doing | https://github.com/Kheopsian/Hydranos/pull/348 | |
 | Trackers: figures, chart, errors | doing | https://github.com/Kheopsian/Hydranos/pull/343 | |
 | Trackers: passkeys, moving host, hidden trackers | doing | https://github.com/Kheopsian/Hydranos/pull/344 | |
-| Nodes: other nodes, enrol, declare, test, rotate key | todo | | |
-| Nodes: add or remove an engine | todo | | |
+| Nodes: other nodes, enrol, declare, test, rotate key | doing | https://github.com/Kheopsian/Hydranos/pull/349 | A node opens in v4, signed in: v5 does not read the key in `/#key=` yet |
+| Nodes: add or remove an engine | doing | https://github.com/Kheopsian/Hydranos/pull/349 | No graph for each engine yet |
 | Jobs | todo | | |
 | Logs: filter, live, copy, export | todo | | |
 | Benchmark: live figures, history, A/B comparison | todo | | |

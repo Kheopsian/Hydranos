@@ -12,6 +12,8 @@ const engine = (id: string, role: string, network: "standard" | "i2p" = "standar
 const ENGINES = [engine("race", "race"), engine("hoard", "hoard"), engine("vpn2", "hoard"), engine("dark", "race", "i2p")];
 const node = (name: string, engines?: string[], enabled = true): Node => ({
   name,
+  url: `https://${name}.example`,
+  fingerprint: "",
   enabled,
   health: { online: !!engines, engines },
 });

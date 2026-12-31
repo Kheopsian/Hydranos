@@ -7,9 +7,12 @@ import type { Action, Params } from "./tasks";
 /** Another Hydranos, declared on the Nodes page. */
 export interface Node {
   name: string;
+  url: string;
   enabled: boolean;
+  /** Of the only certificate it is taken with, "" when any that is known will do. */
+  fingerprint: string;
   /** Its engines are left out when it has none, or does not answer. */
-  health: { online: boolean; engines?: string[] };
+  health: { online: boolean; engines?: string[]; version?: string; torrents?: number; error?: string };
 }
 
 /** Null until they are read. The last ones stay while they are read again. */
@@ -17,18 +20,29 @@ export const nodes = signal<readonly Node[] | null>(null);
 export const nodesUnread = signal(false);
 
 let reading: Promise<void> | null = null;
+/** What a read under way will tell is from before a change. */
+let late = false;
 /** The daemon asks each node, which takes seconds when one is down: one read serves all who ask. */
 export function readNodes(): Promise<void> {
   reading ??= api<Node[]>("/api/nodes")
     .then(
       (all) => {
-        nodes.value = all;
+        if (!late) nodes.value = all;
         nodesUnread.value = false;
       },
       () => void (nodesUnread.value = true),
     )
-    .finally(() => (reading = null));
+    .finally(() => {
+      reading = null;
+      late = false;
+    });
   return reading;
+}
+/** A read that starts after now, for what has just changed. */
+export function readNodesAgain(): Promise<void> {
+  if (!reading) return readNodes();
+  late = true;
+  return reading.then(readNodes);
 }
 
 /** With one engine and no node, there is nothing to choose. */

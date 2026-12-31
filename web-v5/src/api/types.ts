@@ -19,6 +19,12 @@ export interface Engine {
   /** Where it puts torrents without a category. "" when it has none. */
   default_save_path?: string;
   network?: "standard" | "i2p";
+  listen_port?: number;
+  /** "" for any. */
+  bind_interface?: string;
+  enable_ipv6?: boolean;
+  i2p_connected?: boolean;
+  i2p_sam?: string;
   listening: boolean;
   stats: EngineStats;
   /** The two sides of the lifetime ratio, null until first measured. */

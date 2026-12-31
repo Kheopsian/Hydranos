@@ -17,3 +17,7 @@ export function Button(props: {
     </button>
   );
 }
+
+/** The look of a button in a page, beside a text or in its header. */
+export const BUTTON =
+  "h-11 shrink-0 cursor-pointer rounded-lg border border-line-strong px-3 text-[0.8125rem] font-semibold hover:bg-raised aria-disabled:cursor-default aria-disabled:opacity-60 md:h-8.5";

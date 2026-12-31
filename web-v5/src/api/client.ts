@@ -73,6 +73,13 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return read<T>(res);
 }
 
+/** A request that changes something, or asks with more than an address can hold. */
+export const send = <T = unknown>(method: string, path: string, body?: unknown) =>
+  api<T>(path, {
+    method,
+    ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+
 /**
  * A live session cookie, which the event stream needs: EventSource cannot send
  * a header, and a key in its address would end up in logs. Same steps as v4: a
