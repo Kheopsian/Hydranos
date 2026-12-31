@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Engine } from "../src/api/types";
-import { active, canStop, ended, failureOf, graduateAgain, HardLinks, type Job, placeOf, readJobs, readJobsAnew, stopJob, unsettled } from "../src/state/jobs";
+import { active, canStop, ended, failureOf, graduateAgain, HardLinks, inFolderOf, type Job, placeOf, readJobs, readJobsAnew, stopJob, unsettled } from "../src/state/jobs";
 
 const job = (id: string, part: Partial<Job> = {}): Job => ({
   id,
@@ -86,4 +86,14 @@ test("moving again goes to the same engine and category", async () => {
   answers = { "POST /api/torrents/aa/graduate?engine=race": [200, {}] };
   await graduateAgain(job("a"), "/new", true);
   expect(sent.at(-1)?.body).toEqual({ engine: "vpn1", category: "isos", save_path: "/new", allow_breaking_hardlinks: true });
+});
+
+test("a category whose folder changed no longer leads to where the files were to go", () => {
+  expect(inFolderOf("/data/films/", "/data/films", "a.mkv")).toBe(true);
+  // In a folder of its own there, named like its file.
+  expect(inFolderOf("/data/films", "/data/films/a", "a.mkv")).toBe(true);
+  expect(inFolderOf("D:\\films", "D:\\films\\a.mkv", "a.mkv")).toBe(true);
+  expect(inFolderOf("/data/films", "/data/films/other", "a.mkv")).toBe(false);
+  expect(inFolderOf("/data/films", "/data/films-old", "a.mkv")).toBe(false);
+  expect(inFolderOf("", "/data/films", "a.mkv")).toBe(false);
 });

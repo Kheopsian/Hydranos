@@ -1489,6 +1489,7 @@
   "jobs.folder": "Move it to",
   "jobs.folder_hint": "A folder of the server.",
   "jobs.no_category": "In another folder it keeps the category it has now, and does not get {{category}}.",
+  "jobs.category_moved": "{{category}} now leads to another folder. Go on, and the files move to this one without that category.",
   "jobs.tight": "Only {{free}} free: that can be too little.",
   "jobs.links": "Other names of its files would stay in the old folder, as separate copies. Press again to move it all the same.",
   "jobs.go": "Move it",

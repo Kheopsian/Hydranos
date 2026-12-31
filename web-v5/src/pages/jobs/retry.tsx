@@ -5,7 +5,8 @@ import { status } from "../../api/stream";
 import { bytes, percent } from "../../format";
 import { t } from "../../i18n";
 import { freeAt, type Volume } from "../../state/add";
-import { failureOf, graduateAgain, HardLinks, type Job, nameOf, placeOf, readJobsAnew } from "../../state/jobs";
+import { failureOf, graduateAgain, HardLinks, inFolderOf, type Job, nameOf, placeOf, readJobsAnew } from "../../state/jobs";
+import { asRead, type Category } from "../../state/labels";
 import { libraries } from "../../state/libraries";
 import { run as runOn } from "../../state/tasks";
 import { DialogButton } from "../../ui/dialog";
@@ -25,6 +26,8 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
   const id = useId();
   const folder = useSignal(job.params?.target ?? "");
   const links = useSignal(false);
+  /** Its category leads to another folder since then. */
+  const elsewhere = useSignal(false);
   const volumes = useSignal<readonly Volume[] | null>(null);
   const { busy, failed, reason, run } = useSaving();
   useEffect(() => {
@@ -38,6 +41,8 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
   const own = folder.value === job.params?.target;
   const to = own ? folder.value : folder.value.trim();
   const category = job.type === "move_data" ? job.params?.category : undefined;
+  /** The category is only put on once the files are in its folder. */
+  const withIt = own && !elsewhere.value ? category : undefined;
   const free = to && volumes.value ? freeAt(to, volumes.value) : null;
   const tight = free !== null && job.total_bytes > free;
   const go = async () => {
@@ -57,8 +62,14 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
       // Its progress, its questions and its refusal are told where those of all actions are.
       const picked = { by: "rows", rows: new Map([[job.id, row]]) } as const;
       const { picks } = libraries[place.page];
-      // The category is only put on once the files are in its folder.
-      if (category && own) void runOn("category", picked, picks, { category, move_files: true }, category);
+      if (withIt) {
+        const known = (await api<Category[]>("/api/categories")).map(asRead).find((c) => c.name === withIt);
+        if (known?.mode !== place.page || !inFolderOf(known.save_path, to, nameOf(job))) {
+          elsewhere.value = true;
+          throw new Error(t("jobs.category_moved", { category: withIt }));
+        }
+      }
+      if (withIt) void runOn("category", picked, picks, { category: withIt, move_files: true }, withIt);
       else void runOn("location", picked, picks, { location: to }, to);
     });
     if (!done) return;
@@ -108,7 +119,7 @@ export function Retry({ job, onClose }: { job: Job; onClose: (moves?: boolean) =
             {free === null ? t("jobs.folder_hint") : t(tight ? "jobs.tight" : "add.free", { free: bytes(free) })}
           </p>
         </div>
-        {category && !own && <p class="text-muted">{t("jobs.no_category", { category })}</p>}
+        {category && !withIt && <p class="text-muted">{t("jobs.no_category", { category })}</p>}
         {failed.value && (
           <p role="alert" class="text-bad wrap-anywhere">
             {reason.value}

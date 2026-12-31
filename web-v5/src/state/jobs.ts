@@ -39,7 +39,9 @@ export const ended = signal<readonly Job[] | null>(null);
 export const unsettled = signal<readonly Job[]>([]);
 export const jobsUnread = signal(false);
 
-const list = (which: "active=1" | "active=0" | "unsettled=1") => api<Job[]>(`/api/jobs?${which}&limit=${MOST}`);
+/** An answer that never comes would hold back every read after it. */
+const PATIENCE_MS = 30_000;
+const list = (which: "active=1" | "active=0" | "unsettled=1") => api<Job[]>(`/api/jobs?${which}&limit=${MOST}`, { signal: AbortSignal.timeout(PATIENCE_MS) });
 let reading: Promise<void> | null = null;
 /** Joins the read under way: one that is slow must not be given up for the next. */
 export const readJobs = (): Promise<void> => (reading ??= read().finally(() => (reading = null)));
@@ -100,6 +102,15 @@ export const engineOf = ({ type, params }: Job) => (type === "graduate" ? params
 export function placeOf(job: Job, engines: readonly Engine[]): { page: Role; hash: string; agent: string } | null {
   const engine = engines.find((e) => e.id === engineOf(job));
   return engine && job.info_hash ? { page: engine.role === "race" ? "race" : "hoard", hash: job.info_hash, agent: `local-${engine.id}` } : null;
+}
+
+/** Whether files that move to the folder of their category go to `target`: there, or in the folder of their own that they have. */
+export function inFolderOf(root: string, target: string, name: string): boolean {
+  const plain = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const [from, to] = [plain(root), plain(target)];
+  if (!from || to === from) return !!from;
+  const own = to.startsWith(`${from}/`) ? to.slice(from.length + 1) : "";
+  return own !== "" && (own === name || own === name.replace(/\.[^.]*$/, ""));
 }
 
 /** Moving would leave the other names of the files behind. */
