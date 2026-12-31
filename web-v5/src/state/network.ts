@@ -1,8 +1,8 @@
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
-import { restartFor } from "./config";
-import { configPart, type Form } from "./config-part";
+import { restartFor, waiting } from "./config";
+import { configPart, type Form, newest } from "./config-part";
 
 /** How the engines leave. The daemon keeps the settings of one, and takes those of the others out of its file. */
 export const MODES = ["direct", "wireguard", "gluetun", "socks5", "proxy_v2"] as const;
@@ -13,6 +13,9 @@ export interface Verdict {
   /** Uncovered: by the default route, and nothing stops it. */
   state: "covered" | "direct" | "blocked" | "uncovered";
   blocked: boolean;
+  /** In the words of the daemon: how it leaves, or why it does not, and what that lets through. */
+  how: string;
+  gaps: readonly string[];
   /** What the running engine does. Null when it does not run. */
   blocked_now: boolean | null;
 }
@@ -26,7 +29,6 @@ export interface Network {
   warnings: readonly string[] | null;
   extra_engines: readonly { id: string; role: string; bind_interface: string; listen_port: number }[];
   wireguard: { supported: boolean; reason: string | null };
-  engine_state: readonly { id: string; port_pending: boolean; tunnel: { forwarded_port: number } | null }[];
   bind_interface: { supported: boolean; reason: string | null };
   kill_switch: { armed: boolean; engines: readonly Verdict[] };
 }
@@ -70,8 +72,6 @@ const modeOf = (form: Form) => form.mode as Mode;
 /** Between commas, spaces or lines. */
 export const listOf = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 export const isPort = (text: string) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 65_535;
-/** A port the provider gives takes the place of the one of the file. */
-export const givenPort = ({ engine_state }: Network, id: string) => engine_state.find((e) => e.id === id)?.tunnel?.forwarded_port || null;
 
 export function wrongIn(form: Form, engines: readonly string[]): ReadonlyMap<string, Key> {
   const wrong = new Map<string, Key>();
@@ -101,12 +101,12 @@ export function wrongIn(form: Form, engines: readonly string[]): ReadonlyMap<str
 export function bodyOf(form: Form, was: Network): Record<string, unknown> {
   const mode = modeOf(form);
   const before = formOf(was);
-  const { supported } = was.bind_interface;
+  // Where the system cannot keep an engine to one, naming one is refused. What the file has holds the engine off the network, so only a choice takes it out.
+  const sendsInterface = (id: string) => (was.bind_interface.supported ? form[`interface:${id}`] !== UNREADABLE : form[`interface:${id}`] === "" && before[`interface:${id}`] !== "");
   const fields: Record<string, unknown> = { enable_ipv6: form.enable_ipv6 };
   for (const id of ["race", "hoard"]) {
     fields[`${id}_listen_port`] = Number(form[`port:${id}`]);
-    // Refused where the system cannot keep an engine to one.
-    fields[`${id}_bind_interface`] = supported ? form[`interface:${id}`] : "";
+    if (sendsInterface(id)) fields[`${id}_bind_interface`] = form[`interface:${id}`];
   }
   for (const name of OWN[mode]) {
     const value = form[name] as string | boolean;
@@ -114,25 +114,30 @@ export function bodyOf(form: Form, was: Network): Record<string, unknown> {
     if (name === "trusted_proxies" && value === before[name]) continue;
     fields[name] = typeof value === "boolean" ? value : LISTS.has(name) ? listOf(value) : NUMBERS.has(name) ? Number(value) : value.trim();
   }
-  const extra_engines = was.extra_engines.map(({ id, role, bind_interface }) => ({
+  const extra_engines = was.extra_engines.map(({ id, role }) => ({
     id,
     role,
     listen_port: Number(form[`port:${id}`]),
-    bind_interface: supported || bind_interface === UNREADABLE ? form[`interface:${id}`] : "",
+    ...(sendsInterface(id) && { bind_interface: form[`interface:${id}`] }),
   }));
   return { mode, fields, extra_engines };
 }
-/** Stands for a way out the daemon cannot read in its file. Sent back, it changes nothing. */
+/** Stands for a way out the daemon cannot read in its file. */
 export const UNREADABLE = "unreadable/key";
 
 /** Null until read. */
 export const network = signal<Network | null>(null);
 export const interfaces = signal<readonly string[]>([]);
+const last = newest();
 export async function readNetwork(): Promise<void> {
-  const [now, up] = await Promise.all([api<Network>("/api/network/mode"), api<{ interfaces: { name: string }[] | null }>("/api/network/interfaces")]);
-  network.value = now;
-  interfaces.value = (up.interfaces ?? []).map((i) => i.name);
+  await last(Promise.all([api<Network>("/api/network/mode"), api<{ interfaces: { name: string }[] | null }>("/api/network/interfaces")]), ([now, up]) => {
+    network.value = now;
+    interfaces.value = (up.interfaces ?? []).map((i) => i.name);
+  });
 }
+/** What the last save had to say, which no reading repeats. */
+const told = signal<readonly string[]>([]);
+export const warnings = computed(() => [...new Set([...(network.value?.warnings ?? []), ...(waiting.value.includes("network") ? told.value : [])])]);
 
 export const networkPart = configPart({
   id: "network",
@@ -144,7 +149,8 @@ export const networkPart = configPart({
   save: async (form) => {
     const was = network.value;
     if (!was) return;
-    const { restart_required } = await send<{ restart_required: boolean }>("POST", "/api/network/mode", bodyOf(form, was));
+    const { restart_required, warnings } = await send<{ restart_required: boolean; warnings?: readonly string[] }>("POST", "/api/network/mode", bodyOf(form, was));
+    told.value = warnings ?? [];
     if (restart_required) restartFor("network");
     await readNetwork().catch(() => {
       // It is saved. What was read before is not true any more, and asking again is all there is to do.

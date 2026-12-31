@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import { inOrder, PARTS } from "../src/pages/config/parts";
+import { networkPart } from "../src/state/network";
 import { type Egress, egress, egressBody, egressForm, egressPart, egressWrong } from "../src/state/egress";
 
 const now: Egress = {
@@ -30,5 +32,27 @@ test("the proxy is needed, and counted, only where it is used", () => {
   egressPart.set("kill", "on");
   expect(egressPart.later.value).toBe(true);
   egressPart.draft.value = {};
+  egress.value = null;
+});
+
+test("a choice made for another mode lets no engine out", () => {
+  egress.value = now;
+  networkPart.set("mode", "socks5");
+  egressPart.set("direct:race", true);
+  expect(egressPart.changes.value).toEqual(["direct:race"]);
+  networkPart.set("mode", "wireguard");
+  expect(egressPart.changes.value).toEqual([]);
+  egressPart.draft.value = networkPart.draft.value = {};
+  egress.value = null;
+});
+
+test("a kill switch that only gets stricter is saved first", () => {
+  egress.value = now;
+  egressPart.set("kill", "on");
+  expect(inOrder(PARTS)[0]).toBe(egressPart);
+  egressPart.set("direct:race", true);
+  networkPart.set("mode", "socks5");
+  expect(inOrder(PARTS)[0]).toBe(networkPart);
+  egressPart.draft.value = networkPart.draft.value = {};
   egress.value = null;
 });

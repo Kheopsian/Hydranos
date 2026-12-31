@@ -3,7 +3,7 @@ import { type Key, named, t } from "../../i18n";
 import { cards, changed, restart, restarting, saveFile, waiting } from "../../state/config";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
-import { discard, PARTS, typed } from "./parts";
+import { discard, inOrder, PARTS, reread, typed } from "./parts";
 
 const MAIN = "h-11 shrink-0 cursor-pointer rounded-lg bg-accent px-3 text-[0.8125rem] font-semibold text-on-accent hover:brightness-110 aria-disabled:cursor-default aria-disabled:opacity-60 md:h-8.5";
 /** Names a few, and counts them past that. */
@@ -39,7 +39,11 @@ export function SaveBar() {
     run(async () => {
       if (now.length) await saveFile();
       // One that fails leaves those before it saved, and what is not is still counted.
-      for (const p of parts) await p.save();
+      try {
+        for (const p of inOrder(parts)) await p.save();
+      } finally {
+        if (parts.length) await reread();
+      }
       await then?.();
     });
   if (!count && !waiting.value.length && !restarting.value && !failed.value) return null;
@@ -59,6 +63,8 @@ export function SaveBar() {
         <p class="text-xs text-muted empty:hidden">
           {restarting.value ? t("config.restarting_about") : count ? later.length > 0 && counted("config.needs_restart", later) : t("config.waiting_about")}
         </p>
+        {/* A part of it can be saved, and wait. */}
+        {count > 0 && waiting.value.length > 0 && <p class="text-xs text-muted">{counted("config.waiting", waiting.value)}</p>}
         {failed.value && <p class="pt-1 text-xs text-bad wrap-anywhere">{t(count ? "config.not_saved_why" : "config.not_restarted", { reason: reason.value })}</p>}
       </div>
       {!restarting.value && (

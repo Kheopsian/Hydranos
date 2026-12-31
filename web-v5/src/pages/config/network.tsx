@@ -4,12 +4,11 @@ import type { ComponentProps } from "preact";
 import { useEffect, useId } from "preact/hooks";
 import { type Key, t } from "../../i18n";
 import { every } from "../../state/drain";
-import { readEgress } from "../../state/egress";
+import { armedBy, egress, egressPart, readEgress } from "../../state/egress";
 import {
   type Checked,
   checkNetwork,
   enginesOf,
-  givenPort,
   interfaces,
   type Mode,
   MODES,
@@ -18,15 +17,17 @@ import {
   type Network as Net,
   readNetwork,
   UNREADABLE,
+  warnings,
   type Verdict,
 } from "../../state/network";
-import { readWireguard } from "../../state/wireguard";
+import { readWireguard, wireguardPart } from "../../state/wireguard";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
 import { Switch } from "../../ui/switch";
 import { PICK } from "../../ui/value-fields";
 import { Block } from "./list";
 import { KillSwitch, Requests } from "./kill-switch";
+import { reread } from "./parts";
 import { nameOf } from "./network-names";
 import { PortField } from "./port-field";
 import { Section, Setting } from "./section";
@@ -69,7 +70,7 @@ export function Network() {
         {trouble}
         {now.mode_unconfirmed && <Unconfirmed />}
         <Modes now={now} />
-        {(now.warnings ?? []).map((w) => (
+        {warnings.value.map((w) => (
           <p key={w} class="flex items-start gap-2 pt-2 text-warn">
             <TriangleAlert size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
             <span class="min-w-0 wrap-anywhere">{w}</span>
@@ -104,7 +105,7 @@ function Unconfirmed() {
         {failed.value && <p class="pt-1 text-bad wrap-anywhere">{t("ip.failed", { reason: reason.value })}</p>}
       </div>
       {!changed && (
-        <button type="button" aria-disabled={busy.value} onClick={() => void run(networkPart.save)} class={BUTTON}>
+        <button type="button" aria-disabled={busy.value} onClick={() => void run(() => networkPart.save().finally(reread))} class={BUTTON}>
           {t("net.confirm")}
         </button>
       )}
@@ -188,13 +189,14 @@ function Relay() {
 
 function Engines({ now, mode }: { now: Net; mode: Mode }) {
   const verdicts = new Map(now.kill_switch.engines.map((v) => [v.engine, v]));
-  // Those of WireGuard are made and named by the daemon.
-  const pick = mode !== "wireguard" && now.bind_interface.supported;
+  // What it said was of the choices in use.
+  const typed = (id: string) =>
+    networkPart.changes.value.some((f) => f === "mode" || f === `interface:${id}`) || wireguardPart.changes.value.includes(`way:${id}`) || egressPart.changes.value.some((f) => f === "kill" || f === `direct:${id}`);
   return (
     <Block title={t("config.engines")} about={t(mode === "wireguard" ? "net.engines_wireguard" : mode === "socks5" || mode === "proxy_v2" ? "net.engines_proxy" : "net.engines_about")}>
       {!now.bind_interface.supported && mode !== "wireguard" && now.bind_interface.reason && <p class="border-t border-line py-2.5 text-muted">{now.bind_interface.reason}</p>}
       {enginesOf(now).map((id) => (
-        <Engine key={id} id={id} verdict={mode === now.mode ? verdicts.get(id) : undefined} pick={pick} given={mode === now.mode ? givenPort(now, id) : null} tunnels={mode === "wireguard"} saved={mode === now.mode} />
+        <Engine key={id} id={id} verdict={typed(id) ? undefined : verdicts.get(id)} mode={mode} supported={now.bind_interface.supported} saved={mode === now.mode} />
       ))}
       <div class="border-t border-line">
         <Switch label={t("net.ipv6")} hint={t("net.ipv6_hint")} on={form.value.enable_ipv6 === true} onChange={(v) => set("enable_ipv6", v)} />
@@ -206,25 +208,39 @@ function Engines({ now, mode }: { now: Net; mode: Mode }) {
 const STATE: Readonly<Record<Verdict["state"], { text: Key; tone: string }>> = {
   covered: { text: "net.covered", tone: "text-muted" },
   direct: { text: "net.on_purpose", tone: "text-muted" },
-  uncovered: { text: "net.uncovered", tone: "text-muted" },
+  uncovered: { text: "net.uncovered", tone: "text-bad" },
   blocked: { text: "net.blocked", tone: "text-bad" },
 };
 
-function Engine({ id, verdict, pick, given, tunnels, saved }: { id: string; verdict?: Verdict; pick: boolean; given: number | null; tunnels: boolean; /** The mode shown is the one in use. */ saved: boolean }) {
+function Engine({ id, verdict, mode, supported, saved }: { id: string; verdict?: Verdict; mode: Mode; supported: boolean; /** The mode shown is the one in use. */ saved: boolean }) {
+  const tunnels = mode === "wireguard";
   const name = nameOf(id);
   const at = String(form.value[`interface:${id}`] ?? "");
-  const state = verdict && STATE[verdict.state];
-  const known = [...new Set([at, ...interfaces.value])].filter(Boolean);
+  const was = String(networkPart.saved.value[`interface:${id}`] ?? "");
+  // The daemon counts one it cannot read as held.
+  const state = verdict && at !== UNREADABLE ? STATE[verdict.state] : undefined;
+  // It has one, and it is not the one it needs.
+  const beside = verdict?.state === "blocked" && !tunnels && at !== "";
+  const known = [...new Set([was, at, ...(supported ? interfaces.value : [])])].filter(Boolean);
+  // Those of WireGuard are made and named by the daemon. One that cannot be used here can still be taken out.
+  const pick = !tunnels && (supported || known.length > 0);
   return (
     <Setting
       group
       name={name}
       note={
         <>
-          {state && <p class={`text-xs ${state.tone}`}>{t(state.text)}</p>}
+          {state && <p class={`text-xs ${state.tone}`}>{t(beside ? "net.blocked_beside" : state.text)}</p>}
+          {/* The state of a tunnel says its own. */}
+          {!tunnels &&
+            verdict?.gaps.map((gap) => (
+              <p key={gap} lang="en" class="text-xs text-warn wrap-anywhere">
+                {gap}
+              </p>
+            ))}
           {verdict && verdict.blocked_now !== null && verdict.blocked_now !== verdict.blocked && <p class="text-xs text-warn">{t(verdict.blocked_now ? "net.blocked_now" : "net.blocked_later")}</p>}
           {at === UNREADABLE && <p class="text-xs text-bad">{t("net.unreadable")}</p>}
-          {tunnels && <TunnelState id={id} saved={saved} />}
+          {tunnels && <TunnelState id={id} saved={saved} held={egress.value ? armedBy(egressPart.form.value, mode) : null} />}
         </>
       }
     >
@@ -243,8 +259,6 @@ function Engine({ id, verdict, pick, given, tunnels, saved }: { id: string; verd
       )}
       {tunnels ? (
         <WayOut id={id} listens={<PortField of={networkPart} field={`port:${id}`} />} />
-      ) : given ? (
-        <p class="text-muted">{t("net.given_port", { port: given })}</p>
       ) : (
         <PortField of={networkPart} field={`port:${id}`} />
       )}
@@ -253,6 +267,10 @@ function Engine({ id, verdict, pick, given, tunnels, saved }: { id: string; verd
 }
 
 const CHECKED = { ok: { icon: CircleCheck, tone: "text-good" }, warn: { icon: TriangleAlert, tone: "text-warn" }, fail: { icon: CircleAlert, tone: "text-bad" } };
+
+/** Whether peers come in says nothing of a leak. */
+const outcomeOf = (found: readonly Checked[]): Key =>
+  found.some((r) => r.status === "fail") ? "net.check_bad" : found.some((r) => r.status === "warn" && !r.id.startsWith("inbound_")) ? "net.check_unsure" : "net.check_done";
 
 function Check() {
   const found = useSignal<readonly Checked[] | null>(null);
@@ -273,7 +291,7 @@ function Check() {
       }
     >
       <p role="status" class="border-t border-line pt-2.5 text-muted empty:hidden">
-        {busy.value ? t("net.check_wait") : found.value ? t(found.value.some((r) => r.status === "fail") ? "net.check_bad" : "net.check_done") : ""}
+        {busy.value ? t("net.check_wait") : found.value ? t(outcomeOf(found.value)) : ""}
       </p>
       {failed.value && (
         <p role="alert" class="border-t border-line pt-2.5 text-bad wrap-anywhere">

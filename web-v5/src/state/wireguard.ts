@@ -2,7 +2,7 @@ import { signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
 import { restartFor } from "./config";
-import { configPart, type Form } from "./config-part";
+import { configPart, type Form, newest } from "./config-part";
 import { isPort, networkPart, readNetwork } from "./network";
 
 /** How an engine gets the port peers reach it by: asked for by itself, typed from the site of the provider, or none. */
@@ -51,7 +51,8 @@ const fileOf = (form: Form, id: string) => {
 
 /** Null until read. */
 export const wireguard = signal<WireGuard | null>(null);
-export const readWireguard = async () => void (wireguard.value = await api<WireGuard>("/api/network/wireguard"));
+const last = newest();
+export const readWireguard = () => last(api<WireGuard>("/api/network/wireguard"), (now) => void (wireguard.value = now));
 
 /** What the file says of the port, for as long as the provider stays the same. */
 const saidOf = (form: Form, id: string, { engines }: WireGuard) => {
@@ -119,10 +120,17 @@ export const wireguardPart = configPart({
   },
 });
 
+/** The engines a file is given to. */
+export const usersOf = (name: string) =>
+  Object.entries(wireguard.value?.engines ?? {})
+    .filter(([, e]) => e.assignment === "tunnel" && e.config_file === name)
+    .map(([id]) => id);
 export async function addFile(file: File): Promise<void> {
   const body = new FormData();
   body.append("file", file);
   await api("/api/network/wireguard/configs", { method: "POST", body });
+  // Its tunnel goes on with the file of before.
+  if (usersOf(file.name).length) restartFor("wireguard");
   await readWireguard();
 }
 export async function removeFile(name: string): Promise<void> {

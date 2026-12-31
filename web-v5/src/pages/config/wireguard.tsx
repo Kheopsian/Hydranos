@@ -3,7 +3,8 @@ import type { ComponentChildren } from "preact";
 import { useId, useRef } from "preact/hooks";
 import { lap } from "../../format";
 import { type Key, t } from "../../i18n";
-import { addFile, FILE, portBy, removeFile, type Tunnel, wireguard, wireguardPart } from "../../state/wireguard";
+import { networkPart } from "../../state/network";
+import { addFile, FILE, portBy, removeFile, type Tunnel, usersOf, wireguard, wireguardPart } from "../../state/wireguard";
 import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -22,12 +23,8 @@ export function Files() {
   const { busy, failed, reason, run } = useSaving();
   const now = wireguard.value;
   if (!now) return null;
-  const usersOf = (name: string) =>
-    Object.entries(now.engines)
-      .filter(([, e]) => e.assignment === "tunnel" && e.config_file === name)
-      .map(([id]) => nameOf(id));
   const add = (file: File) => void run(() => addFile(file));
-  const used = ask.value ? usersOf(ask.value.name) : [];
+  const used = ask.value ? usersOf(ask.value.name).map(nameOf) : [];
   return (
     <Block
       title={t("wg.files")}
@@ -60,7 +57,7 @@ export function Files() {
         <Line
           key={c.name}
           name={c.name}
-          about={c.error ? <span class="text-bad">{c.error}</span> : [c.endpoint && t("wg.server", { at: c.endpoint }), c.address, ...usersOf(c.name)].filter(Boolean).join(" · ")}
+          about={c.error ? <span class="text-bad">{c.error}</span> : [c.endpoint && t("wg.server", { at: c.endpoint }), c.address, ...usersOf(c.name).map(nameOf)].filter(Boolean).join(" · ")}
           busy={busy.value}
           onRemove={() => (ask.value = { name: c.name })}
         />
@@ -137,6 +134,8 @@ export function WayOut({ id, listens }: { id: string; listens: ComponentChildren
         </label>
       )}
       {by === "manual" ? <PortField of={wireguardPart} field={`given:${id}`} /> : by === "natpmp" ? null : listens}
+      {/* Not used here, but a wrong one keeps all from being saved. */}
+      {(by === "manual" || by === "natpmp") && networkPart.wrong.value.has(`port:${id}`) && listens}
       {bad && (
         <p id={`${own}-wrong`} class="w-full text-xs text-bad md:text-right">
           {t(bad)}
@@ -149,14 +148,14 @@ export function WayOut({ id, listens }: { id: string; listens: ComponentChildren
 const PORT: Readonly<Record<"natpmp" | "manual" | "none", Key>> = { natpmp: "wg.port_asked", manual: "wg.port_typed", none: "wg.port_none" };
 
 /** What to know of the choice made, or how the tunnel does. */
-export function TunnelState({ id, saved }: { id: string; saved: boolean }) {
+export function TunnelState({ id, saved, held }: { id: string; saved: boolean; /** By the kill switch, when it has no tunnel. Null while that is not known. */ held: boolean | null }) {
   const now = wireguard.value;
   if (!now) return null;
   const changed = wireguardPart.changes.value.some((f) => f.endsWith(`:${id}`));
   const by = portBy(form.value, id, now);
   const tunnel = saved && !changed ? now.tunnels?.find((x) => x.engine === id && x.config_file === now.engines[id]?.config_file) : undefined;
   if (tunnel) return <Live of={tunnel} />;
-  if (by === null) return form.value[`way:${id}`] === "" ? <p class="text-xs text-warn">{t("wg.nothing_about")}</p> : null;
+  if (by === null) return form.value[`way:${id}`] === "" && held !== null ? <p class={`text-xs ${held ? "text-warn" : "text-bad"}`}>{t(held ? "wg.nothing_about" : "wg.nothing_out")}</p> : null;
   return <p class={`text-xs ${by === "none" ? "text-warn" : "text-muted"}`}>{t(PORT[by])}</p>;
 }
 
