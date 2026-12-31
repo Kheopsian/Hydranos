@@ -11,6 +11,8 @@ export interface EngineStats {
   download_rate: number;
   peers: number;
   seed_size: number | null;
+  /** Started paused, and not let go yet: it reaches no tracker and no peer. */
+  held?: boolean;
 }
 
 export interface Engine {
