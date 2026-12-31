@@ -13,6 +13,7 @@ import { Card } from "../../ui/card";
 import { Bars, byteUnit, type Line, Lines } from "../../ui/chart";
 import { Compare } from "./compare";
 import { KeepUp } from "./keep-up";
+import { SpeedTest } from "./speed-test";
 
 const RACE = { stroke: "stroke-race", fill: "bg-race", bar: "fill-race" };
 const HOARD = { stroke: "stroke-hoard", fill: "bg-hoard", bar: "fill-hoard" };
@@ -120,10 +121,9 @@ export function Benchmark() {
       )}
       <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_21rem] wide:grid-cols-[minmax(0,1fr)_24.5rem] wide:gap-3.5 full:grid-cols-[minmax(0,1fr)_30rem] huge:grid-cols-[minmax(0,1fr)_42rem] huge:items-start">
         <Upload s={s} read={read} busy={read?.span !== chosen && !failed.value} />
-        <div class="huge:row-span-2">
-          <KeepUp performance={s.performance} announces={announces.value} unread={unread.value} />
-        </div>
+        <KeepUp performance={s.performance} announces={announces.value} unread={unread.value} />
         <div class="grid gap-3 sm:grid-cols-2 lg:col-span-2 xl:grid-cols-3 wide:gap-3.5 huge:col-span-1">{read && <Charts read={read} performance={s.performance} />}</div>
+        <SpeedTest />
       </div>
     </div>
   );
