@@ -144,6 +144,10 @@ function value(field: string, real: string): string {
   }
 }
 
+/** Names that a text to come can hold, told even while the mode is off: it can be turned on with that text on screen. */
+const met = new Set<string>();
+export const meet = (real: string) => void (real && met.add(real));
+
 /** A tracker can write any length. */
 const LONGEST = 2000;
 /** What is settled in a text is one of these characters, which nobody writes. */
@@ -153,6 +157,8 @@ const MOST = 6000;
 /** What the daemon or a tracker wrote: the values already on screen, and what looks like an address or a path. */
 function text(real: string): string {
   if (!isPrivate.value || !real || made.has(real)) return real;
+  met.forEach(name);
+  met.clear();
   for (const known of given.values()) {
     const is = known.get(real);
     if (is !== undefined) return is;

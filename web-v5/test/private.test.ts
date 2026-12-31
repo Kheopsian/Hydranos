@@ -6,7 +6,7 @@ const access = signal("signed_in");
 vi.mock("../src/api/client", () => ({ api, access }));
 vi.stubGlobal("document", { documentElement: {} });
 const { receive } = await import("../src/state/settings");
-const { isPrivate, mask, privateRefused, setPrivate } = await import("../src/state/private");
+const { isPrivate, mask, meet, privateRefused, setPrivate } = await import("../src/state/private");
 const { loadLanguage, t } = await import("../src/i18n");
 await loadLanguage("en");
 
@@ -163,6 +163,14 @@ test("a part of a text in a condition is masked too", async () => {
     }
   mask.category("hoard");
   expect(mask.value("engine", "hoard")).toBe("hoard");
+});
+
+test("a name told while the mode is off is masked once it is on", () => {
+  receive({ private_mode: false });
+  meet("Home video");
+  expect(mask.text("Home video: refused")).toBe("Home video: refused");
+  receive({ private_mode: true });
+  expect(mask.text("Home video: refused")).toBe(`${mask.name("Home video")}: refused`);
 });
 
 // Last: it loads the modules anew.
