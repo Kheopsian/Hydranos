@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { bodyOf, form, formOf, network, networkChanges, networkDraft, networkLater, type Network, wrongIn } from "../src/state/network";
+import { bodyOf, formOf, network, networkPart, type Network, wrongIn } from "../src/state/network";
 
 const net = (over: Partial<Network> = {}, fields: Network["fields"] = {}): Network => ({
   mode: "direct",
@@ -54,11 +54,12 @@ test("ports are numbers, and each has one engine", () => {
 });
 
 test("what is typed for another mode is no change, and a port alone needs no restart", () => {
+  const { draft, changes, later, form } = networkPart;
   network.value = net();
-  networkDraft.value = { mode: "socks5", socks5_host: "proxy" };
-  expect([networkChanges.value, networkLater.value]).toEqual([["mode", "socks5_host"], true]);
-  networkDraft.value = { ...networkDraft.value, mode: "direct", "port:race": "7000" };
-  expect([networkChanges.value, networkLater.value, form.value.socks5_host]).toEqual([["port:race"], false, "proxy"]);
+  draft.value = { mode: "socks5", socks5_host: "proxy" };
+  expect([changes.value, later.value]).toEqual([["mode", "socks5_host"], true]);
+  draft.value = { ...draft.value, mode: "direct", "port:race": "7000" };
+  expect([changes.value, later.value, form.value.socks5_host]).toEqual([["port:race"], false, "proxy"]);
   network.value = null;
-  networkDraft.value = {};
+  draft.value = {};
 });

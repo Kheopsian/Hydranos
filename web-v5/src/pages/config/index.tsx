@@ -3,9 +3,8 @@ import { useSignal } from "@preact/signals";
 import type { VNode } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { type Key, t } from "../../i18n";
-import { type ConfigPage, drafts, readFile } from "../../state/config";
+import { changed, type ConfigPage, readFile } from "../../state/config";
 import { linkIn, part } from "../../state/route";
-import { networkChanges, networkDraft } from "../../state/network";
 import { phone } from "../../state/screen";
 import { TextInput } from "../../ui/text-input";
 import { useUnsaved } from "../../ui/unsaved";
@@ -14,6 +13,7 @@ import { Duplicates } from "./duplicates";
 import { Interface } from "./interface";
 import { IpFilterSection } from "./ip-filter";
 import { Network } from "./network";
+import { discard, PARTS } from "./parts";
 import { Reset } from "./reset";
 import { SaveBar } from "./save-bar";
 import { Found, Settings } from "./settings";
@@ -87,11 +87,11 @@ function General() {
 export function Config() {
   const looked = useSignal("");
   const { setChanged, question } = useUnsaved();
-  const unsaved = Object.keys(drafts.value).length > 0 || networkChanges.value.length > 0;
+  const unsaved = changed.value.length > 0 || PARTS.some((p) => p.changes.value.length > 0);
   useEffect(() => setChanged(unsaved), [unsaved]);
   useEffect(() => {
     void readFile();
-    return () => void (drafts.value = networkDraft.value = {});
+    return discard;
   }, []);
   const id = part.value;
   const at = GROUPS.find((g) => g.sections.some((s) => s.id === id));

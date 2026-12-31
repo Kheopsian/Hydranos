@@ -152,7 +152,7 @@ find something missing.
 |---|---|---|---|
 | Account: password, API key | doing | https://github.com/Kheopsian/Hydranos/pull/355 | |
 | All settings: search, advanced, save, reset | doing | https://github.com/Kheopsian/Hydranos/pull/356 | |
-| Network per engine | doing | https://github.com/Kheopsian/Hydranos/pull/360 | The kill switch is still to do |
+| Network per engine | doing | https://github.com/Kheopsian/Hydranos/pull/360, https://github.com/Kheopsian/Hydranos/pull/361 | |
 | WireGuard | todo | | |
 | IP filter and bans | doing | https://github.com/Kheopsian/Hydranos/pull/357 | |
 | Watched folders | doing | https://github.com/Kheopsian/Hydranos/pull/358 | |
