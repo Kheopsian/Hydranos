@@ -50,7 +50,7 @@ export function Benchmark() {
       } catch {
         if (late) return;
         failed.value = true;
-        again = setTimeout(read, AGAIN_MS);
+        again = setTimeout(() => !document.hidden && void read(), AGAIN_MS);
       }
     };
     const stop = every(read, pauseOf(chosen));
