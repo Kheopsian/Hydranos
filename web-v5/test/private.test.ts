@@ -117,9 +117,10 @@ test("a text of any length is masked at once", () => {
 
 test("a condition is masked by its field", () => {
   expect(mask.value("category", "TV")).toBe(mask.category("TV"));
-  expect(mask.value("tracker", "a.host.org")).toBe(mask.tracker("a.host.org"));
+  // The names of rules::FIELDS, in the daemon.
+  expect(mask.value("tracker_host", "a.host.org")).toBe(mask.tracker("a.host.org"));
   expect(mask.value("save_path", "/mnt/x")).toBe(mask.folder("/mnt/x"));
-  expect(mask.value("tag", "x, y")).toBe(`${mask.tag("x")}, ${mask.tag("y")}`);
+  expect(mask.value("tags", "x, y")).toBe(`${mask.tag("x")}, ${mask.tag("y")}`);
 });
 
 test("the reason in a text is masked wherever it is told", () => {
@@ -151,6 +152,17 @@ test("what a workflow does names no folder as a category", async () => {
   const { does } = await import("../src/ui/workflow-words");
   expect(does([{ type: "set_location", to: "/mnt/secret" }] as Parameters<typeof does>[0])).toContain(mask.folder("/mnt/secret"));
   expect(does([{ type: "set_category", to: "Series" }] as Parameters<typeof does>[0])).toContain(mask.category("Series"));
+});
+
+test("a part of a text in a condition is masked too", async () => {
+  const { condition } = await import("../src/ui/workflow-words");
+  for (const field of ["name", "info_hash", "category", "tags", "save_path", "tracker_host", "tracker_error_msg"])
+    for (const part of ["mysecret", ".mysecret.org"]) {
+      const said = condition({ field, op: "contains", value: part, kind: field === "tags" ? "tags" : "text" } as Parameters<typeof condition>[0]);
+      expect(said, field).not.toContain("mysecret");
+    }
+  mask.category("hoard");
+  expect(mask.value("engine", "hoard")).toBe("hoard");
 });
 
 // Last: it loads the modules anew.

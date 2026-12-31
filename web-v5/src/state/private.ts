@@ -120,12 +120,28 @@ function part(real: string): string {
 /** A tracker by the name it was given, which has the same stand-in as its host. */
 const called = (host: string, is: string) => (isPrivate.value ? tracker(host) : is);
 
-/** The value of a condition, by the field it is about. */
+/** The value of a condition, by the name the daemon gives its field. */
 function value(field: string, real: string): string {
-  if (field === "name") return name(real);
-  if (field === "category" || field === "tracker") return mask[field](real);
-  if (/path|folder|disk|volume/.test(field)) return folder(real);
-  return /^tags?$/.test(field) ? real.split(", ").map(tag).join(", ") : text(real);
+  switch (field) {
+    case "name":
+      return name(real);
+    case "category":
+      return category(real);
+    case "tracker_host":
+      return tracker(real);
+    case "tags":
+      return real.split(", ").map(tag).join(", ");
+    case "save_path":
+      return folder(real);
+    // A part of one is enough to know it, and nothing in it says what it is.
+    case "info_hash":
+    case "tracker_error_msg":
+      return hidden(real);
+    case "engine":
+      return real;
+    default:
+      return text(real);
+  }
 }
 
 /** A tracker can write any length. */
