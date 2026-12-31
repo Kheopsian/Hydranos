@@ -36,6 +36,15 @@ test("an action that went well leaves by itself, and the list is read again", as
   expect(tasks.value).toEqual([]);
 });
 
+test("one that has more to say stays longer, then leaves too", async () => {
+  asked.mockResolvedValueOnce(reply(202, { job: "j1", total: 5 })).mockResolvedValueOnce(progress({ tally: { ok: 3, cooldown: 2 } }));
+  await run("reannounce", all, picks);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(tasks.value).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(tasks.value).toEqual([]);
+});
+
 test("one with failures stays until it is closed", async () => {
   asked
     .mockResolvedValueOnce(reply(202, { job: "j2", total: 5 }))
@@ -147,7 +156,7 @@ test("a request without an answer may have started, and one that found nothing s
     .mockResolvedValueOnce(reply(202, { job: "j8", total: 0 }))
     .mockResolvedValue(progress({ total: 0, done: 0, tally: {} }));
   await run("start", all, picks);
-  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.advanceTimersByTimeAsync(10_000);
   expect(tasks.value[1]).toMatchObject({ finished: true, total: 0 });
 });
 
