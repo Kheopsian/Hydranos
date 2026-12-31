@@ -154,7 +154,7 @@ find something missing.
 | All settings: search, advanced, save, reset | doing | https://github.com/Kheopsian/Hydranos/pull/356 | |
 | Network per engine | todo | | |
 | WireGuard | todo | | |
-| IP filter and bans | todo | | |
+| IP filter and bans | doing | https://github.com/Kheopsian/Hydranos/pull/357 | |
 | Watched folders | todo | | |
 | Duplicate data | todo | | |
 
