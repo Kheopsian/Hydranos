@@ -8,6 +8,7 @@ import { Categories } from "./pages/categories";
 import { Config } from "./pages/config";
 import { More } from "./pages/more";
 import { Changelog } from "./pages/changelog";
+import { Logs } from "./pages/logs";
 import { Nodes } from "./pages/nodes";
 import { Overview } from "./pages/overview";
 import { SignIn } from "./pages/sign-in";
@@ -27,7 +28,7 @@ import { phone } from "./state/screen";
 import { AddWindow } from "./ui/add";
 import { DropAnywhere } from "./ui/add/drop";
 
-const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, categories: Categories, workflows: Workflows, rss: Rss, trackers: Trackers, nodes: Nodes, changelog: Changelog, config: Config, more: More };
+const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, categories: Categories, workflows: Workflows, rss: Rss, trackers: Trackers, nodes: Nodes, logs: Logs, changelog: Changelog, config: Config, more: More };
 
 function Shell() {
   useEffect(follow, []);

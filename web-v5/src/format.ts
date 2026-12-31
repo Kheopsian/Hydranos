@@ -90,6 +90,9 @@ export function moment(seconds: number, now = new Date()): string {
   return dateFormat({ day: "numeric", month: "short", ...rest }).format(day);
 }
 
+/** "14:29:58" */
+export const clock = (when: Date) => dateFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(when);
+
 /** A share of 1 as "70.9%". Rounded down, so that only a whole thing reads 100%. */
 export function percent(share: number, digits = share >= 1 ? 0 : 1): string {
   return numbers({
