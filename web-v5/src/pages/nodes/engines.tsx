@@ -12,14 +12,14 @@ import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { TextInput } from "../../ui/text-input";
 import { PICK } from "../../ui/value-fields";
-import { RemoveEngine, RestartDialog } from "./dialogs";
+import { RemoveEngine } from "./dialogs";
 
 const nameOf = (id: string) => (id === "race" || id === "hoard" ? t(`nav.${id}`) : id);
 
 /** What this instance runs. */
 export function Engines() {
   const engines = status.value?.engines;
-  const asking = useSignal<"add" | "restart" | { remove: string } | null>(null);
+  const asking = useSignal<"add" | { remove: string } | null>(null);
   const asked = asking.value;
   const { added, removed } = stillWaiting(engines ?? []);
   const add = useRef<HTMLButtonElement>(null);
@@ -49,9 +49,6 @@ export function Engines() {
             ))}
             {removed.length > 0 && <p class="wrap-anywhere">{t("nodes.waits_remove", { names: removed.join(", ") })}</p>}
           </div>
-          <button type="button" onClick={() => (asking.value = "restart")} class={BUTTON}>
-            {t("nodes.restart")}
-          </button>
         </div>
       )}
       {engines ? (
@@ -65,8 +62,6 @@ export function Engines() {
       )}
       {asked === "add" ? (
         <AddEngine engines={engines ?? []} onClose={() => (asking.value = null)} />
-      ) : asked === "restart" ? (
-        <RestartDialog onClose={() => (asking.value = null)} />
       ) : (
         asked && (
           <RemoveEngine

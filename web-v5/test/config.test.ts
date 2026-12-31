@@ -23,17 +23,18 @@ const find = (id: string, of?: object): Setting => {
 };
 
 let sent: { url: string; body: unknown }[];
-let restart: boolean;
+let owed: string[];
 beforeEach(() => {
   sent = [];
-  restart = false;
+  owed = [];
+  status.value = null;
   file.value = FILE;
   drafts.value = {};
-  waiting.value = [];
   for (const store of ["localStorage", "sessionStorage"]) vi.stubGlobal(store, { getItem: () => null });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    if (url === "/api/status") return new Response(JSON.stringify({ uptime: 800, restart_waiting: owed }));
     sent.push({ url, body: init.body && JSON.parse(String(init.body)) });
-    return new Response(JSON.stringify({ status: "ok", restart_required: restart }));
+    return new Response(JSON.stringify({ status: "ok" }));
   });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -79,7 +80,7 @@ test("only what changed is sent, and what waits for a restart is known", async (
   change(find("race.max_ratio"), "1.50");
   change(find("hoard.queueing"), true);
   expect(changed.value.map((c) => c.setting.id)).toEqual(["race.max_connections", "hoard.queueing"]);
-  restart = true;
+  owed = ["race.max_connections"];
   await saveFile();
   expect(sent).toEqual([
     {
@@ -96,9 +97,9 @@ test("only what changed is sent, and what waits for a restart is known", async (
   expect(changed.value).toEqual([]);
   expect(waiting.value).toEqual(["race.max_connections"]);
 
-  status.value = { uptime: 900 } as Status;
-  expect(waiting.value).toHaveLength(1);
   restarting.value = true;
+  status.value = { uptime: 900, restart_waiting: owed } as unknown as Status;
+  expect(restarting.value).toBe(true);
   status.value = { uptime: 3 } as Status;
   expect([waiting.value, restarting.value]).toEqual([[], false]);
 });

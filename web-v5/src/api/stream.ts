@@ -1,11 +1,17 @@
 import { signal } from "@preact/signals";
-import { ensureSession } from "./client";
+import { api, ensureSession } from "./client";
 import { receive } from "../state/settings";
 import type { Status } from "./types";
 
 export const status = signal<Status | null>(null);
 /** False once frames stop coming: the figures on screen are old. */
 export const live = signal(true);
+
+/** What a save changed in it is known at once. The next frame brings it if this fails. */
+export async function readStatus(): Promise<void> {
+  const now = await api<Status>("/api/status").catch(() => null);
+  if (now) status.value = now;
+}
 
 type Listener = (data: never) => void;
 const listeners = new Map<string, Set<Listener>>();

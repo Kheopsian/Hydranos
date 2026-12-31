@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { api, send } from "../api/client";
-import { restartFor } from "./config";
+import { readStatus } from "../api/stream";
 
 export const METHODS = ["hardlink", "reflink", "off"] as const;
 export type Method = (typeof METHODS)[number];
@@ -62,5 +62,5 @@ export async function setMethod(method: Method): Promise<void> {
 export async function setReserving(on: boolean): Promise<void> {
   await send("POST", "/api/settings", { changes: [{ section: "daemon", key: "preallocate", value: on }] });
   reserving.value = on;
-  restartFor("daemon.preallocate");
+  await readStatus();
 }

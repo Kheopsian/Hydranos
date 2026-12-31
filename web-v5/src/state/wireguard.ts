@@ -1,7 +1,7 @@
 import { signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
-import { restartFor } from "./config";
+import { readStatus } from "../api/stream";
 import { configPart, type Form, newest } from "./config-part";
 import { isPort, networkPart, readNetwork } from "./network";
 
@@ -111,9 +111,8 @@ export const wireguardPart = configPart({
   save: async (form) => {
     const now = wireguard.value;
     if (!now) return;
-    const { restart_required } = await send<{ restart_required: boolean }>("POST", "/api/network/wireguard/engines", wireguardBody(form, now));
-    if (restart_required) restartFor("wireguard");
-    await Promise.all([readWireguard(), readNetwork()]).catch(() => {
+    await send("POST", "/api/network/wireguard/engines", wireguardBody(form, now));
+    await Promise.all([readWireguard(), readNetwork(), readStatus()]).catch(() => {
       // Saved, but what was read before is not true any more.
       wireguard.value = null;
     });
@@ -129,9 +128,7 @@ export async function addFile(file: File): Promise<void> {
   const body = new FormData();
   body.append("file", file);
   await api("/api/network/wireguard/configs", { method: "POST", body });
-  // Its tunnel goes on with the file of before.
-  if (usersOf(file.name).length) restartFor("wireguard");
-  await readWireguard();
+  await Promise.all([readWireguard(), readStatus()]);
 }
 export async function removeFile(name: string): Promise<void> {
   await send("DELETE", `/api/network/wireguard/configs/${encodeURIComponent(name)}`);

@@ -1,5 +1,6 @@
 import { effect, signal } from "@preact/signals";
 import { api, ApiError, ensureSession, send } from "../api/client";
+import { readStatus } from "../api/stream";
 import type { Engine, Role } from "../api/types";
 import { t } from "../i18n";
 import { type Node, nodes, readNodes, readNodesAgain } from "./send";
@@ -152,7 +153,7 @@ function kept(): Waiting {
   }
 }
 export const waiting = signal<Waiting>(kept());
-/** The daemon does not tell of them, so a page that is loaded again has to know. */
+/** The daemon only names them, so a page that is loaded again has to know the rest. */
 effect(() => {
   try {
     sessionStorage.setItem(KEPT, JSON.stringify(waiting.value));
@@ -199,11 +200,13 @@ export async function addEngine(draft: EngineDraft): Promise<void> {
   });
   const { added, removed } = waiting.value;
   waiting.value = { added: [...added, { id, port: Number(draft.port) }], removed: removed.filter((x) => x !== id), at: Date.now() };
+  await readStatus();
 }
 export async function removeEngine(id: string): Promise<void> {
   await send("DELETE", `/api/engines/${encodeURIComponent(id)}`);
   const { added, removed } = waiting.value;
   waiting.value = { added: added.filter((x) => x.id !== id), removed: [...removed, id], at: Date.now() };
+  await readStatus();
 }
 /** The network interfaces that are up, and whether an engine can be kept to one here. */
 export async function readInterfaces(): Promise<{ names: string[]; bindable: boolean }> {
@@ -213,6 +216,5 @@ export async function readInterfaces(): Promise<{ names: string[]; bindable: boo
   ]);
   return { names: interfaces.map((i) => i.name), bindable: mode.bind_interface?.supported !== false };
 }
-export const restart = () => send("POST", "/api/restart");
 /** An engine whose way out cannot be read in the file is kept off the network. */
 export const NO_WAY_OUT = "unreadable/key";

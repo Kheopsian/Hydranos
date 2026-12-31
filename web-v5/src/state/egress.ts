@@ -1,7 +1,7 @@
 import { signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
-import { restartFor } from "./config";
+import { readStatus } from "../api/stream";
 import { configPart, type Form, newest } from "./config-part";
 import { isPort, listOf, networkPart, readNetwork } from "./network";
 
@@ -93,9 +93,9 @@ export const egressPart = configPart({
   later: (field) => field === "kill" || field.startsWith("direct:"),
   wrongIn: egressWrong,
   save: async (form, changed) => {
-    const now = await send<Egress & { restart_required?: boolean }>("POST", "/api/network/egress", egressBody(form, changed));
+    const now = await send<Egress>("POST", "/api/network/egress", egressBody(form, changed));
     egress.value = now;
-    if (now.restart_required) restartFor("egress");
+    await readStatus();
     // It has the state of each engine too. The next reading brings it if this one fails.
     await readNetwork().catch(() => {});
   },

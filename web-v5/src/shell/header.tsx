@@ -8,6 +8,7 @@ import { isPrivate, privateRefused, setPrivate } from "../state/private";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
+import { RestartNeeded } from "./restart";
 import { Search } from "./search";
 
 const labels = new Map(GROUPS.flatMap((g) => g.items).map((i) => [i.page, i.label]));
@@ -114,6 +115,7 @@ export function Header() {
           <p class="bg-alert px-4 py-2 text-[0.8125rem] text-on-alert wide:px-5">{t("language.failed")}</p>
         )}
       </div>
+      <RestartNeeded />
     </>
   );
 }
