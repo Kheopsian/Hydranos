@@ -27,7 +27,7 @@ function Line({ test, wrong, put }: { test: Test; wrong: Wrongs; put: (next: Tes
   const kind = kindOf(field);
   const label = named(`rss.field_${field}`, field);
   const bad = wrong.get(test.id);
-  const hint = named(`rss.hint_${field}`, "") || undefined;
+  const hint = [named(`rss.hint_${field}`, ""), /contains$/.test(op) && t("rss.contains_hint")].filter(Boolean).join(" ") || undefined;
   const marks = { invalid: !!bad, describedby: bad || hint ? `${id}-hint` : undefined };
   const set = (next: Partial<Test>) => put({ ...test, ...next });
   const end = (name: string, value: string, onInput: (value: string) => void) =>

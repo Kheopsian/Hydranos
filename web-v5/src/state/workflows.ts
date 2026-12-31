@@ -286,7 +286,7 @@ export const MAX_CAP = 5000;
 export const canBeNone = (rule: Rule) =>
   (rule.op === "eq" || rule.op === "ne") && ["category", "tracker_host", "tracker_error_msg", "tracker_error_class"].includes(rule.field);
 
-export type Wrong = "no_action" | "needed" | "number" | "empty" | "hold" | "timer_only" | "alone" | "timer_webhook" | "url" | "folder" | "announce" | "interval" | "cap" | "days" | "between";
+export type Wrong = "no_action" | "needed" | "number" | "empty" | "hold" | "timer_only" | "alone" | "timer_webhook" | "url" | "folder" | "nowhere" | "announce" | "interval" | "cap" | "days" | "between";
 /** By the id of a rule, group or action, or the name of a field of the form. */
 export function wrongIn(draft: Draft, fields: readonly Field[]): ReadonlyMap<number | string, Wrong> {
   const wrong = new Map<number | string, Wrong>();

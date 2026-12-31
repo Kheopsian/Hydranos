@@ -81,8 +81,22 @@ test("saving never puts a rule in the place of another", async () => {
   // What it took meanwhile is no change of the rule.
   stored = [{ ...rule, lastMatch: "", previouslyMatchedEpisodes: [] }];
   expect(await saveRule({ ...ruleDraft(rule), name: "A/B" }, rule)).toBe("A/B");
-  expect(sent.map(([method, path]) => [method, path])).toEqual([["PUT", "rules/Debian"], ["POST", "rules/Debian/rename"]]);
+  expect(sent.map(([method, path]) => [method, path])).toEqual([["POST", "preview"], ["POST", "rules/Debian/rename"], ["PUT", "rules/A%2FB"]]);
   expect(sent[0]?.[2]).not.toHaveProperty("lastMatch");
+});
+
+test("a switch in the list is not undone by an open form", async () => {
+  stored = [{ ...rule, enabled: false }];
+  await saveRule(ruleDraft(rule), rule);
+  expect(sent[0]?.[2]).toMatchObject({ enabled: false });
+  await saveRule({ ...ruleDraft({ ...rule, enabled: false }), enabled: true }, { ...rule, enabled: false });
+  expect(sent[1]?.[2]).toMatchObject({ enabled: true });
+});
+
+test("a rule needs a place to put what it takes", () => {
+  const nowhere = { ...ruleDraft(rule), category: "" };
+  expect(wrongInRule(nowhere).get("folder")).toBe("nowhere");
+  expect(wrongInRule({ ...nowhere, folder: "/data" }).size).toBe(0);
 });
 
 test("a switch sends the rule as it is stored by then", async () => {

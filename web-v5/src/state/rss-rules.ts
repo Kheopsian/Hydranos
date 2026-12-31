@@ -1,6 +1,7 @@
 import { api } from "../api/client";
 import { type Article, changing, type Rss, rss, send } from "./rss";
 import { type Group, isGroup, newId } from "./tree";
+import { categories } from "./labels";
 import { amountOf, DURATIONS, isFolder, secondsOf, SIZES, type Wrong } from "./workflows";
 
 export type StoredCond = { match: "all" | "any"; rows: StoredCond[] } | { field: string; op: string; value: string; value2?: string };
@@ -129,6 +130,9 @@ export function wrongInRule(draft: RuleDraft): ReadonlyMap<number | string, Wron
   if (!draft.name.trim()) wrong.set("name", "needed");
   if (!/^\d{1,5}$/.test(draft.ignore.trim())) wrong.set("ignore", "days");
   if (draft.folder.trim() && !isFolder(draft.folder.trim())) wrong.set("folder", "folder");
+  // The daemon refuses such an add for good, and the article is used up.
+  const home = categories.value ? categories.value.find((c) => c.name === draft.category)?.save_path : draft.category;
+  if (!draft.folder.trim() && !home) wrong.set("folder", "nowhere");
   const look = (item: Test | Group<Test>) => {
     if (isGroup(item)) return item.of.forEach(look);
     const found = wrongTest(item);
@@ -160,27 +164,48 @@ export class RuleMoved extends Error {
     super();
   }
 }
+/** It has its new name, and is otherwise as it was. */
+export class OnlyRenamed extends Error {
+  constructor(
+    readonly now: RssRule,
+    why: string,
+  ) {
+    super(why);
+  }
+}
 /** Another rule has this name: writing it would put this one in its place. */
 export class NameTaken extends Error {}
 
 const at = (name: string) => `rules/${encodeURIComponent(name)}`;
 /** What it took changes by itself. */
 const kept = ({ lastMatch: _, previouslyMatchedEpisodes: __, ...rest }: RssRule) => rest;
+/** Nor is a switch in the list a change that a form would undo. */
+const words = (rule: RssRule) => JSON.stringify({ ...kept(rule), enabled: null });
 const readRules = async () => (await api<Rss>("/api/rss")).rules;
 
 export async function saveRule(draft: RuleDraft, was: RssRule | null): Promise<string> {
   const name = draft.name.trim();
   const now = await readRules();
-  if (was) {
-    const stored = now.find((r) => r.name === was.name) ?? null;
-    if (!stored || JSON.stringify(kept(stored)) !== JSON.stringify(kept(was))) throw new RuleMoved(stored);
-  }
+  const stored = now.find((r) => r.name === was?.name) ?? null;
+  if (was && (!stored || words(stored) !== words(was))) throw new RuleMoved(stored);
+  const body = ruleBody(draft, was);
+  if (stored && draft.enabled === was?.enabled) body.enabled = stored.enabled;
   if (name !== was?.name && now.some((r) => r.name === name)) throw new NameTaken();
   await changing(
     (async () => {
-      await send("PUT", at(was?.name ?? name), ruleBody(draft, was));
-      // Last, so that one that is refused changes nothing.
-      if (was && was.name !== name) await send("POST", `${at(was.name)}/rename`, { name });
+      const renamed = stored && stored.name !== name;
+      if (renamed) {
+        // Refused here, nothing has changed yet.
+        await send("POST", "preview", body);
+        // First: the daemon looks at the articles as soon as a rule is stored,
+        // and could not note under the old name what it took.
+        await send("POST", `${at(stored.name)}/rename`, { name });
+      }
+      try {
+        await send("PUT", at(name), body);
+      } catch (e) {
+        throw renamed ? new OnlyRenamed({ ...stored, name }, e instanceof Error ? e.message : String(e)) : e;
+      }
     })(),
   );
   return name;

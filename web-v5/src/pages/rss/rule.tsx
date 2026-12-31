@@ -8,6 +8,7 @@ import { rss, shownPath } from "../../state/rss";
 import {
   feedPath,
   NameTaken,
+  OnlyRenamed,
   previewRule,
   removeRule,
   type RssRule,
@@ -55,6 +56,15 @@ export function RuleEditor(props: {
   const closed = useRef(false);
   useEffect(() => () => void (closed.current = true), []);
 
+  // Turned on or off in the list meanwhile: that is no change of this form.
+  const on = rss.value?.rules.find((r) => r.name === was.value?.name)?.enabled;
+  useEffect(() => {
+    if (on === undefined || !was.value || on === was.value.enabled) return;
+    was.value = { ...was.value, enabled: on };
+    start.current = { ...(start.current as RuleDraft), enabled: on };
+    draft.value = { ...draft.value, enabled: on };
+  }, [on]);
+
   const d = draft.value;
   const words = (of: RuleDraft) => JSON.stringify([of.name.trim(), ruleBody(of, props.rule)]);
   const put = (next: Partial<RuleDraft>) => {
@@ -64,8 +74,8 @@ export function RuleEditor(props: {
   };
   const wrong = wrongInRule(d);
   const shown: typeof wrong = tried.value ? wrong : new Map();
-  const sound = () => {
-    if (!wrong.size) return true;
+  const sound = (named = true) => {
+    if (![...wrong.keys()].some((key) => named || key !== "name")) return true;
     tried.value = true;
     // Once it is marked: it may be out of sight.
     setTimeout(() => box.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus());
@@ -73,15 +83,17 @@ export function RuleEditor(props: {
   };
   const now = JSON.stringify(ruleBody(d, was.value));
   const look = async () => {
-    if (sound()) await looking.run(async () => (seen.value = { of: now, found: await previewRule(draft.value, was.value) }));
+    if (sound(false)) await looking.run(async () => (seen.value = { of: now, found: await previewRule(draft.value, was.value) }));
   };
   const store = async () => {
     if (!sound()) return;
     const problem = (e: unknown) => {
       if (e instanceof NameTaken) return t("rss.rule_taken");
+      if (e instanceof OnlyRenamed) was.value = e.now;
       if (!(e instanceof RuleMoved)) return e instanceof Error ? e.message : String(e);
       was.value = e.now;
-      return t(e.now ? "wf.changed" : "rss.rule_gone");
+      if (closed.current) return t(e.now ? "rss.rule_changed_now" : "rss.rule_gone_now");
+      return t(e.now ? "rss.rule_changed" : "rss.rule_gone");
     };
     await saving.run(async () => {
       try {
@@ -96,7 +108,7 @@ export function RuleEditor(props: {
   };
 
   const preview = seen.value?.of === now ? seen.value.found : null;
-  const outcome = <Outcome found={preview} busy={looking.busy.value} old={!!seen.value} onLook={() => void look()} />;
+  const outcome = <Outcome found={preview} on={d.enabled} busy={looking.busy.value} old={!!seen.value} onLook={() => void look()} />;
   const stored = was.value;
   const text = (name: "name" | "must" | "mustNot" | "episodes", label: string, hint?: string) => (
     <div class="min-w-0">
@@ -110,7 +122,7 @@ export function RuleEditor(props: {
   const footer = (
     <>
       <p role="status" class="w-full text-[0.8125rem] empty:hidden">
-        {preview && said(preview)}
+        {preview && said(preview, d.enabled)}
       </p>
       {(saving.failed.value || looking.failed.value) && (
         <p role="alert" class="w-full text-[0.8125rem] text-bad wrap-anywhere">
@@ -274,15 +286,19 @@ function FeedPicks({ chosen, was, onChange }: { chosen: readonly string[]; was: 
   );
 }
 
-function said({ count: fit, would_add }: RulePreview): string {
+function said({ count: fit, would_add }: RulePreview, on: boolean): string {
   if (!fit) return t("rss.none_fits");
-  return `${t("rss.would_match", { count: fit, n: count(fit) })} ${would_add ? t("rss.would_add", { count: would_add, n: count(would_add) }) : t("rss.would_add_none")}`;
+  // At most: each one taken can leave out others, by its episode or the days to wait.
+  const added = would_add ? t(on ? "rss.would_add" : "rss.would_add_on", { count: would_add, n: count(would_add) }) : t("rss.would_add_none");
+  return `${t("rss.would_match", { count: fit, n: count(fit) })} ${added}`;
 }
 
 const FIRST = 40;
 /** The articles it would take of those the feeds hold. */
 function Outcome(props: {
   found: RulePreview | null;
+  /** The rule is in use. */
+  on: boolean;
   busy: boolean;
   /** One was made, for something that has changed since. */
   old: boolean;
@@ -304,7 +320,7 @@ function Outcome(props: {
   let left = most.value;
   return (
     <div>
-      <p>{said(found)}</p>
+      <p>{said(found, props.on)}</p>
       {found.feeds.map(({ id, path, articles }) => {
         const shown = articles.slice(0, Math.max(0, left));
         left -= shown.length;
