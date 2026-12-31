@@ -272,6 +272,7 @@ export const changed = computed(() =>
 
 /** Saved, and not in use before a restart. */
 export const waiting = signal<readonly string[]>([]);
+export const restartFor = (...ids: string[]) => void (waiting.value = [...new Set([...waiting.value, ...ids])]);
 export async function saveFile(): Promise<void> {
   const sent = changed.value.flatMap((c) => ("value" in c ? [c] : []));
   const before = drafts.value;
@@ -282,7 +283,7 @@ export async function saveFile(): Promise<void> {
   file.value = now;
   // What was typed since stays.
   drafts.value = Object.fromEntries(Object.entries(drafts.value).filter(([id, draft]) => !(sent.some((c) => c.setting.id === id) && draft === before[id])));
-  if (restart_required) waiting.value = [...new Set([...waiting.value, ...sent.filter((c) => !c.setting.live).map((c) => c.setting.id)])];
+  if (restart_required) restartFor(...sent.filter((c) => !c.setting.live).map((c) => c.setting.id));
 }
 function put(at: File, [first, ...rest]: readonly string[], key: string, value: Value): File {
   if (first === undefined) return { ...at, [key]: value };

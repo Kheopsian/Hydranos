@@ -9,6 +9,7 @@ import { phone } from "../../state/screen";
 import { TextInput } from "../../ui/text-input";
 import { useUnsaved } from "../../ui/unsaved";
 import { Account } from "./account";
+import { Duplicates } from "./duplicates";
 import { Interface } from "./interface";
 import { IpFilterSection } from "./ip-filter";
 import { Reset } from "./reset";
@@ -45,7 +46,10 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
   },
   {
     label: "config.files",
-    sections: [{ id: "watch", label: "watch.title", page: Watch }],
+    sections: [
+      { id: "watch", label: "watch.title", page: Watch },
+      { id: "duplicates", label: "dup.title", page: Duplicates },
+    ],
   },
   {
     label: "config.server",
