@@ -144,7 +144,7 @@ find something missing.
 | Logs: filter, live, copy, export | todo | | |
 | Benchmark: live figures, history, A/B comparison | todo | | |
 | Benchmark: speed test | todo | | |
-| Changelog | todo | | |
+| Changelog | doing | https://github.com/Kheopsian/Hydranos/pull/350 | |
 
 ## Config
 
