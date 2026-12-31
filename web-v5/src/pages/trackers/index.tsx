@@ -6,6 +6,7 @@ import type { Role } from "../../api/types";
 import { bytes, count, speed } from "../../format";
 import { type Key, t } from "../../i18n";
 import {
+  hide,
   readTrackers,
   type Standing,
   STANDINGS,
@@ -14,7 +15,10 @@ import {
   trackersFailed,
 } from "../../state/announce";
 import { every } from "../../state/drain";
+import { useSaving } from "../../ui/saving";
 import { Details } from "./details";
+import { AddDialog, HideDialog } from "./dialogs";
+import { Moving } from "./move";
 
 const LOOK_MS = 10_000;
 
@@ -24,6 +28,9 @@ export const roleOf = (engine: string): Role =>
 export const nameOf = (engine: string) =>
   engine === "race" || engine === "hoard" ? t(`nav.${engine}`) : engine;
 
+const BUTTON =
+  "h-11 cursor-pointer rounded-lg border border-line-strong px-3 font-semibold hover:bg-raised md:h-8.5";
+
 type SortKey = "host" | "torrents" | "min_seed_hours" | "upload" | "errors";
 interface Column {
   key: SortKey;
@@ -31,7 +38,7 @@ interface Column {
   cell: (tracker: Tracker) => string;
   class: string;
 }
-export const hours = (n: number) => (n < 0 ? t("trackers.not_set") : t("trackers.hours", { n: count(n) }));
+const hours = (n: number) => (n < 0 ? t("trackers.not_set") : t("trackers.hours", { n: count(n) }));
 const COLUMNS: readonly Column[] = [
   { key: "torrents", label: "cat.torrents", cell: (x) => count(x.torrents), class: "w-26" },
   { key: "min_seed_hours", label: "trackers.min_seed", cell: (x) => hours(x.min_seed_hours), class: "w-28 max-lg:hidden" },
@@ -75,13 +82,16 @@ export function Trackers() {
   const sort = useSignal<{ key: SortKey; up: boolean }>({ key: "torrents", up: false });
   const open = useSignal<string | null>(null);
   const page = useRef<HTMLDivElement>(null);
+  const asking = useSignal<"hide" | "add" | null>(null);
+  const showHidden = useSignal(false);
+  const { busy, failed, run } = useSaving();
   // A tracker that changes group is drawn anew, and would lose the focus.
   const had = document.activeElement;
   useLayoutEffect(() => {
     // A dialog gives it back by itself.
     if (!(had instanceof HTMLElement) || had.isConnected || had.closest("dialog") || document.activeElement !== document.body) return;
     const row = had.dataset.host && rowOf(had.dataset.host);
-    (row || page.current?.querySelector<HTMLElement>("aside"))?.focus({ preventScroll: true });
+    (row || page.current?.querySelector<HTMLElement>("aside") || page.current)?.focus({ preventScroll: true });
   });
   const rowOf = (host: string) =>
     [...(page.current?.querySelectorAll<HTMLElement>("[data-host]") ?? [])].find((b) => b.dataset.host === host);
@@ -93,34 +103,54 @@ export function Trackers() {
       <div aria-busy="true" class="h-80 animate-pulse rounded-xl border border-line bg-surface" />
     );
   const { key, up } = sort.value;
-  const shown = all
-    .filter((x) => !x.hidden)
+  const sorted = all
+    .slice()
     .sort((a, b) => {
       const by = key === "host" ? a.host.localeCompare(b.host) : (a[key] ?? -1) - (b[key] ?? -1);
       return (up ? by : -by) || a.host.localeCompare(b.host);
     });
-  const hidden = all.length - shown.length;
+  const shown = sorted.filter((x) => !x.hidden);
+  const hidden = sorted.filter((x) => x.hidden);
   const opened = all.find((x) => x.host === open.value);
   const close = () => {
     const host = open.value;
     open.value = null;
-    if (host) queueMicrotask(() => rowOf(host)?.focus());
+    if (host) queueMicrotask(() => (rowOf(host) ?? page.current)?.focus({ preventScroll: true }));
   };
   const sortBy = (next: SortKey) =>
     (sort.value = next === key ? { key, up: !up } : { key: next, up: next === "host" });
   return (
-    <div ref={page} class="flex items-start gap-4">
+    <div ref={page} tabIndex={-1} class="flex items-start gap-4 outline-none">
       <div class="flex min-w-0 flex-1 flex-col gap-3">
-        <p class="text-[0.8125rem] text-muted">
-          {t("trackers.count", { count: all.length, n: count(all.length) })}{" "}
-          {hidden > 0 && t("trackers.hidden", { count: hidden, n: count(hidden) })}
-        </p>
+        <div class="flex flex-wrap items-center gap-2 text-[0.8125rem]">
+          <p class="min-w-0 flex-1 basis-60 text-muted">
+            {t("trackers.count", { count: all.length, n: count(all.length) })}{" "}
+            {hidden.length > 0 && t("trackers.hidden", { count: hidden.length, n: count(hidden.length) })}{" "}
+            {hidden.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={showHidden.value}
+                onClick={() => (showHidden.value = !showHidden.value)}
+                class="cursor-pointer py-2.5 font-semibold text-accent hover:underline md:py-0"
+              >
+                {t(showHidden.value ? "trackers.conceal" : "trackers.reveal")}
+              </button>
+            )}
+          </p>
+          <button type="button" onClick={() => (asking.value = "hide")} class={BUTTON}>
+            {t("trackers.hide_small")}
+          </button>
+          <button type="button" onClick={() => (asking.value = "add")} class={BUTTON}>
+            {t("trackers.add")}
+          </button>
+        </div>
+        <Moving />
         {trackersFailed.value && (
           <p role="status" class="text-[0.8125rem] text-bad">
             {t("trackers.stale")}
           </p>
         )}
-        {shown.length ? (
+        {shown.length || (hidden.length && showHidden.value) ? (
           <div class="overflow-hidden rounded-xl border border-line bg-surface">
             <table class="w-full table-fixed text-[0.8125rem] tabular-nums max-md:table-auto">
               <thead class="bg-raised text-xs max-md:sr-only">
@@ -157,6 +187,34 @@ export function Trackers() {
                   )
                 );
               })}
+              {showHidden.value && hidden.length > 0 && (
+                <tbody>
+                  <tr class="h-7.5 border-t border-line bg-page/40">
+                    <th scope="rowgroup" colSpan={5} class="px-4 text-left font-semibold">
+                      <span class="flex items-center">
+                        {t("trackers.hidden_group")}
+                        <span class="ml-2 flex-1 font-normal text-muted">{count(hidden.length)}</span>
+                        <button
+                          type="button"
+                          aria-disabled={busy.value}
+                          onClick={() => void run(() => hide(hidden.map((x) => x.host), false))}
+                          class="cursor-pointer py-2.5 text-accent hover:underline md:py-0"
+                        >
+                          {t("trackers.unhide_all")}
+                        </button>
+                      </span>
+                      {failed.value && (
+                        <span role="alert" class="block pb-1 text-bad">
+                          {t("trackers.not_saved")}
+                        </span>
+                      )}
+                    </th>
+                  </tr>
+                  {hidden.map((x) => (
+                    <Line key={x.host} tracker={x} here={open.value === x.host} onOpen={() => (open.value = x.host)} />
+                  ))}
+                </tbody>
+              )}
             </table>
           </div>
         ) : (
@@ -166,6 +224,15 @@ export function Trackers() {
         )}
         <Totals trackers={shown} />
       </div>
+      {asking.value === "hide" && <HideDialog trackers={all} onClose={() => (asking.value = null)} />}
+      {asking.value === "add" && (
+        <AddDialog
+          onClose={(host) => {
+            asking.value = null;
+            if (host) open.value = host;
+          }}
+        />
+      )}
       {opened && <Details key={opened.host} tracker={opened} onClose={close} />}
     </div>
   );

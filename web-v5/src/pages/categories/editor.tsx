@@ -127,7 +127,7 @@ export function Editor(props: {
     </>
   );
   return (
-    <Side title={heading} about={about || undefined} onClose={onLeave} footer={buttons}>
+    <Side form title={heading} about={about || undefined} onClose={onLeave} footer={buttons}>
       {form}
     </Side>
   );

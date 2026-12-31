@@ -1,20 +1,25 @@
 import { useSignal } from "@preact/signals";
-import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { bytes, count, decimal, NONE, speed } from "../../format";
 import { t } from "../../i18n";
-import { acknowledge, type Tracker, uploadOf } from "../../state/announce";
+import { acknowledge, hide, type Tracker, uploadOf } from "../../state/announce";
 import { every } from "../../state/drain";
 import type { Point } from "../../state/roles";
+import { DialogButton } from "../../ui/dialog";
+import { useSaving } from "../../ui/saving";
 import { Side } from "../../ui/side";
 import { UploadGraph } from "../overview/graph";
 import { ErrorsDialog } from "./errors";
-import { faultWords, hours, nameOf, roleOf } from ".";
+import { faultWords, nameOf, roleOf } from ".";
+import { MoveDialog } from "./move";
+import { Settings } from "./settings";
 
 /** One tracker: what is wrong, its figures, its upload. */
 export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () => void }) {
   const { host, torrents, seedSize, uploaded, downloaded } = tracker;
   const reading = useSignal(false);
+  const leaving = useSignal(false);
+  const { busy, failed, run } = useSaving();
   const figures: [string, string][] = [
     [t("header.upload"), speed(tracker.upload)],
     [t("header.download"), speed(tracker.download)],
@@ -30,6 +35,21 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
         ...(seedSize ? [t("trackers.seeding", { size: bytes(seedSize) })] : []),
       ].join(", ")}
       onClose={onClose}
+      footer={
+        <>
+          {failed.value && (
+            <p role="alert" class="w-full text-[0.8125rem] text-bad">
+              {t("trackers.not_saved")}
+            </p>
+          )}
+          <DialogButton tone="plain" busy={busy.value} onClick={() => void run(() => hide([host], !tracker.hidden))}>
+            {t(tracker.hidden ? "trackers.unhide" : "trackers.hide")}
+          </DialogButton>
+          <DialogButton tone="plain" onClick={() => (leaving.value = true)}>
+            {t("trackers.move")}
+          </DialogButton>
+        </>
+      }
     >
       <div class="flex flex-col gap-4 text-[0.8125rem]">
         <Standing tracker={tracker} onRead={() => (reading.value = true)} />
@@ -44,34 +64,11 @@ export function Details({ tracker, onClose }: { tracker: Tracker; onClose: () =>
         </dl>
         <Upload host={host} name={tracker.name} />
         {tracker.figures.length > 1 && <ByEngine tracker={tracker} />}
-        <dl class="border-t border-line">
-          <Setting label={t("trackers.min_seed_long")} hint={t(minSeedHint(tracker.min_seed_hours))}>
-            {hours(tracker.min_seed_hours)}
-          </Setting>
-          <Setting label={t("trackers.passkey")} hint={t(tracker.passkey_unplaced ? "trackers.passkey_unplaced" : tracker.passkey_set ? "trackers.passkey_set" : "trackers.passkey_own")} />
-          <Setting label={t("trackers.families")}>
-            {tracker.ip_mode === "v4" || tracker.ip_mode === "v6" ? t(`trackers.only_${tracker.ip_mode}`) : t("trackers.families_all")}
-          </Setting>
-        </dl>
+        <Settings tracker={tracker} />
       </div>
+      {leaving.value && <MoveDialog host={host} name={tracker.name} onClose={() => (leaving.value = false)} />}
       {reading.value && <ErrorsDialog host={host} name={tracker.name} onClose={() => (reading.value = false)} />}
     </Side>
-  );
-}
-
-/** Nothing declared protects its torrents, 0 releases them. */
-const minSeedHint = (declared: number) =>
-  declared < 0 ? "trackers.min_seed_none" : declared ? "trackers.min_seed_hint" : "trackers.min_seed_zero";
-
-function Setting(props: { label: string; hint?: string; children?: ComponentChildren }) {
-  return (
-    <div class="flex min-h-13 items-center gap-3 border-b border-line py-2">
-      <dt class="min-w-0 flex-1">
-        <span class="block font-semibold">{props.label}</span>
-        {props.hint && <span class="block text-xs text-muted">{props.hint}</span>}
-      </dt>
-      <dd>{props.children}</dd>
-    </div>
   );
 }
 
@@ -135,7 +132,7 @@ function Standing({ tracker, onRead }: { tracker: Tracker; onRead: () => void })
       </div>
       {failed.value && (
         <p role="alert" class="pt-2 text-bad">
-          {t("trackers.mute_failed")}
+          {t("trackers.not_saved")}
         </p>
       )}
     </section>

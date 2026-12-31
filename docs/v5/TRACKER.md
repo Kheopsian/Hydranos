@@ -136,7 +136,7 @@ find something missing.
 | Workflows: list, editor, preview, activity | todo | | |
 | RSS: feeds, articles, rules | todo | | |
 | Trackers: figures, chart, errors | doing | https://github.com/Kheopsian/Hydranos/pull/343 | |
-| Trackers: passkeys, moving host, hidden trackers | todo | | |
+| Trackers: passkeys, moving host, hidden trackers | doing | https://github.com/Kheopsian/Hydranos/pull/344 | |
 | Nodes: other nodes, enrol, declare, test, rotate key | todo | | |
 | Nodes: add or remove an engine | todo | | |
 | Jobs | todo | | |
