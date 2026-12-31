@@ -20,6 +20,7 @@ import {
   UNREADABLE,
   type Verdict,
 } from "../../state/network";
+import { readWireguard } from "../../state/wireguard";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
 import { Switch } from "../../ui/switch";
@@ -27,8 +28,10 @@ import { PICK } from "../../ui/value-fields";
 import { Block } from "./list";
 import { KillSwitch, Requests } from "./kill-switch";
 import { nameOf } from "./network-names";
+import { PortField } from "./port-field";
 import { Section, Setting } from "./section";
 import { TextSetting } from "./text-setting";
+import { Files, TunnelState, WayOut } from "./wireguard";
 
 const EVERY_MS = 30_000;
 const { form, set } = networkPart;
@@ -39,7 +42,7 @@ export function Network() {
     () =>
       every(async () => {
         try {
-          await Promise.all([readNetwork(), readEgress()]);
+          await Promise.all([readNetwork(), readEgress(), readWireguard()]);
           unread.value = false;
         } catch {
           unread.value = true;
@@ -81,6 +84,7 @@ export function Network() {
       {mode === "gluetun" && <Gluetun />}
       {(mode === "socks5" || mode === "proxy_v2") && <Socks />}
       {mode === "proxy_v2" && <Relay />}
+      {mode === "wireguard" && <Files />}
       <Engines now={now} mode={mode} />
       <KillSwitch mode={mode} />
       <Requests />
@@ -190,7 +194,7 @@ function Engines({ now, mode }: { now: Net; mode: Mode }) {
     <Block title={t("config.engines")} about={t(mode === "wireguard" ? "net.engines_wireguard" : mode === "socks5" || mode === "proxy_v2" ? "net.engines_proxy" : "net.engines_about")}>
       {!now.bind_interface.supported && mode !== "wireguard" && now.bind_interface.reason && <p class="border-t border-line py-2.5 text-muted">{now.bind_interface.reason}</p>}
       {enginesOf(now).map((id) => (
-        <Engine key={id} id={id} verdict={verdicts.get(id)} pick={pick} given={mode === now.mode ? givenPort(now, id) : null} />
+        <Engine key={id} id={id} verdict={mode === now.mode ? verdicts.get(id) : undefined} pick={pick} given={mode === now.mode ? givenPort(now, id) : null} tunnels={mode === "wireguard"} saved={mode === now.mode} />
       ))}
       <div class="border-t border-line">
         <Switch label={t("net.ipv6")} hint={t("net.ipv6_hint")} on={form.value.enable_ipv6 === true} onChange={(v) => set("enable_ipv6", v)} />
@@ -206,11 +210,9 @@ const STATE: Readonly<Record<Verdict["state"], { text: Key; tone: string }>> = {
   blocked: { text: "net.blocked", tone: "text-bad" },
 };
 
-function Engine({ id, verdict, pick, given }: { id: string; verdict?: Verdict; pick: boolean; given: number | null }) {
-  const own = useId();
+function Engine({ id, verdict, pick, given, tunnels, saved }: { id: string; verdict?: Verdict; pick: boolean; given: number | null; tunnels: boolean; /** The mode shown is the one in use. */ saved: boolean }) {
   const name = nameOf(id);
   const at = String(form.value[`interface:${id}`] ?? "");
-  const wrong = networkPart.wrong.value.get(`port:${id}`);
   const state = verdict && STATE[verdict.state];
   const known = [...new Set([at, ...interfaces.value])].filter(Boolean);
   return (
@@ -222,11 +224,7 @@ function Engine({ id, verdict, pick, given }: { id: string; verdict?: Verdict; p
           {state && <p class={`text-xs ${state.tone}`}>{t(state.text)}</p>}
           {verdict && verdict.blocked_now !== null && verdict.blocked_now !== verdict.blocked && <p class="text-xs text-warn">{t(verdict.blocked_now ? "net.blocked_now" : "net.blocked_later")}</p>}
           {at === UNREADABLE && <p class="text-xs text-bad">{t("net.unreadable")}</p>}
-          {wrong && (
-            <p id={`${own}-wrong`} class="text-xs text-bad">
-              {t(wrong)}
-            </p>
-          )}
+          {tunnels && <TunnelState id={id} saved={saved} />}
         </>
       }
     >
@@ -243,21 +241,12 @@ function Engine({ id, verdict, pick, given }: { id: string; verdict?: Verdict; p
           </select>
         </label>
       )}
-      {given ? (
+      {tunnels ? (
+        <WayOut id={id} listens={<PortField of={networkPart} field={`port:${id}`} />} />
+      ) : given ? (
         <p class="text-muted">{t("net.given_port", { port: given })}</p>
       ) : (
-        <label class="flex items-center gap-2">
-          <span class="text-muted">{t("net.port")}</span>
-          <input
-            value={String(form.value[`port:${id}`] ?? "")}
-            inputMode="numeric"
-            autocomplete="off"
-            aria-invalid={wrong !== undefined}
-            aria-describedby={wrong && `${own}-wrong`}
-            onInput={(e) => set(`port:${id}`, e.currentTarget.value.trim())}
-            class="h-11 w-20 rounded-md border border-line-strong bg-page px-2.5 text-right text-base tabular-nums aria-invalid:border-bad md:h-8.5 md:text-[0.8125rem]"
-          />
-        </label>
+        <PortField of={networkPart} field={`port:${id}`} />
       )}
     </Setting>
   );
