@@ -141,7 +141,7 @@ find something missing.
 | Nodes: other nodes, enrol, declare, test, rotate key | doing | https://github.com/Kheopsian/Hydranos/pull/349 | A node opens in v4, signed in: v5 does not read the key in `/#key=` yet |
 | Nodes: add or remove an engine | doing | https://github.com/Kheopsian/Hydranos/pull/349 | No graph for each engine yet |
 | Jobs | todo | | |
-| Logs: filter, live, copy, export | todo | | |
+| Logs: filter, live, copy, export | doing | https://github.com/Kheopsian/Hydranos/pull/351 | |
 | Benchmark: live figures, history, A/B comparison | todo | | |
 | Benchmark: speed test | todo | | |
 | Changelog | doing | https://github.com/Kheopsian/Hydranos/pull/350 | |
