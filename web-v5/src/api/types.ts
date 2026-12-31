@@ -49,6 +49,8 @@ export interface Status {
   uptime: number;
   engines: Engine[];
   performance?: Performance;
+  /** What was saved and is not in use before a restart. */
+  restart_waiting?: readonly string[];
   /** The most one request with .torrent files can hold. */
   upload_limit_bytes?: number;
   day_uploaded: number;

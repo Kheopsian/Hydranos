@@ -1,6 +1,6 @@
 import { computed, effect, signal } from "@preact/signals";
 import { api, send } from "../api/client";
-import { status } from "../api/stream";
+import { readStatus, status } from "../api/stream";
 
 /** The configuration file of the daemon: tables of settings. Some hold tables of their own. */
 type File = Readonly<Record<string, unknown>>;
@@ -287,20 +287,19 @@ export const changed = computed(() =>
   }),
 );
 
-/** Saved, and not in use before a restart. */
-export const waiting = signal<readonly string[]>([]);
-export const restartFor = (...ids: string[]) => void (waiting.value = [...new Set([...waiting.value, ...ids])]);
+/** Saved, and not in use before a restart. The daemon keeps it, for every page and device. */
+export const waiting = computed<readonly string[]>(() => status.value?.restart_waiting ?? []);
 export async function saveFile(): Promise<void> {
   const sent = changed.value.flatMap((c) => ("value" in c ? [c] : []));
   const before = drafts.value;
   const changes = sent.map(({ setting: { section, name }, value }) => ({ section, key: name, value }));
-  const { restart_required } = await send<{ restart_required?: boolean }>("POST", "/api/settings", { changes });
+  await send("POST", "/api/settings", { changes });
   let now = file.value ?? {};
   for (const { section, key, value } of changes) now = put(now, section.split("."), key, value);
   file.value = now;
   // What was typed since stays.
   drafts.value = Object.fromEntries(Object.entries(drafts.value).filter(([id, draft]) => !(sent.some((c) => c.setting.id === id) && draft === before[id])));
-  if (restart_required) restartFor(...sent.filter((c) => !c.setting.live).map((c) => c.setting.id));
+  await readStatus();
 }
 function put(at: File, [first, ...rest]: readonly string[], key: string, value: Value): File {
   if (first === undefined) return { ...at, [key]: value };
@@ -317,7 +316,7 @@ export async function restart(): Promise<void> {
 export async function resetFile(): Promise<string> {
   const { backup } = await send<{ backup: string }>("POST", "/api/settings/reset");
   drafts.value = {};
-  await readFile();
+  await Promise.all([readFile(), readStatus()]);
   return backup;
 }
 
@@ -326,9 +325,6 @@ effect(() => {
   const now = status.value?.uptime;
   if (now === undefined) return;
   // It started again, for whoever asked.
-  if (now < up) {
-    waiting.value = [];
-    restarting.value = false;
-  }
+  if (now < up) restarting.value = false;
   up = now;
 });

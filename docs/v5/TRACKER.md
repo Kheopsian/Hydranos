@@ -60,7 +60,7 @@ find something missing.
 | Private mode | done | https://github.com/Kheopsian/Hydranos/pull/366 | Called Incognito in v4. Kept on the server |
 | Units, hidden tabs, landing page | todo | | Not in the design |
 | Startup progress, startup pause, launch notices | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Progress done, not drawn in the design |
-| Restart needed banner | todo | | |
+| Restart needed banner | done | | On every page, and the same on every device. Config says it in its save bar |
 | Controller without engines | todo | | Not in the design. Overview shows zeros for now |
 
 ## Overview

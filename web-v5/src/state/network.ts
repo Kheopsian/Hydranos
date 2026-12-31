@@ -1,7 +1,8 @@
 import { computed, signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
-import { restartFor, waiting } from "./config";
+import { waiting } from "./config";
+import { readStatus } from "../api/stream";
 import { configPart, type Form, newest } from "./config-part";
 
 /** How the engines leave. The daemon keeps the settings of one, and takes those of the others out of its file. */
@@ -149,9 +150,9 @@ export const networkPart = configPart({
   save: async (form) => {
     const was = network.value;
     if (!was) return;
-    const { restart_required, warnings } = await send<{ restart_required: boolean; warnings?: readonly string[] }>("POST", "/api/network/mode", bodyOf(form, was));
+    const { warnings } = await send<{ warnings?: readonly string[] }>("POST", "/api/network/mode", bodyOf(form, was));
     told.value = warnings ?? [];
-    if (restart_required) restartFor("network");
+    await readStatus();
     await readNetwork().catch(() => {
       // It is saved. What was read before is not true any more, and asking again is all there is to do.
       network.value = null;

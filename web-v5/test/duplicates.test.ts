@@ -1,12 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { waiting } from "../src/state/config";
 import { canReserve, duplicates, readDuplicates, readReserving, reserving, setMethod } from "../src/state/duplicates";
 
 let answers: Record<string, unknown>;
 let sent: unknown[];
 beforeEach(() => {
   sent = [];
-  waiting.value = [];
   for (const store of ["localStorage", "sessionStorage"]) vi.stubGlobal(store, { getItem: () => null });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") sent.push(JSON.parse(init.body as string));
@@ -22,7 +20,7 @@ test("off keeps the method for later, and each choice is in use at once", async 
   await setMethod("off");
   await setMethod("hardlink");
   expect(sent).toEqual([{ enabled: false }, { enabled: true, method: "hardlink" }]);
-  expect([duplicates.value?.method, waiting.value]).toEqual(["hardlink", []]);
+  expect(duplicates.value?.method).toBe("hardlink");
 });
 
 test("a count that failed is no count of zero", async () => {

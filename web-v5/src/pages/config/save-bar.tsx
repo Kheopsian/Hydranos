@@ -1,28 +1,12 @@
 import { useEffect } from "preact/hooks";
-import { type Key, named, t } from "../../i18n";
-import { cards, changed, restart, restarting, saveFile, waiting } from "../../state/config";
+import { t } from "../../i18n";
+import { changed, restart, restarting, saveFile, waiting } from "../../state/config";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
+import { counted } from "../../ui/waiting";
 import { discard, inOrder, PARTS, reread, typed } from "./parts";
 
 const MAIN = "h-11 shrink-0 cursor-pointer rounded-lg bg-accent px-3 text-[0.8125rem] font-semibold text-on-accent hover:brightness-110 aria-disabled:cursor-default aria-disabled:opacity-60 md:h-8.5";
-/** Names a few, and counts them past that. */
-const FEW = 3;
-const namesOf = (ids: readonly string[]) => {
-  if (ids.length > FEW) return "";
-  const all = cards.value?.flatMap((c) => c.settings) ?? [];
-  return ids
-    .map((id) => {
-      const known = all.find((s) => s.id === id);
-      const name = known?.about.text ?? known?.name ?? id.slice(id.lastIndexOf(".") + 1);
-      return named(`set.${name}`, name);
-    })
-    .join(", ");
-};
-const counted = (key: Key, ids: readonly string[]) => {
-  const names = namesOf(ids);
-  return t(key, { count: ids.length }) + (names ? `${t("config.colon")} ${names}` : "");
-};
 
 /** What is not saved, and what waits for a restart. */
 export function SaveBar() {
