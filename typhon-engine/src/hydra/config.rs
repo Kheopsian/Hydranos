@@ -1620,6 +1620,26 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// The listen port the own block of engine `id` names. None when it names
+    /// none that can be used: the merged session then has the one of its role,
+    /// which is not the port the engine listens on.
+    pub fn own_listen_port(&self, id: &str) -> Option<u16> {
+        self.agent
+            .iter()
+            .chain(self.engine.iter())
+            .rev()
+            .find(|a| {
+                a.addr.trim().is_empty()
+                    && a.local_id() == id
+                    && self.profile_for_role(a.role.trim()).is_some()
+            })?
+            .session
+            .get("listen_port")?
+            .as_integer()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p != 0)
+    }
+
     /// As the file has them, before a tunnel takes the place of an interface.
     pub fn local_engines_as_written(&self) -> Vec<LocalEngine> {
         let mut out = vec![

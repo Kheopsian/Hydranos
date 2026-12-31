@@ -7377,14 +7377,13 @@ async fn get_network_mode(
         .into_iter()
         .filter(|e| e.id != "race" && e.id != "hoard")
         .map(|e| {
-            // A block with no port of its own is given one.
-            let port = match e.session.listen_port {
-                0 => resolved
+            // A block with no port of its own is given a free one.
+            let port = cfg.own_listen_port(&e.id).unwrap_or_else(|| {
+                resolved
                     .iter()
                     .find(|r| r.id == e.id)
-                    .map_or(0, |r| r.session.listen_port),
-                p => p,
-            };
+                    .map_or(0, |r| r.session.listen_port)
+            });
             serde_json::json!({
                 "id": e.id,
                 "role": e.role,
