@@ -173,6 +173,7 @@ pub fn leaving(
         store.pending_move_jobs()?
     };
     let mut out = Leaving::default();
+    let mut devices = crate::volumes::DeviceLookup::default();
     for job in jobs.into_iter().filter(|j| j.kind == "graduate") {
         let Ok(p) = serde_json::from_str::<serde_json::Value>(&job.params) else {
             continue;
@@ -189,11 +190,11 @@ pub fn leaving(
                 (root.into(), job.total_bytes.max(0) as u64)
             }
         };
-        if crate::volumes::device_of_nearest(&root) != Some(volume.dev) {
+        if devices.nearest(&root) != Some(volume.dev) {
             continue;
         }
         let frees = match volume.quota {
-            None => !stays_on_volume(state, &p, volume.dev),
+            None => !stays_on_volume(state, &p, volume.dev, &mut devices),
             Some(_) => held.is_some() && from == engine,
         };
         if frees {
@@ -209,13 +210,18 @@ pub fn leaving(
 
 /// Does this graduation, between two engines of the same mode, leave the data
 /// on the volume `dev`?
-fn stays_on_volume(state: &AppState, params: &serde_json::Value, dev: u64) -> bool {
+fn stays_on_volume(
+    state: &AppState,
+    params: &serde_json::Value,
+    dev: u64,
+    devices: &mut crate::volumes::DeviceLookup,
+) -> bool {
     let of = |key: &str| params.get(key).and_then(|v| v.as_str()).unwrap_or("");
     let role = |id: &str| state.engines.get(id).map(|e| e.role.as_str());
     let from = role(of("from_engine"));
     from.is_some()
         && from == role(of("to_engine"))
-        && crate::volumes::device_of_nearest(std::path::Path::new(of("save_path"))) == Some(dev)
+        && devices.nearest(std::path::Path::new(of("save_path"))) == Some(dev)
 }
 
 /// Record what a queued job will copy, for `reserved_copy_bytes`.

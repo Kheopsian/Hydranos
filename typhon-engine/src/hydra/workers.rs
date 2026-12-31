@@ -1725,12 +1725,13 @@ fn drain_volume(
     // time to earn its ratio, so it is the cheapest to let go.
     // The whole point: a torrent on another disk is not a candidate, however
     // full this one is.
+    let mut devices = crate::volumes::DeviceLookup::default();
     let mut torrents: Vec<_> = manager
         .all()
         .into_iter()
         .filter(|t| {
             let path = t.save_path.read().clone();
-            crate::volumes::device_of_nearest(&path) == Some(volume.dev)
+            devices.nearest(&path) == Some(volume.dev)
         })
         .filter(|t| {
             leaving.hashes.is_empty()

@@ -1905,3 +1905,74 @@ async fn the_button_refuses_a_volume_whose_settings_cannot_be_read() {
     assert!(file.exists() && in_store(&s, &hash), "nothing is drained");
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// Many torrents share a few save folders: a walk of the engine asks the
+/// system about each folder once, whether it is for an add, for the drain
+/// panel or for a drain pass. Asked once per torrent, an add to an engine
+/// holding 580 took about a second on Windows.
+#[tokio::test]
+async fn a_walk_of_the_engine_looks_each_save_folder_up_once() {
+    let s = st("one-lookup", FREE_TRACKER);
+    let made = s.dir.join("made");
+    std::fs::create_dir_all(&made).unwrap();
+    // Not created yet: it still counts on the volume of its nearest parent.
+    let absent = s.dir.join("absent");
+    let engine = s.engines.get("race").unwrap();
+    crate::volumes::save_quota(&s.state, &mount(&s), Some(100 * SIZE)).unwrap();
+    let on = crate::volumes::Policy {
+        enabled: true,
+        high: 0,
+        low: 0,
+        inherited: false,
+    };
+    crate::volumes::save_policy(&s.state, &mount(&s), &on).unwrap();
+
+    // What each walk asked, with one torrent per folder, then with three.
+    let mut asked = Vec::new();
+    for held in [2usize, 6] {
+        for i in engine.manager.all().len()..held {
+            let dir = if i % 2 == 0 { &made } else { &absent };
+            add_torrent_bytes(
+                &s.state,
+                &torrent_bytes(&format!("lk{i}")),
+                "",
+                dir.to_str().unwrap(),
+                "",
+                true,
+                false,
+                "race",
+            )
+            .expect("added");
+        }
+        assert_eq!(engine.manager.all().len(), held);
+        let cfg = s.cfg();
+
+        crate::volumes::LOOKED_UP.take();
+        race_admission(&s.state, engine, 1, made.to_str().unwrap()).expect("admitted");
+        let add = crate::volumes::LOOKED_UP.take();
+        assert_eq!(add.iter().filter(|p| **p == absent).count(), 1, "{add:?}");
+
+        let resp = get_drain_status(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+        let panel = crate::volumes::LOOKED_UP.take();
+        let v = body_json(resp).await;
+        assert_eq!(v["volumes"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["volumes"][0]["torrents"], held, "{v}");
+        assert_eq!(v["volumes"][0]["committed"], held as u64 * SIZE, "{v}");
+
+        let at = crate::volumes::volume_at(&s.state, &engine.manager, &made, &cfg.race_drain)
+            .expect("a volume");
+        assert_eq!((at.torrents, at.committed), (held, held as u64 * SIZE));
+
+        crate::volumes::LOOKED_UP.take();
+        let out = crate::workers::drain_once(&s.state, &engine.manager, &at, &cfg, "race");
+        let pass = crate::volumes::LOOKED_UP.take();
+        assert_eq!(out.unfinished, held, "the pass looked at all of them");
+
+        assert!(!panel.is_empty() && !pass.is_empty());
+        asked.push([add.len(), panel.len(), pass.len()]);
+    }
+    assert_eq!(
+        asked[0], asked[1],
+        "[add, panel, pass]: grew with the torrents"
+    );
+}
