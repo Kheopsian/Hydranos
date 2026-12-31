@@ -40,6 +40,7 @@ const OUTCOMES: Record<string, Key> = {
   failed: "task.failed",
   present: "task.present",
   resolving: "task.resolving",
+  resolving_node: "task.resolving_node",
   unsure: "task.lost",
   moving: "task.moving",
   graduating: "task.graduating",
