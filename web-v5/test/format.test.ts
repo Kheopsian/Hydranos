@@ -15,6 +15,8 @@ test("sizes keep four significant digits, two decimals at most", () => {
   expect(bytes(398.6 * 1024 ** 2)).toBe("398.6 MiB");
   expect(bytes(14.6 * 1024 ** 4)).toBe("14.60 TiB");
   expect(bytes(1.42 * 1024 ** 5)).toBe("1.42 PiB");
+  expect(bytes(1024 ** 5 - 1)).toBe("1.00 PiB");
+  expect(bytes(1023.4 * 1024 ** 4)).toBe("1,023 TiB");
   expect(bytes(5000 * 1024 ** 5)).toBe("5,000 PiB");
 });
 
