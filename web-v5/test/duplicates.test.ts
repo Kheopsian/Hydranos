@@ -15,14 +15,14 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test("off keeps the method for later, and each choice waits for a restart", async () => {
+test("off keeps the method for later, and each choice is in use at once", async () => {
   answers = { "/api/dedup/stats": { enabled: true, method: "reflink", pending: true, counting: true } };
   await readDuplicates();
   expect(duplicates.value).toEqual({ method: "reflink", found: null, counting: true });
   await setMethod("off");
   await setMethod("hardlink");
   expect(sent).toEqual([{ enabled: false }, { enabled: true, method: "hardlink" }]);
-  expect([duplicates.value?.method, waiting.value]).toEqual(["hardlink", ["dedup"]]);
+  expect([duplicates.value?.method, waiting.value]).toEqual(["hardlink", []]);
 });
 
 test("a count that failed is no count of zero", async () => {

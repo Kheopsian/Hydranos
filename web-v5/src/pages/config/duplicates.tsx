@@ -20,7 +20,7 @@ export function Duplicates() {
     const read = async () => {
       if (!document.hidden && !busy.value)
         try {
-          await readDuplicates();
+          await Promise.all([readDuplicates(), reserving.value === null && readReserving()]);
           unread.value = false;
         } catch {
           unread.value = true;
@@ -29,7 +29,6 @@ export function Duplicates() {
       if (!left && (unread.value || !duplicates.value || duplicates.value.counting)) again = setTimeout(read, AGAIN_MS);
     };
     void read();
-    readReserving().catch(() => (unread.value = true));
     return () => {
       left = true;
       clearTimeout(again);

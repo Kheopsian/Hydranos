@@ -57,7 +57,6 @@ export async function setMethod(method: Method): Promise<void> {
   // Off keeps the method for when it is turned on again.
   await send("POST", "/api/dedup/config", method === "off" ? { enabled: false } : { enabled: true, method });
   if (duplicates.value) duplicates.value = { ...duplicates.value, method };
-  restartFor("dedup");
 }
 
 export async function setReserving(on: boolean): Promise<void> {
