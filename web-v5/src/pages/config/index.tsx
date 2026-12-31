@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight } from "lucide-preact";
 import type { VNode } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { type Key, t } from "../../i18n";
 import { linkIn, part } from "../../state/route";
 import { phone } from "../../state/screen";
@@ -23,14 +23,20 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[] }[] = [
   },
 ];
 
+const show = (id = "") => document.getElementById(`config-${id}`)?.scrollIntoView();
+
 export function Config() {
   const id = part.value;
   const at = GROUPS.find((g) => g.sections.some((s) => s.id === id));
   const group = at ?? GROUPS[0];
   const chosen = group?.sections.find((s) => s.id === id);
-  // To the one asked for, among those of its group.
+  /** The section that was on screen before. */
+  const before = useRef<string | null>(null);
+  // To the one asked for, among those of its group. On a phone the link that was used is gone, and the focus with it.
   useEffect(() => {
-    if (chosen && !phone.value) document.getElementById(`config-${chosen.id}`)?.scrollIntoView();
+    if (!phone.value) show(chosen?.id);
+    else if (before.current !== null) document.querySelector<HTMLElement>(chosen ? "[data-back]" : `[data-section="${before.current}"]`)?.focus();
+    before.current = chosen?.id ?? "";
   }, [chosen?.id]);
   if (phone.value) return chosen ? <One of={chosen} /> : <Menu current="" />;
   return (
@@ -51,7 +57,7 @@ export function Config() {
 function One({ of }: { of: Shown }) {
   return (
     <div class="flex flex-col gap-3 text-[0.8125rem]">
-      <a href={linkIn("config")} class="flex h-11 items-center gap-1 self-start font-semibold text-accent">
+      <a data-back href={linkIn("config")} class="flex h-11 items-center gap-1 self-start font-semibold text-accent">
         <ChevronLeft size={18} aria-hidden="true" />
         {t("config.all")}
       </a>
@@ -71,6 +77,9 @@ function Menu({ current }: { current: string }) {
               <li key={s.id} class="max-md:border-line max-md:not-first:border-t">
                 <a
                   href={linkIn("config", s.id)}
+                  data-section={s.id}
+                  // Its address may be the one already.
+                  onClick={() => show(s.id)}
                   aria-current={s.id === current ? "true" : undefined}
                   class="flex items-center rounded-lg px-2.5 font-medium text-muted hover:text-text aria-[current]:bg-raised aria-[current]:font-semibold aria-[current]:text-text max-md:h-12 max-md:px-3.5 max-md:text-sm max-md:text-text md:h-8.5"
                 >

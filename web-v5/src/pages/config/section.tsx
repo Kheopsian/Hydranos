@@ -17,9 +17,18 @@ export function Section({ id, title, note, children }: { id: string; title: stri
 }
 
 /** A name, what it does, and its field or its buttons. */
-export function Setting({ name, hint, labels, children }: { name: string; hint?: string; labels?: string; children: ComponentChildren }) {
+export function Setting(props: {
+  name: string;
+  hint?: string;
+  /** The id of its field. */
+  labels?: string;
+  /** Its buttons only make sense with its name. */
+  group?: boolean;
+  children: ComponentChildren;
+}) {
+  const { name, hint, labels, group, children } = props;
   return (
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line py-2.5">
+    <div role={group ? "group" : undefined} aria-label={group ? name : undefined} class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line py-2.5">
       <div class="min-w-0 flex-1 basis-56">
         {labels ? (
           <label for={labels} class="font-semibold">

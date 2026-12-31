@@ -1699,7 +1699,7 @@
   "account.renew": "Nouvelle clé",
   "account.renewed": "La nouvelle clé est en service.",
   "account.renew_title": "Remplacer la clé d'API ?",
-  "account.renew_body": "L'ancienne clé cesse aussitôt de fonctionner. Vos autres applications, les nœuds qui pilotent celui-ci et vos autres navigateurs ont besoin de la nouvelle.",
+  "account.renew_body": "L'ancienne clé cesse aussitôt de fonctionner. Vos autres applications, les nœuds qui pilotent celui-ci et les autres endroits où vous êtes connecté ont besoin de la nouvelle.",
   "account.renew_go": "La remplacer",
   "account.not_renewed": "La clé n'a pas été remplacée : {{reason}}"
 }

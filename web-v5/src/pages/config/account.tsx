@@ -92,10 +92,10 @@ function Key() {
   }, []);
   return (
     <>
-      <Setting name={t("account.key")} hint={t("account.key_hint")}>
+      <Setting group name={t("account.key")} hint={t("account.key_hint")}>
         {/* The dots say nothing of its length. */}
         <code class="max-w-full rounded-md border border-line bg-page px-2.5 py-1.5 text-xs wrap-anywhere">{shown.value ? heldKey() : "•".repeat(12)}</code>
-        <button type="button" aria-pressed={shown.value} onClick={() => (shown.value = !shown.value)} class={BUTTON}>
+        <button type="button" onClick={() => (shown.value = !shown.value)} class={BUTTON}>
           {t(shown.value ? "account.hide" : "account.show")}
         </button>
         <button

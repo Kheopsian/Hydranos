@@ -87,7 +87,19 @@ test("a new key takes the place of the old one, and is kept as long", async () =
 
 test("a new key that was refused leaves the old one", async () => {
   keepKey("old", true);
-  fetcher.mockResolvedValueOnce(answer(200, { pending_key: "new" })).mockResolvedValueOnce(answer(500, { error: "cannot write the config" }));
+  fetcher.mockResolvedValueOnce(answer(200, { pending_key: "new" })).mockResolvedValueOnce(answer(500, { error: "cannot write the config" })).mockResolvedValueOnce(answer(401, {}));
   await expect(renewKey()).rejects.toThrow("cannot write the config");
   expect(heldKey()).toBe("old");
+});
+
+test("a new key whose answer was lost is kept when it works, and only then", async () => {
+  keepKey("old", true);
+  fetcher.mockResolvedValueOnce(answer(200, { pending_key: "new" })).mockRejectedValueOnce(new TypeError("lost")).mockResolvedValueOnce(answer(200, {}));
+  await renewKey();
+  expect(heldKey()).toBe("new");
+  expect(new Headers(fetcher.mock.lastCall?.[1]?.headers).get("X-Api-Key")).toBe("new");
+
+  fetcher.mockResolvedValueOnce(answer(200, { pending_key: "newer" })).mockRejectedValueOnce(new TypeError("lost")).mockResolvedValueOnce(answer(401, {}));
+  await expect(renewKey()).rejects.toThrow("lost");
+  expect(heldKey()).toBe("new");
 });

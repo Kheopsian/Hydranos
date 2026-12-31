@@ -1615,7 +1615,7 @@
   "account.renew": "New key",
   "account.renewed": "The new key is in use.",
   "account.renew_title": "Replace the API key?",
-  "account.renew_body": "The old key stops working at once. Your other applications, the nodes that drive this one and your other browsers need the new one.",
+  "account.renew_body": "The old key stops working at once. Your other applications, the nodes that drive this one and the other places where you are signed in need the new one.",
   "account.renew_go": "Replace it",
   "account.not_renewed": "The key was not replaced: {{reason}}"
 }
