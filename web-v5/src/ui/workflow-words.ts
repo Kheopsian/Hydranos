@@ -21,7 +21,7 @@ export const does = (actions: readonly Action[] | null) =>
   (actions ?? [])
     .map((a) => {
       const type = a.type === "delete" && a.with_files ? "delete_with_files" : a.type;
-      const about = a.to ? mask.value(a.type === "move_files" ? "folder" : "category", a.to) : a.tags?.map(mask.tag).join(", ");
+      const about = a.to ? mask.value(a.type === "set_location" ? "folder" : "category", a.to) : a.tags?.map(mask.tag).join(", ");
       const name = named(`wf.do_${type}`, type);
       return about ? t("wf.about", { name, about }) : name;
     })
