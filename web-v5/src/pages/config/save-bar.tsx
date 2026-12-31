@@ -1,9 +1,9 @@
 import { useEffect } from "preact/hooks";
 import { type Key, named, t } from "../../i18n";
-import { cards, changed, drafts, restart, restarting, saveFile, waiting } from "../../state/config";
-import { networkChanges, networkDraft, networkLater, networkWrong, saveNetwork } from "../../state/network";
+import { cards, changed, restart, restarting, saveFile, waiting } from "../../state/config";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
+import { discard, PARTS, typed } from "./parts";
 
 const MAIN = "h-11 shrink-0 cursor-pointer rounded-lg bg-accent px-3 text-[0.8125rem] font-semibold text-on-accent hover:brightness-110 aria-disabled:cursor-default aria-disabled:opacity-60 md:h-8.5";
 /** Names a few, and counts them past that. */
@@ -28,17 +28,18 @@ const counted = (key: Key, ids: readonly string[]) => {
 export function SaveBar() {
   const { busy, failed, reason, run } = useSaving();
   const now = changed.value;
-  const net = networkChanges.value.length;
-  const count = now.length + net;
-  const wrong = now.filter((c) => "wrong" in c).length + networkWrong.value.size;
-  const later = [...now.filter((c) => !c.setting.live).map((c) => c.setting.id), ...(net && networkLater.value ? ["network"] : [])];
+  const parts = PARTS.filter((p) => p.changes.value.length);
+  const count = parts.reduce((n, p) => n + p.changes.value.length, now.length);
+  const wrong = parts.reduce((n, p) => n + p.wrong.value.size, now.filter((c) => "wrong" in c).length);
+  const later = [...now.filter((c) => !c.setting.live).map((c) => c.setting.id), ...parts.filter((p) => p.later.value).map((p) => p.id)];
   // What went wrong was about what was there then.
-  useEffect(() => void (failed.value = false), [drafts.value, networkDraft.value]);
+  useEffect(() => void (failed.value = false), [typed.value]);
   const save = (then?: () => Promise<void>) =>
     wrong ||
     run(async () => {
       if (now.length) await saveFile();
-      if (net) await saveNetwork();
+      // One that fails leaves those before it saved, and what is not is still counted.
+      for (const p of parts) await p.save();
       await then?.();
     });
   if (!count && !waiting.value.length && !restarting.value && !failed.value) return null;
@@ -63,7 +64,7 @@ export function SaveBar() {
       {!restarting.value && (
         <div class="flex flex-wrap items-center gap-2">
           {count > 0 && (
-            <button type="button" aria-disabled={busy.value} onClick={() => !busy.value && (drafts.value = networkDraft.value = {})} class={BUTTON}>
+            <button type="button" aria-disabled={busy.value} onClick={() => !busy.value && discard()} class={BUTTON}>
               {t("config.discard")}
             </button>
           )}

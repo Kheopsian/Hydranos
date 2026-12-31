@@ -1,24 +1,22 @@
 import { CircleAlert, CircleCheck, TriangleAlert } from "lucide-preact";
 import { useSignal } from "@preact/signals";
+import type { ComponentProps } from "preact";
 import { useEffect, useId } from "preact/hooks";
 import { type Key, t } from "../../i18n";
 import { every } from "../../state/drain";
+import { readEgress } from "../../state/egress";
 import {
   type Checked,
   checkNetwork,
   enginesOf,
-  form,
   givenPort,
   interfaces,
   type Mode,
   MODES,
   network,
-  networkChanges,
-  networkDraft,
-  networkWrong,
+  networkPart,
   type Network as Net,
   readNetwork,
-  saveNetwork,
   UNREADABLE,
   type Verdict,
 } from "../../state/network";
@@ -27,11 +25,13 @@ import { useSaving } from "../../ui/saving";
 import { Switch } from "../../ui/switch";
 import { PICK } from "../../ui/value-fields";
 import { Block } from "./list";
+import { KillSwitch, Requests } from "./kill-switch";
+import { nameOf } from "./network-names";
 import { Section, Setting } from "./section";
+import { TextSetting } from "./text-setting";
 
 const EVERY_MS = 30_000;
-const set = (id: string, value: string | boolean) => void (networkDraft.value = { ...networkDraft.value, [id]: value });
-const nameOf = (id: string) => (id === "race" ? t("nav.race") : id === "hoard" ? t("nav.hoard") : id);
+const { form, set } = networkPart;
 
 export function Network() {
   const unread = useSignal(false);
@@ -39,7 +39,7 @@ export function Network() {
     () =>
       every(async () => {
         try {
-          await readNetwork();
+          await Promise.all([readNetwork(), readEgress()]);
           unread.value = false;
         } catch {
           unread.value = true;
@@ -82,6 +82,8 @@ export function Network() {
       {(mode === "socks5" || mode === "proxy_v2") && <Socks />}
       {mode === "proxy_v2" && <Relay />}
       <Engines now={now} mode={mode} />
+      <KillSwitch mode={mode} />
+      <Requests />
       <Check />
     </>
   );
@@ -89,7 +91,7 @@ export function Network() {
 
 function Unconfirmed() {
   const { busy, failed, reason, run } = useSaving();
-  const changed = networkChanges.value.length > 0;
+  const changed = networkPart.changes.value.length > 0;
   return (
     <div role="alert" class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-bad px-3.5 py-3">
       <div class="min-w-0 flex-1 basis-64">
@@ -98,7 +100,7 @@ function Unconfirmed() {
         {failed.value && <p class="pt-1 text-bad wrap-anywhere">{t("ip.failed", { reason: reason.value })}</p>}
       </div>
       {!changed && (
-        <button type="button" aria-disabled={busy.value} onClick={() => void run(saveNetwork)} class={BUTTON}>
+        <button type="button" aria-disabled={busy.value} onClick={() => void run(networkPart.save)} class={BUTTON}>
           {t("net.confirm")}
         </button>
       )}
@@ -133,41 +135,7 @@ function Modes({ now }: { now: Net }) {
   );
 }
 
-/** A text the daemon keeps, with what is wrong with it. */
-function Text(props: { id: string; name: string; hint?: string; secret?: boolean; figures?: boolean; placeholder?: string }) {
-  const { id } = props;
-  const own = useId();
-  const wrong = networkWrong.value.get(id);
-  return (
-    <Setting
-      name={props.name}
-      hint={props.hint}
-      labels={own}
-      note={
-        wrong && (
-          <p id={`${own}-wrong`} class="text-xs text-bad">
-            {t(wrong)}
-          </p>
-        )
-      }
-    >
-      <input
-        id={own}
-        type={(props.secret ? "password" : "text") as "text"}
-        value={String(form.value[id] ?? "")}
-        placeholder={props.placeholder}
-        inputMode={props.figures ? "numeric" : undefined}
-        autocomplete={props.secret ? "new-password" : "off"}
-        autocapitalize="none"
-        spellcheck={false}
-        aria-invalid={wrong !== undefined}
-        aria-describedby={`${props.hint ? `${own}-hint` : ""} ${wrong ? `${own}-wrong` : ""}`.trim() || undefined}
-        onInput={(e) => set(id, e.currentTarget.value)}
-        class={`h-11 min-w-0 rounded-md border border-line-strong bg-page px-2.5 text-base aria-invalid:border-bad md:h-8.5 md:text-[0.8125rem] ${props.figures ? "w-24 text-right tabular-nums" : "w-full md:w-72"}`}
-      />
-    </Setting>
-  );
-}
+const Text = (props: Omit<ComponentProps<typeof TextSetting>, "of">) => <TextSetting of={networkPart} {...props} />;
 
 function Gluetun() {
   const on = form.value.gluetun_port_forward === true;
@@ -183,8 +151,8 @@ function Gluetun() {
           <option value="race">{t("nav.race")}</option>
         </select>
       </Setting>
-      <Text id="gluetun_url" name={t("net.gluetun_url")} hint={t("net.gluetun_url_hint")} placeholder="http://127.0.0.1:8000" />
-      <Text id="gluetun_api_key" name={t("net.gluetun_key")} hint={t("net.gluetun_key_hint")} secret />
+      <Text field="gluetun_url" name={t("net.gluetun_url")} hint={t("net.gluetun_url_hint")} placeholder="http://127.0.0.1:8000" />
+      <Text field="gluetun_api_key" name={t("net.gluetun_key")} hint={t("net.gluetun_key_hint")} secret />
     </Block>
   );
 }
@@ -192,12 +160,12 @@ function Gluetun() {
 function Socks() {
   return (
     <Block title={t("net.socks")} about={t("net.socks_card")}>
-      <Text id="socks5_host" name={t("net.socks_host")} />
-      <Text id="socks5_port" name={t("net.socks_port")} figures placeholder="1080" />
-      <Text id="socks5_user" name={t("net.socks_user")} hint={t("net.socks_user_hint")} />
-      <Text id="socks5_pass" name={t("sign_in.password")} secret />
-      <Text id="announce_proxy" name={t("net.announce_proxy")} hint={t("net.announce_proxy_hint")} />
-      <Text id="announce_ip" name={t("net.announce_ip")} hint={t("net.announce_ip_hint")} />
+      <Text field="socks5_host" name={t("net.socks_host")} />
+      <Text field="socks5_port" name={t("net.socks_port")} figures placeholder="1080" />
+      <Text field="socks5_user" name={t("net.socks_user")} hint={t("net.socks_user_hint")} />
+      <Text field="socks5_pass" name={t("sign_in.password")} secret />
+      <Text field="announce_proxy" name={t("net.announce_proxy")} hint={t("net.announce_proxy_hint")} />
+      <Text field="announce_ip" name={t("net.announce_ip")} hint={t("net.announce_ip_hint")} />
     </Block>
   );
 }
@@ -205,11 +173,11 @@ function Socks() {
 function Relay() {
   return (
     <Block title={t("net.relay")} about={t("net.relay_card")}>
-      <Text id="race_proxy_v2_port" name={t("net.relay_race")} hint={t("net.relay_empty")} figures />
-      <Text id="hoard_proxy_v2_port" name={t("net.relay_hoard")} hint={t("net.relay_empty")} figures />
-      <Text id="proxy_v2_listen_addr" name={t("net.relay_address")} hint={t("net.relay_address_hint")} />
-      <Text id="proxy_v2_trusted_sources" name={t("net.relay_sources")} hint={t("net.relay_sources_hint")} />
-      <Text id="trusted_proxies" name={t("net.relay_only")} hint={t("net.relay_only_hint")} />
+      <Text field="race_proxy_v2_port" name={t("net.relay_race")} hint={t("net.relay_empty")} figures />
+      <Text field="hoard_proxy_v2_port" name={t("net.relay_hoard")} hint={t("net.relay_empty")} figures />
+      <Text field="proxy_v2_listen_addr" name={t("net.relay_address")} hint={t("net.relay_address_hint")} />
+      <Text field="proxy_v2_trusted_sources" name={t("net.relay_sources")} hint={t("net.relay_sources_hint")} />
+      <Text field="trusted_proxies" name={t("net.relay_only")} hint={t("net.relay_only_hint")} />
     </Block>
   );
 }
@@ -242,7 +210,7 @@ function Engine({ id, verdict, pick, given }: { id: string; verdict?: Verdict; p
   const own = useId();
   const name = nameOf(id);
   const at = String(form.value[`interface:${id}`] ?? "");
-  const wrong = networkWrong.value.get(`port:${id}`);
+  const wrong = networkPart.wrong.value.get(`port:${id}`);
   const state = verdict && STATE[verdict.state];
   const known = [...new Set([at, ...interfaces.value])].filter(Boolean);
   return (

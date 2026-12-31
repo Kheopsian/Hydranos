@@ -1,7 +1,8 @@
-import { computed, signal } from "@preact/signals";
+import { signal } from "@preact/signals";
 import { api, send } from "../api/client";
 import type { Key } from "../i18n";
 import { restartFor } from "./config";
+import { configPart, type Form } from "./config-part";
 
 /** How the engines leave. The daemon keeps the settings of one, and takes those of the others out of its file. */
 export const MODES = ["direct", "wireguard", "gluetun", "socks5", "proxy_v2"] as const;
@@ -42,10 +43,9 @@ const OWN: Readonly<Record<Mode, readonly string[]>> = {
 const NUMBERS: ReadonlySet<string> = new Set(["socks5_port", "race_proxy_v2_port", "hoard_proxy_v2_port"]);
 const LISTS: ReadonlySet<string> = new Set(["proxy_v2_trusted_sources", "trusted_proxies"]);
 
-/** The fields as typed. Those of an engine are "port:race" and "interface:race". */
-export type Form = Readonly<Record<string, string | boolean>>;
 export const enginesOf = ({ extra_engines }: Network) => ["race", "hoard", ...extra_engines.map((e) => e.id)];
 
+/** The fields of an engine are "port:race" and "interface:race". */
 export function formOf({ mode, fields, extra_engines }: Network): Form {
   const form: Record<string, string | boolean> = { mode, enable_ipv6: fields.enable_ipv6 === true };
   for (const id of ["race", "hoard"]) {
@@ -67,18 +67,9 @@ export function formOf({ mode, fields, extra_engines }: Network): Form {
 const counts = (id: string, mode: Mode) => id.includes(":") || id === "mode" || id === "enable_ipv6" || OWN[mode].includes(id);
 const modeOf = (form: Form) => form.mode as Mode;
 
-/** Null until read. */
-export const network = signal<Network | null>(null);
-export const networkDraft = signal<Form>({});
-const saved = computed<Form>(() => (network.value ? formOf(network.value) : {}));
-export const form = computed<Form>(() => ({ ...saved.value, ...networkDraft.value }));
-/** Those that a save would change. */
-export const networkChanges = computed(() => Object.keys(networkDraft.value).filter((id) => networkDraft.value[id] !== saved.value[id] && counts(id, modeOf(form.value))));
-/** The daemon moves a listening port at once, and nothing else. */
-export const networkLater = computed(() => networkChanges.value.some((id) => !id.startsWith("port:")));
-
-const listOf = (text: string) => text.split(/[\s,]+/).filter(Boolean);
-const isPort = (text: string) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 65_535;
+/** Between commas, spaces or lines. */
+export const listOf = (text: string) => text.split(/[\s,]+/).filter(Boolean);
+export const isPort = (text: string) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 65_535;
 /** A port the provider gives takes the place of the one of the file. */
 export const givenPort = ({ engine_state }: Network, id: string) => engine_state.find((e) => e.id === id)?.tunnel?.forwarded_port || null;
 
@@ -106,11 +97,6 @@ export function wrongIn(form: Form, engines: readonly string[]): ReadonlyMap<str
   }
   return wrong;
 }
-/** Only once something was changed: what is in the file is in use. */
-export const networkWrong = computed(() =>
-  network.value && networkChanges.value.length ? wrongIn(form.value, enginesOf(network.value)) : (new Map() as ReturnType<typeof wrongIn>),
-);
-
 /** What the daemon is sent: what the mode has of its own, and nothing of the others. */
 export function bodyOf(form: Form, was: Network): Record<string, unknown> {
   const mode = modeOf(form);
@@ -139,6 +125,8 @@ export function bodyOf(form: Form, was: Network): Record<string, unknown> {
 /** Stands for a way out the daemon cannot read in its file. Sent back, it changes nothing. */
 export const UNREADABLE = "unreadable/key";
 
+/** Null until read. */
+export const network = signal<Network | null>(null);
 export const interfaces = signal<readonly string[]>([]);
 export async function readNetwork(): Promise<void> {
   const [now, up] = await Promise.all([api<Network>("/api/network/mode"), api<{ interfaces: { name: string }[] | null }>("/api/network/interfaces")]);
@@ -146,19 +134,24 @@ export async function readNetwork(): Promise<void> {
   interfaces.value = (up.interfaces ?? []).map((i) => i.name);
 }
 
-export async function saveNetwork(): Promise<void> {
-  const was = network.value;
-  if (!was) return;
-  const sent = networkDraft.value;
-  const { restart_required } = await send<{ restart_required: boolean }>("POST", "/api/network/mode", bodyOf(form.value, was));
-  if (restart_required) restartFor("network");
-  await readNetwork().catch(() => {
-    // It is saved. What was read before is not true any more, and asking again is all there is to do.
-    network.value = null;
-  });
-  // What was typed since stays.
-  networkDraft.value = Object.fromEntries(Object.entries(networkDraft.value).filter(([id, value]) => sent[id] !== value));
-}
+export const networkPart = configPart({
+  id: "network",
+  saved: () => (network.value ? formOf(network.value) : {}),
+  counts: (field, form) => counts(field, modeOf(form)),
+  // The daemon moves a listening port at once, and nothing else.
+  later: (field) => !field.startsWith("port:"),
+  wrongIn: (form) => wrongIn(form, network.value ? enginesOf(network.value) : []),
+  save: async (form) => {
+    const was = network.value;
+    if (!was) return;
+    const { restart_required } = await send<{ restart_required: boolean }>("POST", "/api/network/mode", bodyOf(form, was));
+    if (restart_required) restartFor("network");
+    await readNetwork().catch(() => {
+      // It is saved. What was read before is not true any more, and asking again is all there is to do.
+      network.value = null;
+    });
+  },
+});
 
 /** One line of what was measured, in the words of the daemon. */
 export interface Checked {
