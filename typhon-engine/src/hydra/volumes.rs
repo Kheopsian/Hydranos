@@ -543,27 +543,22 @@ pub fn usage(path: &Path) -> Option<(u64, u64, u64)> {
 /// the same place, but it also lists bind mounts and overlays that answer for
 /// the same device, and picking among those is guesswork -- walking the tree
 /// asks the kernel the question we actually have.
+///
+/// The walk starts at the nearest existing ancestor: a save path may point
+/// several folders below what has been created so far.
 pub fn mount_point_of(path: &Path) -> PathBuf {
-    let Some(dev) = device_of_nearest(path) else {
+    let Some((mut mount, dev)) = path.ancestors().find_map(|p| Some((p, device_of(p)?))) else {
         return path.to_path_buf();
     };
-    let mut best = path.to_path_buf();
-    let mut cur = path.to_path_buf();
-    while let Some(parent) = cur.parent().map(|p| p.to_path_buf()) {
-        match device_of(&parent) {
-            Some(d) if d == dev => {
-                best = parent.clone();
-                cur = parent;
-            }
-            // Parent is on another filesystem, so `cur` is where this one is
-            // mounted. Also the exit for a parent we cannot stat at all.
-            _ => break,
-        }
-        if cur.parent().is_none() {
+    // A parent on another filesystem means this one is mounted at `mount`. A
+    // parent we cannot stat at all ends the walk too.
+    while let Some(parent) = mount.parent() {
+        if device_of(parent) != Some(dev) {
             break;
         }
+        mount = parent;
     }
-    best
+    mount.to_path_buf()
 }
 
 /// The volumes this engine's torrents live on, with occupancy and policy.
@@ -1023,14 +1018,26 @@ mod tests {
         );
     }
 
+    /// However many folders are still to be created, the mount point is the
+    /// one of the nearest that exists, never a path that is not there.
+    #[test]
+    fn folders_not_created_yet_do_not_change_the_mount_point() {
+        let expected = mount_point_of(&tmp());
+        let mut p = tmp();
+        for missing in ["typhon-absent-x", "y", "z"] {
+            p.push(missing);
+            assert_eq!(mount_point_of(&p), expected, "{p:?}");
+        }
+    }
+
     /// Unstattable path: the function must still name something rather than
     /// panic, because a save path can be anywhere.
     #[test]
     fn an_unreachable_path_is_its_own_mount_point() {
-        // Nothing under a path that cannot exist is stattable, and `/` always
-        // is, so the walk terminates either way.
-        let mount = mount_point_of(&tmp().join("typhon-absent-x").join("y"));
-        assert!(mount.is_absolute());
+        // Relative, so the walk up ends without reaching a root that exists.
+        let p = Path::new("typhon-absent-x").join("y");
+        assert_eq!(device_of_nearest(&p), None);
+        assert_eq!(mount_point_of(&p), p);
     }
 
     /// Used is what the filesystem counts as taken, NOT total minus available:

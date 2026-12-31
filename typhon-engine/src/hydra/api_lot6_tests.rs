@@ -1861,6 +1861,65 @@ fn admission_is_on_by_default_and_an_explicit_off_is_kept() {
     }
 }
 
+/// A paused torrent on race that has written nothing, saved where neither the
+/// folder nor its parent has been created yet.
+fn add_race_in_missing_folders(s: &TestState, name: &str) -> Result<(String, String), String> {
+    let dir = s.dir.join("absent").join("deeper");
+    let added = add_torrent_bytes(
+        &s.state,
+        &torrent_bytes(name),
+        "",
+        dir.to_str().unwrap(),
+        "",
+        true,
+        false,
+        "race",
+    );
+    assert!(!s.dir.join("absent").exists(), "still not created");
+    added
+}
+
+/// ⭐ Torrents whose save folder and its parent are still to be created do not
+/// hide their volume: the panel shows it under its mount point, and the drain,
+/// which reads the same list, has it to work on.
+#[tokio::test]
+async fn a_volume_is_listed_when_its_save_folders_are_not_created_yet() {
+    let s = st("missing-panel", "");
+    add_race_in_missing_folders(&s, "ma").expect("added");
+
+    let resp = get_drain_status(State(s.state.clone()), RawQuery(None), keyed(KEY)).await;
+    let v = body_json(resp).await;
+
+    assert_eq!(v["volumes"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["volumes"][0]["id"], mount(&s), "{v}");
+    assert_eq!(v["volumes"][0]["torrents"], 1, "{v}");
+    assert_eq!(v["volumes"][0]["committed"], SIZE, "{v}");
+}
+
+/// ⭐ The free space check holds for a save path whose folder and parent are
+/// still to be created: the second race does not fit beside the first.
+#[test]
+fn admission_checks_free_space_when_the_save_folders_are_not_created_yet() {
+    let s = st("missing-admit", "");
+    crate::volumes::save_quota(&s.state, &mount(&s), Some(2 * SIZE - 1)).unwrap();
+    add_race_in_missing_folders(&s, "mb").expect("the first fits");
+    let e = add_race_in_missing_folders(&s, "mc").expect_err("the second does not");
+    assert!(e.starts_with("race disk full: "), "{e}");
+}
+
+/// ⭐ So does the check that stays on with `add_block_enabled = false`: a
+/// torrent larger than the whole volume is refused.
+#[test]
+fn a_torrent_larger_than_the_volume_is_refused_when_the_folders_are_missing() {
+    let s = st(
+        "missing-capacity",
+        "\n[race_drain]\nadd_block_enabled = false\n",
+    );
+    crate::volumes::save_quota(&s.state, &mount(&s), Some(SIZE - 1)).unwrap();
+    let e = add_race_in_missing_folders(&s, "md").expect_err("it can never fit");
+    assert!(e.starts_with("race larger than the volume: "), "{e}");
+}
+
 /// Kept out of the drain by its own switch, a volume is not one of "every
 /// volume over its mark". Named, it is drained: that is the button of its card.
 #[tokio::test]
