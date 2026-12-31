@@ -69,8 +69,23 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers });
   // Only if the key was not replaced meanwhile: a late answer to an old key
   // must not sign out the new one.
-  if (res.status === 401 && key === heldKey()) access.value = "signed_out";
+  if (res.status === 401 && key === heldKey() && !replacing) access.value = "signed_out";
   return read<T>(res);
+}
+
+/** The daemon refuses the old key a moment before this browser has the new one. */
+let replacing = false;
+/** Has the daemon take a new key of its own making, and keeps it where the old one was. */
+export async function renewKey(): Promise<void> {
+  replacing = true;
+  try {
+    const { pending_key } = await send<{ pending_key: string }>("POST", "/api/auth/api-key/rotate", {});
+    // The new key itself says that it arrived.
+    await read(await fetch("/api/auth/api-key/confirm", { method: "POST", headers: { "X-Api-Key": pending_key } }));
+    keepKey(pending_key, localStorage.getItem(KEY) !== null);
+  } finally {
+    replacing = false;
+  }
 }
 
 /** A request that changes something, or asks with more than an address can hold. */

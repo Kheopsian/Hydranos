@@ -39,6 +39,9 @@ addEventListener("hashchange", () => {
 addEventListener("beforeunload", (e) => holding && e.preventDefault());
 
 export const page = computed(() => pageOf(hash.value));
+/** What is after the page in the address: a section of Config. */
+export const part = computed(() => hash.value.replace(/^#\/?/, "").split(/[/?]/)[1] ?? "");
+export const linkIn = (to: Page, section = "") => (section ? `#/${to}/${section}` : `#/${to}`);
 /** The torrent whose panel is open on this page. */
 export const opened = computed(() => (page.value === "race" || page.value === "hoard" ? placeIn(hash.value) : null));
 export const linkTo = (to: Page, torrent?: Place) =>

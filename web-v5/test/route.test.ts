@@ -24,7 +24,7 @@ vi.stubGlobal("history", {
   replaceState: (state: unknown, _: string, url: string) => (entries[at] = { url, state }),
   back,
 });
-const { closeTorrent, holdPage, opened, openTorrent, page } = await import("../src/state/route");
+const { closeTorrent, holdPage, linkIn, opened, openTorrent, page, part } = await import("../src/state/route");
 
 const a = { hash: "a".repeat(40), agent: "local-hoard" };
 const b = { hash: "b".repeat(40), agent: "local-hoard" };
@@ -76,4 +76,11 @@ test("a page that holds something unsaved is only left once that is settled", ()
   holdPage(null);
   visit("#/rss");
   expect(page.value).toBe("rss");
+});
+
+test("a section of a page has its own address", () => {
+  visit(linkIn("config", "account"));
+  expect([page.value, part.value]).toEqual(["config", "account"]);
+  visit(linkIn("config"));
+  expect([page.value, part.value]).toEqual(["config", ""]);
 });

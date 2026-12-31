@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { access, api, ApiError, ensureSession, heldKey, keepKey, signOut } from "../src/api/client";
+import { access, api, ApiError, ensureSession, heldKey, keepKey, renewKey, signOut } from "../src/api/client";
 
 function storage() {
   const held = new Map<string, string>();
@@ -74,4 +74,20 @@ test("signing out forgets the key even when the daemon is gone", async () => {
   await signOut();
   expect(heldKey()).toBe("");
   expect(access.value).toBe("signed_out");
+});
+
+test("a new key takes the place of the old one, and is kept as long", async () => {
+  keepKey("old", false);
+  fetcher.mockResolvedValueOnce(answer(200, { pending_key: "new" })).mockResolvedValueOnce(answer(200, { status: "ok" }));
+  await renewKey();
+  expect(heldKey()).toBe("new");
+  expect(localStorage.getItem("hydra_api_key")).toBeNull();
+  expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("X-Api-Key")).toBe("new");
+});
+
+test("a new key that was refused leaves the old one", async () => {
+  keepKey("old", true);
+  fetcher.mockResolvedValueOnce(answer(200, { pending_key: "new" })).mockResolvedValueOnce(answer(500, { error: "cannot write the config" }));
+  await expect(renewKey()).rejects.toThrow("cannot write the config");
+  expect(heldKey()).toBe("old");
 });
