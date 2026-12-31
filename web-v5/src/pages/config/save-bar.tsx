@@ -10,7 +10,13 @@ const FEW = 3;
 const namesOf = (ids: readonly string[]) => {
   if (ids.length > FEW) return "";
   const all = cards.value?.flatMap((c) => c.settings) ?? [];
-  return ids.map((id) => all.find((s) => s.id === id)).map((s) => (s ? named(`set.${s.about.text ?? s.name}`, s.name) : "")).filter(Boolean).join(", ");
+  return ids
+    .map((id) => {
+      const known = all.find((s) => s.id === id);
+      const name = known?.about.text ?? known?.name ?? id.slice(id.lastIndexOf(".") + 1);
+      return named(`set.${name}`, name);
+    })
+    .join(", ");
 };
 const counted = (key: Key, ids: readonly string[]) => {
   const names = namesOf(ids);

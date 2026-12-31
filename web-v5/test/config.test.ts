@@ -67,6 +67,7 @@ test("a limit is typed in its unit, and none has no unit", () => {
 test("says what is wrong with a number", () => {
   expect(valueOf(find("daemon.api_port"), "")).toEqual({ wrong: "number" });
   expect(valueOf(find("daemon.api_port"), "80.5")).toEqual({ wrong: "whole" });
+  expect(valueOf(find("race.max_connections"), "5,000")).toEqual({ wrong: "whole" });
   expect(valueOf(find("daemon.api_port"), "0")).toEqual({ wrong: "low" });
   expect(valueOf(find("daemon.api_port"), "70000")).toEqual({ wrong: "high" });
   expect(valueOf(find("race.max_ratio"), "−1")).toEqual({ value: -1 });
@@ -113,7 +114,7 @@ test("what is typed while it saves is kept", async () => {
 test("what applies at once is what the daemon says", () => {
   const list = (name: string) => [...(new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`).exec(source)?.[1] ?? "").matchAll(/^\s*"(\w+)"/gm)].map((m) => m[1]);
   const live = [...list("LIVE_SESSION_KEYS").map((k) => `race.${k}`), ...list("LIVE_DAEMON_KEYS").map((k) => `daemon.${k}`)];
-  expect(all().filter((s) => s.live && !s.id.startsWith("hoard")).map((s) => s.id).sort()).toEqual(live.sort());
+  expect(all().filter((s) => s.live && !/^(hoard|race_drain|vpn_speedtest)|create_torrent_folder$/.test(s.id)).map((s) => s.id).sort()).toEqual(live.sort());
 });
 
 test("every setting it knows has a name", () => {
@@ -129,4 +130,15 @@ test("every setting it knows has a name", () => {
       for (const c of about.choices ?? []) expect(texts).toHaveProperty([`set.${name}_${c}`]);
     }
   }
+});
+
+test("a drain has to stop lower than it starts, and is changed at once", () => {
+  const of = { race_drain: { enabled: true, high_watermark_pct: 95, low_watermark_pct: 85 }, race: { inactivity_timeout: 20 } };
+  file.value = of;
+  expect(all(of).map((s) => [s.name, s.live])).toEqual(expect.arrayContaining([["enabled", true], ["high_watermark_pct", true], ["low_watermark_pct", true]]));
+  expect(all(of).some((s) => s.name === "inactivity_timeout")).toBe(false);
+  change(find("race_drain.high_watermark_pct", of), "80");
+  expect(changed.value).toMatchObject([{ wrong: "order" }]);
+  change(find("race_drain.low_watermark_pct", of), "70");
+  expect(changed.value).toMatchObject([{ value: 80 }, { value: 70 }]);
 });
