@@ -112,6 +112,7 @@ function With(props: { id: string; doing: Doing; label: string; invalid: boolean
       {...marks}
       name={t("torrent.category")}
       value={doing.to || null}
+      masked={mask.category}
       options={known.map((c) => ({ value: c.name, label: mask.category(c.name) }))}
       onChange={(to) => set({ to })}
       class={grow}

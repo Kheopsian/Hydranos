@@ -145,6 +145,7 @@ function Value(props: { rule: Rule; field?: Field; label: string; invalid: boole
         name={name}
         value={rule.value}
         options={list}
+        masked={(value) => mask.value(rule.field, value)}
         none={canBeNone(rule) ? t("wf.none_of_it") : undefined}
         {...marks}
         onChange={(value) => set({ value })}

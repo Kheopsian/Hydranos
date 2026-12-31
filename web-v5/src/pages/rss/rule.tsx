@@ -212,6 +212,7 @@ export function RuleEditor(props: {
                 <Pick
                   name={t("rss.category")}
                   value={d.category}
+                  masked={mask.category}
                   none={t("filter.no_category")}
                   options={categories.value?.map((c) => ({ value: c.name, label: mask.category(c.name) })) ?? []}
                   onChange={(category) => put({ category })}

@@ -158,6 +158,7 @@ function Edit({ was, onClose }: { was: WatchFolder | null; onClose: () => void }
         <Pick
           name={t("watch.category")}
           value={category || null}
+          masked={mask.category}
           options={(categories.value ?? []).map((c) => ({ value: c.name, label: mask.category(c.name) }))}
           invalid={wrong.value === "category"}
           onChange={(v) => set({ category: v })}

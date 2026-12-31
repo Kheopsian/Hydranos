@@ -68,6 +68,8 @@ export function Pick(props: {
   invalid?: boolean;
   describedby?: string;
   onChange: (value: string) => void;
+  /** The stand-in of a value that is not among the options, in private mode. */
+  masked?: (value: string) => string;
   class?: string;
 }) {
   const { value, options, none } = props;
@@ -89,7 +91,7 @@ export function Pick(props: {
         </option>
       )}
       {none && <option value="">{none}</option>}
-      {lost && <option value={value}>{t("wf.lost", { name: mask.text(value) })}</option>}
+      {lost && <option value={value}>{t("wf.lost", { name: (props.masked ?? mask.text)(value) })}</option>}
       {options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
