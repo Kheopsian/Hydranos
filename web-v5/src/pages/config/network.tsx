@@ -20,6 +20,7 @@ import {
   warnings,
   type Verdict,
 } from "../../state/network";
+import { mask } from "../../state/private";
 import { readWireguard, wireguardPart } from "../../state/wireguard";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
@@ -73,12 +74,12 @@ export function Network() {
         {warnings.value.map((w) => (
           <p key={w} class="flex items-start gap-2 pt-2 text-warn">
             <TriangleAlert size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
-            <span class="min-w-0 wrap-anywhere">{w}</span>
+            <span class="min-w-0 wrap-anywhere">{mask.text(w)}</span>
           </p>
         ))}
         {(now.env_overrides ?? []).map((e) => (
           <p key={e.name} class="pt-2 text-muted wrap-anywhere">
-            {t("net.env", { name: e.name, value: e.value })}
+            {t("net.env", { name: e.name, value: mask.text(e.value) })}
           </p>
         ))}
       </Section>
@@ -126,7 +127,7 @@ function Modes({ now }: { now: Net }) {
             <input type="radio" name="network-mode" value={m} checked={m === chosen} disabled={off} onChange={() => set("mode", m)} class="mt-0.5 size-4 shrink-0 accent-accent" />
             <span class="min-w-0">
               <span class="font-semibold">{t(`net.${m}`)}</span>
-              <span class="block text-xs text-muted wrap-anywhere">{off ? refused : t(`net.${m}_about`)}</span>
+              <span class="block text-xs text-muted wrap-anywhere">{off ? mask.text(refused) : t(`net.${m}_about`)}</span>
             </span>
           </label>
         );
@@ -194,7 +195,7 @@ function Engines({ now, mode }: { now: Net; mode: Mode }) {
     networkPart.changes.value.some((f) => f === "mode" || f === `interface:${id}`) || wireguardPart.changes.value.includes(`way:${id}`) || egressPart.changes.value.some((f) => f === "kill" || f === `direct:${id}`);
   return (
     <Block title={t("config.engines")} about={t(mode === "wireguard" ? "net.engines_wireguard" : mode === "socks5" || mode === "proxy_v2" ? "net.engines_proxy" : "net.engines_about")}>
-      {!now.bind_interface.supported && mode !== "wireguard" && now.bind_interface.reason && <p class="border-t border-line py-2.5 text-muted">{now.bind_interface.reason}</p>}
+      {!now.bind_interface.supported && mode !== "wireguard" && now.bind_interface.reason && <p class="border-t border-line py-2.5 text-muted">{mask.text(now.bind_interface.reason)}</p>}
       {enginesOf(now).map((id) => (
         <Engine key={id} id={id} verdict={typed(id) ? undefined : verdicts.get(id)} mode={mode} supported={now.bind_interface.supported} saved={mode === now.mode} />
       ))}
@@ -235,7 +236,7 @@ function Engine({ id, verdict, mode, supported, saved }: { id: string; verdict?:
           {!tunnels &&
             verdict?.gaps.map((gap) => (
               <p key={gap} lang="en" class="text-xs text-warn wrap-anywhere">
-                {gap}
+                {mask.text(gap)}
               </p>
             ))}
           {verdict && verdict.blocked_now !== null && verdict.blocked_now !== verdict.blocked && <p class="text-xs text-warn">{t(verdict.blocked_now ? "net.blocked_now" : "net.blocked_later")}</p>}
@@ -306,8 +307,8 @@ function Check() {
               <li key={r.id} class="flex items-start gap-2.5 border-t border-line py-2.5 first:border-t-0">
                 <Icon size={16} class={`mt-0.5 shrink-0 ${tone}`} aria-label={t(`net.check_${r.status}`)} />
                 <div class="min-w-0">
-                  <p class="font-semibold wrap-anywhere">{r.label}</p>
-                  <p class="text-xs text-muted wrap-anywhere">{r.detail}</p>
+                  <p class="font-semibold wrap-anywhere">{mask.text(r.label)}</p>
+                  <p class="text-xs text-muted wrap-anywhere">{mask.text(r.detail)}</p>
                 </div>
               </li>
             );

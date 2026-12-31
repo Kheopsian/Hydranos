@@ -4,7 +4,8 @@ import { count, moment } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
 import { readLabels } from "../../state/labels";
-import { byFolder, type Feed, readRss, refreshAll, rss, rssFailed, shownPath, splitPath } from "../../state/rss";
+import { isPrivate } from "../../state/private";
+import { byFolder, type Feed, readRss, refreshAll, rss, rssFailed, feedName, splitPath } from "../../state/rss";
 import type { RssRule } from "../../state/rss-rules";
 import { useSaving } from "../../ui/saving";
 import { useUnsaved } from "../../ui/unsaved";
@@ -34,7 +35,8 @@ export function Rss() {
   const asking = useSignal<{ about: "edit" | "delete"; feed: Feed } | "new" | null>(null);
   const deleting = useSignal<RssRule | null>(null);
   /** Said on the page, as the form is closed by then. */
-  const late = useSignal("");
+  /** Told again at each drawing: private mode can change it. */
+  const late = useSignal<(() => string) | null>(null);
   const all = useSaving();
   const page = useRef<HTMLDivElement>(null);
   const { setChanged, unlessKept, question } = useUnsaved();
@@ -47,7 +49,7 @@ export function Rss() {
   const show = (next: NonNullable<typeof at>) => {
     const same = "feed" in next ? at && "feed" in at && at.feed === next.feed : editing && editing.rule?.name === next.rule?.name;
     if (same) return;
-    late.value = "";
+    late.value = null;
     unlessKept(() => (open.value = next));
   };
   /** Back to the row of what was open, or of what it is called now. */
@@ -111,7 +113,7 @@ export function Rss() {
             </div>
             {late.value && (
               <p role="alert" class="text-[0.8125rem] text-bad wrap-anywhere">
-                {late.value}
+                {late.value()}
               </p>
             )}
             <Rules rules={known.rules} here={editing?.rule?.name ?? null} onOpen={(rule) => show({ rule })} />
@@ -136,7 +138,7 @@ export function Rss() {
           onDelete={(rule) => (deleting.value = rule)}
           onLeave={() => unlessKept(() => close())}
           onSaved={close}
-          onLate={(problem) => (late.value = problem)}
+          onLate={(said) => (late.value = said)}
         />
       )}
       {asking.value === "new" || (asking.value && asking.value.about === "edit") ? (
@@ -180,8 +182,8 @@ function Feeds({ feeds, here, onOpen }: { feeds: readonly Feed[]; here: number |
   return (
     <>
       {byFolder(feeds).map(([folder, mine]) => (
-        <section key={folder} aria-label={folder || t("rss.feeds")} class="overflow-hidden rounded-xl border border-line bg-surface">
-          {folder && <h2 class="bg-raised px-4 py-1.5 text-xs font-semibold wrap-anywhere">{shownPath(folder)}</h2>}
+        <section key={folder} aria-label={feedName(folder) || t("rss.feeds")} class="overflow-hidden rounded-xl border border-line bg-surface">
+          {folder && <h2 class="bg-raised px-4 py-1.5 text-xs font-semibold wrap-anywhere">{feedName(folder)}</h2>}
           <ul>
             {mine.map((feed) => (
               <Line key={feed.id} feed={feed} here={here === feed.id} onOpen={() => onOpen(feed.id)} />
@@ -216,7 +218,7 @@ function Line({ feed, here, onOpen }: { feed: Feed; here: boolean; onOpen: () =>
         class="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left text-xs text-muted -outline-offset-2"
       >
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-sm font-semibold text-text">{splitPath(feed.path).name}</span>
+          <span class="block truncate text-sm font-semibold text-text">{isPrivate.value ? feedName(feed.path) : splitPath(feed.path).name}</span>
           <span class={`line-clamp-2 wrap-anywhere ${now.bad ? "text-bad" : ""}`}>{now.text}</span>
         </span>
         <span class={`shrink-0 tabular-nums ${feed.unread ? "font-semibold text-text" : ""}`}>

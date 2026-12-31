@@ -9,6 +9,7 @@ import { BUTTON } from "../../ui/button";
 import { copy } from "../../ui/copy";
 import { Toggle } from "../../ui/switch";
 import { PICK } from "../../ui/value-fields";
+import { isPrivate } from "../../state/private";
 
 const FIRST = 200;
 const TYPING_MS = 300;
@@ -145,7 +146,7 @@ export function Logs() {
           <span aria-hidden="true" class="size-2 shrink-0 rounded-full bg-bad" />
           <p class="line-clamp-2 min-w-0 flex-1 basis-60 wrap-anywhere">
             <span class="font-semibold text-bad">{t("logs.error_count", { count: errors.length, n: count(errors.length) })}</span>{" "}
-            {t("logs.last_error", { time: at(last.ts, today).time, message: last.msg })}
+            {t("logs.last_error", { time: at(last.ts, today).time, message: isPrivate.value ? t("private.log") : last.msg })}
           </p>
           <button type="button" onClick={() => {
               put({ level: "ERROR" });
@@ -194,7 +195,7 @@ function at(ts: string, today: string): { time: string; ms: string; day: string 
 
 const TONE: Record<string, string> = { ERROR: "text-bad", WARN: "text-warn" };
 /** Made once: thousands are on screen while others come in. */
-const Line = ({ line, today }: { line: LogLine; today: string }) => useMemo(() => drawn(line, today), [line, today, language.value]);
+const Line = ({ line, today }: { line: LogLine; today: string }) => useMemo(() => drawn(line, today), [line, today, language.value, isPrivate.value]);
 function drawn({ ts, level, module, msg }: LogLine, today: string) {
   const { time, ms, day } = at(ts, today);
   return (
@@ -208,8 +209,8 @@ function drawn({ ts, level, module, msg }: LogLine, today: string) {
       <span class="truncate text-muted" title={module}>
         {shortModule(module)}
       </span>
-      <span lang="en" class="font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere max-md:col-span-3">
-        {msg}
+      <span lang={isPrivate.value ? undefined : "en"} class="font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere max-md:col-span-3">
+        {isPrivate.value ? t("private.log") : msg}
       </span>
     </li>
   );

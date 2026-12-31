@@ -4,7 +4,8 @@ import { useEffect, useId, useRef } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
 import { categories } from "../../state/labels";
-import { rss, shownPath } from "../../state/rss";
+import { mask } from "../../state/private";
+import { rss, feedName } from "../../state/rss";
 import {
   feedPath,
   NameTaken,
@@ -40,7 +41,7 @@ export function RuleEditor(props: {
   onLeave: () => void;
   onSaved: (name: string) => void;
   /** It could not be saved, and the form is closed by now. */
-  onLate: (problem: string) => void;
+  onLate: (said: () => string) => void;
 }) {
   const id = useId();
   /** The one that saving replaces. */
@@ -101,7 +102,8 @@ export function RuleEditor(props: {
         if (!closed.current) props.onSaved(name);
       } catch (e) {
         const why = problem(e);
-        if (closed.current) props.onLate(t("cat.late", { name: draft.value.name.trim(), reason: why }));
+        const name = draft.value.name.trim();
+        if (closed.current) props.onLate(() => t("cat.late", { name: mask.title(name), reason: why }));
         throw new Error(why);
       }
     });
@@ -157,7 +159,7 @@ export function RuleEditor(props: {
   );
   return (
     <>
-      <Side form={!props.rule} roomy title={props.rule?.name || t("rss.new_rule")} onClose={props.onLeave} footer={footer}>
+      <Side form={!props.rule} roomy title={mask.title(props.rule?.name ?? "") || t("rss.new_rule")} onClose={props.onLeave} footer={footer}>
         <form
           ref={box}
           class="flex flex-col gap-6 text-[0.8125rem]"
@@ -211,7 +213,7 @@ export function RuleEditor(props: {
                   name={t("rss.category")}
                   value={d.category}
                   none={t("filter.no_category")}
-                  options={categories.value?.map((c) => ({ value: c.name, label: c.name })) ?? []}
+                  options={categories.value?.map((c) => ({ value: c.name, label: mask.category(c.name) })) ?? []}
                   onChange={(category) => put({ category })}
                   class="w-full"
                 />
@@ -261,8 +263,8 @@ function FeedPicks({ chosen, was, onChange }: { chosen: readonly string[]; was: 
   const feeds = rss.value?.feeds ?? [];
   const lost = was.filter((url) => !feeds.some((f) => f.url === url));
   const all = [
-    ...feeds.map((f) => ({ url: f.url, name: shownPath(f.path) })).sort((a, b) => a.name.localeCompare(b.name)),
-    ...lost.map((url) => ({ url, name: t("wf.lost", { name: siteOf(url) }) })),
+    ...feeds.map((f) => ({ url: f.url, name: feedName(f.path) })).sort((a, b) => a.name.localeCompare(b.name)),
+    ...lost.map((url) => ({ url, name: t("wf.lost", { name: mask.tracker(siteOf(url)) }) })),
   ];
   return (
     <div>
@@ -326,14 +328,14 @@ function Outcome(props: {
         left -= shown.length;
         return (
           shown.length > 0 && (
-            <section key={id} aria-label={shownPath(path)}>
-              <h4 class="pt-3 pb-1 text-xs font-semibold text-muted wrap-anywhere">{shownPath(path)}</h4>
+            <section key={id} aria-label={feedName(path)}>
+              <h4 class="pt-3 pb-1 text-xs font-semibold text-muted wrap-anywhere">{feedName(path)}</h4>
               <ul>
                 {shown.map((a) => {
                   const note = a.taken ? became(a.taken).text : a.read ? t("rss.was_read") : a.size_unknown ? t("rss.size_unknown") : "";
                   return (
                     <li key={a.guid} class="border-t border-line py-1.5">
-                      <p class={`wrap-anywhere ${a.taken || a.read ? "text-muted" : ""}`}>{a.title}</p>
+                      <p class={`wrap-anywhere ${a.taken || a.read ? "text-muted" : ""}`}>{mask.name(a.title)}</p>
                       {note && <p class="text-xs text-muted wrap-anywhere">{note}</p>}
                     </li>
                   );
@@ -356,7 +358,7 @@ export function DeleteRule({ rule, onClose }: { rule: RssRule; onClose: (done: b
   const { busy, failed, reason, run } = useSaving();
   return (
     <Dialog
-      title={t("rss.delete_title", { name: rule.name })}
+      title={t("rss.delete_title", { name: mask.title(rule.name) })}
       onClose={() => onClose(false)}
       footer={
         <>

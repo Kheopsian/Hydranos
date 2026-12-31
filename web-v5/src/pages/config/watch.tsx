@@ -6,6 +6,7 @@ import { readTargets } from "../../state/categories";
 import { every } from "../../state/drain";
 import { isSource } from "../../state/ip-filter";
 import { categories, readLabels, unread as labelsUnread } from "../../state/labels";
+import { mask } from "../../state/private";
 import { AlreadyWatched, dropFolder, pathOf, readWatched, saveFolder, watched, type WatchFolder, type WatchStatus } from "../../state/watch";
 import { BUTTON } from "../../ui/button";
 import { Folder } from "../../ui/folder";
@@ -55,13 +56,13 @@ export function Watch() {
           {failed.value ? t("ip.failed", { reason: reason.value }) : ""}
         </p>
         {now?.folders.map(({ folder, status }) => (
-          <Line key={folder.path} name={folder.path} about={<About folder={folder} status={status} />} busy={busy.value} onRemove={() => void run(() => dropFolder(folder.path))}>
+          <Line key={folder.path} name={mask.folder(folder.path)} about={<About folder={folder} status={status} />} busy={busy.value} onRemove={() => void run(() => dropFolder(folder.path))}>
             <Toggle
-              name={t("watch.use", { name: folder.path })}
+              name={t("watch.use", { name: mask.folder(folder.path) })}
               on={folder.enabled}
               onChange={(enabled) => void run(() => saveFolder(folder.path, { ...folder, enabled }))}
             />
-            <button type="button" aria-label={t("watch.edit_this", { name: folder.path })} onClick={() => (open.value = { was: folder })} class={BUTTON}>
+            <button type="button" aria-label={t("watch.edit_this", { name: mask.folder(folder.path) })} onClick={() => (open.value = { was: folder })} class={BUTTON}>
               {t("watch.edit")}
             </button>
           </Line>
@@ -78,7 +79,7 @@ function About({ folder, status }: { folder: WatchFolder; status: WatchStatus })
     <>
       <span class="block">
         {[
-          t("watch.into", { name: folder.category }),
+          t("watch.into", { name: mask.category(folder.category) }),
           folder.engine && t("watch.on", { name: folder.engine }),
           t(folder.paused ? "watch.stopped" : "watch.starts"),
           !folder.enabled && t("watch.off"),
@@ -157,7 +158,7 @@ function Edit({ was, onClose }: { was: WatchFolder | null; onClose: () => void }
         <Pick
           name={t("watch.category")}
           value={category || null}
-          options={(categories.value ?? []).map((c) => ({ value: c.name, label: c.name }))}
+          options={(categories.value ?? []).map((c) => ({ value: c.name, label: mask.category(c.name) }))}
           invalid={wrong.value === "category"}
           onChange={(v) => set({ category: v })}
         />

@@ -4,6 +4,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { moment } from "../../format";
 import { t } from "../../i18n";
 import { enrol, type Node, removeNode, restart, rotateKey } from "../../state/nodes";
+import { isPrivate, mask } from "../../state/private";
 import { copy } from "../../ui/copy";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -16,7 +17,7 @@ function Taken({ text }: { text: string }) {
   useEffect(() => box.current?.querySelector("button")?.focus(), []);
   return (
     <div ref={box} class="pt-3">
-      <pre class="max-h-60 overflow-y-auto rounded-lg border border-line bg-page p-3 text-xs whitespace-pre-wrap select-all wrap-anywhere">{text}</pre>
+      <pre class="max-h-60 overflow-y-auto rounded-lg border border-line bg-page p-3 text-xs whitespace-pre-wrap select-all wrap-anywhere">{isPrivate.value ? "•".repeat(24) : text}</pre>
       <div class="flex items-center gap-3 pt-3">
         <DialogButton tone="main" onClick={async () => (copied.value = await copy(text))}>
           {t("nodes.copy")}
@@ -70,7 +71,7 @@ export function RotateDialog({ node, onClose }: { node: Node; onClose: () => voi
   const close = () => !busy.value && onClose();
   if (got.value)
     return (
-      <Dialog title={t("nodes.new_key", { name })} onClose={onClose}>
+      <Dialog title={t("nodes.new_key", { name: mask.node(name) })} onClose={onClose}>
         <p>{t("nodes.new_key_body")}</p>
         {got.value.problem && <Problem>{t("nodes.new_key_unkept", { reason: got.value.problem })}</Problem>}
         <Taken text={got.value.key} />
@@ -78,7 +79,7 @@ export function RotateDialog({ node, onClose }: { node: Node; onClose: () => voi
     );
   return (
     <Dialog
-      title={t("nodes.rotate_title", { name })}
+      title={t("nodes.rotate_title", { name: mask.node(name) })}
       onClose={close}
       footer={
         <>
@@ -124,7 +125,7 @@ function Ask(props: { title: string; body: string; act: string; danger?: boolean
 }
 
 export const RemoveNode = ({ node, onClose }: { node: Node; onClose: (done: boolean) => void }) => (
-  <Ask danger title={t("nodes.remove_title", { name: node.name })} body={t("nodes.remove_body")} act={t("nodes.remove_do")} onAct={() => removeNode(node.name)} onClose={onClose} />
+  <Ask danger title={t("nodes.remove_title", { name: mask.node(node.name) })} body={t("nodes.remove_body")} act={t("nodes.remove_do")} onAct={() => removeNode(node.name)} onClose={onClose} />
 );
 export const RemoveEngine = ({ id, onAct, onClose }: { id: string; onAct: () => Promise<unknown>; onClose: (done: boolean) => void }) => (
   <Ask danger title={t("nodes.remove_engine_title", { name: id })} body={t("nodes.remove_engine_body")} act={t("nodes.remove_do")} onAct={onAct} onClose={onClose} />

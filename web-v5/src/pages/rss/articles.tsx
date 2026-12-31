@@ -4,7 +4,8 @@ import { bytes, count, moment } from "../../format";
 import { t } from "../../i18n";
 import { categories } from "../../state/labels";
 import { inOrder } from "../../state/order";
-import { addArticle, type Article, type Feed, markRead, readArticles, refresh, rss, shownPath, webLink } from "../../state/rss";
+import { isPrivate, mask } from "../../state/private";
+import { addArticle, type Article, type Feed, markRead, readArticles, refresh, rss, feedName, webLink } from "../../state/rss";
 import { useSaving } from "../../ui/saving";
 import { Side } from "../../ui/side";
 import { state } from "./index";
@@ -48,8 +49,8 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
   const shown = known.value?.filter((a) => !only.value || !a.read || touched.has(a.guid)) ?? [];
   return (
     <Side
-      title={shownPath(feed.path)}
-      about={[feed.url_masked, feed.title].filter(Boolean).join(" · ")}
+      title={feedName(feed.path)}
+      about={[mask.url(feed.url_masked), mask.title(feed.title)].filter(Boolean).join(" · ")}
       roomy
       onClose={props.onClose}
       footer={
@@ -102,7 +103,7 @@ export function Articles(props: { feed: Feed; enabled: boolean; onEdit: () => vo
                   <option value="">{t("filter.no_category")}</option>
                   {categories.value?.map((c) => (
                     <option key={c.name} value={c.name}>
-                      {c.name}
+                      {mask.category(c.name)}
                     </option>
                   ))}
                 </select>
@@ -137,9 +138,9 @@ export function became({ rule, at, outcome }: NonNullable<Article["taken"]>): { 
   const time = moment(at);
   const byHand = rule === "(manual)";
   const refused = /^refused: (.*)$/s.exec(outcome)?.[1];
-  if (refused !== undefined) return { text: t(byHand ? "rss.refused" : "rss.refused_by", { rule, time, reason: refused }), bad: true };
+  if (refused !== undefined) return { text: t(byHand ? "rss.refused" : "rss.refused_by", { rule: mask.title(rule), time, reason: refused }), bad: true };
   if (outcome === "already") return { text: t("rss.already", { time }) };
-  return { text: t(byHand ? "rss.added" : "rss.added_by", { rule, time }) };
+  return { text: t(byHand ? "rss.added" : "rss.added_by", { rule: mask.title(rule), time }) };
 }
 
 /** `category` is null when nothing can be added. */
@@ -148,7 +149,7 @@ function Line(props: { feed: Feed; article: Article; category: string | null; on
   const { busy, failed, reason, run } = useSaving();
   const { title, taken } = article;
   const link = webLink(article.link);
-  const about = [moment(article.date), article.size > 0 && bytes(article.size), article.category, article.author].filter(Boolean);
+  const about = [moment(article.date), article.size > 0 && bytes(article.size), mask.category(article.category), mask.title(article.author)].filter(Boolean);
   const after = taken && became(taken);
   /** The last try from here, and what the article said of itself before it. */
   const tried = useSignal<{ already?: boolean; before?: number } | null>(null);
@@ -167,12 +168,12 @@ function Line(props: { feed: Feed; article: Article; category: string | null; on
       <div class="min-w-0 flex-1">
         <p class={`wrap-anywhere ${article.read ? "" : "font-semibold"}`}>
           {!article.read && <span role="img" aria-label={t("rss.is_unread")} class="mr-2 inline-block size-2 rounded-full bg-accent" />}
-          {link ? (
+          {link && !isPrivate.value ? (
             <a href={link} target="_blank" rel="noopener noreferrer" class="hover:underline">
-              {title}
+              {mask.name(title)}
             </a>
           ) : (
-            title
+            mask.name(title)
           )}
         </p>
         <p class="text-xs text-muted wrap-anywhere tabular-nums">{about.join(" · ")}</p>
@@ -191,7 +192,7 @@ function Line(props: { feed: Feed; article: Article; category: string | null; on
         )}
       </div>
       {category !== null && article.torrent_url && (
-        <button type="button" aria-label={t("rss.add_named", { title })} aria-disabled={busy.value} onClick={() => void add()} class={BUTTON}>
+        <button type="button" aria-label={t("rss.add_named", { title: mask.name(title) })} aria-disabled={busy.value} onClick={() => void add()} class={BUTTON}>
           {t("rss.add")}
         </button>
       )}

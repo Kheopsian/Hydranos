@@ -6,6 +6,7 @@ import type { Engine, Role } from "../../api/types";
 import { count, NONE, speed } from "../../format";
 import { t } from "../../i18n";
 import { addEngine, type EngineDraft, type EngineWrong, forgetWaiting, NO_WAY_OUT, readInterfaces, removeEngine, stillWaiting, wrongEngine } from "../../state/nodes";
+import { mask } from "../../state/private";
 import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -94,7 +95,7 @@ function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean;
     [t("header.upload"), speed(stats.upload_rate)],
     [t("nodes.peers"), count(stats.peers)],
     ...(i2p
-      ? ([[t("nodes.network"), "I2P"], [t("nodes.sam"), engine.i2p_sam || NONE]] as [string, string][])
+      ? ([[t("nodes.network"), "I2P"], [t("nodes.sam"), mask.text(engine.i2p_sam ?? "") || NONE]] as [string, string][])
       : ([
           [t("nodes.port"), listen_port ? String(listen_port) : NONE],
           [t("nodes.interface"), lost ? t("nodes.interface_lost") : bind_interface || t("nodes.interface_any")],

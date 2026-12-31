@@ -3,7 +3,8 @@ import type { ComponentChildren } from "preact";
 import { useId } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
-import { type Feed, type FeedDraft, feedDraft, type FeedWrong, removeFeed, rss, saveFeed, shownPath, wrongFeed } from "../../state/rss";
+import { isPrivate, mask } from "../../state/private";
+import { type Feed, type FeedDraft, feedDraft, type FeedWrong, removeFeed, rss, saveFeed, feedName, wrongFeed } from "../../state/rss";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { TextInput } from "../../ui/text-input";
@@ -30,7 +31,7 @@ export function FeedDialog({ feed, onClose }: { feed: Feed | null; onClose: (sav
   const { url, name, folder, every } = draft.value;
   return (
     <Dialog
-      title={feed ? t("rss.edit_title", { name: shownPath(feed.path) }) : t("rss.new_feed")}
+      title={feed ? t("rss.edit_title", { name: feedName(feed.path) }) : t("rss.new_feed")}
       onClose={() => onClose(null)}
       footer={
         <>
@@ -75,7 +76,7 @@ export function FeedDialog({ feed, onClose }: { feed: Feed | null; onClose: (sav
               class="h-11 w-full min-w-0 rounded-md border border-line-strong bg-page px-2.5 text-base aria-invalid:border-bad md:h-8 md:text-[0.8125rem]"
             />
             <datalist id={`${id}-folders`}>
-              {known?.folders.map((path) => (
+              {!isPrivate.value && known?.folders.map((path) => (
                 <option key={path} value={path} />
               ))}
             </datalist>
@@ -115,7 +116,7 @@ export function DeleteFeed({ feed, onClose }: { feed: Feed; onClose: (done: bool
   const used = rss.value?.rules.filter((r) => r.affectedFeeds.includes(feed.url)).map((r) => r.name) ?? [];
   return (
     <Dialog
-      title={t("rss.delete_title", { name: shownPath(feed.path) })}
+      title={t("rss.delete_title", { name: feedName(feed.path) })}
       onClose={() => onClose(false)}
       footer={
         <>
@@ -129,7 +130,7 @@ export function DeleteFeed({ feed, onClose }: { feed: Feed; onClose: (done: bool
       }
     >
       <p>{t("rss.delete_body")}</p>
-      {used.length > 0 && <p class="pt-2 wrap-anywhere">{t("rss.delete_rules", { count: used.length, names: used.join(", ") })}</p>}
+      {used.length > 0 && <p class="pt-2 wrap-anywhere">{t("rss.delete_rules", { count: used.length, names: used.map(mask.title).join(", ") })}</p>}
       {failed.value && (
         <p role="alert" class="pt-3 text-bad wrap-anywhere">
           {t("rss.not_deleted", { reason: reason.value })}

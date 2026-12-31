@@ -7,6 +7,7 @@ import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { discard, reread } from "./parts";
 import { Setting } from "./section";
+import { mask } from "../../state/private";
 
 /** Every setting back to what a new install has. */
 export function Reset() {
@@ -29,7 +30,7 @@ export function Reset() {
   };
   return (
     <Card label={t("config.reset")}>
-      <Setting first name={t("config.reset")} hint={backup.value ? t("config.reset_done", { path: backup.value }) : t("config.reset_hint")}>
+      <Setting first name={t("config.reset")} hint={backup.value ? t("config.reset_done", { path: mask.folder(backup.value) }) : t("config.reset_hint")}>
         <button
           type="button"
           onClick={() => {

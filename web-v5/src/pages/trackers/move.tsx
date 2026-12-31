@@ -5,6 +5,7 @@ import { count } from "../../format";
 import { t } from "../../i18n";
 import { bareHost } from "../../state/announce";
 import { every } from "../../state/drain";
+import { mask } from "../../state/private";
 import {
   formatOf,
   type Found,
@@ -162,8 +163,8 @@ export function MoveDialog({ host, name: title, onClose }: { host: string; name:
           {/* Once their passkey is masked, several can read the same. */}
           {[...new Map(found.value?.samples?.map((s) => [s.before, s])).values()].map((sample) => (
             <p key={sample.before} class="font-mono text-xs wrap-anywhere text-muted">
-              {sample.before}
-              <span class="block text-text">{sample.after}</span>
+              {mask.url(sample.before)}
+              <span class="block text-text">{mask.url(sample.after)}</span>
             </p>
           ))}
         </div>
@@ -195,7 +196,7 @@ function Bar({ now, shown }: { now: Move | null; shown: Move }) {
       <div class="min-w-0 flex-1 basis-60">
         {now ? (
           <>
-            <p class="font-semibold wrap-anywhere">{now.from === now.to ? t("trackers.reforming", { host: bareHost(now.from) }) : t("trackers.moving", { from: bareHost(now.from), to: now.to })}</p>
+            <p class="font-semibold wrap-anywhere">{now.from === now.to ? t("trackers.reforming", { host: mask.tracker(bareHost(now.from)) }) : t("trackers.moving", { from: mask.tracker(bareHost(now.from)), to: mask.tracker(now.to) })}</p>
             <div
               role="progressbar"
               aria-label={t("trackers.move_progress")}
@@ -258,7 +259,7 @@ export function ended(move: Move): string {
     move.unmatched ? t("trackers.move_unmatched", { count: move.unmatched, n: count(move.unmatched) }) : "",
     move.skipped ? t("trackers.move_skipped", { count: move.skipped, n: count(move.skipped) }) : "",
     move.failed ? t("trackers.move_errors", { count: move.failed, n: count(move.failed) }) : "",
-    move.settings_kept && move.from !== move.to ? t("trackers.move_kept", { host: bareHost(move.from) }) : "",
+    move.settings_kept && move.from !== move.to ? t("trackers.move_kept", { host: mask.tracker(bareHost(move.from)) }) : "",
   ];
   return said.filter(Boolean).join(" ");
 }

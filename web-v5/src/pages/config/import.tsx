@@ -6,6 +6,7 @@ import { bytes, count } from "../../format";
 import { type Key, t } from "../../i18n";
 import { every } from "../../state/drain";
 import { type Client, EMPTY, type Import as Job, last, type Paths, type Preview, preview, readImport, retry, type Source, start, unseen, upload } from "../../state/import";
+import { mask } from "../../state/private";
 import { BUTTON } from "../../ui/button";
 import { DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -120,7 +121,7 @@ function From() {
                   set({ dir });
                 }}
               />
-              <Setting group name={t("imp.zip")} hint={zip.value ? zip.value.name : t("imp.zip_hint")}>
+              <Setting group name={t("imp.zip")} hint={zip.value ? mask.file(zip.value.name) : t("imp.zip_hint")}>
                 <button type="button" onClick={() => input.current?.click()} class={BUTTON}>
                   {t("imp.zip_choose")}
                 </button>
@@ -151,7 +152,7 @@ function From() {
             <p class="min-w-0 flex-1 basis-60 text-xs text-muted">{t("imp.look_hint")}</p>
           </div>
           <p role="alert" class="pt-2 text-bad wrap-anywhere empty:hidden">
-            {failed.value ? reason.value : ""}
+            {failed.value ? mask.text(reason.value) : ""}
           </p>
         </form>
       </Block>
@@ -187,7 +188,7 @@ function Found({ source, first }: { source: Source; first: Preview }) {
   const none = !changed.value && p.data_checked > 0 && p.data_found + p.data_elsewhere + p.data_incomplete === 0;
   const left = p.not_carried.flatMap(({ what, count: n }) => (LEFT[what] ? [`${t(LEFT[what])} (${count(n)})`] : []));
   const facts: readonly (string | false)[] = [
-    t("imp.categories", { count: p.categories.length, names: p.categories.map((c) => c.name).join(", ") }),
+    t("imp.categories", { count: p.categories.length, names: p.categories.map((c) => mask.category(c.name)).join(", ") }),
     p.carried_uploaded_bytes > 0 && t("imp.carried", { size: bytes(p.carried_uploaded_bytes) }),
     p.limits_carried > 0 && t("imp.limits", { count: p.limits_carried, n: count(p.limits_carried) }),
     p.order_carried > 0 && t("imp.order", { count: p.order_carried, n: count(p.order_carried) }),
@@ -266,8 +267,8 @@ function PathList({ paths, missing, onChange }: { paths: Paths; missing: Readonl
         const gone = missing?.has(from);
         return (
           <li key={from} class="grid items-center gap-x-3 gap-y-1 border-t border-line py-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1.25rem]">
-            <span class="wrap-anywhere">{from}</span>
-            <TextInput name={t("imp.here", { path: from })} value={to} invalid={gone} describedby={gone ? `${id}-${i}` : undefined} onInput={(v) => onChange({ ...paths, [from]: v })} />
+            <span class="wrap-anywhere">{mask.folder(from)}</span>
+            <TextInput name={t("imp.here", { path: mask.folder(from) })} value={to} invalid={gone} describedby={gone ? `${id}-${i}` : undefined} onInput={(v) => onChange({ ...paths, [from]: v })} />
             {missing && !gone && <CircleCheck size={16} class="text-good max-md:hidden" aria-label={t("imp.seen")} />}
             {gone && (
               <p id={`${id}-${i}`} class="text-xs text-bad md:col-start-2 md:row-start-2">
@@ -335,14 +336,14 @@ function Last({ job }: { job: Job }) {
         {job.error && (
           <p role="alert" class="flex items-start gap-2 border-t border-line pt-2.5 text-bad">
             <CircleAlert size={16} class="mt-0.5 shrink-0" aria-hidden="true" />
-            <span class="min-w-0 wrap-anywhere">{job.error}</span>
+            <span class="min-w-0 wrap-anywhere">{mask.text(job.error)}</span>
           </p>
         )}
-        {job.stalled_at && <p class="pt-1 text-muted wrap-anywhere">{t(job.last_ok ? "imp.stalled_after" : "imp.stalled", { name: job.stalled_at, last: job.last_ok })}</p>}
+        {job.stalled_at && <p class="pt-1 text-muted wrap-anywhere">{t(job.last_ok ? "imp.stalled_after" : "imp.stalled", { name: mask.name(job.stalled_at), last: mask.name(job.last_ok) })}</p>}
         <p class="pt-2.5">{facts.filter(Boolean).join(" · ")}</p>
         {!job.running && job.stopped > 0 && <p class="pt-1 text-muted">{t("imp.stopped_note")}</p>}
-        <Names title={t("imp.isolated_list")} all={job.isolated} lines={job.isolations.map((i) => [i.name, i.save_path])} />
-        <Names title={t("imp.failed_list")} all={job.failed} lines={job.failures.map((f) => [f.name, f.error])} />
+        <Names title={t("imp.isolated_list")} all={job.isolated} lines={job.isolations.map((i) => [mask.name(i.name), mask.folder(i.save_path)])} />
+        <Names title={t("imp.failed_list")} all={job.failed} lines={job.failures.map((f) => [mask.name(f.name), mask.text(f.error)])} />
         {!job.running && (job.retryable || busy.value) && again > 0 && (
           <div class="mt-3">
             {Object.keys(paths.value).length > 0 && (

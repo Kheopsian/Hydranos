@@ -4,6 +4,7 @@ import { status } from "../../api/stream";
 import { named, t } from "../../i18n";
 import { readTrackers, trackers } from "../../state/announce";
 import { categories, tags } from "../../state/labels";
+import { mask } from "../../state/private";
 import { about, canBeNone, catalogue as known, type Field, type Group, newRule, type Rule } from "../../state/workflows";
 import { ConditionTree, ICON } from "../../ui/condition-tree";
 import { TextInput } from "../../ui/text-input";
@@ -117,9 +118,9 @@ function listOf(rule: Rule, field: Field | undefined) {
   if (field?.choices) return field.choices.map((value) => ({ value, label: named(`wf.value.${value}`, value) }));
   switch (field?.choices_from) {
     case "categories":
-      return categories.value?.map((c) => same(c.name));
+      return categories.value?.map((c) => ({ value: c.name, label: mask.category(c.name) }));
     case "trackers":
-      return trackers.value?.map((x) => ({ value: x.host, label: x.name }));
+      return trackers.value?.map((x) => ({ value: x.host, label: mask.called(x.host, x.name) }));
     case "engines":
       return status.value?.engines.map((e) => same(e.id));
     default:

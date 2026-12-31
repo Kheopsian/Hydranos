@@ -7,6 +7,7 @@ import { copy } from "../../ui/copy";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { Section, Setting } from "./section";
+import { isPrivate } from "../../state/private";
 
 export function Account() {
   return (
@@ -94,8 +95,8 @@ function Key() {
     <>
       <Setting group name={t("account.key")} hint={t("account.key_hint")}>
         {/* The dots say nothing of its length. */}
-        <code class="max-w-full rounded-md border border-line bg-page px-2.5 py-1.5 text-xs wrap-anywhere">{shown.value ? heldKey() : "•".repeat(12)}</code>
-        <button type="button" onClick={() => (shown.value = !shown.value)} class={BUTTON}>
+        <code class="max-w-full rounded-md border border-line bg-page px-2.5 py-1.5 text-xs wrap-anywhere">{shown.value && !isPrivate.value ? heldKey() : "•".repeat(12)}</code>
+        <button type="button" hidden={isPrivate.value} onClick={() => (shown.value = !shown.value)} class={BUTTON}>
           {t(shown.value ? "account.hide" : "account.show")}
         </button>
         <button

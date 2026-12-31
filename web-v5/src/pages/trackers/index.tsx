@@ -15,6 +15,7 @@ import {
   trackersFailed,
 } from "../../state/announce";
 import { every } from "../../state/drain";
+import { mask } from "../../state/private";
 import { useSaving } from "../../ui/saving";
 import { Details } from "./details";
 import { AddDialog, HideDialog } from "./dialogs";
@@ -267,7 +268,7 @@ function Line({ tracker, here, onOpen }: { tracker: Tracker; here: boolean; onOp
           aria-current={here || undefined}
           class="block w-full cursor-pointer truncate text-left text-sm font-semibold"
         >
-          {tracker.name}
+          {mask.called(tracker.host, tracker.name)}
         </button>
         <p class="truncate text-xs text-muted" title={told(tracker)}>
           {told(tracker)}
@@ -314,7 +315,7 @@ function Totals({ trackers }: { trackers: readonly Tracker[] }) {
               title={`${t("nav.hoard")} ${bytes(hoard)}, ${t("nav.race")} ${bytes(race)}`}
               class="flex items-center gap-3 py-1"
             >
-              <span class="w-2/5 max-w-60 truncate">{x.name}</span>
+              <span class="w-2/5 max-w-60 truncate">{mask.called(x.host, x.name)}</span>
               <svg viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true" class="h-3 min-w-0 flex-1">
                 <rect width={(hoard / most) * 1000} height="12" class="fill-hoard" />
                 <rect x={(hoard / most) * 1000} width={(race / most) * 1000} height="12" class="fill-race" />

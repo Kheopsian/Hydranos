@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
+import { mask } from "../../state/private";
 import { full, phone } from "../../state/screen";
 import {
   asksLinks,
@@ -43,7 +44,7 @@ export function Editor(props: {
   onLeave: () => void;
   onSaved: (id: string) => void;
   /** It could not be saved, and the form is closed by now. */
-  onLate: (problem: string) => void;
+  onLate: (said: () => string) => void;
 }) {
   const { onLeave } = props;
   const id = useId();
@@ -104,7 +105,8 @@ export function Editor(props: {
         if (!closed.current) props.onSaved(saved.id);
       } catch (e) {
         const why = problem(e);
-        if (closed.current) props.onLate(t("cat.late", { name: draft.value.name.trim(), reason: why }));
+        const name = draft.value.name.trim();
+        if (closed.current) props.onLate(() => t("cat.late", { name: mask.title(name), reason: why }));
         throw new Error(why);
       }
     });
@@ -162,7 +164,7 @@ export function Editor(props: {
   );
   return (
     <>
-      <Side form={!props.subject} roomy title={props.subject?.name || t("wf.new")} onClose={onLeave} footer={buttons}>
+      <Side form={!props.subject} roomy title={mask.title(props.subject?.name ?? "") || t("wf.new")} onClose={onLeave} footer={buttons}>
         <form
           ref={box}
           class="flex flex-col gap-5 text-[0.8125rem]"

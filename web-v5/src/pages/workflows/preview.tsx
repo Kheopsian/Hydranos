@@ -1,6 +1,7 @@
 import { useSignal } from "@preact/signals";
 import { bytes, count, moment } from "../../format";
 import { t } from "../../i18n";
+import { mask } from "../../state/private";
 import type { Preview, Trigger } from "../../state/workflows";
 
 /** One line that says it all. */
@@ -71,8 +72,8 @@ export function Outcome(props: {
         <ul class="mt-3">
           {shown.map((x) => (
             <li key={x.info_hash + x.engine} class="flex min-h-9 items-center gap-3 border-t border-line">
-              <span class="min-w-0 flex-1 truncate" title={x.name}>
-                {x.name}
+              <span class="min-w-0 flex-1 truncate" title={mask.name(x.name)}>
+                {mask.name(x.name)}
               </span>
               <span class="shrink-0 text-xs text-muted">{x.engine}</span>
               <span class="w-18 shrink-0 text-right text-xs text-muted tabular-nums">{bytes(x.total_size)}</span>
