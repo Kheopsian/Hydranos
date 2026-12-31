@@ -143,7 +143,7 @@ find something missing.
 | Jobs | doing | https://github.com/Kheopsian/Hydranos/pull/352 | |
 | Logs: filter, live, copy, export | doing | https://github.com/Kheopsian/Hydranos/pull/351 | |
 | Benchmark: live figures, history, A/B comparison | doing | https://github.com/Kheopsian/Hydranos/pull/353 | No chart of the torrents that upload, of the failed announces or of their delay. The comparison and the announces are those of the main engines |
-| Benchmark: speed test | todo | | |
+| Benchmark: speed test | doing | https://github.com/Kheopsian/Hydranos/pull/354 | |
 | Changelog | doing | https://github.com/Kheopsian/Hydranos/pull/350 | |
 
 ## Config
