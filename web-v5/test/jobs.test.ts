@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Engine } from "../src/api/types";
-import { active, canStop, ended, failureOf, graduateAgain, HardLinks, type Job, placeOf, readJobs, stopJob, unsettled } from "../src/state/jobs";
+import { active, canStop, ended, failureOf, graduateAgain, HardLinks, type Job, placeOf, readJobs, readJobsAnew, stopJob, unsettled } from "../src/state/jobs";
 
 const job = (id: string, part: Partial<Job> = {}): Job => ({
   id,
@@ -17,15 +17,19 @@ const job = (id: string, part: Partial<Job> = {}): Job => ({
 const engines = [{ id: "race", role: "race" }, { id: "vpn1", role: "hoard" }] as Engine[];
 
 let answers: Record<string, [number, unknown]>;
+let read: string[];
 let sent: { method: string; url: string; body?: unknown }[];
 beforeEach(() => {
   active.value = ended.value = null;
+  answers = {};
   sent = [];
+  read = [];
   for (const store of ["localStorage", "sessionStorage"]) vi.stubGlobal(store, { getItem: () => null });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
     if (method !== "GET") sent.push({ method, url, body: init.body && JSON.parse(String(init.body)) });
-    const [status, body] = answers[`${method} ${url.split("&")[0]}`] ?? [404, { error: "gone" }];
+    else read.push(url);
+    const [status, body] = answers[`${method} ${url.split("&")[0]}`] ?? (url.includes("unsettled") ? [200, []] : null) ?? [404, { error: "gone" }];
     return new Response(JSON.stringify(body), { status });
   });
 });
@@ -37,16 +41,21 @@ test("one that ends between the two reads is only once there", async () => {
   expect([active.value?.map((j) => j.id), ended.value?.map((j) => j.id)]).toEqual([["b"], ["a"]]);
 });
 
-test("a failure is settled by something newer for the same torrent, or a week", () => {
-  const failed = job("a");
-  const old = [failed, job("other", { info_hash: "bb" })];
-  const ids = (jobs: Job[]) => jobs.map((j) => j.id);
-  expect(ids(unsettled(old, [], 300))).toEqual(["a", "other"]);
-  expect(ids(unsettled(old, [job("new", { type: "move_data", state: "queued", created_at: 150 })], 300))).toEqual(["other"]);
-  expect(ids(unsettled([...old, job("before", { state: "done", created_at: 50 })], [], 300))).toEqual(["a", "other"]);
-  // Being sent to a node says nothing of where the files are here.
-  expect(ids(unsettled(old, [job("sent", { type: "handoff", created_at: 150 })], 300))).toEqual(["a", "other"]);
-  expect(unsettled(old, [], 200 + 8 * 86_400)).toEqual([]);
+test("a slow read is waited for, and the next one asks anew", async () => {
+  answers = { "GET /api/jobs?active=1": [200, [job("a", { state: "running" })]], "GET /api/jobs?active=0": [200, []] };
+  const slow = readJobs();
+  expect(readJobs()).toBe(slow);
+  const anew = readJobsAnew();
+  await slow;
+  expect(active.value).toHaveLength(1);
+  await anew;
+  expect(read.filter((url) => url.includes("active=1"))).toHaveLength(2);
+});
+
+test("the failures are those the daemon says are not settled", async () => {
+  answers = { "GET /api/jobs?active=1": [200, []], "GET /api/jobs?active=0": [200, []], "GET /api/jobs?unsettled=1": [200, [job("old")]] };
+  await readJobs();
+  expect(unsettled.value.map((j) => j.id)).toEqual(["old"]);
 });
 
 test("why it failed, as the daemon says it", () => {
@@ -72,9 +81,9 @@ test("stopping one that has just ended is no failure", async () => {
 });
 
 test("moving again goes to the same engine and category", async () => {
-  answers = { "POST /api/torrents/aa/graduate": [409, { error: "moving would break hardlinks", reason: "hardlinks" }] };
+  answers = { "POST /api/torrents/aa/graduate?engine=race": [409, { error: "moving would break hardlinks", reason: "hardlinks" }] };
   await expect(graduateAgain(job("a"), "/new", false)).rejects.toBeInstanceOf(HardLinks);
-  answers = { "POST /api/torrents/aa/graduate": [200, {}] };
+  answers = { "POST /api/torrents/aa/graduate?engine=race": [200, {}] };
   await graduateAgain(job("a"), "/new", true);
   expect(sent.at(-1)?.body).toEqual({ engine: "vpn1", category: "isos", save_path: "/new", allow_breaking_hardlinks: true });
 });

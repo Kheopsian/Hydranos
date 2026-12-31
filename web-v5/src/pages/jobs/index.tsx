@@ -40,15 +40,17 @@ export function Jobs() {
     ) : (
       <div aria-busy="true" class="h-80 animate-pulse rounded-xl border border-line bg-surface" />
     );
-  const failed = unsettled(over, now, Date.now() / 1000);
+  const failed = unsettled.value;
   const cards = allFailed.value ? failed : failed.slice(0, FEW);
-  const rest = over.filter((j) => !failed.includes(j));
+  const rest = over.filter((j) => !failed.some((f) => f.id === j.id));
   const again = retrying.value;
   const close = (moves = false) => {
     retrying.value = null;
     // The card goes when the move starts again.
     if (again) setTimeout(() => page.current?.querySelector<HTMLElement>(moves ? "button" : `[data-again="${again.id}"]`)?.focus());
   };
+  // The row of the one that stopped goes, and its button.
+  const stopped = () => page.current?.querySelector<HTMLElement>("[data-active]")?.focus();
   return (
     <div ref={page} class="flex items-start gap-4 text-[0.8125rem]">
       <div class="flex min-w-0 flex-1 flex-col gap-4">
@@ -85,11 +87,11 @@ export function Jobs() {
             )}
           </section>
         )}
-        <Heading name={t("jobs.active")} count={howMany(now.length, now.length >= MOST)} />
+        <Heading active name={t("jobs.active")} count={howMany(now.length, now.length >= MOST)} />
         {now.length ? (
           <ul class={LIST}>
             {now.map((job) => (
-              <Active key={job.id} job={job} onStop={() => (stopping.value = job)} />
+              <Active key={job.id} job={job} onStop={() => (stopping.value = job)} onStopped={stopped} />
             ))}
           </ul>
         ) : (
@@ -118,7 +120,15 @@ export function Jobs() {
         )}
       </div>
       {again && <Retry key={again.id} job={again} onClose={close} />}
-      {stopping.value && <Stop job={stopping.value} onClose={() => (stopping.value = null)} />}
+      {stopping.value && 
+        <Stop
+          job={stopping.value}
+          onClose={(done) => {
+            stopping.value = null;
+            if (done) setTimeout(stopped);
+          }}
+        />
+      }
     </div>
   );
 }
@@ -127,9 +137,9 @@ export function Jobs() {
 const LIST = "@container overflow-hidden rounded-xl border border-line bg-surface [&>li:first-child]:border-t-0";
 const EMPTY = "rounded-xl border border-line bg-surface px-4 py-8 text-center text-muted";
 
-function Heading({ name, count }: { name: string; count: string }) {
+function Heading({ name, count, active }: { name: string; count: string; active?: boolean }) {
   return (
-    <h2 class="flex items-baseline gap-2 pt-1 text-base font-semibold">
+    <h2 data-active={active || undefined} tabIndex={active ? -1 : undefined} class="outline-none flex items-baseline gap-2 pt-1 text-base font-semibold">
       {name}
       <span class="text-[0.8125rem] font-normal text-muted tabular-nums">{count}</span>
     </h2>
@@ -178,7 +188,7 @@ function Failed({ job, open, onRetry }: { job: Job; open: boolean; onRetry: () =
   );
 }
 
-function Active({ job, onStop }: { job: Job; onStop: () => void }) {
+function Active({ job, onStop, onStopped }: { job: Job; onStop: () => void; onStopped: () => void }) {
   const { state, progress_bytes: done, total_bytes: total, created_at } = job;
   const { busy, failed, reason, run } = useSaving();
   const share = total ? Math.min(1, done / total) : 0;
@@ -222,7 +232,10 @@ function Active({ job, onStop }: { job: Job; onStop: () => void }) {
             aria-disabled={busy.value}
             aria-label={t("jobs.stop_name", { name: nameOf(job) })}
             // Nothing was done yet: nothing to ask.
-            onClick={() => (waits ? void run(() => stopJob(job)) : onStop())}
+            onClick={async () => {
+              if (!waits) return onStop();
+              if (await run(() => stopJob(job))) onStopped();
+            }}
             class={BUTTON}
           >
             {t("common.cancel")}
@@ -270,7 +283,7 @@ function Ended({ job }: { job: Job }) {
   );
 }
 
-function Stop({ job, onClose }: { job: Job; onClose: () => void }) {
+function Stop({ job, onClose }: { job: Job; onClose: (done?: boolean) => void }) {
   const { busy, failed, reason, run } = useSaving();
   const leave = () => !busy.value && onClose();
   return (
@@ -282,7 +295,7 @@ function Stop({ job, onClose }: { job: Job; onClose: () => void }) {
           <DialogButton tone="plain" autofocus onClick={leave}>
             {t("jobs.go_on")}
           </DialogButton>
-          <DialogButton tone="danger" busy={busy.value} onClick={async () => (await run(() => stopJob(job))) && onClose()}>
+          <DialogButton tone="danger" busy={busy.value} onClick={async () => (await run(() => stopJob(job))) && onClose(true)}>
             {t("jobs.stop")}
           </DialogButton>
         </>

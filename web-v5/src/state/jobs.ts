@@ -35,23 +35,31 @@ export const MOST = 200;
 export const active = signal<readonly Job[] | null>(null);
 /** The last to end first. */
 export const ended = signal<readonly Job[] | null>(null);
+/** The failures nobody took care of yet: nothing newer was asked for the same torrent or tracker. */
+export const unsettled = signal<readonly Job[]>([]);
 export const jobsUnread = signal(false);
 
-const list = (still: 0 | 1) => api<Job[]>(`/api/jobs?active=${still}&limit=${MOST}`);
-let turn = 0;
-export async function readJobs(): Promise<void> {
-  const mine = ++turn;
+const list = (which: "active=1" | "active=0" | "unsettled=1") => api<Job[]>(`/api/jobs?${which}&limit=${MOST}`);
+let reading: Promise<void> | null = null;
+/** Joins the read under way: one that is slow must not be given up for the next. */
+export const readJobs = (): Promise<void> => (reading ??= read().finally(() => (reading = null)));
+/** What was just changed is in it. */
+export async function readJobsAnew(): Promise<void> {
+  await reading;
+  await readJobs();
+}
+async function read(): Promise<void> {
   try {
     // In this order: one that ends in between is in both, and not in none.
-    const now = await list(1);
-    const over = await list(0);
-    if (mine !== turn) return;
+    const now = await list("active=1");
+    const [over, failed] = await Promise.all([list("active=0"), list("unsettled=1")]);
     const ids = new Set(over.map((j) => j.id));
     active.value = now.filter((j) => !ids.has(j.id));
     ended.value = over;
+    unsettled.value = failed;
     jobsUnread.value = false;
   } catch {
-    if (mine === turn) jobsUnread.value = true;
+    jobsUnread.value = true;
   }
 }
 
@@ -64,21 +72,12 @@ export async function stopJob({ id }: Job): Promise<void> {
   try {
     await send("DELETE", `/api/jobs/${encodeURIComponent(id)}`);
   } catch (e) {
-    await readJobs();
+    await readJobsAnew();
     // It ended before it could be stopped.
     if (e instanceof ApiError && !active.value?.some((j) => j.id === id)) return;
     throw e;
   }
-  await readJobs();
-}
-
-const WEEK = 7 * 24 * 3600;
-/** The failures nobody took care of yet: nothing newer was asked for the same torrent or tracker. */
-export function unsettled(over: readonly Job[], now: readonly Job[], at: number): Job[] {
-  const about = (j: Job) => (movesFiles(j) ? `files ${j.info_hash}` : `${j.type} ${j.info_hash ?? j.params?.name}`);
-  const latest = new Map<string, number>();
-  for (const j of [...over, ...now]) latest.set(about(j), Math.max(latest.get(about(j)) ?? 0, j.created_at));
-  return over.filter((j) => j.state === "failed" && at - j.updated_at < WEEK && j.created_at >= (latest.get(about(j)) ?? 0));
+  await readJobsAnew();
 }
 
 export interface Failure {
@@ -108,7 +107,7 @@ export class HardLinks extends Error {}
 /** Ask again for a move to another engine, to this folder. */
 export async function graduateAgain({ info_hash = "", params = {} }: Job, folder: string, breakLinks: boolean): Promise<void> {
   try {
-    await send("POST", `/api/torrents/${info_hash}/graduate`, {
+    await send("POST", `/api/torrents/${info_hash}/graduate?engine=${encodeURIComponent(params.from_engine ?? "")}`, {
       engine: params.to_engine,
       category: params.to_category,
       save_path: folder,
