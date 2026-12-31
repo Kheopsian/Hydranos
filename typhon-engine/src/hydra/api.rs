@@ -303,6 +303,8 @@ pub struct AppState {
     pub chips: Arc<ChipFeed>,
     /// Tells the open pages that the interface settings changed.
     pub ui_settings: Arc<crate::uisettings::Changed>,
+    /// What was saved and waits for a restart.
+    pub restart_wait: Arc<crate::restartwait::RestartWait>,
 }
 
 /// The library-wide chips, counted by ONE loop and handed to every stream.
@@ -8131,6 +8133,8 @@ fn status_payload(state: &AppState) -> serde_json::Value {
             // stale the day one is added.
             "incomplete_indexed": state.engines.engines().iter().map(|e| e.manager.incomplete_len()).sum::<usize>(),
         },
+        // Saved, and not in use before a restart. See `restartwait`.
+        "restart_waiting": state.restart_wait.list(),
         "server_ts": now,
         "tunnels": [],
         // The most one `.torrent` add request may carry, whole body included,
@@ -9259,6 +9263,12 @@ async fn post_wireguard_config_upload(
         Ok((name, conf)) => {
             let r = crate::wgtun::redacted(&conf);
             tracing::info!(file = %name, "wireguard: provider file stored");
+            // Its tunnel goes on with the file of before.
+            if state.cfg().local_engines().iter().any(|e| {
+                e.session.wireguard_enabled == Some(true) && e.session.wireguard_config == name
+            }) {
+                state.restart_wait.add("wireguard");
+            }
             Json(serde_json::json!({
                 "status": "ok",
                 "name": name,
@@ -9490,6 +9500,10 @@ async fn post_wireguard_engines(
         .collect();
     let restart_required = crate::netmode::restart_required(&now, &running)
         || crate::killswitch::blocking_changed(&now, &state.engines);
+    // Never taken back: a file replaced for a tunnel in use waits too.
+    if restart_required {
+        state.restart_wait.add("wireguard");
+    }
     tracing::info!(
         tunnels = files_in_use.len(),
         restart_required,
@@ -13330,6 +13344,21 @@ async fn post_settings(
     drop(writer);
     // Rate caps, peer timeout and choker reach the running engines now.
     let applied_live = state.engines.apply_config(&state.cfg());
+    let needs_restart = |c: &&SettingChange| {
+        let live = if c.section == "daemon" {
+            LIVE_DAEMON_KEYS
+        } else {
+            LIVE_SESSION_KEYS
+        };
+        !live.contains(&c.key.as_str())
+    };
+    for c in req.changes.iter().filter(needs_restart) {
+        if !crate::restartwait::read_live(&c.section, &c.key) {
+            state
+                .restart_wait
+                .add(format!("{}.{}", c.section, c.key).trim_start_matches('.'));
+        }
+    }
 
     Json(serde_json::json!({
         "status": "ok",
@@ -13340,14 +13369,7 @@ async fn post_settings(
         // Most config edits land in the file, not in the running engines: the
         // UI says so rather than letting an operator believe the change is
         // live. A batch made only of keys `apply_config` carries is live.
-        "restart_required": req.changes.iter().any(|c| {
-            let live = if c.section == "daemon" {
-                LIVE_DAEMON_KEYS
-            } else {
-                LIVE_SESSION_KEYS
-            };
-            !live.contains(&c.key.as_str())
-        }),
+        "restart_required": req.changes.iter().any(|c| needs_restart(&c)),
     }))
     .into_response()
 }
@@ -17528,6 +17550,7 @@ async fn post_settings_reset(
     if let Ok(reloaded) = toml::from_str::<Config>(&doc) {
         state.set_cfg(reloaded);
     }
+    state.restart_wait.add("reset");
     drop(writer);
 
     // Everything else went back to the template: named, so that nothing the
@@ -19167,6 +19190,11 @@ async fn post_network_mode(
     let restart_required =
         crate::netmode::restart_required_ignoring_port(&now, &running, &port_applied)
             || crate::killswitch::blocking_changed(&now, &state.engines);
+    state.restart_wait.set("network", restart_required);
+    if !restart_required {
+        // It looked at the kill switch too.
+        state.restart_wait.set("egress", false);
+    }
     let mut warnings = crate::netmode::warnings(&now, &|id: &str| engine_lists_udp(&state, id));
     warnings.extend(live_warnings);
     // Another mode switches the tunnels off now, not at the next boot: the
@@ -19412,7 +19440,11 @@ async fn post_engine_network(
         )
             .into_response();
     }
-    Json(serde_json::json!({"restart_required":engine.bind_interface != iface})).into_response()
+    let restart_required = engine.bind_interface != iface;
+    if restart_required {
+        state.restart_wait.add("network");
+    }
+    Json(serde_json::json!({"restart_required": restart_required})).into_response()
 }
 
 /// Declare one more engine on THIS node.
@@ -19557,6 +19589,7 @@ async fn post_engine_create(
         )
             .into_response();
     }
+    state.restart_wait.add(format!("engine.{id}"));
     Json(serde_json::json!({"status": "ok", "id": id, "restart_required": true})).into_response()
 }
 
@@ -19611,6 +19644,7 @@ async fn delete_engine(
         )
             .into_response();
     }
+    state.restart_wait.engine_removed(&id);
     Json(serde_json::json!({"status": "ok", "restart_required": true})).into_response()
 }
 
@@ -21203,6 +21237,7 @@ pub(crate) mod testing {
             spread: Default::default(),
             chips: Default::default(),
             ui_settings: Default::default(),
+            restart_wait: Default::default(),
         };
         TestState { state, dir }
     }

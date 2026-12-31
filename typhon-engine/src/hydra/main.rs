@@ -77,6 +77,7 @@ mod qbitrow;
 mod raceevents;
 mod reconnect;
 mod rehostrun;
+mod restartwait;
 mod row;
 mod rss;
 mod rules;
@@ -1216,6 +1217,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         spread: Default::default(),
         chips: Default::default(),
         ui_settings: Default::default(),
+        restart_wait: Default::default(),
     };
     // Download roots: `[daemon] download_roots`, or, while it is empty, the
     // exclusion rule of `pathroots` (nothing is read or copied here).

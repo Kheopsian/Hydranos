@@ -127,6 +127,7 @@ fn state_with(key: &str, password_hash: &str, in_query: bool) -> AppState {
         spread: Default::default(),
         chips: Default::default(),
         ui_settings: Default::default(),
+        restart_wait: Default::default(),
     }
 }
 

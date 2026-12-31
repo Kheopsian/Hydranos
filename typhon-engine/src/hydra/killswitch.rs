@@ -869,7 +869,9 @@ pub async fn post_egress(
             .into_response();
     }
     let mut r = live_report(&state);
-    r["restart_required"] = json!(blocking_changed(&state.cfg(), &state.engines));
+    let restart_required = blocking_changed(&state.cfg(), &state.engines);
+    state.restart_wait.set("egress", restart_required);
+    r["restart_required"] = json!(restart_required);
     Json(r).into_response()
 }
 
