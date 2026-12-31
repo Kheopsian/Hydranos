@@ -89,7 +89,7 @@ function About({ folder, status }: { folder: WatchFolder; status: WatchStatus })
       {status.error && folder.enabled && <span class="block text-bad">{t("watch.failed", { reason: status.error })}</span>}
       <span class="block">
         {status.last_scan
-          ? `${t("watch.added", { count: status.added, n: count(status.added) })}${status.refused ? `, ${t("watch.refused", { count: status.refused, n: count(status.refused) })}` : ""}`
+          ? `${t("watch.added", { count: status.added, n: count(status.added) })}${status.refused ? `, ${t("watch.refused", { count: status.refused, n: count(status.refused) })}` : ""}, ${t("watch.seen", { count: status.files_seen, n: count(status.files_seen) })}`
           : folder.enabled && t("watch.waiting")}
       </span>
       {status.refused > 0 && status.last_refusal && <span class="block text-warn">{t("watch.last_refusal", { reason: status.last_refusal })}</span>}

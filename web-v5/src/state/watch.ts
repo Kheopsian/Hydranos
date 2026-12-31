@@ -17,6 +17,8 @@ export interface WatchStatus {
   last_scan: number;
   added: number;
   refused: number;
+  /** At the last look. Always 0 with files in it, the folder is not the one they land in. */
+  files_seen: number;
   error: string;
   last_refusal: string;
 }
