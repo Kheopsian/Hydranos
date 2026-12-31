@@ -6,6 +6,7 @@ import { t } from "../i18n";
 import { byRole } from "../state/roles";
 import { linkTo, type Page, page } from "../state/route";
 import logo from "../ui/logo.svg";
+import { HeldDot } from "./held";
 import { Connection, Dot, enginesState, useUpdate } from "./connection";
 import { GROUPS, type MenuItem } from "./pages";
 
@@ -16,14 +17,14 @@ function NavLink({ item, count }: { item: MenuItem; count?: number }) {
     <a
       href={linkTo(item.page)}
       aria-current={here ? "page" : undefined}
-      aria-label={label}
       title={label}
-      class={`flex h-8 items-center justify-center gap-2.5 rounded-lg wide:justify-start wide:px-2.5 ${
+      class={`relative flex h-8 items-center justify-center gap-2.5 rounded-lg wide:justify-start wide:px-2.5 ${
         here ? "bg-raised font-semibold text-text" : "font-medium text-muted hover:text-text"
       }`}
     >
       <item.icon size={16} class={here ? "text-accent" : ""} aria-hidden="true" />
-      <span class="hidden min-w-0 flex-1 truncate wide:inline">{label}</span>
+      <span class="min-w-0 truncate max-wide:sr-only wide:flex-1">{label}</span>
+      <HeldDot page={item.page} class="max-wide:absolute max-wide:top-1 max-wide:right-1" />
       {count !== undefined && (
         <span class="hidden text-xs text-muted tabular-nums wide:inline">{shortCount(count)}</span>
       )}

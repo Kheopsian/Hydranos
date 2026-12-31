@@ -91,8 +91,7 @@ export function moment(seconds: number, now = new Date()): string {
 }
 
 /** A share of 1 as "70.9%". Rounded down, so that only a whole thing reads 100%. */
-export function percent(share: number): string {
-  const digits = share >= 1 ? 0 : 1;
+export function percent(share: number, digits = share >= 1 ? 0 : 1): string {
   return numbers({
     style: "percent",
     minimumFractionDigits: digits,

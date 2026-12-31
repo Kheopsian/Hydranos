@@ -15,6 +15,7 @@ import { Header } from "./shell/header";
 import { SideMenu } from "./shell/menu";
 import { TabBar } from "./shell/tabbar";
 import { Tasks } from "./shell/tasks";
+import { every, readDrained } from "./state/drain";
 import { opened, type Page, page } from "./state/route";
 import { phone } from "./state/screen";
 import { AddWindow } from "./ui/add";
@@ -24,6 +25,8 @@ const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, r
 
 function Shell() {
   useEffect(follow, []);
+  // The menus tell of a race disk that no drain can clear.
+  useEffect(() => every(readDrained, 60_000), []);
   const Shown = BUILT[page.value] ?? Todo;
   const covered = phone.value && opened.value !== null;
   return (
