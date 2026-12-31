@@ -2132,5 +2132,6 @@
   "imp.more_other": "And {{n}} more, in the logs.",
   "imp.retry_paths": "If a folder was wrong, correct it here before you try again.",
   "imp.retry_one": "Try {{n}} again",
-  "imp.retry_other": "Try {{n}} again"
+  "imp.retry_other": "Try {{n}} again",
+  "imp.data_changed": "The folders were changed. Check them again to look for the data."
 }

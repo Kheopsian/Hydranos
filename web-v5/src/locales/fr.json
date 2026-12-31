@@ -1044,12 +1044,12 @@
   "wf.field_completed_age": "Temps depuis la fin",
   "wf.field_free_space": "Espace libre sur son disque",
   "wf.field_link_count": "Hardlinks vers ses fichiers",
-  "wf.field_external_links": "Hardlinks venant d'ailleurs que d'Hydranos",
+  "wf.field_external_links": "Hardlinks venant d'ailleurs que de Hydranos",
   "wf.field_freeable_bytes": "Espace que sa suppression libérerait",
   "wf.field_data_missing": "Fichiers absents du disque",
   "wf.field_shared_blocks": "Partage des blocs avec un autre fichier",
   "wf.field_tag_age": "Temps depuis l'ajout du tag",
-  "wf.hint_link_count": "Les compte tous, ceux d'Hydranos aussi : deux cross-seeds l'un de l'autre en ont 2 chacun.",
+  "wf.hint_link_count": "Les compte tous, ceux de Hydranos aussi : deux cross-seeds l'un de l'autre en ont 2 chacun.",
   "wf.hint_external_links": "0 veut dire que seul Hydranos pointe vers ces fichiers : les supprimer ne fait rien perdre.",
   "wf.hint_freeable_bytes": "Ne compte que les fichiers vers lesquels rien d'autre ne pointe.",
   "wf.hint_data_missing": "Il annonce des fichiers qui ne peuvent pas être lus.",
@@ -1806,7 +1806,7 @@
   "set.max_ratio": "Ratio",
   "set.max_seeding_time": "Durée de partage",
   "set.max_inactive_seeding_time": "Durée sans envoi",
-  "set.max_inactive_seeding_time_hint": "Comptée depuis le démarrage d'Hydranos",
+  "set.max_inactive_seeding_time_hint": "Comptée depuis le démarrage de Hydranos",
   "set.share_limit_action": "Ensuite",
   "set.share_limit_action_stop": "L'arrêter",
   "set.share_limit_action_remove": "Le retirer, garder les fichiers",
@@ -2250,5 +2250,6 @@
   "imp.retry_paths": "Si un dossier était faux, corrigez-le ici avant de réessayer.",
   "imp.retry_one": "En réessayer {{n}}",
   "imp.retry_many": "En réessayer {{n}}",
-  "imp.retry_other": "En réessayer {{n}}"
+  "imp.retry_other": "En réessayer {{n}}",
+  "imp.data_changed": "Les dossiers ont changé. Vérifiez-les à nouveau pour chercher les données."
 }
