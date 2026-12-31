@@ -120,10 +120,18 @@ fn wear(s: &TestState, hash: &str, tag: &str, ago: i64) {
 }
 
 async fn ask(s: &TestState, hash: &str) -> (axum::http::StatusCode, serde_json::Value) {
+    ask_for(s, hash, None).await
+}
+
+async fn ask_for(
+    s: &TestState,
+    hash: &str,
+    query: Option<&str>,
+) -> (axum::http::StatusCode, serde_json::Value) {
     let r = for_torrent(
         State(s.state.clone()),
         Path(hash.to_string()),
-        RawQuery(None),
+        RawQuery(query.map(String::from)),
         keyed(KEY),
     )
     .await;
@@ -200,6 +208,41 @@ async fn a_false_condition_blocks_the_rule_and_is_named() {
     assert_eq!(blocked[0]["current"], 0.0, "{v}");
     assert_eq!(blocked[0]["holds"], false, "{v}");
     assert_eq!(e["conditions"].as_array().unwrap().len(), 2, "{v}");
+}
+
+/// Under a `not`, it is the true condition that stands in the way.
+#[tokio::test]
+async fn a_condition_under_a_not_blocks_when_it_is_true() {
+    let s = st("timeline-not");
+    let h = add(&s, "aaa.bin");
+    set_paused(&s, &h, true);
+    let w = workflow(
+        "wf-not",
+        Node::All {
+            of: vec![
+                paused_for("7d"),
+                Node::Not {
+                    of: Box::new(Node::Any {
+                        of: vec![
+                            cond("name", Op::Contains, "aaa", None, None),
+                            cond("name", Op::Contains, "zzz", None, None),
+                        ],
+                    }),
+                },
+            ],
+        },
+    );
+    store_wf(&s, &w);
+    held_since(&s, &w, &h, 3 * DAY);
+
+    let (_, v) = ask(&s, &h).await;
+    let e = &v["workflows"][0];
+    assert!(e["fires_at"].is_null(), "{v}");
+    let blocked = e["blocked_by"].as_array().unwrap();
+    assert_eq!(blocked.len(), 1, "{v}");
+    assert_eq!(blocked[0]["value"], "aaa", "{v}");
+    assert_eq!(blocked[0]["negated"], true, "{v}");
+    assert!(e["conditions"][0].get("negated").is_none(), "{v}");
 }
 
 /// True now but the last pass has not seen it yet: no row, so the count starts
@@ -346,6 +389,21 @@ async fn an_unknown_torrent_is_not_found() {
     assert_eq!(status, 404);
     let (status, _) = ask(&s, "not-a-hash").await;
     assert_eq!(status, 404);
+}
+
+/// `?engine=` asks about the copy of one engine, and never answers for another.
+#[tokio::test]
+async fn the_engine_asked_for_is_the_one_judged() {
+    let s = st("timeline-engine");
+    let h = add(&s, "aaa.bin");
+    set_paused(&s, &h, true);
+    store_wf(&s, &workflow("wf-e", paused_for("7d")));
+
+    let (status, v) = ask_for(&s, &h, Some("engine=hoard")).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["workflows"][0]["id"], "wf-e", "{v}");
+    let (status, _) = ask_for(&s, &h, Some("engine=race")).await;
+    assert_eq!(status, 404, "race does not hold it");
 }
 
 /// The route is behind the same key as the rest.

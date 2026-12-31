@@ -3,7 +3,7 @@ import { type Action, deletes, Moved, type Ran, remove, runNow, type Workflow } 
 import { count } from "../../format";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
-import { does } from "./words";
+import { does } from "../../ui/workflow-words";
 
 export function DeleteDialog({ workflow, onClose }: { workflow: Workflow; onClose: (done: boolean) => void }) {
   const { busy, failed, reason, run } = useSaving();
