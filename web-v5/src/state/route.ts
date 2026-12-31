@@ -25,9 +25,18 @@ export function pageOf(hash: string): Page {
 }
 
 const hash = signal(location.hash);
+/** Asks before another page is opened, while this one holds something unsaved. */
+let holding: ((go: () => void) => void) | null = null;
+export const holdPage = (ask: typeof holding) => void (holding = ask);
+
 addEventListener("hashchange", () => {
-  hash.value = location.hash;
+  const to = location.hash;
+  if (holding && pageOf(to) !== page.peek()) {
+    history.replaceState(history.state, "", hash.peek());
+    holding(() => (location.hash = to));
+  } else hash.value = to;
 });
+addEventListener("beforeunload", (e) => holding && e.preventDefault());
 
 export const page = computed(() => pageOf(hash.value));
 /** The torrent whose panel is open on this page. */

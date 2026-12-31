@@ -4,6 +4,7 @@ import { useEffect } from "preact/hooks";
 import { access, api, ApiError, heldKey, open } from "./api/client";
 import { follow } from "./api/stream";
 import type { Startup } from "./api/types";
+import { Categories } from "./pages/categories";
 import { Config } from "./pages/config";
 import { More } from "./pages/more";
 import { Overview } from "./pages/overview";
@@ -21,7 +22,7 @@ import { phone } from "./state/screen";
 import { AddWindow } from "./ui/add";
 import { DropAnywhere } from "./ui/add/drop";
 
-const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, config: Config, more: More };
+const BUILT: Partial<Record<Page, () => VNode | null>> = { overview: Overview, race: Race, hoard: Hoard, categories: Categories, config: Config, more: More };
 
 function Shell() {
   useEffect(follow, []);
