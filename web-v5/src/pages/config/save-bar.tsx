@@ -1,6 +1,7 @@
 import { useEffect } from "preact/hooks";
 import { type Key, named, t } from "../../i18n";
 import { cards, changed, drafts, restart, restarting, saveFile, waiting } from "../../state/config";
+import { networkChanges, networkDraft, networkLater, networkWrong, saveNetwork } from "../../state/network";
 import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
 
@@ -27,17 +28,20 @@ const counted = (key: Key, ids: readonly string[]) => {
 export function SaveBar() {
   const { busy, failed, reason, run } = useSaving();
   const now = changed.value;
-  const wrong = now.filter((c) => "wrong" in c).length;
-  const later = now.filter((c) => !c.setting.live).map((c) => c.setting.id);
+  const net = networkChanges.value.length;
+  const count = now.length + net;
+  const wrong = now.filter((c) => "wrong" in c).length + networkWrong.value.size;
+  const later = [...now.filter((c) => !c.setting.live).map((c) => c.setting.id), ...(net && networkLater.value ? ["network"] : [])];
   // What went wrong was about what was there then.
-  useEffect(() => void (failed.value = false), [drafts.value]);
+  useEffect(() => void (failed.value = false), [drafts.value, networkDraft.value]);
   const save = (then?: () => Promise<void>) =>
     wrong ||
     run(async () => {
       if (now.length) await saveFile();
+      if (net) await saveNetwork();
       await then?.();
     });
-  if (!now.length && !waiting.value.length && !restarting.value && !failed.value) return null;
+  if (!count && !waiting.value.length && !restarting.value && !failed.value) return null;
   const off = busy.value || wrong > 0;
   return (
     <section aria-label={t("config.changes")} class="sticky -bottom-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line-strong bg-raised px-3.5 py-3 text-[0.8125rem] shadow-lg">
@@ -47,30 +51,30 @@ export function SaveBar() {
             ? t("config.restarting")
             : wrong
               ? t("config.to_fix", { count: wrong })
-              : now.length
-                ? t("config.unsaved", { count: now.length })
+              : count
+                ? t("config.unsaved", { count })
                 : counted("config.waiting", waiting.value)}
         </p>
         <p class="text-xs text-muted empty:hidden">
-          {restarting.value ? t("config.restarting_about") : now.length ? later.length > 0 && counted("config.needs_restart", later) : t("config.waiting_about")}
+          {restarting.value ? t("config.restarting_about") : count ? later.length > 0 && counted("config.needs_restart", later) : t("config.waiting_about")}
         </p>
-        {failed.value && <p class="pt-1 text-xs text-bad wrap-anywhere">{t(now.length ? "config.not_saved_why" : "config.not_restarted", { reason: reason.value })}</p>}
+        {failed.value && <p class="pt-1 text-xs text-bad wrap-anywhere">{t(count ? "config.not_saved_why" : "config.not_restarted", { reason: reason.value })}</p>}
       </div>
       {!restarting.value && (
         <div class="flex flex-wrap items-center gap-2">
-          {now.length > 0 && (
-            <button type="button" aria-disabled={busy.value} onClick={() => !busy.value && (drafts.value = {})} class={BUTTON}>
+          {count > 0 && (
+            <button type="button" aria-disabled={busy.value} onClick={() => !busy.value && (drafts.value = networkDraft.value = {})} class={BUTTON}>
               {t("config.discard")}
             </button>
           )}
-          {now.length > 0 && (
+          {count > 0 && (
             <button type="button" aria-disabled={off} onClick={() => void save()} class={later.length ? BUTTON : MAIN}>
               {t(later.length ? "config.save_later" : "config.save")}
             </button>
           )}
-          {(later.length > 0 || !now.length) && (
+          {(later.length > 0 || !count) && (
             <button type="button" aria-disabled={off} onClick={() => void save(restart)} class={MAIN}>
-              {t(now.length ? "config.save_restart" : "config.restart")}
+              {t(count ? "config.save_restart" : "config.restart")}
             </button>
           )}
         </div>

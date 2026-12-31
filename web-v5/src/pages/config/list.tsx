@@ -6,7 +6,7 @@ import { Dialog, DialogButton } from "../../ui/dialog";
 import { TextInput } from "../../ui/text-input";
 
 /** A list with what can be done to it. */
-export function Block(props: { title: string; about: string; actions: ComponentChildren; children: ComponentChildren }) {
+export function Block(props: { title: string; about: string; actions?: ComponentChildren; children: ComponentChildren }) {
   return (
     <section aria-label={props.title} tabIndex={-1} class="rounded-xl outline-none border border-line bg-surface px-3.5 py-3.5 md:px-4.5">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 pb-3">
@@ -14,7 +14,7 @@ export function Block(props: { title: string; about: string; actions: ComponentC
           <h2 class="text-base font-semibold">{props.title}</h2>
           <p class="text-xs text-muted">{props.about}</p>
         </div>
-        <div class="flex gap-2">{props.actions}</div>
+        {props.actions && <div class="flex gap-2">{props.actions}</div>}
       </div>
       {props.children}
     </section>

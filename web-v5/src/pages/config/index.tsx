@@ -5,6 +5,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { type Key, t } from "../../i18n";
 import { type ConfigPage, drafts, readFile } from "../../state/config";
 import { linkIn, part } from "../../state/route";
+import { networkChanges, networkDraft } from "../../state/network";
 import { phone } from "../../state/screen";
 import { TextInput } from "../../ui/text-input";
 import { useUnsaved } from "../../ui/unsaved";
@@ -12,6 +13,7 @@ import { Account } from "./account";
 import { Duplicates } from "./duplicates";
 import { Interface } from "./interface";
 import { IpFilterSection } from "./ip-filter";
+import { Network } from "./network";
 import { Reset } from "./reset";
 import { SaveBar } from "./save-bar";
 import { Found, Settings } from "./settings";
@@ -39,6 +41,7 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
     label: "config.engines",
     columns: true,
     sections: [
+      { id: "network", label: "config.network", page: Network },
       { id: "race", label: "nav.race", page: settings("race") },
       { id: "hoard", label: "nav.hoard", page: settings("hoard") },
     ],
@@ -84,11 +87,11 @@ function General() {
 export function Config() {
   const looked = useSignal("");
   const { setChanged, question } = useUnsaved();
-  const unsaved = Object.keys(drafts.value).length > 0;
+  const unsaved = Object.keys(drafts.value).length > 0 || networkChanges.value.length > 0;
   useEffect(() => setChanged(unsaved), [unsaved]);
   useEffect(() => {
     void readFile();
-    return () => void (drafts.value = {});
+    return () => void (drafts.value = networkDraft.value = {});
   }, []);
   const id = part.value;
   const at = GROUPS.find((g) => g.sections.some((s) => s.id === id));
