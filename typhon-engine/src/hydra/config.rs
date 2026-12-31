@@ -1620,7 +1620,8 @@ impl Config {
             .unwrap_or_default()
     }
 
-    fn local_engines_as_written(&self) -> Vec<LocalEngine> {
+    /// As the file has them, before a tunnel takes the place of an interface.
+    pub fn local_engines_as_written(&self) -> Vec<LocalEngine> {
         let mut out = vec![
             LocalEngine {
                 id: "race".into(),

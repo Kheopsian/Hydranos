@@ -492,6 +492,24 @@ async fn a_network_save_keeps_a_way_out_that_cannot_be_read() {
     }
 }
 
+/// The page sends back what it was given: an interface saved and not yet in use
+/// has to come back as saved, or the next save puts the old one over it.
+#[tokio::test]
+async fn a_second_network_save_keeps_the_interface_of_the_first() {
+    let s = with_vpn7("cfgw-iface-twice", "bind_interface = 5");
+    // Saved after the engine started, and waiting for a restart.
+    assert!(edit_config(&s.state, |doc| {
+        let doc = crate::tomledit::set_agent_session_key(doc, "vpn7", "listen_port", "17001");
+        crate::tomledit::set_agent_session_key(&doc.unwrap(), "vpn7", "bind_interface", "\"wg9\"")
+            .ok_or_else(|| "no block".to_string())
+    }));
+    let page = network_tab(&s).await;
+    let vpn7 = &page["extra_engines"][0];
+    assert_eq!(vpn7["id"], "vpn7");
+    assert_eq!(vpn7["bind_interface"], "wg9");
+    assert_eq!(vpn7["listen_port"], 17001);
+}
+
 /// The daemon traffic card sends every engine's "Direct on purpose" box.
 #[tokio::test]
 async fn an_egress_save_keeps_an_allow_direct_that_cannot_be_read() {
