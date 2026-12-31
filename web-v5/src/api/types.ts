@@ -106,6 +106,22 @@ export interface Startup {
   phase?: string;
   total: number;
   restored: number;
+  /** Seconds since the daemon started. */
+  uptime: number;
+}
+
+/** GET /api/store/repair, which only answers when the database does not open. */
+export interface Rescue {
+  /** The database is on a network share, in a mode that shares cannot hold: Hydranos can convert it. */
+  needed: boolean;
+  /** Some changes are still beside the database, not in it. */
+  hot_wal: boolean;
+}
+
+/** What POST /api/store/repair did, one entry per database. */
+export interface Repaired {
+  repaired?: boolean;
+  results?: { backup?: string; error?: string }[];
 }
 
 /** One row of /api/race/page and /api/hoard/page. The daemon sends more fields than these. */
