@@ -5,7 +5,7 @@ import { count } from "../../../format";
 import { type Key, t } from "../../../i18n";
 import { mask } from "../../../state/private";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
-import { type Kind, type Node, nodes, nodesUnread, readNodes, type Target, targets } from "../../../state/send";
+import { drawn, type Kind, type Node, nodes, nodesUnread, readNodes, type Target, targets } from "../../../state/send";
 import { run } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
 import { MENU_ITEM } from "../../menu";
@@ -18,9 +18,6 @@ const GROUPS: readonly (readonly [Kind, Key])[] = [
   ["send", "send.send"],
   ["bring", "send.bring"],
 ];
-
-/** A target as it is drawn. The task is told the real one: its texts are masked when they are drawn. */
-const labelled = ({ label, params: { node, engine } }: Target) => (node ? `${mask.node(node)}: ${engine}` : label);
 
 /** The engines what is selected can move to, or be seeded from as well. */
 export function SendChoice(props: { picks: TorrentPicks; close: () => void; ask: (target: Target) => void }) {
@@ -53,7 +50,7 @@ export function SendChoice(props: { picks: TorrentPicks; close: () => void; ask:
                 {mine.map((target) => (
                   <li key={target.label}>
                     <button type="button" onClick={() => press(target)} class={MENU_ITEM}>
-                      <span class="min-w-0 flex-1 truncate">{labelled(target)}</span>
+                      <span class="min-w-0 flex-1 truncate">{drawn(target)}</span>
                     </button>
                   </li>
                 ))}
@@ -80,7 +77,7 @@ export function LeaveDialog(props: { picks: TorrentPicks; selection: Selection; 
   };
   return (
     <Dialog
-      title={t("send.leave_title", { count: n, n: count(n), to: labelled(target) })}
+      title={t("send.leave_title", { count: n, n: count(n), to: drawn(target) })}
       onClose={onClose}
       footer={
         <>

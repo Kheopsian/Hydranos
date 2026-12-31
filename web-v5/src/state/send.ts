@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Engine, Role } from "../api/types";
 import { engineOf, type Selection } from "./selection";
 import type { Action, Params } from "./tasks";
+import { mask } from "./private";
 
 /** Another Hydranos, declared on the Nodes page. */
 export interface Node {
@@ -97,6 +98,12 @@ function fromHere(now: Selection, engines: readonly Engine[], all: readonly Node
 }
 /** Not with a hyphen: "a-b" and "c" would read as "a" and "b-c". */
 const onNode = ({ node, engine }: { node: string; engine: string }) => `${node}: ${engine}`;
+/** The label of a target, as it is drawn. An engine here can take from a node, which its label does not name. */
+export function drawn({ label, params }: Pick<Target, "label" | "params">): string {
+  const node = String(params.node ?? "");
+  const engine = String(params.engine ?? "");
+  return node && label === onNode({ node, engine }) ? onNode({ node: mask.node(node), engine }) : label;
+}
 
 /** From a node to its other engines, or to this instance. */
 function fromNode(agent: string, engines: readonly Engine[], all: readonly Node[]): Target[] {

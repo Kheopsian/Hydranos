@@ -3,6 +3,7 @@ import { bytes, count } from "../format";
 import { type Key, t } from "../i18n";
 import { isPrivate, mask } from "../state/private";
 import { type Asked, cancel, dismiss, questions, type Task, tasks } from "../state/tasks";
+import { drawn } from "../state/send";
 import { Dialog, DialogButton } from "../ui/dialog";
 
 const NAMES: Record<Task["action"], Key> = {
@@ -79,7 +80,7 @@ function aboutOf({ about, params = {}, action }: Named): string {
   if (params.location === about) return mask.folder(about);
   if (action === "tags") return mask.tag(about);
   if (action === "trackers") return mask.name(about);
-  return params.node && params.engine ? `${mask.node(String(params.node))}: ${params.engine}` : mask.text(about);
+  return params.engine === undefined ? mask.text(about) : drawn({ label: about, params });
 }
 type Named = Pick<Task, "action" | "about"> & Partial<Pick<Task, "params">>;
 const name = (of: Named) => (of.about ? t("task.about", { action: t(NAMES[of.action]), about: aboutOf(of) }) : t(NAMES[of.action]));

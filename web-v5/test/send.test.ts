@@ -4,7 +4,8 @@ import type { Picked, Selection } from "../src/state/selection";
 
 let answer: () => Promise<unknown>;
 vi.mock("../src/api/client", () => ({ api: () => answer(), ApiError: class extends Error {} }));
-const { elsewhere, nodes, nodesUnread, readNodes, targets } = await import("../src/state/send");
+const { drawn, elsewhere, nodes, nodesUnread, readNodes, targets } = await import("../src/state/send");
+const { receive } = await import("../src/state/settings");
 type Node = NonNullable<typeof nodes.value>[number];
 
 const engine = (id: string, role: string, network: "standard" | "i2p" = "standard") =>
@@ -88,4 +89,14 @@ test("the nodes are read once for all who ask, and a failure can be seen", async
   };
   await readNodes();
   expect(elsewhere([])).toBe(true);
+});
+
+test("a target is drawn by its label, and in private mode without the name of a node", () => {
+  const labels = (now: Selection) => targets(now, ENGINES, NODES, "hoard").map((x) => [x.kind, drawn(x)].join(" "));
+  expect(labels(rows("nas-2-race"))).toEqual(["move nas-2: hoard", "bring race", "bring hoard", "bring vpn2"]);
+  receive({ private_mode: true });
+  const seen = labels(rows("nas-2-race"));
+  expect(seen).toContain("bring race");
+  expect(seen.join()).not.toContain("nas");
+  receive({});
 });
