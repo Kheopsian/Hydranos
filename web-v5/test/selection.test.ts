@@ -234,3 +234,30 @@ test("trackers are changed here only", () => {
   expect(trackersOf(rows("nas-hoard", "nas-race"))).toBeNull();
   expect(trackersOf(rows("nas-hoard", "local-hoard"))).toBe("several");
 });
+
+test("a torrent that left the list is no longer selected, unless filters may hide it", () => {
+  const { list, picks } = setup(3);
+  const without = (n: number) => {
+    list.rows.value = list.rows.value.filter((r) => r.info_hash !== `h${n}`);
+    list.filtered.value = list.rows.value.length;
+    list.pages.value++;
+  };
+  picks.only(0, row(0));
+  picks.flip(1, row(1));
+  without(0);
+  expect(hashes(picks)).toEqual(["h1"]);
+  list.filters.value = [{ field: "state", value: "seeding" }];
+  picks.only(0, row(1));
+  without(1);
+  expect(hashes(picks)).toEqual(["h1"]);
+  list.filters.value = [];
+  picks.only(0, row(2));
+  // The list goes on past what is held.
+  list.rows.value = [];
+  list.filtered.value = 900;
+  list.pages.value++;
+  expect(hashes(picks)).toEqual(["h2"]);
+  list.filtered.value = 0;
+  list.pages.value++;
+  expect(countOf(picks.now.value)).toBe(0);
+});

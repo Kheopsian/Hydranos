@@ -53,7 +53,7 @@ find something missing.
 | Version and update badge | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Uptime and ratio | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
-| Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its torrent; in Race, once that page exists |
+| Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its torrent |
 | Add torrent button | doing | https://github.com/Kheopsian/Hydranos/pull/336 | A "+" on phones |
 | Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |
 | Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
@@ -80,10 +80,10 @@ find something missing.
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
 | Hoard table, paged by the server | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Stops at 5,000 rows. Seen with a made-up million; still to try on a real daemon that large |
-| Race table | todo | | |
+| Race table | doing | https://github.com/Kheopsian/Hydranos/pull/338 | Same table as Hoard. Still to do: running races on top, the columns v4 has only there (progress, download speed, completed, leechers), its totals (ratio, peers, announced, grabbed, average share), and the badge for torrents the drain cannot clear |
 | Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Sorting done, not kept after a reload |
-| Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Hoard done, Race to do. Not kept after a reload |
-| Select several, select all matching | doing | https://github.com/Kheopsian/Hydranos/pull/328 | Hoard done, Race to do |
+| Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Not kept after a reload |
+| Select several, select all matching | doing | https://github.com/Kheopsian/Hydranos/pull/328 | |
 | Bulk action progress | doing | https://github.com/Kheopsian/Hydranos/pull/328 | Lost on a reload of the page |
 | Storage volumes | todo | | |
 | Race drain per volume, with history | todo | | |
@@ -92,23 +92,23 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
+| Start, stop, force download | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection. Force download in Hoard only: the daemon skips race torrents |
 | Recheck, reannounce | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
-| Copy passkey, edit trackers, replace announce URL | doing | https://github.com/Kheopsian/Hydranos/pull/334 | Hoard only for now |
+| Copy passkey, edit trackers, replace announce URL | doing | https://github.com/Kheopsian/Hydranos/pull/334 | |
 | Change category, with or without moving files | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
 | Set location | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection. The folder is typed, no browser yet |
-| Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
+| Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection, in Hoard only: the daemon skips race torrents |
 | Speed limits, share limits | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
 | Sequential, first and last piece first, seed only | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
-| Duplicate or move to another engine or node | doing | https://github.com/Kheopsian/Hydranos/pull/333 | Hoard only for now |
-| Export: .torrent files, hash list, CSV | doing | https://github.com/Kheopsian/Hydranos/pull/335 | Hoard only for now |
+| Duplicate or move to another engine or node | doing | https://github.com/Kheopsian/Hydranos/pull/333 | |
+| Export: .torrent files, hash list, CSV | doing | https://github.com/Kheopsian/Hydranos/pull/335 | |
 | Remove, with or without files | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 
 ## Torrent panel
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| General, speed and connections | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Hoard only for now |
+| General, speed and connections | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
 | Pieces map | doing | https://github.com/Kheopsian/Hydranos/pull/332 | The daemon gives a count, drawn as a bar |
 | Peers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
 | Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | Announced peer ID still to do |

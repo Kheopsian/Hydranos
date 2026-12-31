@@ -1,5 +1,5 @@
 import { batch, computed, signal } from "@preact/signals";
-import type { TorrentPage } from "../api/types";
+import type { Role, TorrentPage } from "../api/types";
 
 /** Rows shown for each engine role; the rest is a press away. */
 export const FOUND = 5;
@@ -14,7 +14,7 @@ export interface Found {
   race: TorrentPage;
   hoard: TorrentPage;
 }
-type Ask = (role: "race" | "hoard", query: URLSearchParams) => Promise<TorrentPage>;
+type Ask = (role: Role, query: URLSearchParams) => Promise<TorrentPage>;
 
 /** Search every torrent as the user types. One search at a time, the last text wins. */
 export function torrentSearch(ask: Ask) {

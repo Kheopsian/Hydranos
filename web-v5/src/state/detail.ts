@@ -1,5 +1,5 @@
 import { api } from "../api/client";
-import type { Detail, Torrent, TrackerState } from "../api/types";
+import type { Detail, Role, Torrent, TrackerState } from "../api/types";
 import { uptime } from "../format";
 import { t } from "../i18n";
 import { engineOf } from "./selection";
@@ -10,7 +10,7 @@ export interface Place {
   agent: string;
 }
 
-/** The torrent in "#/hoard/<info hash>/<copy>", or null. */
+/** The torrent in "#/<role>/<info hash>/<copy>", or null. */
 export function placeIn(address: string): Place | null {
   const [, , hash = "", agent = ""] = /^#?\/?([^/?]*)\/([^/?]*)\/([^/?]*)/.exec(address) ?? [];
   if (!/^[0-9a-f]{40,64}$/i.test(hash) || !agent) return null;
@@ -21,9 +21,9 @@ export function placeIn(address: string): Place | null {
   }
 }
 
-/** The daemon answers for its own torrents only. */
-export const readDetail = ({ hash, agent }: Place) =>
-  api<Detail>(`/api/hoard/torrents/${hash}?engine=${encodeURIComponent(engineOf({ agent }) ?? "")}`);
+/** The daemon answers for its own torrents only, each role for its engines. */
+export const readDetail = (role: Role, { hash, agent }: Place) =>
+  api<Detail>(`/api/${role}/torrents/${hash}?engine=${encodeURIComponent(engineOf({ agent }) ?? "")}`);
 
 /**
  * The torrent as a row of the list, which the details complete. `held` is its

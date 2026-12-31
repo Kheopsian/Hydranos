@@ -1,5 +1,5 @@
 import { computed, effect, signal, untracked } from "@preact/signals";
-import type { Torrent } from "../api/types";
+import type { Role, Torrent } from "../api/types";
 import { asQuery, type Filters } from "./filters";
 import { REACH, type TorrentList } from "./list";
 
@@ -103,7 +103,7 @@ function labelled(value: Selection, changed: Selection, label: Label): Selection
 }
 
 /** The selection as the daemon reads it. `expect` is the count the user saw. */
-export function asBody(s: Selection, view: string) {
+export function asBody(s: Selection, view: Role) {
   const items = (rows: Rows) => [...rows.values()].map(({ hash, agent }) => ({ hash, agent }));
   if (s.by === "rows") return { items: items(s.rows) };
   return {
@@ -122,7 +122,7 @@ interface Spot {
 }
 
 /** What is selected in a list, and the row the keyboard is on. `view` is the list's name for the daemon. */
-export function torrentPicks(list: TorrentList, view: string) {
+export function torrentPicks(list: TorrentList, view: Role) {
   const now = signal<Selection>(NOTHING);
   const spot = signal<Spot | null>(null);
   /** The place of the keyboard, or null before it or a press reached the list. */
@@ -181,8 +181,16 @@ export function torrentPicks(list: TorrentList, view: string) {
     untracked(() => {
       const { value } = now;
       if (value.by !== "rows" || !value.rows.size) return;
-      const read = list.rows.value.filter((row) => value.rows.has(idOf(row)));
-      if (read.length) now.value = { by: "rows", rows: new Map([...value.rows, ...asRows(read)]) };
+      const read = asRows(list.rows.value.filter((row) => value.rows.has(idOf(row))));
+      // The rows are all there is: one that is not in them left for the other
+      // role, or was removed. With filters, it may only have changed state.
+      const all =
+        !list.filters.value.length &&
+        !list.stale.value &&
+        list.offset.value === 0 &&
+        list.rows.value.length === list.filtered.value;
+      if (all && !read.size) clear();
+      else if (all || read.size) now.value = { by: "rows", rows: all ? read : new Map([...value.rows, ...read]) };
     });
   });
 
@@ -218,6 +226,8 @@ export function torrentPicks(list: TorrentList, view: string) {
   return {
     list,
     view,
+    /** The daemon keeps tags and forced downloads for Hoard alone. */
+    marks: view === "hoard",
     now,
     cursor,
     picking,

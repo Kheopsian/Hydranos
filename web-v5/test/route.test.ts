@@ -58,6 +58,8 @@ test("a torrent opened from a link closes without leaving the list", () => {
 });
 
 test("only a page that has a panel opens one", () => {
-  visit(`#/race/${a.hash}/${a.agent}`);
+  visit(`#/trackers/${a.hash}/${a.agent}`);
   expect(opened.value).toBeNull();
+  visit(`#/race/${a.hash}/${a.agent}`);
+  expect(opened.value).toEqual(a);
 });

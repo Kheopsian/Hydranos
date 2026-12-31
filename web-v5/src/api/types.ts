@@ -82,7 +82,7 @@ export interface Startup {
   restored: number;
 }
 
-/** One row of /api/hoard/page. The daemon sends more fields than these. */
+/** One row of /api/race/page and /api/hoard/page. The daemon sends more fields than these. */
 export interface Torrent {
   info_hash: string;
   /** The copy: `local-<engine>` here, `<node>-<engine>` on another node. */
@@ -188,7 +188,7 @@ export interface Peer {
   flags: string;
 }
 
-/** /api/hoard/torrents/:hash. Limits in bytes per second, 0 for none. */
+/** /api/race/torrents/:hash and /api/hoard/torrents/:hash. Limits in bytes per second, 0 for none. */
 export interface Detail {
   name: string;
   state: string;

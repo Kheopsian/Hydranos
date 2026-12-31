@@ -234,7 +234,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
   // By filters, nobody knows: the daemon leaves out those it does not apply to.
   const stopped = !rows || rows.some((r) => r.stopped !== false);
   const running = !rows || rows.some((r) => r.stopped !== true);
-  const downloads = !rows || partial.length > 0;
+  const downloads = picks.marks && (!rows || partial.length > 0);
   const one = rows?.length === 1 ? rows[0] : undefined;
   const which = sub.value?.which;
   const trackers = trackersOf(now);
@@ -272,7 +272,7 @@ function Open(props: { picks: TorrentPicks; at: Point; asking: Signal<Asking | n
         </ul>
         <ul class="border-t border-line pt-2">
           {opens(Folder, LABELS.category, "category")}
-          {opens(Tag, LABELS.tags, "tags")}
+          {picks.marks && opens(Tag, LABELS.tags, "tags")}
           {line(FolderInput, t("action.move"), ask("move"))}
           {opens(Gauge, LABELS.limits, "limits")}
           {trackers === "one" && opens(RadioTower, LABELS.tracker, "tracker")}

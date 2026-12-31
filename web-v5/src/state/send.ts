@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { api } from "../api/client";
-import type { Engine } from "../api/types";
+import type { Engine, Role } from "../api/types";
 import { engineOf, type Selection } from "./selection";
 import type { Action, Params } from "./tasks";
 
@@ -62,7 +62,7 @@ const networkOf = (e: Engine) => e.network ?? "standard";
 const enginesOf = (n: Node) => (n.enabled && n.health.online && n.health.engines) || [];
 
 /** From this instance to its other engines, and to the nodes. */
-function fromHere(now: Selection, engines: readonly Engine[], all: readonly Node[], view: string): Target[] {
+function fromHere(now: Selection, engines: readonly Engine[], all: readonly Node[], view: Role): Target[] {
   const rows = now.by === "rows";
   // A list by filters is that of a role, and does not say which engine has what.
   const role = engines.find((e) => e.id === view)?.role;
@@ -107,7 +107,7 @@ function fromNode(agent: string, engines: readonly Engine[], all: readonly Node[
 }
 
 /** The engines a selection can go to, here and on the nodes. */
-export function targets(now: Selection, engines: readonly Engine[], all: readonly Node[], view: string): Target[] {
+export function targets(now: Selection, engines: readonly Engine[], all: readonly Node[], view: Role): Target[] {
   const agents = now.by === "rows" ? [...new Set([...now.rows.values()].map((r) => r.agent))] : [];
   if (agents.every((agent) => engineOf({ agent }) !== null)) return fromHere(now, engines, all, view);
   // The daemon is told the engine of the node to take from: one at a time.

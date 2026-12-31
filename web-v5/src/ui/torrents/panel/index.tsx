@@ -75,7 +75,7 @@ function Inside({ picks, at, onClose }: Props) {
   const read = usePolled<Detail | "gone" | "away">(async () => {
     if (engine === null) return "away";
     try {
-      return await readDetail(at);
+      return await readDetail(picks.view, at);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) return "gone";
       throw e;
