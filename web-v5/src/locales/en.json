@@ -2139,5 +2139,11 @@
   "disks.gone": "Not there",
   "disks.more_one": "{{count}} more",
   "disks.more_other": "{{count}} more",
-  "disks.fewer": "Fewer"
+  "disks.fewer": "Fewer",
+  "private.name": "Private mode",
+  "private.hint": "Hides names, folders, trackers and addresses, for screenshots. What you type to search stays visible.",
+  "private.is_on": "Private mode is on: names and addresses are made up.",
+  "private.refused": "Private mode could not be saved, so real names may be on screen.",
+  "private.refused_off": "Private mode could not be turned off, try again.",
+  "private.log": "Hidden in private mode"
 }

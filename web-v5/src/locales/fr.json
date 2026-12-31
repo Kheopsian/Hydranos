@@ -2258,5 +2258,11 @@
   "disks.more_one": "{{count}} de plus",
   "disks.more_many": "{{count}} de plus",
   "disks.more_other": "{{count}} de plus",
-  "disks.fewer": "Moins"
+  "disks.fewer": "Moins",
+  "private.name": "Mode privé",
+  "private.hint": "Masque les noms, dossiers, trackers et adresses, pour les captures d'écran. Ce que vous tapez pour chercher reste visible.",
+  "private.is_on": "Le mode privé est activé : les noms et les adresses sont inventés.",
+  "private.refused": "Le mode privé n'a pas pu être enregistré : de vrais noms peuvent être à l'écran.",
+  "private.refused_off": "Le mode privé n'a pas pu être désactivé, réessayez.",
+  "private.log": "Masqué en mode privé"
 }

@@ -6,6 +6,9 @@ type Settings = Readonly<Record<string, unknown>>;
 /** What the server holds. It gives all of it on the live stream. */
 export const saved = signal<Settings>({});
 
+/** Whether it gave them yet. */
+export const arrived = signal(false);
+
 interface Change {
   name: string;
   value: unknown;
@@ -28,6 +31,7 @@ let sending: Change | null = null;
 
 export function receive(all: Settings): void {
   saved.value = all;
+  arrived.value = true;
   if (sending && all[sending.name] === sending.value) sending.streamed = true;
 }
 
