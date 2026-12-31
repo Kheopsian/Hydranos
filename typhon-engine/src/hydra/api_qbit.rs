@@ -895,10 +895,10 @@ pub(super) async fn qbit_password_ok(
     .await
 }
 
-/// End the session this request carries, and tell the client to drop it.
+/// End the sessions this request carries, and tell the client to drop its cookie.
 pub(super) async fn qbit_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(sid) = session_of(&headers) {
-        state.sessions.revoke(&sid);
+    for sid in sessions_of(&headers) {
+        state.sessions.revoke(sid);
     }
     let cookie = format!(
         "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
@@ -1558,7 +1558,7 @@ pub(super) async fn qbit_torrent_properties(
 ///
 /// The three bracketed entries are qBittorrent's convention for its own peer
 /// sources, and clients expect them before any real tracker. status 2 means
-/// "working".
+/// "working", 0 "disabled".
 pub(super) async fn qbit_torrent_trackers(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -1570,16 +1570,8 @@ pub(super) async fn qbit_torrent_trackers(
     let cfg = state.cfg();
     let _ = cfg;
 
-    let pseudo = |url: &str| {
-        serde_json::json!({
-            "msg": "", "num_downloaded": 0, "num_leeches": 0, "num_peers": 0,
-            "num_seeds": 0, "status": 2, "tier": "", "url": url,
-        })
-    };
-    let mut rows = vec![pseudo("** [DHT] **"), pseudo("** [PeX] **")];
-
-    // And the real ones. This route used to return the three pseudo rows and
-    // nothing else, whatever the torrent: a client asking "who is this
+    // The real trackers follow the pseudo rows. This route used to return
+    // those alone, whatever the torrent: a client asking "who is this
     // announcing to" got an answer that was the same for every torrent in the
     // catalogue, and looked like a torrent with no trackers at all.
     let hash = shim_param(&query, &body, "hash")
@@ -1590,6 +1582,7 @@ pub(super) async fn qbit_torrent_trackers(
         // 200 here read as "this torrent has no trackers".
         return not_found();
     };
+    let mut rows = Vec::from(dht_pex_pseudo_rows(&state, &engine_id, &torrent));
     rows.push(lsd_pseudo_row(&state, &engine_id, &torrent));
     {
         let last_error = torrent

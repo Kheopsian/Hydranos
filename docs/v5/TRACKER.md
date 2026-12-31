@@ -189,7 +189,7 @@ Filled in at each sync.
 
 | v4 change | Status | v5 PR | Notes |
 |---|---|---|---|
-| | | | |
+| `78274a8b` no backdrop blur inside the torrent panel | not needed in v5 | | v5 has no backdrop blur |
 
 Open v4 PRs to watch:
 
@@ -203,3 +203,4 @@ Open v4 PRs to watch:
 |---|---|---|
 | 2026-12-28 | `88fb955e` | Starting point, `v5` equals `main` |
 | 2026-12-28 | `29c4b842` | https://github.com/Kheopsian/Hydranos/pull/309, fast-forward |
+| 2026-12-31 | `856f0050` | https://github.com/Kheopsian/Hydranos/pull/368 |

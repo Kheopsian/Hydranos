@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::meta::FileEntry;
+use super::piece_bytes::PieceBytes;
 
 /// qBittorrent's file priorities, the only ones Hydranos accepts.
 ///
@@ -198,7 +199,8 @@ impl PieceMem {
 
     /// Bytes the pieces in flight and the writes in progress may come to.
     pub fn committed(&self) -> u64 {
-        self.reserved.load(Ordering::Relaxed) + self.writing()
+        // In this order, as in `try_reserve`.
+        self.reserved.load(Ordering::Acquire) + self.writing()
     }
 
     pub fn budget(&self) -> u64 {
@@ -224,10 +226,11 @@ impl PieceMem {
     /// pieces as there were starts in that window.
     fn try_reserve(&self, size: u64) -> bool {
         let budget = self.budget();
-        let writing = self.writing();
         self.reserved
             .try_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
-                let committed = reserved + writing;
+                // Read after `reserved`: a piece going from one to the other is
+                // then seen in both for a moment, never in neither.
+                let committed = reserved + self.writing();
                 (budget == 0 || committed == 0 || committed + size <= budget)
                     .then_some(reserved + size)
             })
@@ -404,7 +407,8 @@ fn apply(c: &AtomicU64, d: i64) {
     if d >= 0 {
         c.fetch_add(d as u64, Ordering::Relaxed);
     } else {
-        c.fetch_sub(d.unsigned_abs(), Ordering::Relaxed);
+        // Release: who reads `reserved` without a piece sees it in `writing`.
+        c.fetch_sub(d.unsigned_abs(), Ordering::Release);
     }
 }
 
@@ -492,6 +496,8 @@ pub struct PiecePicker {
     /// a verdict can ban an address after the session that earned it has gone
     /// and is only recorded against a session still there to hear it.
     sessions: HashMap<Owner, Option<std::net::IpAddr>>,
+    /// Blocks a second each session was last measured at, whatever the piece.
+    rates: HashMap<Owner, u32>,
     /// Sessions proven to have sent a bad block. They end themselves.
     convicted: std::collections::HashSet<Owner>,
     /// Pieces we told peers we hold and no longer do, until they are held again
@@ -510,11 +516,17 @@ pub struct PiecePicker {
 
 /// A piece handed over complete: its bytes and who sent which block.
 pub struct TakenPiece {
-    pub data: Vec<u8>,
+    pub data: PieceBytes,
     /// Everyone who sent a block of it.
     pub senders: Vec<Owner>,
     pub block_size: u32,
     pub block_src: Vec<Option<Owner>>,
+    /// Where each sender connected from when the piece was taken: one may be gone
+    /// by the time the piece is found bad.
+    pub addrs: Vec<(Owner, std::net::IpAddr)>,
+    /// Its place in the engine's download memory budget, to keep until the
+    /// write is over.
+    pub hold: Option<WriteHold>,
 }
 
 /// One block of a failed piece: which slot, who sent it, its hash.
@@ -606,15 +618,32 @@ impl PendingPiece {
         self.owners.iter().any(|f| f.owner == owner)
     }
 
-    /// Are as many fetching it as may? Those that crawl do not count.
-    fn is_crowded(&self, now: std::time::Instant) -> bool {
-        self.owners.len() >= MAX_PIECE_OWNERS
-            && self
-                .owners
-                .iter()
-                .filter(|f| !f.crawls(now, CRAWL_GRACE))
-                .count()
-                >= MAX_PIECE_OWNERS
+    /// Are as many fetching it as may, for a peer that delivers `rate` blocks a
+    /// second? Those that crawl do not count, and slow ones do not keep out a
+    /// peer as fast as all of them together: a few would otherwise hold the end
+    /// of a download for as long as a large piece takes them. Each peer let in
+    /// that way at least doubles the total, so very few ever are. One whose
+    /// rate is not known yet keeps its place.
+    fn is_crowded(
+        &self,
+        now: std::time::Instant,
+        rate: Option<u32>,
+        rates: &HashMap<Owner, u32>,
+    ) -> bool {
+        if self.owners.len() < MAX_PIECE_OWNERS {
+            return false;
+        }
+        let (mut count, mut together) = (0, Some(0u64));
+        for f in self.owners.iter().filter(|f| !f.crawls(now, CRAWL_GRACE)) {
+            count += 1;
+            together = together
+                .zip(rates.get(&f.owner))
+                .map(|(sum, &r)| sum + u64::from(r));
+        }
+        count >= MAX_PIECE_OWNERS
+            && !rate
+                .zip(together)
+                .is_some_and(|(r, sum)| r > 0 && u64::from(r) >= sum)
     }
 
     /// On parole: does its one fetcher crawl? The time it is given doubles each
@@ -686,6 +715,7 @@ impl PiecePicker {
             parole: std::collections::HashSet::new(),
             failed: HashMap::new(),
             sessions: HashMap::new(),
+            rates: HashMap::new(),
             convicted: std::collections::HashSet::new(),
             lost: None,
             epoch: 0,
@@ -939,7 +969,8 @@ impl PiecePicker {
     /// even asked: stragglers must not be able to hold the end of a download.
     ///
     /// The endgame prefers the piece with the fewest owners and stops at
-    /// `MAX_PIECE_OWNERS`, not counting owners that crawl; a piece `owner` already holds, and a piece on
+    /// `MAX_PIECE_OWNERS`, not counting owners that crawl, unless `owner` is as
+    /// fast as all of them together; a piece `owner` already holds, and a piece on
     /// parole, are never handed out (an idle one is taken over by the free
     /// pass, see `held_back_from_pick`).
     pub fn pick_piece_for(&self, peer_has: &[u8], owner: Option<Owner>) -> Option<u32> {
@@ -1067,10 +1098,11 @@ impl PiecePicker {
         let mut best_count = 0u32;
         let mut rng = rand::thread_rng();
         let now = std::time::Instant::now();
+        let rate = owner.and_then(|o| self.rates.get(&o).copied());
 
         for (&piece, pp) in &self.pending {
             if self.have[piece as usize]
-                || pp.is_crowded(now)
+                || pp.is_crowded(now, rate, &self.rates)
                 || self.parole.contains(&piece)
                 || owner.is_some_and(|o| pp.has_owner(o))
                 || !peer_has_piece(peer_has, piece)
@@ -1302,17 +1334,18 @@ impl PiecePicker {
         &mut self,
         piece: u32,
         offset: u32,
-        data: &[u8],
+        data: Box<[u8]>,
         from: Owner,
     ) -> Block {
         if !self.holds(piece, from) {
             return Block::Refused;
         }
+        let len = data.len() as u64;
         let b = self.store_block(piece, offset, data);
         if matches!(b, Block::Stored | Block::Complete) {
             if let Some(p) = self.pending.get_mut(&piece) {
                 if let Some(f) = p.owners.iter_mut().find(|f| f.owner == from) {
-                    f.bytes += data.len() as u64;
+                    f.bytes += len;
                 }
                 if !p.sources.contains(&from) {
                     p.sources.push(from);
@@ -1327,13 +1360,18 @@ impl PiecePicker {
         b
     }
 
-    /// Store a block fetched by the caller itself (a webseed run), whose
-    /// origin needs no checking.
+    /// `store_block`, of a copy of `data`.
     pub fn receive_block(&mut self, piece: u32, offset: u32, data: &[u8]) -> Block {
-        self.store_block(piece, offset, data)
+        self.store_block(piece, offset, data.into())
     }
 
-    fn store_block(&mut self, piece: u32, offset: u32, data: &[u8]) -> Block {
+    /// Store a block fetched by the caller itself (a webseed run), whose
+    /// origin needs no checking.
+    ///
+    /// Taken by value: copied here, it would be under the picker's lock, which
+    /// every session of the torrent waits for at each block, and the copy goes
+    /// to memory the kernel often has to find first.
+    pub fn store_block(&mut self, piece: u32, offset: u32, data: Box<[u8]>) -> Block {
         let Some(pending) = self.pending.get_mut(&piece) else {
             return Block::Refused;
         };
@@ -1358,15 +1396,13 @@ impl PiecePicker {
         if pending.blocks[block_idx].is_some() {
             return Block::Duplicate;
         }
-        // Copied, not kept as the wire's `Bytes`: that one is a view into the
-        // session's read buffer, and holding it would pin the whole buffer
-        // (64 KiB and up) for every 16 KiB block waiting on its piece.
-        pending.blocks[block_idx] = Some(Box::from(data));
+        let len = data.len();
+        pending.blocks[block_idx] = Some(data);
         pending.last_progress = std::time::Instant::now();
         pending.received += 1;
-        pending.bytes += data.len() as u64;
+        pending.bytes += len as u64;
         let complete = pending.received as usize == pending.blocks.len();
-        self.account(0, data.len() as i64);
+        self.account(0, len as i64);
         if complete {
             Block::Complete
         } else {
@@ -1377,13 +1413,10 @@ impl PiecePicker {
     /// The assembled piece, once every block is in; `None` before that, so a
     /// piece with a hole in it can never be handed to the disk.
     ///
-    /// The one piece-sized buffer left on the download path: `write_piece`
-    /// checks the hash and writes from a contiguous piece, and that path is
-    /// shared with the webseed and deliberately left as it is. It lives from
-    /// here to the end of the write, for the one piece being committed, and
-    /// each block is freed as soon as it has been copied in.
+    /// Joined in one buffer, for the tests: a download writes a piece from its
+    /// blocks (`take_piece`).
     pub fn take_piece_data(&mut self, piece: u32) -> Option<Vec<u8>> {
-        self.take_piece(piece).map(|t| t.data)
+        self.take_piece(piece).map(|t| t.data.to_vec())
     }
 
     /// `take_piece_data`, with everyone who sent a block of it.
@@ -1395,17 +1428,24 @@ impl PiecePicker {
         if !ready {
             return None;
         }
+        // Counted as being written before it stops counting as in flight: other
+        // torrents start pieces without this lock, and would take its place.
+        let size = self.pending.get(&piece)?.piece_size as u64;
+        let hold = self.mem.as_ref().map(|m| m.hold_write(size));
         let p = self.drop_pending(piece)?;
         self.writing.insert(piece);
-        let mut out = Vec::with_capacity(p.piece_size as usize);
-        for b in p.blocks.into_iter().flatten() {
-            out.extend_from_slice(&b);
-        }
+        let addrs = p
+            .sources
+            .iter()
+            .filter_map(|o| Some((*o, self.sessions.get(o).copied().flatten()?)))
+            .collect();
         Some(TakenPiece {
-            data: out,
+            data: PieceBytes::new(p.blocks.into_iter().flatten().collect()),
             senders: p.sources,
             block_size: p.block_size,
             block_src: p.block_src,
+            addrs,
+            hold,
         })
     }
 
@@ -1444,26 +1484,27 @@ impl PiecePicker {
     /// Remember a piece that failed its hash, block by block (see `convict`).
     /// Bounded: a hostile swarm cannot make this grow without limit.
     pub fn record_failed(&mut self, piece: u32, t: &TakenPiece) {
-        use sha1::{Digest, Sha1};
         if t.block_size == 0 {
             return;
         }
         let bs = t.block_size as usize;
-        let blocks: Vec<FailedBlock> = t
-            .block_src
-            .iter()
-            .enumerate()
-            .filter_map(|(i, src)| {
-                let owner = (*src)?;
-                let chunk = t.data.get(i * bs..((i + 1) * bs).min(t.data.len()))?;
-                Some(FailedBlock {
-                    index: i,
-                    owner,
-                    ip: self.sessions.get(&owner).copied().flatten(),
-                    hash: Sha1::digest(chunk).into(),
+        let blocks: Vec<FailedBlock> =
+            t.block_src
+                .iter()
+                .enumerate()
+                .filter_map(|(i, src)| {
+                    let owner = (*src)?;
+                    let at = (i * bs < t.data.len()).then_some(i * bs)?;
+                    Some(FailedBlock {
+                        index: i,
+                        owner,
+                        ip: self.sessions.get(&owner).copied().flatten().or_else(|| {
+                            t.addrs.iter().find(|(o, _)| *o == owner).map(|(_, ip)| *ip)
+                        }),
+                        hash: t.data.sha1(at..at + bs),
+                    })
                 })
-            })
-            .collect();
+                .collect();
         if blocks.is_empty() {
             return;
         }
@@ -1482,8 +1523,7 @@ impl PiecePicker {
     /// The piece passed: a block that failed attempts sent and that differs
     /// from the good one was bad, and its sender sent it. Those senders are
     /// convicted and their addresses banned. Returns them.
-    pub fn convict(&mut self, piece: u32, good: &[u8], block_size: u32) -> Vec<Owner> {
-        use sha1::{Digest, Sha1};
+    pub fn convict(&mut self, piece: u32, good: &PieceBytes, block_size: u32) -> Vec<Owner> {
         let Some(attempts) = self.failed.remove(&piece) else {
             return Vec::new();
         };
@@ -1493,11 +1533,8 @@ impl PiecePicker {
         }
         let mut culprits = Vec::new();
         for b in attempts.iter().flatten() {
-            let Some(chunk) = good.get(b.index * bs..((b.index + 1) * bs).min(good.len())) else {
-                continue;
-            };
-            let ok: [u8; 20] = Sha1::digest(chunk).into();
-            if ok != b.hash {
+            let at = b.index * bs;
+            if at < good.len() && good.sha1(at..at + bs) != b.hash {
                 if let Some(ip) =
                     b.ip.or_else(|| self.sessions.get(&b.owner).copied().flatten())
                 {
@@ -1529,9 +1566,15 @@ impl PiecePicker {
         self.convicted.contains(&owner)
     }
 
+    /// How many blocks a second this session delivers.
+    pub fn set_rate(&mut self, owner: Owner, blocks_a_second: u32) {
+        self.rates.insert(owner, blocks_a_second);
+    }
+
     /// The session is over: its address and verdict go with it.
     pub fn forget_owner(&mut self, owner: Owner) {
         self.sessions.remove(&owner);
+        self.rates.remove(&owner);
         self.convicted.remove(&owner);
     }
 
@@ -1752,11 +1795,11 @@ mod receive_block_tests {
         p.start_piece(piece, 32, 16, bad);
         p.start_piece(piece, 32, 16, good);
         assert_eq!(
-            p.receive_block_from(piece, 0, &[0xFF; 16], bad),
+            p.receive_block_from(piece, 0, Box::new([0xFF; 16]), bad),
             Block::Stored
         );
         assert_eq!(
-            p.receive_block_from(piece, 16, &[2u8; 16], good),
+            p.receive_block_from(piece, 16, Box::new([2u8; 16]), good),
             Block::Complete
         );
         let taken = p.take_piece(piece).unwrap();
@@ -1781,7 +1824,7 @@ mod receive_block_tests {
             fail_piece(&mut p, piece, bad, good);
         }
         let convicting = (0..100u32)
-            .filter(|&piece| !p.convict(piece, &good_piece(), 16).is_empty())
+            .filter(|&piece| !p.convict(piece, &good_piece().into(), 16).is_empty())
             .count();
         assert_eq!(convicting, 64);
     }
@@ -1799,7 +1842,7 @@ mod receive_block_tests {
             p.register_owner(b, None);
             fail_piece(&mut p, 0, b, honest);
         }
-        let culprits = p.convict(0, &good_piece(), 16);
+        let culprits = p.convict(0, &good_piece().into(), 16);
         assert_eq!(culprits.len(), 4);
         assert!(bad[2..].iter().all(|b| culprits.contains(b)));
         assert!(!culprits.contains(&bad[0]) && !culprits.contains(&bad[1]));
@@ -1816,12 +1859,12 @@ mod receive_block_tests {
         p.start_piece(0, 32, 16, peer);
         assert_eq!(p.receive_block(0, 0, &[0xFF; 16]), Block::Stored);
         assert_eq!(
-            p.receive_block_from(0, 16, &[2u8; 16], peer),
+            p.receive_block_from(0, 16, Box::new([2u8; 16]), peer),
             Block::Complete
         );
         let taken = p.take_piece(0).unwrap();
         p.record_failed(0, &taken);
-        assert!(p.convict(0, &good_piece(), 16).is_empty());
+        assert!(p.convict(0, &good_piece().into(), 16).is_empty());
         assert!(!p.is_convicted(peer));
     }
 
@@ -1835,7 +1878,10 @@ mod receive_block_tests {
         p.register_owner(peer, None);
         p.start_piece(0, 32, 16, web);
         p.start_piece(0, 32, 16, peer);
-        assert_eq!(p.receive_block_from(0, 0, &[0xFF; 16], peer), Block::Stored);
+        assert_eq!(
+            p.receive_block_from(0, 0, Box::new([0xFF; 16]), peer),
+            Block::Stored
+        );
         // The mirror's own copy of that block is dropped as a duplicate.
         assert_eq!(p.receive_block(0, 0, &[1u8; 16]), Block::Duplicate);
         assert_eq!(p.receive_block(0, 16, &[2u8; 16]), Block::Complete);
@@ -1847,7 +1893,7 @@ mod receive_block_tests {
         );
         assert!(p.is_on_parole(0));
         assert!(p.has_failed_record(0));
-        assert_eq!(p.convict(0, &good_piece(), 16), vec![peer]);
+        assert_eq!(p.convict(0, &good_piece().into(), 16), vec![peer]);
         assert!(p.is_convicted(peer));
     }
 
@@ -1930,7 +1976,10 @@ mod receive_block_tests {
         let (a, b) = (super::new_owner(), super::new_owner());
         p.start_piece(0, 32, 16, a);
         p.put_on_parole(0);
-        assert_eq!(p.receive_block_from(0, 0, &[1u8; 16], a), Block::Stored);
+        assert_eq!(
+            p.receive_block_from(0, 0, Box::new([1u8; 16]), a),
+            Block::Stored
+        );
         p.pending.get_mut(&0).unwrap().last_progress =
             std::time::Instant::now() - PAROLE_IDLE - std::time::Duration::from_secs(1);
         assert_eq!(p.pick_piece(&[0x80]), None);
@@ -1949,7 +1998,7 @@ mod receive_block_tests {
         p.register_owner(good, None);
         fail_piece(&mut p, 0, bad, good);
         p.forget_owner(bad);
-        assert_eq!(p.convict(0, &good_piece(), 16), vec![bad]);
+        assert_eq!(p.convict(0, &good_piece().into(), 16), vec![bad]);
         assert!(p.is_banned(ip));
         assert!(!p.is_convicted(bad));
     }
@@ -2254,15 +2303,14 @@ mod receive_block_tests {
 
         p.receive_block(0, 0, &[1u8; 16384]);
         p.receive_block(0, 16384, &[1u8; 16384]);
-        let data = p.take_piece_data(0).unwrap();
-        let hold = p.mem().unwrap().hold_write(data.len() as u64);
+        let taken = p.take_piece(0).unwrap();
         assert_eq!(
             mem.committed(),
             2 * 32768,
             "taken for its write, still counted"
         );
         assert!(!p.may_start(32768), "a slow disk keeps the budget spent");
-        drop(hold);
+        drop(taken);
         assert_eq!(mem.committed(), 32768);
         assert!(p.may_start(32768), "the write returned: room again");
 

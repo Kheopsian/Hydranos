@@ -22,6 +22,13 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# No debug info in the test builds: nothing here reads it. A failing test names
+# its own file and line, and coverage keeps its own line tables. Set here and not
+# in Cargo.toml, so a local build keeps it for the debugger and what ships keeps
+# it for heap_report.py and the backtraces.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   # A change is a fragment in changelog.d/, not an entry in CHANGELOG.md: two
   # pull requests that edit the same lines conflict, two fragments never do.
@@ -271,6 +278,8 @@ jobs:
         working-directory: typhon-engine
         env:
           RUSTFLAGS: "--cfg tokio_unstable"
+          # A release build does not read the dev setting above.
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
         run: |
           cargo test --release --locked --bin hydranos --no-run --message-format=json \
             | python3 -c "import json,sys;print([json.loads(l)['executable'] for l in sys.stdin if l.strip().startswith('{') and json.loads(l).get('executable')][-1])" \
@@ -358,11 +367,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: typhon-engine
+      # 16 threads on 4 cores: the tests mostly wait on timers, sockets and the
+      # disk, and one thread per core left most of the CPU idle. 32 was no faster
+      # and made a timing-sensitive test fail.
       - name: Tests
         working-directory: typhon-engine
         env:
           RUSTFLAGS: "--cfg tokio_unstable"
-        run: cargo test --locked --workspace --no-fail-fast
+        run: cargo test --locked --workspace --no-fail-fast -- --test-threads=16
 
       # The tests that only mean something on NTFS: a data file made without
       # preallocation really is sparse, and a junction or a link in a data
@@ -417,8 +429,10 @@ jobs:
           # v2: the v1 cache carried the instrumented build of a removed
           # binary, which `cargo clean -p` does not reach (it only knows the
           # targets the package still declares). Bump it when a target goes.
-          key: cargo-v2-${{ runner.os }}-${{ hashFiles('typhon-engine/Cargo.lock') }}
-          restore-keys: cargo-v2-${{ runner.os }}-
+          # v3: the v2 cache holds dependencies built with debug info. An exact hit
+          # is never saved again, so they would be rebuilt on every run.
+          key: cargo-v3-${{ runner.os }}-${{ hashFiles('typhon-engine/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ runner.os }}-
       # Same cfg release.yml builds with: the engine uses tokio's unstable
       # runtime metrics, and without it the code behind that cfg is never
       # compiled here -- so CI would miss exactly what ships.
@@ -476,7 +490,8 @@ jobs:
           # 7 900 lines no build compiles any more. Clean the workspace's
           # coverage artifacts first, so only what this tree builds is measured.
           cargo llvm-cov clean --workspace
-          cargo llvm-cov --workspace --locked --no-report
+          # 16 threads: the tests mostly wait, see `rust-windows`.
+          cargo llvm-cov --workspace --locked --no-report -- --test-threads=16
       - name: Interop tests under coverage
         working-directory: typhon-engine
         env:

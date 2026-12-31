@@ -2,6 +2,7 @@ pub mod fastresume;
 pub mod merkle;
 pub mod meta;
 pub mod metainfo;
+pub mod piece_bytes;
 pub mod piece_picker;
 pub mod proof;
 pub mod rate;
@@ -377,6 +378,9 @@ pub struct TorrentManager {
     /// cannot be named from here; unset, events wait for the next scheduled
     /// announce, which is how every test and a trackerless engine run.
     announce_hook: std::sync::OnceLock<Arc<dyn Fn(InfoHash) + Send + Sync>>,
+    /// Told of each torrent added ready to announce (`announce_added`). Set by
+    /// the announcer.
+    added_hook: std::sync::OnceLock<Arc<dyn Fn(InfoHash) + Send + Sync>>,
     /// Told when the announced port moves after trackers were given one (a
     /// NAT-PMP renewal, gluetun's rotation, a rebind from the API): every
     /// tracker still hands peers the old port until each torrent's next
@@ -446,6 +450,21 @@ impl TorrentManager {
     /// without an announcer.
     pub fn announce_soon(&self, info_hash: &InfoHash) {
         if let Some(hook) = self.announce_hook.get() {
+            hook(*info_hash);
+        }
+    }
+
+    /// Install the announcer's "this one was just added" entry point. Once.
+    pub fn set_added_hook(&self, hook: Arc<dyn Fn(InfoHash) + Send + Sync>) {
+        let _ = self.added_hook.set(hook);
+    }
+
+    /// This torrent was just added and nothing holds it back: its first
+    /// announce may go out now rather than with the catalogue. The caller says
+    /// so once the add is over -- a check asked right after it would otherwise
+    /// start under an announce that called us a leecher of data we hold.
+    pub fn announce_added(&self, info_hash: &InfoHash) {
+        if let Some(hook) = self.added_hook.get() {
             hook(*info_hash);
         }
     }
@@ -837,6 +856,7 @@ impl TorrentManager {
             piece_mem: Default::default(),
             mark_writes: Default::default(),
             announce_hook: std::sync::OnceLock::new(),
+            added_hook: std::sync::OnceLock::new(),
             port_change_hook: std::sync::OnceLock::new(),
             completion_hook: std::sync::OnceLock::new(),
             state_db,
@@ -2576,10 +2596,25 @@ impl TorrentManager {
         let mut mismatched = 0usize;
         let mut parse_time = std::time::Duration::ZERO;
         let mut parse_bytes: u64 = 0;
-        for rd in resumes {
+        // What had no readable metainfo, asked once more after all the others:
+        // a store in trouble for a moment must not cost a torrent.
+        let mut unread: Vec<fastresume::ResumeData> = Vec::new();
+        let mut resumes = resumes.into_iter();
+        let mut second_pass = false;
+        loop {
+            let Some(rd) = resumes.next() else {
+                if second_pass || unread.is_empty() {
+                    break;
+                }
+                second_pass = true;
+                resumes = std::mem::take(&mut unread).into_iter();
+                continue;
+            };
             // Counted as gone through, whether it loads or is skipped: the
             // startup screen shows how far the pass is, not how many loaded.
-            self.restore_done.fetch_add(1, Ordering::Relaxed);
+            if !second_pass {
+                self.restore_done.fetch_add(1, Ordering::Relaxed);
+            }
             let t_parse = std::time::Instant::now();
             let parsed = self.metainfo_for(&rd);
             parse_time += t_parse.elapsed();
@@ -2593,7 +2628,17 @@ impl TorrentManager {
                 .unwrap_or(0);
             let meta = match parsed {
                 Ok(m) => m,
+                Err(_) if !second_pass => {
+                    unread.push(rd);
+                    continue;
+                }
                 Err(e) => {
+                    // Not loaded is not removed: the store reconcile drops the
+                    // rows of torrents the engine does not hold, and the row
+                    // may be the last copy of this metainfo.
+                    if let Ok(mut refused) = self.refused_records.lock() {
+                        refused.insert(rd.info_hash.to_lowercase());
+                    }
                     warn!(
                         "[resume] skip {}: {}",
                         &rd.info_hash[..8.min(rd.info_hash.len())],
@@ -7314,8 +7359,22 @@ mod lifecycle_tests {
             let count = disk_count(&key) as u32;
             let disk = disk_sem(&key).acquire_many_owned(count).await.unwrap();
             mgr.recheck(&ih).expect("recheck starts");
-            // Its disk found (a stat, on the blocking pool), it waits.
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            // It finds its disk (a stat, on the blocking pool), then waits for
+            // it. The pool must be done with that before its one thread is
+            // taken: it does not run its jobs in order, and a stat left behind
+            // the blocker would never give the check its turn.
+            let deadline = std::time::Duration::from_secs(30);
+            tokio::task::yield_now().await;
+            let pool = tokio::runtime::Handle::current().metrics();
+            tokio::time::timeout(deadline, async {
+                while pool.blocking_queue_depth() > 0
+                    || pool.num_idle_blocking_threads() < pool.num_blocking_threads()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the check finds its disk");
             // The pool's one thread taken: the check's reads cannot end.
             let (release, wait) = std::sync::mpsc::channel::<()>();
             let (entered, ready) = tokio::sync::oneshot::channel();
@@ -7325,12 +7384,15 @@ mod lifecycle_tests {
             });
             ready.await.unwrap();
             drop(disk);
-            for _ in 0..500 {
-                if !t.waiting_for_check() {
-                    break;
+            // Every test of this process shares the disk's lock, so its turn can
+            // come after theirs: the deadline is long, and only a failure waits
+            // for it.
+            let _ = tokio::time::timeout(deadline, async {
+                while t.waiting_for_check() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            })
+            .await;
             assert!(!t.waiting_for_check(), "the check has its turn");
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             assert!(t.rechecking.load(Ordering::SeqCst));
@@ -7342,11 +7404,8 @@ mod lifecycle_tests {
 
             mgr.cancel_check(&ih);
             mgr.stop_torrent(&ih).unwrap();
-            let turn = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                disk_sem(&key).acquire_many_owned(count),
-            )
-            .await;
+            let turn =
+                tokio::time::timeout(deadline, disk_sem(&key).acquire_many_owned(count)).await;
             assert!(
                 turn.is_ok(),
                 "the disk is given back while the reads are stuck"
@@ -10269,6 +10328,54 @@ mod manager_tests {
             "and it is enforced, not only reported"
         );
         assert_eq!(again.get(&other).unwrap().rate_limits(), (0, 0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A record whose metainfo could not be read at startup is refused, not
+    /// gone: the store reconcile drops the rows of torrents the engine does
+    /// not hold, and that row is the last copy of the metainfo.
+    #[test]
+    fn a_record_whose_metainfo_cannot_be_read_is_refused() {
+        let (mgr, root) = manager("resume-unread");
+        let ih = add(&mgr, "alpha");
+        let start = |blob: Option<Vec<u8>>| {
+            let again = Arc::new(TorrentManager::new(
+                root.join("data").to_string_lossy().into_owned(),
+                root.join("resume").to_string_lossy().into_owned(),
+                Arc::new(DiskManager::new(16)),
+            ));
+            again.set_blob_source(Arc::new(move |_: &str| blob.clone()));
+            again
+        };
+        for blob in [None, Some(b"not a torrent".to_vec())] {
+            let again = start(blob);
+            assert_eq!(again.load_resume_data(), 0);
+            assert!(again.refused_records().contains(&hex_encode(&ih)));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// ⭐ A store that answers again before the end of the startup pass costs
+    /// no torrent: what could not be read is read once more after the others.
+    #[test]
+    fn a_metainfo_unread_at_first_is_read_again_after_the_others() {
+        let (mgr, root) = manager("resume-reread");
+        let ih = add(&mgr, "alpha");
+        let blob = torrent_bytes("alpha", &["https://tracker.example/announce"]);
+        let again = Arc::new(TorrentManager::new(
+            root.join("data").to_string_lossy().into_owned(),
+            root.join("resume").to_string_lossy().into_owned(),
+            Arc::new(DiskManager::new(16)),
+        ));
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        again.set_blob_source(Arc::new(move |_: &str| {
+            (asked.fetch_add(1, Ordering::SeqCst) >= 2).then(|| blob.clone())
+        }));
+        assert_eq!(again.load_resume_data(), 1);
+        assert!(again.get(&ih).is_some());
+        assert!(again.refused_records().is_empty());
+        assert_eq!(again.startup_issues().0, 0);
+        assert_eq!(again.restore_done.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 

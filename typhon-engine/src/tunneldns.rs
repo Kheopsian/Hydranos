@@ -170,7 +170,14 @@ fn host_lookups() -> &'static std::sync::Mutex<Vec<String>> {
 
 async fn host_lookup(host: &str) -> Result<Vec<IpAddr>, String> {
     #[cfg(test)]
-    host_lookups().lock().unwrap().push(host.to_string());
+    {
+        host_lookups().lock().unwrap().push(host.to_string());
+        // Reserved, so the answer is known (RFC 6761), and a resolver can take
+        // ten seconds to give it: the tests only look at who was asked.
+        if host.ends_with(".invalid") {
+            return Err(format!("dns lookup of {host} failed: a test name"));
+        }
+    }
     let addrs = tokio::net::lookup_host((host, 0))
         .await
         .map_err(|e| format!("dns lookup of {host} failed: {e}"))?;

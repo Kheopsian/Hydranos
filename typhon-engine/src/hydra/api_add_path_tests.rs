@@ -255,7 +255,7 @@ async fn the_qbit_preferences_are_an_object() {
         super::qbit_preferences(State(s.state.clone()), RawQuery(None), keyed(KEY)).await,
     )
     .await;
-    assert!(body.is_object(), "got {body}");
+    assert!(body["save_path"].is_string(), "got {body}");
 }
 
 /// `torrents/info` is the listing an *arr polls. On an empty node it is an
@@ -306,4 +306,44 @@ async fn a_torrent_added_natively_appears_in_the_qbit_listing() {
     let rows = body.as_array().expect("an array");
     assert_eq!(rows.len(), 1, "got {body}");
     assert_eq!(rows[0]["name"], serde_json::json!("alpha"));
+}
+
+/// ⭐ A download just added asks for its first announce now. One added paused
+/// does not, nor one whose data is on the disk: it is checked first, and an
+/// announce before the verdict would call us a leecher of what we hold.
+#[tokio::test]
+async fn only_an_add_ready_to_announce_asks_for_it_now() {
+    let s = st("add-announce");
+    let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    for engine in s.engines.engines() {
+        let asked = asked.clone();
+        engine
+            .manager
+            .set_added_hook(std::sync::Arc::new(move |ih| {
+                let hash = typhon_engine::torrent::hex_encode(&ih);
+                asked.lock().unwrap().push(hash);
+            }));
+    }
+    let dir = s.dir.join("data");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ondisk"), vec![0u8; 16384]).unwrap();
+    let add = |name: &str, paused: bool| {
+        let to = dir.to_str().unwrap();
+        add_torrent_bytes(
+            &s.state,
+            &torrent_bytes(name),
+            "",
+            to,
+            "",
+            paused,
+            false,
+            "",
+        )
+        .expect("added")
+        .0
+    };
+    let fresh = add("fresh", false);
+    add("paused", true);
+    add("ondisk", false);
+    assert_eq!(*asked.lock().unwrap(), [fresh]);
 }

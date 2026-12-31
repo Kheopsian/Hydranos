@@ -1106,8 +1106,13 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
             if !t.is_local() {
                 return remote_action(state, t, action).await;
             }
+            // The copy the row is: each engine announces its own.
             let (s, v) = c
-                .call(Method::POST, &format!("/api/torrents/{h}/reannounce"), None)
+                .call(
+                    Method::POST,
+                    &format!("/api/torrents/{h}/reannounce?engine={}", enc(&t.engine())),
+                    None,
+                )
                 .await;
             let status = v.get("status").and_then(Value::as_str).map(str::to_string);
             match status.as_deref() {
@@ -4114,8 +4119,48 @@ mod tests {
         let h = "33".repeat(20);
         assert_eq!(
             calls.lock().unwrap()[0].1,
-            format!("/api/torrents/{h}/reannounce")
+            format!("/api/torrents/{h}/reannounce?engine=hoard")
         );
+    }
+
+    /// The same torrent in two engines: a reannounce reaches the engine of the
+    /// selected row, and only that one.
+    #[tokio::test]
+    async fn a_reannounce_reaches_the_engine_of_the_selected_copy_only() {
+        use crate::announce::scheduler::{BumpOutcome, BumpReq};
+
+        let (s, h) = library("sel-reannounce-copy");
+        let j = run_to_end(
+            &s,
+            Action::Copy {
+                engine: "race".into(),
+            },
+            vec![target(&h[0], "local-hoard", "hoard")],
+        )
+        .await;
+        assert_eq!(j.failed, 0, "{:?}", j.errors);
+
+        let asked: Arc<Mutex<Vec<&str>>> = Arc::default();
+        for engine in ["hoard", "race"] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<BumpReq>(8);
+            let e = s.state.engines.get(engine).unwrap();
+            assert!(e.bump.set(tx).is_ok());
+            let log = asked.clone();
+            tokio::spawn(async move {
+                while let Some(req) = rx.recv().await {
+                    log.lock().unwrap().push(engine);
+                    let _ = req.reply.unwrap().send(BumpOutcome::Bumped);
+                }
+            });
+        }
+
+        for engine in ["hoard", "race"] {
+            asked.lock().unwrap().clear();
+            let row = target(&h[0], &format!("local-{engine}"), engine);
+            let j = run_to_end(&s, Action::Reannounce, vec![row]).await;
+            assert_eq!(j.tally.get("ok"), Some(&1), "{engine}: {:?}", j.errors);
+            assert_eq!(*asked.lock().unwrap(), [engine], "selected {engine}");
+        }
     }
 
     /// A node's 202 is a graduation only when its body says so; the same

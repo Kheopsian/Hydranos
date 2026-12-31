@@ -8,14 +8,37 @@ use crate::peer::message::Message;
 /// Keepalive = length 0 (no payload).
 pub struct BtCodec {
     max_frame_len: usize,
+    /// The peer sends blocks fast: read `BULK_READ` at a time. See `set_bulk`.
+    bulk: bool,
 }
 
 impl BtCodec {
     pub fn new() -> Self {
         // Max piece = 16 KiB data + 13 bytes header, plus some margin
         Self {
-            max_frame_len: 1 << 18,
-        } // 256 KiB
+            max_frame_len: 1 << 18, // 256 KiB
+            bulk: false,
+        }
+    }
+
+    pub fn is_bulk(&self) -> bool {
+        self.bulk
+    }
+
+    /// Whether to read in large steps. The buffer that takes is only worth
+    /// holding while blocks pour in: whoever turns this off hands the buffer to
+    /// `give_back_read_buffer`.
+    pub fn set_bulk(&mut self, bulk: bool) {
+        self.bulk = bulk;
+    }
+
+    /// Room for the next read, once every whole message has been taken out.
+    /// With under half a buffer left, the few bytes that remain move to its
+    /// front (the blocks cut from it are gone by then): nothing is reallocated.
+    fn make_room(&self, src: &mut BytesMut) {
+        if self.bulk && src.capacity() - src.len() < BULK_READ / 2 {
+            src.reserve(BULK_READ.saturating_sub(src.len()));
+        }
     }
 }
 
@@ -46,16 +69,36 @@ const WRITE_BUF_HIGH_WATER: usize = 64 * 1024;
 /// The most a partial frame reserves at once; see `decode`.
 const READ_RESERVE_STEP: usize = 32 * 1024;
 const WRITE_BUF_TARGET: usize = 32 * 1024;
+/// What one read may bring from a peer that sends blocks fast. At 32 KiB, a
+/// read brought two blocks at most, and each cost its own turn of the session.
+const BULK_READ: usize = 256 * 1024;
+
+/// Whether `buf` starts with a whole message: the next `decode` returns without
+/// waiting for the peer.
+pub fn holds_a_message(buf: &[u8]) -> bool {
+    buf.first_chunk::<4>()
+        .is_some_and(|n| buf.len() - 4 >= u32::from_be_bytes(*n) as usize)
+}
+
+/// Swap a buffer grown for bulk reads for a small one, bytes received included.
+/// Its `capacity` is only what is left past the last message, so it cannot tell
+/// a large allocation from a small one.
+pub fn give_back_read_buffer(buf: &mut BytesMut) {
+    let mut small = BytesMut::with_capacity(READ_BUF_TARGET.max(buf.len()));
+    small.extend_from_slice(buf);
+    *buf = small;
+}
 
 impl Decoder for BtCodec {
     type Item = Message;
     type Error = io::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Message>, io::Error> {
-        if src.is_empty() && src.capacity() > READ_BUF_HIGH_WATER {
+        if src.is_empty() && src.capacity() > READ_BUF_HIGH_WATER && !self.bulk {
             *src = BytesMut::with_capacity(READ_BUF_TARGET);
         }
         if src.len() < 4 {
+            self.make_room(src);
             return Ok(None);
         }
         let len = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
@@ -74,6 +117,7 @@ impl Decoder for BtCodec {
             // time: the length is the peer's claim, and reserving all of it
             // up front would hold 256 KiB per connection for a frame that a
             // silent peer never sends. A 16 KiB Piece still fits in one step.
+            self.make_room(src);
             src.reserve((4 + len - src.len()).min(READ_RESERVE_STEP));
             return Ok(None);
         }
@@ -166,6 +210,55 @@ mod tests {
             "oversized empty buffer kept {} bytes",
             buf.capacity()
         );
+    }
+
+    #[test]
+    fn a_whole_message_is_told_from_a_partial_one() {
+        assert!(!holds_a_message(&[]));
+        assert!(!holds_a_message(&[0, 0, 0]));
+        assert!(holds_a_message(&[0, 0, 0, 0]), "a keep-alive");
+        assert!(!holds_a_message(&[0, 0, 0, 5, 4, 0, 0, 0]));
+        assert!(holds_a_message(&[0, 0, 0, 5, 4, 0, 0, 0, 1]));
+        assert!(!holds_a_message(&[0xff, 0xff, 0xff, 0xff, 1]));
+    }
+
+    /// Bulk reads get their room on one allocation, however many blocks go
+    /// through it, and it is handed back with the bytes it still holds.
+    #[test]
+    fn bulk_reads_reuse_one_buffer_and_give_it_back() {
+        let mut codec = BtCodec::new();
+        codec.set_bulk(true);
+        let mut block = BytesMut::new();
+        let data = bytes::Bytes::from(vec![7u8; 16384]);
+        BtCodec::new()
+            .encode(
+                Message::Piece {
+                    index: 1,
+                    begin: 0,
+                    data,
+                },
+                &mut block,
+            )
+            .unwrap();
+        let stream: Vec<u8> = block.iter().copied().cycle().take(64 << 20).collect();
+        let (mut buf, mut at, mut got) = (BytesMut::new(), 0, 0);
+        while at < stream.len() {
+            while codec.decode(&mut buf).unwrap().is_some() {
+                got += 1;
+            }
+            let room = buf.capacity() - buf.len();
+            assert!(room >= BULK_READ / 2, "room for {room} bytes only");
+            assert!(buf.capacity() <= BULK_READ + READ_RESERVE_STEP, "it grew");
+            let n = room.min(stream.len() - at);
+            buf.extend_from_slice(&stream[at..at + n]);
+            at += n;
+        }
+        assert!(got > 4000, "{got} blocks came out");
+        while codec.decode(&mut buf).unwrap().is_some() {}
+        let left = buf.to_vec();
+        give_back_read_buffer(&mut buf);
+        assert_eq!(buf, left);
+        assert!(buf.capacity() <= READ_BUF_TARGET);
     }
 
     /// The other half of the contract: buffered bytes are never discarded.

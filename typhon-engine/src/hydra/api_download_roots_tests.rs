@@ -529,6 +529,7 @@ async fn the_folder_picker_lists_only_under_a_download_root() {
     for p in [
         outside.display().to_string(),
         outside.join("missing").display().to_string(),
+        root.join("missing").display().to_string(),
         format!("{}/../elsewhere", root.display()),
         "/".to_string(),
     ] {

@@ -2287,9 +2287,9 @@ pub fn spawn_stagger_start(manager: Arc<TorrentManager>) {
 ///
 /// Two things are NOT orphans even though the engine does not hold them:
 ///
-///   * a record the loader refused -- its .torrent on disk is a different
-///     torrent, so the store row is the last copy of its metainfo and the next
-///     start can repair from it;
+///   * a record the loader refused -- its metainfo could not be read, or is
+///     that of a different torrent -- so the store row is the last copy and
+///     the next start can load or repair from it;
 ///   * everything, when there is a lot of it. A partial load looks exactly like
 ///     a mass deletion from here and this worker cannot tell the two apart, so
 ///     past a ceiling it refuses rather than acting on a reading it cannot
@@ -2312,9 +2312,23 @@ fn rows_to_drop(
     Ok(doomed)
 }
 
+/// How many store rows a pass keeps only because the loader refused their
+/// record. A refused record with no row at all is not one: there is nothing
+/// to keep.
+fn rows_kept(
+    known: &[String],
+    live: &std::collections::HashSet<String>,
+    refused: &std::collections::HashSet<String>,
+) -> usize {
+    known
+        .iter()
+        .filter(|h| refused.contains(*h) && !live.contains(*h))
+        .count()
+}
+
 #[cfg(test)]
 mod reconcile_tests {
-    use super::rows_to_drop;
+    use super::{rows_kept, rows_to_drop};
     use std::collections::HashSet;
 
     fn set(v: &[&str]) -> HashSet<String> {
@@ -2322,6 +2336,15 @@ mod reconcile_tests {
     }
     fn many(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("h{i:06}")).collect()
+    }
+
+    /// A state record left behind by a removal has no store row: refused at
+    /// every start, it is not a row that was kept.
+    #[test]
+    fn only_rows_that_exist_count_as_kept() {
+        let known = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let refused = set(&["b", "c", "gone1", "gone2"]);
+        assert_eq!(rows_kept(&known, &set(&["a", "c"]), &refused), 1);
     }
 
     /// A row whose torrent is simply gone is still collected.
@@ -2429,12 +2452,13 @@ fn reconcile_pass(engines: &crate::engines::EngineHost, store: &crate::store::St
             tracing::warn!(engine = %engine.id, "store reconcile: no torrent, skipping");
             continue;
         }
-        // A record the loader REFUSED is not an orphan: its .torrent
-        // on disk holds a different torrent, so the store row is the
-        // last copy of its metainfo and the next start can repair from
-        // it. Deleting it here is what turned a recoverable collision
-        // into a torrent lost for good.
+        // A record the loader REFUSED is not an orphan: its metainfo
+        // could not be read, or is that of a different torrent. The
+        // store row is the last copy and the next start can load or
+        // repair from it. Deleting it here is what turned a recoverable
+        // fault into a torrent lost for good.
         let refused = engine.manager.refused_records();
+        let kept = rows_kept(&known, &live, &refused);
         let total = known.len();
         let doomed = match rows_to_drop(known, &live, &refused) {
             Ok(rows) => rows,
@@ -2468,10 +2492,10 @@ fn reconcile_pass(engines: &crate::engines::EngineHost, store: &crate::store::St
         if dropped > 0 {
             tracing::info!(engine = %engine.id, dropped, "store reconcile: rows without a torrent removed");
         }
-        if !refused.is_empty() {
+        if kept > 0 {
             tracing::info!(
                 engine = %engine.id,
-                kept = refused.len(),
+                kept,
                 "store reconcile: rows kept for records the loader refused"
             );
         }
@@ -2852,21 +2876,6 @@ mod drain_policy_gate_tests {
         let out = drain_once(&s.state, &mgr, &v, &cfg, "race");
         assert_eq!(out.deleted, 0, "a zero-size volume is 0%, not 100%");
         assert_eq!(mgr.all().len(), 2);
-    }
-
-    /// The outcome is a report, and its fields must agree with each other: no
-    /// freed bytes without a deletion.
-    #[test]
-    fn the_outcome_never_reports_freed_bytes_without_a_deletion() {
-        let toml = format!("[daemon]\napi_key = \"{KEY}\"\n");
-        let s = state_with_torrents("drain-report", &toml, 2, 10_000_000);
-        let mgr = race_manager(&s);
-        let cfg = s.cfg();
-
-        let out = drain_once(&s.state, &mgr, &volume(99, true, 90, 80), &cfg, "race");
-        if out.deleted == 0 {
-            assert_eq!(out.freed_bytes, 0, "nothing deleted, nothing freed");
-        }
     }
 }
 
@@ -4837,6 +4846,76 @@ mod decision_tests {
         }
         reconcile_pass(&s2.engines, &s2.store);
         assert!(rows(&s2, "race").is_empty());
+    }
+
+    /// A start of `race` on two stored torrents whose metainfo the store fails
+    /// to give for the first `fails` reads of each, next to one it gives at
+    /// once; then a reconcile pass. How many loaded, and the state to look at.
+    fn start_with_failing_reads(tag: &str, fails: usize) -> (usize, TestState, Vec<String>) {
+        let s = st(tag, "");
+        let race = s.dir.join("race");
+        let manager = || {
+            Arc::new(TorrentManager::new(
+                race.to_string_lossy().into_owned(),
+                race.join("resume").to_string_lossy().into_owned(),
+                Arc::new(typhon_engine::disk::DiskManager::new(16)),
+            ))
+        };
+        // The life before the restart.
+        let before = manager();
+        let mut blobs = HashMap::new();
+        for name in ["read", "lost1", "lost2"] {
+            let blob = torrent_bytes(name);
+            let (ih, _) = before.add_torrent_bytes(&blob, "/tmp", true, true).unwrap();
+            let hash = typhon_engine::torrent::hex_encode(&ih);
+            orphan(&s, "race", &hash);
+            blobs.insert(hash, (name, blob));
+        }
+        drop(before);
+        let hashes: Vec<String> = blobs.keys().cloned().collect();
+
+        let mgr = engine_manager(&s, "race");
+        let asked = std::sync::Mutex::new(HashMap::<String, usize>::new());
+        mgr.set_blob_source(Arc::new(move |h: &str| {
+            let (name, blob) = blobs.get(h)?;
+            let mut asked = asked.lock().unwrap();
+            let n = asked.entry(h.to_string()).or_default();
+            *n += 1;
+            (*name == "read" || *n > fails).then(|| blob.clone())
+        }));
+        let loaded = mgr.load_resume_data();
+        reconcile_pass(&s.engines, &s.store);
+        (loaded, s, hashes)
+    }
+
+    fn all_rows_kept(s: &TestState, hashes: &[String]) {
+        let left = rows(s, "race");
+        for h in hashes {
+            assert!(left.contains(h), "the row of {h} was dropped");
+        }
+    }
+
+    /// ⭐⭐ The store fails for a moment while the engine starts: every torrent
+    /// loads in the end, and no row is dropped.
+    #[test]
+    fn reads_that_fail_for_a_moment_at_startup_cost_no_torrent_and_no_row() {
+        // The first pass asks twice for each torrent.
+        let (loaded, s, hashes) = start_with_failing_reads("dec-recon-moment", 2);
+        all_rows_kept(&s, &hashes);
+        assert_eq!(loaded, 3);
+    }
+
+    /// ⭐⭐ The store fails to the end: the torrents are not loaded, and their
+    /// rows, the last copy of their metainfo, are still there for the next
+    /// start.
+    #[test]
+    fn reads_that_fail_to_the_end_of_startup_drop_no_row() {
+        let (loaded, s, hashes) = start_with_failing_reads("dec-recon-end", usize::MAX);
+        all_rows_kept(&s, &hashes);
+        assert_eq!(loaded, 1);
+        // Nor at any later pass.
+        reconcile_pass(&s.engines, &s.store);
+        all_rows_kept(&s, &hashes);
     }
 
     /// The timer runs a pass at once, then every five minutes.

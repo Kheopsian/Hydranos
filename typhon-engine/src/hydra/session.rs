@@ -100,34 +100,44 @@ impl Sessions {
         sid
     }
 
-    /// Is this session id live? Touches it, so an active client stays in.
-    pub fn validate(&self, sid: &str) -> bool {
-        self.validate_at(sid, Instant::now())
+    /// Is one of these session ids live? Touches the first that is, so an
+    /// active client stays in. One lock and one expiry pass for all of them.
+    pub fn validate_any<'a>(&self, sids: impl IntoIterator<Item = &'a str>) -> bool {
+        self.validate_any_at(sids, Instant::now())
     }
 
+    #[cfg(test)]
+    pub fn validate(&self, sid: &str) -> bool {
+        self.validate_any([sid])
+    }
+
+    #[cfg(test)]
     fn validate_at(&self, sid: &str, now: Instant) -> bool {
-        if sid.is_empty() {
+        self.validate_any_at([sid], now)
+    }
+
+    fn validate_any_at<'a>(&self, sids: impl IntoIterator<Item = &'a str>, now: Instant) -> bool {
+        let mut sids = sids.into_iter().filter(|s| !s.is_empty()).peekable();
+        if sids.peek().is_none() {
             return false;
         }
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.live(now));
         // Constant time against every live id, so a caller cannot learn a
         // prefix from how long the answer took.
-        let mut found: Option<String> = None;
-        for key in map.keys() {
-            if crate::api::constant_time_eq(key.as_bytes(), sid.as_bytes()) {
-                found = Some(key.clone());
-            }
-        }
-        match found {
-            Some(key) => {
-                if let Some(e) = map.get_mut(&key) {
-                    e.seen = now;
+        for sid in sids {
+            let mut found = None;
+            for (key, entry) in map.iter_mut() {
+                if crate::api::constant_time_eq(key.as_bytes(), sid.as_bytes()) {
+                    found = Some(entry);
                 }
-                true
             }
-            None => false,
+            if let Some(entry) = found {
+                entry.seen = now;
+                return true;
+            }
         }
+        false
     }
 
     /// Drop a session. Logging out must actually log out.
@@ -405,20 +415,16 @@ fn fresh_sid() -> String {
     typhon_engine::torrent::hex_encode_bytes(&bytes)
 }
 
-/// Pull one cookie's value out of a `Cookie:` header.
+/// The values of every cookie of this name in one `Cookie:` header, in the
+/// order sent.
 ///
 /// Hand rolled because the header is a handful of pairs and pulling in a
 /// cookie crate to split on `;` would be the larger change.
-pub fn cookie_value(header: &str, name: &str) -> Option<String> {
-    for pair in header.split(';') {
-        let pair = pair.trim();
-        if let Some((key, value)) = pair.split_once('=') {
-            if key.trim() == name {
-                return Some(value.trim().trim_matches('"').to_string());
-            }
-        }
-    }
-    None
+pub fn cookie_values<'a>(header: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    header.split(';').filter_map(move |pair| {
+        let (key, value) = pair.trim().split_once('=')?;
+        (key.trim() == name).then(|| value.trim().trim_matches('"'))
+    })
 }
 
 #[cfg(test)]
@@ -643,17 +649,17 @@ mod tests {
 
     #[test]
     fn cookies_are_split_on_semicolons() {
-        assert_eq!(cookie_value("SID=abc", "SID").as_deref(), Some("abc"));
-        assert_eq!(
-            cookie_value("a=1; SID=abc; b=2", "SID").as_deref(),
-            Some("abc")
-        );
-        assert_eq!(
-            cookie_value("a=1; SID=\"abc\"", "SID").as_deref(),
-            Some("abc")
-        );
-        assert_eq!(cookie_value("a=1; b=2", "SID"), None);
+        let sids = |header: &str| {
+            cookie_values(header, "SID")
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sids("SID=abc"), ["abc"]);
+        assert_eq!(sids("a=1; SID=abc; b=2"), ["abc"]);
+        assert_eq!(sids("a=1; SID=\"abc\""), ["abc"]);
+        assert_eq!(sids("SID=old; a=1; SID=new"), ["old", "new"]);
+        assert!(sids("a=1; b=2").is_empty());
         // A cookie whose name merely ends in SID is a different cookie.
-        assert_eq!(cookie_value("XSID=abc", "SID"), None);
+        assert!(sids("XSID=abc").is_empty());
     }
 }

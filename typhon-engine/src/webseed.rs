@@ -1086,18 +1086,20 @@ async fn drive_runs(
             off += psz;
 
             let t_feed = std::time::Instant::now();
+            // Copied before the lock, which every peer's block waits for.
+            let blocks: Vec<Box<[u8]>> = piece_bytes
+                .chunks(BLOCK_SIZE as usize)
+                .map(crate::torrent::piece_bytes::copy_block)
+                .collect();
             let complete = {
                 let mut p = picker.lock().unwrap();
                 let mut c = false;
-                let mut b = 0u32;
-                while (b as usize) < piece_bytes.len() {
-                    let end = (b as usize + BLOCK_SIZE as usize).min(piece_bytes.len());
+                for (i, block) in blocks.into_iter().enumerate() {
                     // Any block may be the one that completes it: a peer
                     // racing for the same piece in endgame may have filled
                     // the rest, and those come back as duplicates.
-                    c |= p.receive_block(index, b, &piece_bytes[b as usize..end])
+                    c |= p.store_block(index, i as u32 * BLOCK_SIZE, block)
                         == crate::torrent::piece_picker::Block::Complete;
-                    b = end as u32;
                 }
                 c
             };
@@ -1115,20 +1117,16 @@ async fn drive_runs(
                 Some(d) => d,
                 None => continue,
             };
-            let piece_data = std::mem::take(&mut taken.data);
             // Peers may have stored blocks of this piece while the run was in
             // flight: the bytes are then partly theirs, and a bad hash is
-            // judged as the peer path judges it. A copy is kept for that, and
-            // for a piece that failed before (a good copy convicts).
+            // judged as the peer path judges it.
             let shared = !taken.senders.is_empty();
-            let keep = if shared || picker.lock().unwrap().has_failed_record(index) {
-                Some(piece_data.clone())
-            } else {
-                None
-            };
+            let piece_data = taken.data.clone();
+            let writing = taken.hold.take();
             let t_commit = std::time::Instant::now();
             let outcome =
-                crate::peer::download::commit_piece_outcome(t, disk, index, piece_data).await;
+                crate::peer::download::commit_piece_outcome(t, disk, index, piece_data, writing)
+                    .await;
             add_ns(&ws.t_commit, t_commit);
             use crate::peer::download::Commit;
             match outcome {
@@ -1137,17 +1135,12 @@ async fn drive_runs(
                     budget = budget.saturating_sub(1);
                     let mut p = picker.lock().unwrap();
                     p.end_parole(index);
-                    if let Some(good) = &keep {
-                        p.convict(index, good, taken.block_size);
-                    }
+                    p.convict(index, &taken.data, taken.block_size);
                 }
                 // A peer's blocks are in it: the failure is theirs to answer
                 // for, not the mirror's. The piece is on parole and the run
                 // goes on.
                 Commit::BadHash if shared => {
-                    if let Some(bad) = keep {
-                        taken.data = bad;
-                    }
                     picker.lock().unwrap().webseed_failed(index, &taken);
                 }
                 _ => {
@@ -2424,19 +2417,21 @@ mod gate_tests {
             Some("https://archive.example/files/"),
             false,
         );
+        // The fixture adds it stopped.
+        t.is_paused.store(false, Ordering::Relaxed);
         t.status
             .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
 
         mgr.webseed().queue.lock().unwrap().push_back(t.info_hash);
-        let got = next_candidate(&mgr);
-        if got.is_some() {
-            assert!(
-                mgr.webseed().claimed.contains(&t.info_hash),
-                "it is claimed"
-            );
-            // The queue is empty now, so a second worker gets nothing.
-            assert!(next_candidate(&mgr).is_none());
-        }
+        let got = next_candidate(&mgr).expect("an eligible torrent is handed out");
+        assert_eq!(got.info_hash, t.info_hash);
+        assert!(
+            mgr.webseed().claimed.contains(&t.info_hash),
+            "it is claimed"
+        );
+        // Queued again while the first worker has it: nobody else takes it.
+        mgr.webseed().queue.lock().unwrap().push_back(t.info_hash);
+        assert!(next_candidate(&mgr).is_none(), "handed out twice");
         let _ = std::fs::remove_dir_all(root);
     }
 

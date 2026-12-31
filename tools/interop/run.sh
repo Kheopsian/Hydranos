@@ -131,6 +131,7 @@ docker run --rm --network "$net" \
     -v "$scratch/shared":/interop \
     -w /build/typhon-engine \
     -e RUSTFLAGS="--cfg tokio_unstable" \
+    -e CARGO_PROFILE_DEV_DEBUG \
     -e HYDRANOS_INTEROP_OPENTRACKER="http://$ot:6969/announce" \
     -e HYDRANOS_INTEROP_OPENTRACKER_UDP="udp://$ot:6969/announce" \
     -e HYDRANOS_INTEROP_TORRUST="http://$tr:7070/announce" \

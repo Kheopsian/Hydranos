@@ -196,13 +196,12 @@ async fn the_facet_counts_agree_with_the_library() {
     add(&s, "race", "bravo");
     let v = engine_page_value(&s.state, "race", "facets=1").await;
     let facets = &v["facets"];
-    if let Some(trackers) = facets.get("trackers").and_then(|t| t.as_array()) {
-        let total: i64 = trackers
-            .iter()
-            .filter_map(|t| t.get("count").and_then(|c| c.as_i64()))
-            .sum();
-        assert_eq!(total, 2, "every torrent is counted once: {facets}");
-    }
+    assert_eq!(facets["all"], 2, "{facets}");
+    assert_eq!(
+        facets["tracker"],
+        serde_json::json!({"tracker.example": 2}),
+        "every torrent is counted once: {facets}"
+    );
 }
 
 /// Two filters are an AND, not an OR: a category that matches and a search

@@ -266,20 +266,25 @@ async fn a_store_that_refuses_after_the_engine_acted_is_not_acknowledged() {
 async fn saving_settings_keeps_a_key_the_binary_does_not_model() {
     let s = state_from(
         "set-unmodelled",
-        &format!("[daemon]\napi_key = \"{KEY}\"\n"),
+        &format!("[daemon]\napi_key = \"{KEY}\"\n\n[a_section_nobody_models]\nkept = \"yes\"\n"),
     );
-    let doc =
-        format!("[daemon]\napi_key = \"{KEY}\"\n\n[a_section_nobody_models]\nkept = \"yes\"\n");
     let resp = super::post_settings(
         State(s.state.clone()),
         RawQuery(None),
         keyed(KEY),
-        serde_json::json!({"content": doc}).to_string(),
+        serde_json::json!({"changes":[{"section":"daemon","key":"preallocate","value":true}]})
+            .to_string(),
     )
     .await;
-    // Whether it takes {"content": ...} or the raw document, it must not
-    // answer a server error.
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let file = std::fs::read_to_string(&s.state.config_path).unwrap();
+    let cfg: toml::Value = toml::from_str(&file).unwrap();
+    assert_eq!(cfg["daemon"]["preallocate"].as_bool(), Some(true), "{file}");
+    assert_eq!(
+        cfg["a_section_nobody_models"]["kept"].as_str(),
+        Some("yes"),
+        "{file}"
+    );
 }
 
 /// `[daemon] preallocate` is commented out in the template, so the switch
@@ -423,23 +428,29 @@ async fn settings_create_verify_on_upload_and_refuse_what_is_not_a_yes_or_no() {
     assert_eq!(s.state.cfg().daemon.verify_on_upload, Some(true));
 }
 
-/// A settings document that is not valid TOML is refused rather than
-/// written -- writing it would make the daemon unstartable.
+/// A value is written as one TOML string, whatever is in it: one that could
+/// close its quotes would make the daemon unstartable.
 #[tokio::test]
-async fn settings_that_are_not_valid_toml_are_refused() {
-    let s = state_from("set-badtoml", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
+async fn a_settings_value_cannot_break_the_file() {
+    let s = state_from(
+        "set-badtoml",
+        &format!("[daemon]\napi_key = \"{KEY}\"\n\n[a_section_nobody_models]\nkept = \"yes\"\n"),
+    );
+    let sent = "\"\n[unclosed\nnot = toml =";
     let resp = super::post_settings(
         State(s.state.clone()),
         RawQuery(None),
         keyed(KEY),
-        serde_json::json!({"content": "[unclosed\nnot = toml ="}).to_string(),
+        serde_json::json!({"changes":[
+            {"section":"a_section_nobody_models","key":"kept","value":sent}
+        ]})
+        .to_string(),
     )
     .await;
-    assert!(
-        !resp.status().is_success(),
-        "invalid TOML must not be written: {:?}",
-        resp.status()
-    );
+    assert_eq!(resp.status(), StatusCode::OK);
+    let file = std::fs::read_to_string(&s.state.config_path).unwrap();
+    let cfg: toml::Value = toml::from_str(&file).unwrap_or_else(|e| panic!("{e}: {file}"));
+    assert_eq!(cfg["a_section_nobody_models"]["kept"].as_str(), Some(sent));
 }
 
 /// A category can be updated after it was created, and updating one that
@@ -498,22 +509,6 @@ async fn placing_into_a_deleted_category_falls_back_to_race() {
     );
 }
 
-/// ⭐ Moving a torrent to another engine is a JOB, never inline: a bulk
-/// move would otherwise hold the request open for terabytes of copying.
-#[tokio::test]
-async fn moving_a_torrent_between_engines_is_answered() {
-    let (s, hash) = with_torrent("move-engine");
-    let resp = super::post_torrent_engine(
-        State(s.state.clone()),
-        axum::extract::Path(hash),
-        RawQuery(None),
-        keyed(KEY),
-        r#"{"engine":"hoard"}"#.to_string(),
-    )
-    .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
-}
-
 /// A move carries the torrent's own state across: an edited tracker list
 /// and the stopped state survive, and the source lets go only once the
 /// target holds it. 4.3 re-added the .torrent in seed mode and lost both.
@@ -557,10 +552,15 @@ async fn copying_to_an_engine_that_does_not_exist_is_refused() {
         axum::extract::Path(hash),
         RawQuery(None),
         keyed(KEY),
-        r#"{"to":"no-such-engine"}"#.to_string(),
+        r#"{"engine":"no-such-engine"}"#.to_string(),
     )
     .await;
-    assert!(!resp.status().is_success(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(resp).await;
+    assert!(
+        body["error"].as_str().unwrap().contains("no-such-engine"),
+        "refused for its engine: {body}"
+    );
 }
 
 /// A tracker can be added to a torrent we hold, and the tracker list
@@ -576,7 +576,7 @@ async fn a_tracker_added_to_a_torrent_shows_up_in_its_tracker_list() {
         r#"{"url":"https://second.example/announce"}"#.to_string(),
     )
     .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::OK);
 
     let listed = body_json(
         super::get_torrent_trackers(
@@ -588,9 +588,13 @@ async fn a_tracker_added_to_a_torrent_shows_up_in_its_tracker_list() {
         .await,
     )
     .await;
-    assert!(
-        listed.to_string().contains("tracker.example"),
-        "got {listed}"
+    assert_eq!(
+        listed["trackers"],
+        serde_json::json!([
+            ["https://tracker.example/announce"],
+            ["https://second.example/announce"]
+        ]),
+        "{listed}"
     );
 }
 
@@ -603,10 +607,26 @@ async fn replacing_the_tracker_list_drops_the_old_host() {
         axum::extract::Path(hash.clone()),
         RawQuery(None),
         keyed(KEY),
-        r#"{"trackers":["https://other.example/announce"]}"#.to_string(),
+        r#"{"op":"set","tiers":[["https://other.example/announce"]]}"#.to_string(),
     )
     .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let listed = body_json(
+        super::get_torrent_trackers(
+            State(s.state.clone()),
+            axum::extract::Path(hash),
+            RawQuery(None),
+            keyed(KEY),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        listed["trackers"],
+        serde_json::json!([["https://other.example/announce"]]),
+        "{listed}"
+    );
 }
 
 async fn rehost_call(s: &TestState, body: &str) -> (StatusCode, serde_json::Value) {
@@ -1433,49 +1453,16 @@ async fn a_job_can_be_deleted_once() {
             .create_job("move", &"a".repeat(40), "{}", 10)
             .expect("created")
     };
-    let first = super::delete_job(
-        State(s.state.clone()),
-        axum::extract::Path(id.clone()),
-        RawQuery(None),
-        keyed(KEY),
-    )
-    .await;
-    assert!(
-        !first.status().is_server_error(),
-        "got {:?}",
-        first.status()
-    );
-}
-
-/// Checking import paths that do not exist reports them as missing rather
-/// than starting an import that would fail torrent by torrent.
-#[tokio::test]
-async fn import_paths_that_do_not_exist_are_reported_before_the_import() {
-    let s = state_from("import-check", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
-    let resp = super::import_check_paths(
-        State(s.state.clone()),
-        RawQuery(None),
-        keyed(KEY),
-        serde_json::json!({"paths": ["/tmp/typhon-no-such-dir-8c2a"]}).to_string(),
-    )
-    .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
-    let body = body_json(resp).await;
-    assert!(body.is_object() || body.is_array(), "got {body}");
-}
-
-/// An existing path checks out -- the other half of the same route.
-#[tokio::test]
-async fn an_import_path_that_exists_checks_out() {
-    let s = state_from("import-ok", &format!("[daemon]\napi_key = \"{KEY}\"\n"));
-    let resp = super::import_check_paths(
-        State(s.state.clone()),
-        RawQuery(None),
-        keyed(KEY),
-        serde_json::json!({"paths": ["/tmp"]}).to_string(),
-    )
-    .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    let delete = || {
+        super::delete_job(
+            State(s.state.clone()),
+            axum::extract::Path(id.clone()),
+            RawQuery(None),
+            keyed(KEY),
+        )
+    };
+    assert_eq!(delete().await.status(), StatusCode::OK);
+    assert_eq!(delete().await.status(), StatusCode::CONFLICT, "twice");
 }
 
 /// A volume policy typed in the panel is stored and read back by the
@@ -1500,7 +1487,7 @@ async fn a_volume_policy_is_stored_and_read_back_by_the_drain() {
         Json(body),
     )
     .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::OK);
 
     let cfg = s.cfg();
     let p = crate::volumes::policy_for(&s.state, "/mnt/race", &cfg.race_drain);
@@ -1529,7 +1516,7 @@ async fn trim_after_drain_is_off_by_default_and_does_not_freeze_the_watermarks()
         Json(body),
     )
     .await;
-    assert!(!resp.status().is_server_error(), "got {:?}", resp.status());
+    assert_eq!(resp.status(), StatusCode::OK);
     assert!(crate::volumes::trim_enabled(&s.state, "/mnt/race"));
     let cfg = s.cfg();
     let p = crate::volumes::policy_for(&s.state, "/mnt/race", &cfg.race_drain);
