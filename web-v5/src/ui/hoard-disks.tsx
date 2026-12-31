@@ -23,7 +23,8 @@ export function HoardDisks() {
       {disksFailed.value && <p class="shrink-0 text-[0.8125rem] text-muted">{t("disks.unread")}</p>}
       {found.length > 0 && (
         <section aria-label={t("disks.title")} class="flex shrink-0 items-start gap-x-4 rounded-xl border border-line bg-surface px-3.5 py-2 text-[0.8125rem]">
-          <ul class="grid max-h-[30dvh] min-w-0 flex-1 gap-x-6 gap-y-2 overflow-y-auto md:grid-cols-3">
+          {/* One or two disks take the room of three: their folders are long. */}
+          <ul class={`grid max-h-[30dvh] min-w-0 flex-1 gap-x-6 gap-y-2 overflow-y-auto ${found.length > 2 ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
             {(all.value ? found : found.slice(0, few)).map((disk) => (
               <One key={diskName(disk)} disk={disk} />
             ))}
