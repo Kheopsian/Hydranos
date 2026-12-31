@@ -53,7 +53,24 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
   },
 ];
 
-const show = (id = "") => document.getElementById(`config-${id}`)?.scrollIntoView();
+/** Goes to a section, and stays on it while those above it are read and grow, until something is done here. */
+let held: (() => void) | undefined;
+function show(id = "") {
+  held?.();
+  const section = document.getElementById(`config-${id}`);
+  if (!section?.parentElement) return;
+  const grown = new ResizeObserver(() => section.scrollIntoView());
+  for (const one of section.parentElement.children) grown.observe(one);
+  const over = setTimeout(() => held?.(), 5000);
+  const by = ["wheel", "touchstart", "keydown", "pointerdown"];
+  held = () => {
+    grown.disconnect();
+    clearTimeout(over);
+    for (const one of by) removeEventListener(one, held as () => void);
+    held = undefined;
+  };
+  for (const one of by) addEventListener(one, held, { passive: true });
+}
 
 function General() {
   return (
@@ -84,6 +101,7 @@ export function Config() {
     if (!phone.value) show(chosen?.id);
     else if (before.current !== null) document.querySelector<HTMLElement>(chosen ? "[data-back]" : `[data-section="${before.current}"]`)?.focus();
     before.current = chosen?.id ?? "";
+    return () => held?.();
   }, [chosen?.id]);
   const text = looked.value.trim();
   // Coming to a section ends the search.

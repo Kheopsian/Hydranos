@@ -1890,7 +1890,7 @@
   "ip.failed": "Non effectué : {{reason}}",
   "ip.busy": "Application en cours. Lire les listes peut prendre une minute.",
   "ip.busy_short": "En cours",
-  "ip.lists": "Listes",
+  "ip.lists": "Listes de blocage",
   "ip.lists_about": "Un fichier sur ce serveur ou une adresse, au format P2P, DAT ou CIDR.",
   "ip.reading": "Lecture en cours",
   "ip.reload": "Relire",

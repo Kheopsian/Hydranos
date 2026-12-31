@@ -1799,7 +1799,7 @@
   "ip.failed": "Not done: {{reason}}",
   "ip.busy": "Applying. Reading the lists can take a minute.",
   "ip.busy_short": "Applying",
-  "ip.lists": "Lists",
+  "ip.lists": "Block lists",
   "ip.lists_about": "A file on this server or an address, in the P2P, DAT or CIDR format.",
   "ip.reading": "Reading",
   "ip.reload": "Read again",
