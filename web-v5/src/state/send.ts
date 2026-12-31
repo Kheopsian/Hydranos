@@ -7,9 +7,12 @@ import type { Action, Params } from "./tasks";
 /** Another Hydranos, declared on the Nodes page. */
 export interface Node {
   name: string;
+  url: string;
   enabled: boolean;
+  /** Of the only certificate it is taken with, "" when any that is known will do. */
+  fingerprint: string;
   /** Its engines are left out when it has none, or does not answer. */
-  health: { online: boolean; engines?: string[] };
+  health: { online: boolean; engines?: string[]; version?: string; torrents?: number; error?: string };
 }
 
 /** Null until they are read. The last ones stay while they are read again. */
