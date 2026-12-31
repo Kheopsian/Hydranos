@@ -1,31 +1,70 @@
 import { ChevronLeft, ChevronRight } from "lucide-preact";
+import { useSignal } from "@preact/signals";
 import type { VNode } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { type Key, t } from "../../i18n";
+import { type ConfigPage, drafts, readFile } from "../../state/config";
 import { linkIn, part } from "../../state/route";
 import { phone } from "../../state/screen";
+import { TextInput } from "../../ui/text-input";
+import { useUnsaved } from "../../ui/unsaved";
 import { Account } from "./account";
 import { Interface } from "./interface";
+import { Reset } from "./reset";
+import { SaveBar } from "./save-bar";
+import { Found, Settings } from "./settings";
 
 interface Shown {
   id: string;
   label: Key;
   page: () => VNode | null;
 }
-/** The sections in one group are on screen together. */
-const GROUPS: readonly { label: Key; sections: readonly Shown[] }[] = [
+const settings = (page: ConfigPage) => () => <Settings page={page} />;
+const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: boolean }[] = [
   {
     label: "config.everyday",
+    together: true,
     sections: [
       { id: "account", label: "account.title", page: Account },
       { id: "interface", label: "config.interface", page: Interface },
+    ],
+  },
+  {
+    label: "config.engines",
+    sections: [
+      { id: "race", label: "nav.race", page: settings("race") },
+      { id: "hoard", label: "nav.hoard", page: settings("hoard") },
+    ],
+  },
+  {
+    label: "config.server",
+    sections: [
+      { id: "general", label: "config.general", page: General },
+      { id: "speedtest", label: "config.speedtest", page: settings("speedtest") },
     ],
   },
 ];
 
 const show = (id = "") => document.getElementById(`config-${id}`)?.scrollIntoView();
 
+function General() {
+  return (
+    <>
+      <Settings page="general" />
+      <Reset />
+    </>
+  );
+}
+
 export function Config() {
+  const looked = useSignal("");
+  const { setChanged, question } = useUnsaved();
+  const unsaved = Object.keys(drafts.value).length > 0;
+  useEffect(() => setChanged(unsaved), [unsaved]);
+  useEffect(() => {
+    void readFile();
+    return () => void (drafts.value = {});
+  }, []);
   const id = part.value;
   const at = GROUPS.find((g) => g.sections.some((s) => s.id === id));
   const group = at ?? GROUPS[0];
@@ -38,16 +77,34 @@ export function Config() {
     else if (before.current !== null) document.querySelector<HTMLElement>(chosen ? "[data-back]" : `[data-section="${before.current}"]`)?.focus();
     before.current = chosen?.id ?? "";
   }, [chosen?.id]);
-  if (phone.value) return chosen ? <One of={chosen} /> : <Menu current="" />;
+  const text = looked.value.trim();
+  // Coming to a section ends the search.
+  useEffect(() => void (looked.value = ""), [id]);
+  const shown = group?.together ? group.sections : group?.sections.filter((s) => s === chosen);
+  const search = <TextInput type="search" name={t("config.search")} placeholder={t("config.search")} value={looked.value} onInput={(v) => (looked.value = v)} />;
+  const end = (
+    <>
+      <SaveBar />
+      {question}
+    </>
+  );
+  if (phone.value)
+    return (
+      <div class="flex flex-col gap-3 text-[0.8125rem]">
+        {!chosen && search}
+        {chosen ? <One of={chosen} /> : text ? <Found text={text} /> : <Menu current="" />}
+        {end}
+      </div>
+    );
   return (
     <div class="flex items-start gap-6 text-[0.8125rem]">
-      <div class="sticky top-0 w-44 shrink-0">
-        <Menu current={chosen?.id ?? group?.sections[0]?.id ?? ""} />
+      <div class="sticky top-0 flex w-44 shrink-0 flex-col gap-3">
+        {search}
+        <Menu current={text ? "" : (chosen?.id ?? group?.sections[0]?.id ?? "")} onPick={() => (looked.value = "")} />
       </div>
-      <div class="flex min-w-0 max-w-5xl flex-1 flex-col gap-4">
-        {group?.sections.map((s) => (
-          <s.page key={s.id} />
-        ))}
+      <div class={`flex min-w-0 flex-1 flex-col gap-4 ${group?.together && !text ? "max-w-5xl" : "max-w-5xl full:max-w-none"}`}>
+        {text ? <Found text={text} /> : shown?.map((s) => <s.page key={s.id} />)}
+        {end}
       </div>
     </div>
   );
@@ -56,17 +113,17 @@ export function Config() {
 /** On a phone, each has the screen for itself. */
 function One({ of }: { of: Shown }) {
   return (
-    <div class="flex flex-col gap-3 text-[0.8125rem]">
+    <>
       <a data-back href={linkIn("config")} class="flex h-11 items-center gap-1 self-start font-semibold text-accent">
         <ChevronLeft size={18} aria-hidden="true" />
         {t("config.all")}
       </a>
       <of.page />
-    </div>
+    </>
   );
 }
 
-function Menu({ current }: { current: string }) {
+function Menu({ current, onPick }: { current: string; onPick?: () => void }) {
   return (
     <nav aria-label={t("config.sections")} class="flex flex-col gap-3">
       {GROUPS.map((g) => (
@@ -79,7 +136,10 @@ function Menu({ current }: { current: string }) {
                   href={linkIn("config", s.id)}
                   data-section={s.id}
                   // Its address may be the one already.
-                  onClick={() => show(s.id)}
+                  onClick={() => {
+                    onPick?.();
+                    show(s.id);
+                  }}
                   aria-current={s.id === current ? "true" : undefined}
                   class="flex items-center rounded-lg px-2.5 font-medium text-muted hover:text-text aria-[current]:bg-raised aria-[current]:font-semibold aria-[current]:text-text max-md:h-12 max-md:px-3.5 max-md:text-sm max-md:text-text md:h-8.5"
                 >

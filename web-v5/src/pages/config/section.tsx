@@ -24,11 +24,15 @@ export function Setting(props: {
   labels?: string;
   /** Its buttons only make sense with its name. */
   group?: boolean;
+  /** With no line over it. */
+  first?: boolean;
+  /** What was changed, or is wrong. */
+  note?: ComponentChildren;
   children: ComponentChildren;
 }) {
-  const { name, hint, labels, group, children } = props;
+  const { name, hint, labels, group, first, note, children } = props;
   return (
-    <div role={group ? "group" : undefined} aria-label={group ? name : undefined} class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line py-2.5">
+    <div role={group ? "group" : undefined} aria-label={group ? name : undefined} class={`flex flex-wrap items-center gap-x-4 gap-y-2 ${first ? "" : "border-t border-line py-2.5"}`}>
       <div class="min-w-0 flex-1 basis-56">
         {labels ? (
           <label for={labels} class="font-semibold">
@@ -42,6 +46,7 @@ export function Setting(props: {
             {hint}
           </p>
         )}
+        {note}
       </div>
       <div class="flex flex-wrap items-center gap-2 max-md:w-full">{children}</div>
     </div>
