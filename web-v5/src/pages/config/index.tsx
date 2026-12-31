@@ -10,6 +10,7 @@ import { TextInput } from "../../ui/text-input";
 import { useUnsaved } from "../../ui/unsaved";
 import { Account } from "./account";
 import { Interface } from "./interface";
+import { IpFilterSection } from "./ip-filter";
 import { Reset } from "./reset";
 import { SaveBar } from "./save-bar";
 import { Found, Settings } from "./settings";
@@ -35,6 +36,10 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
       { id: "race", label: "nav.race", page: settings("race") },
       { id: "hoard", label: "nav.hoard", page: settings("hoard") },
     ],
+  },
+  {
+    label: "config.network",
+    sections: [{ id: "ipfilter", label: "ip.title", page: IpFilterSection }],
   },
   {
     label: "config.server",
