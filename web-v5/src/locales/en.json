@@ -2133,5 +2133,11 @@
   "imp.retry_paths": "If a folder was wrong, correct it here before you try again.",
   "imp.retry_one": "Try {{n}} again",
   "imp.retry_other": "Try {{n}} again",
-  "imp.data_changed": "The folders were changed. Check them again to look for the data."
+  "imp.data_changed": "The folders were changed. Check them again to look for the data.",
+  "disks.title": "Hoard disks",
+  "disks.unread": "The hoard disks could not be read. Trying again.",
+  "disks.gone": "Not there",
+  "disks.more_one": "{{count}} more",
+  "disks.more_other": "{{count}} more",
+  "disks.fewer": "Fewer"
 }

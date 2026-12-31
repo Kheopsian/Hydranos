@@ -11,6 +11,7 @@ import { closeTorrent, opened, openTorrent } from "../state/route";
 import { readNodes } from "../state/send";
 import { huge, phone, wide } from "../state/screen";
 import { RaceDisks } from "../ui/drain";
+import { HoardDisks } from "../ui/hoard-disks";
 import { ContextMenu, type Point } from "../ui/torrents/actions/context";
 import { ActionDialogs, type Asking } from "../ui/torrents/actions/dialogs";
 import { ActionBar, PhoneActions, PhoneSummary } from "../ui/torrents/actions/bar";
@@ -124,7 +125,7 @@ function Torrents({ library }: { library: Library }) {
       <div class="relative flex h-full gap-5">
         {wide.value && <FilterPanel list={list} />}
         <div inert={phone.value && torrent !== null} class="flex min-w-0 flex-1 flex-col gap-3">
-          {role === "race" && !(phone.value && picking) && <RaceDisks />}
+          {!(phone.value && picking) && (role === "race" ? <RaceDisks /> : <HoardDisks />)}
           {running && !(phone.value && picking) && !list.filters.value.length && <Running list={running} />}
           <Bar library={library} picking={picking} asking={asking} />
           <TorrentRows

@@ -2251,5 +2251,12 @@
   "imp.retry_one": "En réessayer {{n}}",
   "imp.retry_many": "En réessayer {{n}}",
   "imp.retry_other": "En réessayer {{n}}",
-  "imp.data_changed": "Les dossiers ont changé. Vérifiez-les à nouveau pour chercher les données."
+  "imp.data_changed": "Les dossiers ont changé. Vérifiez-les à nouveau pour chercher les données.",
+  "disks.title": "Disques de Hoard",
+  "disks.unread": "Les disques de Hoard n'ont pas pu être lus. Nouvel essai en cours.",
+  "disks.gone": "Absent",
+  "disks.more_one": "{{count}} de plus",
+  "disks.more_many": "{{count}} de plus",
+  "disks.more_other": "{{count}} de plus",
+  "disks.fewer": "Moins"
 }
