@@ -59,7 +59,9 @@ find something missing.
 | Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
 | Private mode | done | https://github.com/Kheopsian/Hydranos/pull/366 | Called Incognito in v4. Kept on the server |
 | Units, hidden tabs, landing page | todo | | Not in the design |
-| Startup progress, startup pause, launch notices | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Progress done, not drawn in the design |
+| Startup progress | done | https://github.com/Kheopsian/Hydranos/pull/317 | Not drawn in the design |
+| Startup pause | done | | On every page until the engines are started. Not in the design |
+| Launch notices | todo | | Not in the design |
 | Restart needed banner | done | | On every page, and the same on every device. Config says it in its save bar |
 | Controller without engines | todo | | Not in the design. Overview shows zeros for now |
 

@@ -5,6 +5,7 @@ import { status } from "../api/stream";
 import type { NetworkEngines, UpdateCheck } from "../api/types";
 import { t } from "../i18n";
 import { isPrivate } from "../state/private";
+import { startHeld } from "../state/startup";
 
 const MINUTE = 60_000;
 
@@ -14,9 +15,9 @@ export function enginesState(): { ok: boolean; text: string } | null {
   if (!engines) return null;
   if (engines.length === 0) return { ok: true, text: t("engines.none") };
   const down = engines.filter((e) => !e.listening).length;
-  return down === 0
-    ? { ok: true, text: t("engines.connected_all") }
-    : { ok: false, text: t("engines.not_listening", { count: down }) };
+  if (down) return { ok: false, text: t("engines.not_listening", { count: down }) };
+  const held = startHeld.value.length;
+  return held ? { ok: false, text: t("engines.start_held", { count: held }) } : { ok: true, text: t("engines.connected_all") };
 }
 
 export function Dot(props: { ok: boolean; class?: string }) {
