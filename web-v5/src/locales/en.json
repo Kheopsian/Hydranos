@@ -1062,6 +1062,7 @@
   "wf.did_add_trackers": "Trackers added",
   "wf.did_webhook": "Webhook called",
   "wf.did_delete": "Deleted",
+  "wf.did_rss_add": "Torrent added",
   "wf.break_links": "Copy hardlinked files to another disk too. They then take their space twice.",
   "wf.tags_example": "films, to-sort",
   "wf.engine": "Engine",

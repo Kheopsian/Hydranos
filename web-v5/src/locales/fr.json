@@ -1122,6 +1122,7 @@
   "wf.did_add_trackers": "Trackers ajoutés",
   "wf.did_webhook": "Webhook appelé",
   "wf.did_delete": "Supprimé",
+  "wf.did_rss_add": "Torrent ajouté",
   "wf.break_links": "Copier aussi les fichiers en hardlink vers un autre disque. Ils prennent alors deux fois leur place.",
   "wf.tags_example": "films, à-trier",
   "wf.engine": "Moteur",
