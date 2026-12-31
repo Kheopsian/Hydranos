@@ -14,6 +14,7 @@ import { IpFilterSection } from "./ip-filter";
 import { Reset } from "./reset";
 import { SaveBar } from "./save-bar";
 import { Found, Settings } from "./settings";
+import { Watch } from "./watch";
 
 interface Shown {
   id: string;
@@ -41,6 +42,10 @@ const GROUPS: readonly { label: Key; sections: readonly Shown[]; together?: bool
   {
     label: "config.network",
     sections: [{ id: "ipfilter", label: "ip.title", page: IpFilterSection }],
+  },
+  {
+    label: "config.files",
+    sections: [{ id: "watch", label: "watch.title", page: Watch }],
   },
   {
     label: "config.server",

@@ -30,8 +30,8 @@ export function Line(props: { name: string; about: ComponentChildren; busy: bool
     return () => queueMicrotask(() => document.activeElement === document.body && block?.focus());
   }, []);
   return (
-    <div ref={line} class="flex items-center gap-4 border-t border-line py-2.5">
-      <div class="min-w-0 flex-1">
+    <div ref={line} class={`flex items-center gap-x-4 gap-y-2 border-t border-line py-2.5 ${props.children ? "max-md:flex-wrap" : ""}`}>
+      <div class={`min-w-0 flex-1 ${props.children ? "max-md:basis-full" : ""}`}>
         <p class="font-semibold wrap-anywhere">{name}</p>
         <p class="text-xs text-muted wrap-anywhere">{props.about}</p>
       </div>
