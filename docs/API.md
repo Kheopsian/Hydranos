@@ -241,7 +241,7 @@ Meaning of each setting: [Trackers and Announces](https://github.com/Kheopsian/H
 | `/api/workflows/:id`, `/api/workflows/:id/run` | DELETE, POST | Delete; run now (`?dry=1`, `true`, `on`...: dry run; only `dry=0`, `false`, `no`, `off` or no `dry` at all runs for real). | ✓ |
 | `/api/workflows/{fields,activity,links}`, `.../preview` | GET, POST | Editor fields, activity log, link status; POST preview: torrents a draft would touch. | ✓ |
 | `/api/workflows/for/:info_hash` | GET | The delay rules (a `for`, or `tag_age`) that aim at one torrent, and when they act. `?engine=` picks the copy. Unknown torrent → 404. | ✓ |
-| `/api/jobs`, `/api/jobs/:id` | GET | Persistent jobs (`?limit=`, default 100); one job. | ✓ |
+| `/api/jobs`, `/api/jobs/:id` | GET | Persistent jobs, the latest first (`?limit=`, default 100); one job. `?active=1`: those that have not ended, the one under way first, then the queue in its order. `?active=0`: those that ended, the last to end first. | ✓ |
 | `/api/jobs/:id` | DELETE | Cancel. A queued job → `{"status":"cancelled"}`; a `waiting` move to a node → `"cancelled"`, both copies kept; a running graduation stops between two files and is rolled back, and a running tracker move stops between batches (`"cancelling"`); another running move → 409 (it finishes); unknown id → 404. | ✓ |
 
 **Actions.** `then` is a list of `{"type": ...}`: `pause`, `resume`, `set_category` (`{"to"}`), `add_tags` / `remove_tags` (`{"tags": [...]}`), `delete` (`{"with_files"}`, alone in the workflow), `webhook` (`{"url"}`), `set_location` (`{"to": "/abs/folder", "allow_breaking_hardlinks": false}`: queues the move "Set location..." queues), `add_trackers` (`{"urls": [...], "list_url"}`, never on a private torrent) and `graduate`.

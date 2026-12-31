@@ -4022,9 +4022,14 @@ async fn get_jobs(
         .filter(|n| *n >= 0)
         .unwrap_or(100);
 
+    let active = query_param(&query, "active");
     let jobs = {
         let store = state.store.lock().unwrap();
-        store.list_jobs(limit)
+        match active.as_deref() {
+            Some("1" | "true") => store.list_active_jobs(limit),
+            Some("0" | "false") => store.list_ended_jobs(limit),
+            _ => store.list_jobs(limit),
+        }
     };
     let jobs = match jobs {
         Ok(j) => j,

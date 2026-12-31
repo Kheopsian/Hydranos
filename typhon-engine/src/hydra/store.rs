@@ -4036,11 +4036,32 @@ impl Store {
     }
 
     pub fn list_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
-        let mut stmt = self.conn.prepare(
+        self.jobs_by("ORDER BY created_at DESC", limit)
+    }
+
+    /// The jobs still to end: the one under way first, then in the order they
+    /// are taken. The latest first would hide it behind a long queue.
+    pub fn list_active_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
+        self.jobs_by(
+            "WHERE state NOT IN ('done','failed','cancelled') ORDER BY state = 'queued', created_at",
+            limit,
+        )
+    }
+
+    /// The jobs that ended, the last to end first.
+    pub fn list_ended_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
+        self.jobs_by(
+            "WHERE state IN ('done','failed','cancelled') ORDER BY updated_at DESC",
+            limit,
+        )
+    }
+
+    fn jobs_by(&self, clauses: &str, limit: i64) -> anyhow::Result<Vec<Job>> {
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, type, state, info_hash, params, progress_bytes, total_bytes,
                     error, created_at, updated_at
-             FROM jobs ORDER BY created_at DESC LIMIT ?1",
-        )?;
+             FROM jobs {clauses} LIMIT ?1"
+        ))?;
         let rows = stmt
             .query_map([limit], |row| {
                 Ok(Job {
