@@ -156,7 +156,7 @@ find something missing.
 | WireGuard | todo | | |
 | IP filter and bans | doing | https://github.com/Kheopsian/Hydranos/pull/357 | |
 | Watched folders | doing | https://github.com/Kheopsian/Hydranos/pull/358 | |
-| Duplicate data | todo | | |
+| Duplicate data | doing | https://github.com/Kheopsian/Hydranos/pull/359 | `[dedup] path_collision` is still only in the file |
 
 ## Simple mode (parked)
 
