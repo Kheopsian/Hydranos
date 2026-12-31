@@ -64,6 +64,10 @@ struct Window {
     /// window doubles each round trip. Held at the floor until the first
     /// measure, a download spent its first half second at the floor's rate.
     opening: bool,
+    /// Blocks a second over the last few measures. One alone says little: a
+    /// peer whose line is shaped sends in bursts, and between two of them its
+    /// half second holds next to nothing.
+    rate: Option<f64>,
 }
 
 impl Window {
@@ -74,6 +78,7 @@ impl Window {
             since: None,
             blocks: 0,
             opening: true,
+            rate: None,
         }
     }
 
@@ -95,8 +100,9 @@ impl Window {
             return;
         }
         self.opening = false;
-        let a_second = (f64::from(self.blocks) / took.as_secs_f64()) as usize;
-        self.size = a_second.clamp(MAX_PIPELINE.min(self.cap), self.cap);
+        let a_second = f64::from(self.blocks) / took.as_secs_f64();
+        self.rate = Some(self.rate.map_or(a_second, |r| r + (a_second - r) / 8.0));
+        self.size = (a_second as usize).clamp(MAX_PIPELINE.min(self.cap), self.cap);
         self.since = Some(now);
         self.blocks = 0;
     }
@@ -182,6 +188,8 @@ pub struct DownloadState {
     pending_block_queue: VecDeque<(u32, u32, u32)>,
     /// How many requests `inflight` may hold.
     window: Window,
+    /// The `Window` rate the picker was last told.
+    told_rate: Option<u32>,
     /// The last piece started was already being fetched by another peer
     /// (endgame): every block asked ahead may come twice, so no more than
     /// `MAX_PIPELINE` are.
@@ -267,6 +275,7 @@ impl DownloadState {
             pending_block_queue: VecDeque::new(),
             window: Window::new(),
             shared: false,
+            told_rate: None,
             started: HashMap::new(),
             held_back: false,
             bad_pieces: 0,
@@ -810,6 +819,11 @@ impl DownloadState {
         let now = Instant::now();
         let source = self.addr.and_then(crate::peer::memory_source);
 
+        let rate = self.window.rate.map(|r| r as u32);
+        if let Some(rate) = rate.filter(|_| self.told_rate != rate) {
+            picker.set_rate(self.owner, rate);
+            self.told_rate = Some(rate);
+        }
         let widest = Self::widest_window(&picker);
         while self.inflight.len() < self.pipeline().min(widest) {
             // Drain queue first.
@@ -2952,6 +2966,42 @@ mod release_tests {
             a.get_requests();
         }
         assert!(!e.get_requests().is_empty(), "the four took it again");
+    }
+
+    /// Four slow peers on the last piece do not keep it from one that would
+    /// bring it sooner than they do together; from one no faster, they do.
+    #[test]
+    fn slow_fetchers_do_not_keep_the_last_piece_from_a_fast_peer() {
+        let t = torrent(1, 64 * BLOCK_SIZE);
+        let at_rate = |blocks_a_second: u32| {
+            let mut a = peer(&t);
+            a.on_reqq(500);
+            let now = Instant::now();
+            (1..blocks_a_second / 2).for_each(|_| a.window.delivered(now));
+            a.window.delivered(now + Duration::from_millis(500));
+            a
+        };
+        let mut held: Vec<_> = (0..4).map(|_| at_rate(20)).collect();
+        for a in &mut held {
+            assert!(!a.get_requests().is_empty());
+        }
+        assert!(at_rate(20).get_requests().is_empty(), "a fifth slow one");
+        assert!(peer(&t).get_requests().is_empty(), "one not measured yet");
+        // Between two bursts, then after a while with nothing to send.
+        let fast = || {
+            let mut a = at_rate(3000);
+            let now = Instant::now();
+            a.window.delivered(now + Duration::from_secs(1));
+            a.window.delivered(now + Duration::from_secs(9));
+            a
+        };
+        let mut first = fast();
+        assert!(!first.get_requests().is_empty(), "a fast one is asked");
+        assert!(
+            fast().get_requests().is_empty(),
+            "and no second one: it would bring the same blocks twice"
+        );
+        assert!(held.iter().all(|a| holds(&t, 0, a)), "nobody lost it");
     }
 
     /// The same with four peers that send a block of it now and again, which

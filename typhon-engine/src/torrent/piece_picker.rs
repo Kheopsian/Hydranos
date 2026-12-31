@@ -496,6 +496,8 @@ pub struct PiecePicker {
     /// a verdict can ban an address after the session that earned it has gone
     /// and is only recorded against a session still there to hear it.
     sessions: HashMap<Owner, Option<std::net::IpAddr>>,
+    /// Blocks a second each session was last measured at, whatever the piece.
+    rates: HashMap<Owner, u32>,
     /// Sessions proven to have sent a bad block. They end themselves.
     convicted: std::collections::HashSet<Owner>,
     /// Pieces we told peers we hold and no longer do, until they are held again
@@ -616,15 +618,32 @@ impl PendingPiece {
         self.owners.iter().any(|f| f.owner == owner)
     }
 
-    /// Are as many fetching it as may? Those that crawl do not count.
-    fn is_crowded(&self, now: std::time::Instant) -> bool {
-        self.owners.len() >= MAX_PIECE_OWNERS
-            && self
-                .owners
-                .iter()
-                .filter(|f| !f.crawls(now, CRAWL_GRACE))
-                .count()
-                >= MAX_PIECE_OWNERS
+    /// Are as many fetching it as may, for a peer that delivers `rate` blocks a
+    /// second? Those that crawl do not count, and slow ones do not keep out a
+    /// peer as fast as all of them together: a few would otherwise hold the end
+    /// of a download for as long as a large piece takes them. Each peer let in
+    /// that way at least doubles the total, so very few ever are. One whose
+    /// rate is not known yet keeps its place.
+    fn is_crowded(
+        &self,
+        now: std::time::Instant,
+        rate: Option<u32>,
+        rates: &HashMap<Owner, u32>,
+    ) -> bool {
+        if self.owners.len() < MAX_PIECE_OWNERS {
+            return false;
+        }
+        let (mut count, mut together) = (0, Some(0u64));
+        for f in self.owners.iter().filter(|f| !f.crawls(now, CRAWL_GRACE)) {
+            count += 1;
+            together = together
+                .zip(rates.get(&f.owner))
+                .map(|(sum, &r)| sum + u64::from(r));
+        }
+        count >= MAX_PIECE_OWNERS
+            && !rate
+                .zip(together)
+                .is_some_and(|(r, sum)| r > 0 && u64::from(r) >= sum)
     }
 
     /// On parole: does its one fetcher crawl? The time it is given doubles each
@@ -696,6 +715,7 @@ impl PiecePicker {
             parole: std::collections::HashSet::new(),
             failed: HashMap::new(),
             sessions: HashMap::new(),
+            rates: HashMap::new(),
             convicted: std::collections::HashSet::new(),
             lost: None,
             epoch: 0,
@@ -949,7 +969,8 @@ impl PiecePicker {
     /// even asked: stragglers must not be able to hold the end of a download.
     ///
     /// The endgame prefers the piece with the fewest owners and stops at
-    /// `MAX_PIECE_OWNERS`, not counting owners that crawl; a piece `owner` already holds, and a piece on
+    /// `MAX_PIECE_OWNERS`, not counting owners that crawl, unless `owner` is as
+    /// fast as all of them together; a piece `owner` already holds, and a piece on
     /// parole, are never handed out (an idle one is taken over by the free
     /// pass, see `held_back_from_pick`).
     pub fn pick_piece_for(&self, peer_has: &[u8], owner: Option<Owner>) -> Option<u32> {
@@ -1077,10 +1098,11 @@ impl PiecePicker {
         let mut best_count = 0u32;
         let mut rng = rand::thread_rng();
         let now = std::time::Instant::now();
+        let rate = owner.and_then(|o| self.rates.get(&o).copied());
 
         for (&piece, pp) in &self.pending {
             if self.have[piece as usize]
-                || pp.is_crowded(now)
+                || pp.is_crowded(now, rate, &self.rates)
                 || self.parole.contains(&piece)
                 || owner.is_some_and(|o| pp.has_owner(o))
                 || !peer_has_piece(peer_has, piece)
@@ -1544,9 +1566,15 @@ impl PiecePicker {
         self.convicted.contains(&owner)
     }
 
+    /// How many blocks a second this session delivers.
+    pub fn set_rate(&mut self, owner: Owner, blocks_a_second: u32) {
+        self.rates.insert(owner, blocks_a_second);
+    }
+
     /// The session is over: its address and verdict go with it.
     pub fn forget_owner(&mut self, owner: Owner) {
         self.sessions.remove(&owner);
+        self.rates.remove(&owner);
         self.convicted.remove(&owner);
     }
 
