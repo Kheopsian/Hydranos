@@ -4,6 +4,7 @@ import { count } from "../../../format";
 import { t } from "../../../i18n";
 import { held, toggled } from "../../../state/filters";
 import type { TorrentList } from "../../../state/list";
+import { isPrivate } from "../../../state/private";
 import { MarkIcon } from "../mark";
 import type { Choice, Group } from "./groups";
 import { TextInput } from "../../text-input";
@@ -61,7 +62,7 @@ export function Choices({ list, group, whole }: { list: TorrentList; group: Grou
   const { choices } = group;
   const all = whole || open.value;
   const wanted = find.value.trim().toLowerCase();
-  const found = all && wanted ? choices.filter((c) => c.name.toLowerCase().includes(wanted)) : choices;
+  const found = all && wanted ? choices.filter((c) => (isPrivate.value ? `${c.name}\n${c.value}` : c.name).toLowerCase().includes(wanted)) : choices;
   // One that is on never hides behind "Show all".
   const shown = all
     ? found
