@@ -4083,7 +4083,8 @@ impl Store {
 
     /// The failures of the last week that nothing newer settled: another job
     /// about the files of the same torrent (a move, to an engine or inside one),
-    /// or one of the same kind about the same torrent or tracker. Apart, since
+    /// or one of the same kind about the same torrent or tracker. One that was
+    /// cancelled settles nothing. Apart, since
     /// a drain that moves hundreds after a failure pushes it far down the ended.
     pub fn list_unsettled_jobs(&self, limit: i64) -> anyhow::Result<Vec<Job>> {
         let week_ago = now_secs() - 7 * 86_400;
@@ -4095,6 +4096,7 @@ impl Store {
                      SELECT 1 FROM jobs AS newer
                       WHERE newer.info_hash = jobs.info_hash
                         AND newer.created_at > jobs.created_at
+                        AND newer.state <> 'cancelled'
                         AND (newer.type = jobs.type
                              OR (newer.type IN ('graduate','move_data')
                                  AND jobs.type IN ('graduate','move_data')))

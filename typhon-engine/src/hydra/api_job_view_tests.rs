@@ -124,6 +124,8 @@ fn a_failure_is_listed_until_something_newer_settles_it() {
     // Sent to a node, or another tracker: they say nothing of these two.
     add("handoff", &hash, "film", "done", now - 300);
     add("tracker_rehost", "", "c -> d", "done", now - 300);
+    // Given up before anything moved.
+    add("graduate", &hash, "film", "cancelled", now - 200);
     assert_eq!(
         job_ids(store.list_unsettled_jobs(10).unwrap()),
         [host.clone(), moved]
