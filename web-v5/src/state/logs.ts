@@ -52,12 +52,16 @@ export function withLines(old: Log, fresh: readonly LogLine[]): Log {
   return { ...old, lines: [...old.lines, ...added].slice(-MOST), modules: modules.size > old.modules.length ? [...modules].sort() : old.modules };
 }
 
+const PERIOD_MS = { "": Infinity, "5m": 300_000, "1h": 3_600_000, "24h": 86_400_000 } as const;
 /** What was just read, after what was held when it follows from it: the page holds more than the daemon. */
-export function joined(old: Log | null, now: Log): Log {
+export function joined(old: Log | null, now: Log, since: LogFilter["since"] = ""): Log {
   const last = old?.lines.at(-1);
   // A daemon that restarted counts from 1 again: the time tells the two apart.
   if (!old || !last || old.of !== now.of || !now.lines.some((l) => l.seq === last.seq && l.ts === last.ts)) return now;
-  return { ...withLines(old, now.lines), modules: now.modules };
+  const { lines } = withLines(old, now.lines);
+  // Counted from the newest line: the clock of the daemon is not that of this device.
+  const oldest = Date.parse(now.lines.at(-1)?.ts ?? "") - PERIOD_MS[since];
+  return { ...old, lines: since ? lines.filter((l) => Date.parse(l.ts) >= oldest) : lines, modules: now.modules };
 }
 
 const AGAIN_MS = 3000;
@@ -90,7 +94,7 @@ export function followLog(filter: LogFilter, live: boolean): () => void {
     try {
       const got = await api<{ entries: LogLine[]; last_seq: number; modules: string[] }>(`/api/logs?${of}`);
       if (mine !== turn) return;
-      log.value = joined(log.value, { lines: got.entries, modules: got.modules, of });
+      log.value = joined(log.value, { lines: got.entries, modules: got.modules, of }, filter.since);
       logFailed.value = null;
       if (!live) return;
       await ensureSession();

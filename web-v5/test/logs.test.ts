@@ -95,6 +95,15 @@ test("read again, it keeps what the daemon holds no more", () => {
   expect(joined(null, old)).toBe(old);
 });
 
+test("what was held and is now older than the period goes", () => {
+  const at = (seq: number, ts: string) => ({ ...line(seq), ts });
+  const read = (...lines: LogLine[]) => ({ lines, modules: [], of: "since=5m" });
+  const old = read(at(1, "2026-12-31T14:20:00Z"), at(2, "2026-12-31T14:26:00Z"));
+  const now = read(at(2, "2026-12-31T14:26:00Z"), at(3, "2026-12-31T14:29:00Z"));
+  expect(joined(old, now, "5m").lines.map((l) => l.seq)).toEqual([2, 3]);
+  expect(joined(old, now).lines).toHaveLength(3);
+});
+
 test("lines of another filter do not stand for those that could not be read", async () => {
   followLog(NONE, false)();
   followLog(NONE, false);
