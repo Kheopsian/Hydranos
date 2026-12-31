@@ -29,8 +29,13 @@ test("what the daemon would refuse of a node is told before", () => {
   for (const name of [" ", "a/b", ".."]) expect(wrong({ name })).toBe("name");
   for (const url of ["", "10.0.0.3:8199", "nas:8199", "ftp://nas"]) expect(wrong({ url })).toBe("url");
   for (const url of ["http://localhost:8199", "https://127.0.0.1", "http://[::1]:8199"]) expect(wrong({ url })).toBe("loopback");
+  // Others can bear a name that only starts so.
+  expect(wrong({ url: "http://localhost.lan:8199" })).toBeNull();
   expect(wrong({ key: "" })).toBe("key");
-  expect(wrong({ key: "" }, node)).toBeNull();
+  expect(wrong({ key: "" }, { ...node, fingerprint: "" })).toBeNull();
+  // The daemon would keep the certificate and say nothing.
+  expect(wrong({ url: node.url }, node)).toBe("pinned");
+  expect(wrong({ url: "http://10.0.0.2:8199" }, node)).toBe("pinned_url");
   expect(wrong({ url: node.url, fingerprint: "ab:cd" })).toBe("fingerprint");
   expect(wrong({ url: node.url, fingerprint: PIN.toUpperCase().replace(/..(?!$)/g, "$&:") })).toBeNull();
 });
@@ -40,6 +45,8 @@ test("only what changed of a node is sent, and none is put in the place of anoth
   expect(sent).toEqual([]);
   await saveNode({ ...nodeDraft(node), url: "https://10.0.0.9:8199/", key: " k " }, node);
   expect(sent).toEqual([["PATCH", "/api/nodes/nas", { url: "https://10.0.0.9:8199", api_key: "k" }]]);
+  // The other changes would be saved before the name is refused.
+  await expect(saveNode({ ...nodeDraft(node), name: "nas", key: "x" }, { ...node, name: "old" })).rejects.toBeInstanceOf(NodeTaken);
   await expect(saveNode({ ...nodeDraft(node), key: "k" }, null)).rejects.toBeInstanceOf(NodeTaken);
   expect(sent).toHaveLength(1);
 });
@@ -58,6 +65,7 @@ test("versions and reasons", () => {
   expect(isOlder("dev", "4.14.0")).toBe(false);
   expect(problemOf("cle API refusee")).toBe("key");
   expect(problemOf("HTTP 502")).toBeNull();
+  expect(problemOf("nas is declared over cleartext http://: its API key ...")).toBe("cleartext");
 });
 
 test("an engine has a name and a port of its own, and comes with the restart", async () => {
@@ -68,10 +76,14 @@ test("an engine has a name and a port of its own, and comes with the restart", a
   expect([wrong({ i2p: true, sam: "router:7656" }), wrong({ i2p: true, sam: "127.0.0.1:7656" })]).toEqual(["sam", null]);
   await addEngine(draft);
   expect(sent[0]?.[2]).toEqual({ id: "vpn2", role: "hoard", listen_port: 16181, bind_interface: "wg0" });
-  await addEngine({ ...draft, id: "dark", i2p: true, sam: "127.0.0.1:7656" });
-  expect(sent[1]?.[2]).toEqual({ id: "dark", role: "hoard", listen_port: 16181, i2p_sam: "127.0.0.1:7656" });
+  // Neither is known to the daemon before it starts again.
+  expect([wrong({}), wrong({ id: "other" })]).toEqual(["taken", "port_taken"]);
+  await addEngine({ ...draft, id: "dark", port: "16182", i2p: true, sam: "127.0.0.1:7656" });
+  expect(sent[1]?.[2]).toEqual({ id: "dark", role: "hoard", listen_port: 16182, i2p_sam: "127.0.0.1:7656" });
   await removeEngine("vpn1");
-  expect(stillWaiting(here)).toEqual({ added: ["vpn2", "dark"], removed: ["vpn1"] });
+  expect(stillWaiting(here)).toEqual({ added: [{ id: "vpn2", port: 16181 }, { id: "dark", port: 16182 }], removed: ["vpn1"] });
+  await removeEngine("dark");
+  expect(stillWaiting(here).added).toHaveLength(1);
   // It restarted.
-  expect(stillWaiting([engine("vpn2", 1), engine("dark", 2)])).toEqual({ added: [], removed: [] });
+  expect(stillWaiting([engine("vpn2", 1)])).toEqual({ added: [], removed: [] });
 });

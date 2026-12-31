@@ -6,24 +6,18 @@ import { status } from "../../api/stream";
 import { count } from "../../format";
 import { t } from "../../i18n";
 import { every } from "../../state/drain";
-import { isOlder, type Node, nodes, openNode, problemOf, readNodes } from "../../state/nodes";
+import { isOlder, type Node, nodes, openNode, readNodes } from "../../state/nodes";
 import { nodesUnread } from "../../state/send";
+import { BUTTON } from "../../ui/button";
 import { useSaving } from "../../ui/saving";
 import { useUnsaved } from "../../ui/unsaved";
 import { Engines } from "./engines";
 import { EnrolDialog, RemoveNode, RotateDialog } from "./dialogs";
 import { NodeForm } from "./form";
+import { problemWords } from "./words";
 
-export const BUTTON =
-  "h-11 shrink-0 cursor-pointer rounded-lg border border-line-strong px-3 text-[0.8125rem] font-semibold hover:bg-raised aria-disabled:cursor-default aria-disabled:opacity-60 md:h-8.5";
 /** Each node is asked each time, and one that is down takes seconds. */
 const LOOK_MS = 30_000;
-
-/** Why a node does not answer, and what to do about it. */
-export function problemWords(error: string | undefined): string {
-  const known = problemOf(error ?? "");
-  return known ? t(`nodes.problem_${known}`) : t("nodes.problem_else", { reason: error || t("nodes.no_reason") });
-}
 
 export function Nodes() {
   useEffect(() => every(readNodes, LOOK_MS), []);

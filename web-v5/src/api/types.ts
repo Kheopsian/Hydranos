@@ -24,6 +24,7 @@ export interface Engine {
   bind_interface?: string;
   enable_ipv6?: boolean;
   i2p_connected?: boolean;
+  i2p_sam?: string;
   listening: boolean;
   stats: EngineStats;
   /** The two sides of the lifetime ratio, null until first measured. */

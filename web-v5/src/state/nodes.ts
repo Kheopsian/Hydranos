@@ -1,23 +1,23 @@
-import { signal } from "@preact/signals";
-import { api, ApiError, ensureSession } from "../api/client";
-import { status } from "../api/stream";
+import { effect, signal } from "@preact/signals";
+import { api, ApiError, ensureSession, send } from "../api/client";
 import type { Engine, Role } from "../api/types";
-import { type Node, nodes, readNodes } from "./send";
+import { t } from "../i18n";
+import { type Node, nodes, readNodes, readNodesAgain } from "./send";
 
-const send = <T = unknown>(method: string, path: string, body?: unknown) =>
-  api<T>(path, {
-    method,
-    ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  });
-/** What is read again after a change is from after it: a read that is under way may not be. */
+/** The list is read again, but nobody waits for it: a node that is down takes seconds. */
 async function changing<T>(change: Promise<T>): Promise<T> {
   try {
     return await change;
   } finally {
-    await readNodes();
-    void readNodes();
+    void readNodesAgain();
   }
 }
+/** Until it is read again. */
+const inList = (name: string, now: Node | null) => {
+  const all = nodes.value ?? [];
+  const at = all.findIndex((n) => n.name === name);
+  nodes.value = now ? (at < 0 ? [...all, now] : all.with(at, now)) : all.filter((n) => n.name !== name);
+};
 
 // ---- Other nodes
 
@@ -31,7 +31,7 @@ export interface NodeDraft {
 }
 export const nodeDraft = (node: Node | null): NodeDraft => ({ name: node?.name ?? "", url: node?.url ?? "", key: "", fingerprint: node?.fingerprint ?? "" });
 
-export type NodeWrong = "name" | "url" | "loopback" | "key" | "fingerprint";
+export type NodeWrong = "name" | "url" | "loopback" | "key" | "fingerprint" | "pinned" | "pinned_url";
 const tidy = (url: string) => url.trim().replace(/\/+$/, "");
 export const isSecure = (url: string) => /^https:/i.test(url.trim());
 /** The first thing the daemon would refuse. */
@@ -40,8 +40,11 @@ export function wrongNode(draft: NodeDraft, was: Node | null): NodeWrong | null 
   if (!name.trim() || name.includes("/") || name.includes("..")) return "name";
   const url = URL.canParse(tidy(draft.url)) ? new URL(tidy(draft.url)) : null;
   if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) return "url";
-  if (tidy(draft.url) !== was?.url && /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url.hostname)) return "loopback";
+  if (tidy(draft.url) !== was?.url && /^(localhost|127\.[\d.]+|\[::1?\]|0\.0\.0\.0)\.?$/i.test(url.hostname)) return "loopback";
   if (!was && !key.trim()) return "key";
+  // The daemon keeps a node to the certificate it was given with.
+  if (was?.fingerprint && !isSecure(draft.url)) return "pinned_url";
+  if (was?.fingerprint && !fingerprint.trim()) return "pinned";
   if (isSecure(draft.url) && fingerprint.trim() && !/^[\da-f]{64}$/i.test(fingerprint.replace(/[\s:]/g, ""))) return "fingerprint";
   return null;
 }
@@ -52,10 +55,11 @@ const pinOf = (draft: NodeDraft) => (isSecure(draft.url) ? draft.fingerprint.rep
 /** The daemon asks the node before it saves a new address or key. */
 export async function saveNode(draft: NodeDraft, was: Node | null): Promise<string> {
   const [name, url, api_key, fingerprint] = [draft.name.trim(), tidy(draft.url), draft.key.trim(), pinOf(draft)];
+  // Read again: it can have been declared elsewhere.
+  if (name !== was?.name && (await api<Node[]>("/api/nodes")).some((n) => n.name === name)) throw new NodeTaken();
   if (!was) {
-    // Read again: it can have been declared elsewhere.
-    if ((await api<Node[]>("/api/nodes")).some((n) => n.name === name)) throw new NodeTaken();
     await changing(send("POST", "/api/nodes", { name, url, api_key, ...(fingerprint && { fingerprint }) }));
+    inList(name, { name, url, enabled: true, fingerprint, health: { online: true } });
     return name;
   }
   const body = {
@@ -64,12 +68,19 @@ export async function saveNode(draft: NodeDraft, was: Node | null): Promise<stri
     ...(api_key && { api_key }),
     ...(fingerprint && fingerprint !== was.fingerprint && { fingerprint }),
   };
-  if (Object.keys(body).length) await changing(send("PATCH", at(was.name), body));
+  if (!Object.keys(body).length) return name;
+  await changing(send("PATCH", at(was.name), body));
+  const now = nodes.value?.find((n) => n.name === was.name) ?? was;
+  // A new address or key was tried before it was taken.
+  inList(was.name, { ...now, name, url, fingerprint: fingerprint || now.fingerprint, health: body.url || body.api_key ? { ...now.health, online: true } : now.health });
   return name;
 }
 export const testNode = (draft: NodeDraft) =>
   send<Node["health"]>("POST", "/api/nodes/test", { url: tidy(draft.url), api_key: draft.key.trim(), fingerprint: pinOf(draft) });
-export const removeNode = (name: string) => changing(send("DELETE", at(name)));
+export async function removeNode(name: string): Promise<void> {
+  await changing(send("DELETE", at(name)));
+  inList(name, null);
+}
 /** The new key, told once. It is told too when this one could not store it: it must not be lost. */
 export async function rotateKey(name: string): Promise<{ key: string; problem?: string }> {
   try {
@@ -83,10 +94,20 @@ export async function rotateKey(name: string): Promise<{ key: string; problem?: 
 }
 /** One line to run on a new machine, good for one use. */
 export const enrol = () => send<{ command: string; expires_at: number }>("POST", "/api/nodes/enrol");
-/** Its own interface, signed in: the page that is asked for needs a session here. */
+/** Its own interface, signed in. */
 export async function openNode(name: string): Promise<void> {
-  await ensureSession();
-  window.open(`/node/${encodeURIComponent(name)}/open`, "_blank", "noopener");
+  // Now: a browser stops a window that comes later than the click.
+  const tab = window.open("", "_blank");
+  if (!tab) throw new Error(t("nodes.tab_blocked"));
+  tab.opener = null;
+  try {
+    // The page that sends it there needs a session.
+    await ensureSession();
+    tab.location.replace(`/node/${encodeURIComponent(name)}/open`);
+  } catch (e) {
+    tab.close();
+    throw e;
+  }
 }
 
 /** What stands in the way, among what the daemon answers in fixed words. */
@@ -99,8 +120,8 @@ const PROBLEMS = {
   "reponse trop grosse": "answer",
   "reponse non-Hydra": "answer",
 } as const;
-export type Problem = (typeof PROBLEMS)[keyof typeof PROBLEMS];
-export const problemOf = (error: string): Problem | null => PROBLEMS[error as keyof typeof PROBLEMS] ?? null;
+export type Problem = (typeof PROBLEMS)[keyof typeof PROBLEMS] | "cleartext";
+export const problemOf = (error: string): Problem | null => PROBLEMS[error as keyof typeof PROBLEMS] ?? (error.includes("cleartext http://") ? "cleartext" : null);
 
 /** Whether a version is before another. What is no version is not. */
 export function isOlder(version: string, than: string): boolean {
@@ -115,12 +136,33 @@ export { type Node, nodes, readNodes };
 // ---- The engines of this one
 
 /** Engines are made when the daemon starts: what was asked for since then. */
-export const waiting = signal<{ added: readonly string[]; removed: readonly string[] }>({ added: [], removed: [] });
+export interface Waiting {
+  added: readonly { id: string; port: number }[];
+  removed: readonly string[];
+}
+const KEPT = "hydranos.engines_waiting";
+const NONE_WAIT: Waiting = { added: [], removed: [] };
+function kept(): Waiting {
+  try {
+    return { ...NONE_WAIT, ...(JSON.parse(sessionStorage.getItem(KEPT) ?? "{}") as Partial<Waiting>) };
+  } catch {
+    return NONE_WAIT;
+  }
+}
+export const waiting = signal<Waiting>(kept());
+/** The daemon does not tell of them, so a page that is loaded again has to know. */
+effect(() => {
+  try {
+    sessionStorage.setItem(KEPT, JSON.stringify(waiting.value));
+  } catch {
+    // No storage: they are known until then.
+  }
+});
 /** What is left to come with the next start. */
-export function stillWaiting(engines: readonly Engine[]) {
+export function stillWaiting(engines: readonly Engine[]): Waiting {
   const has = (id: string) => engines.some((e) => e.id === id);
   const { added, removed } = waiting.value;
-  return { added: added.filter((id) => !has(id)), removed: removed.filter(has) };
+  return { added: added.filter(({ id }) => !has(id)), removed: removed.filter(has) };
 }
 
 export interface EngineDraft {
@@ -135,9 +177,9 @@ export type EngineWrong = "id" | "taken" | "port" | "port_taken" | "sam";
 export function wrongEngine(draft: EngineDraft, engines: readonly Engine[]): EngineWrong | null {
   const { id, port, i2p, sam } = draft;
   if (!/^[a-z\d_-]+$/i.test(id.trim())) return "id";
-  if (engines.some((e) => e.id === id.trim()) || waiting.value.added.includes(id.trim())) return "taken";
+  if ([...engines, ...waiting.value.added].some((e) => e.id === id.trim())) return "taken";
   if (!/^\d{1,5}$/.test(port.trim()) || Number(port) < 1 || Number(port) > 65535) return "port";
-  if (engines.some((e) => e.listen_port === Number(port))) return "port_taken";
+  if (engines.some((e) => e.listen_port === Number(port)) || waiting.value.added.some((e) => e.port === Number(port))) return "port_taken";
   return i2p && !/^(\d{1,3}(\.\d{1,3}){3}|\[[\da-f:]+\]):\d+$/i.test(sam.trim()) ? "sam" : null;
 }
 export async function addEngine(draft: EngineDraft): Promise<void> {
@@ -149,22 +191,21 @@ export async function addEngine(draft: EngineDraft): Promise<void> {
     ...(draft.i2p ? { i2p_sam: draft.sam.trim() } : draft.interface && { bind_interface: draft.interface }),
   });
   const { added, removed } = waiting.value;
-  waiting.value = { added: [...added, id], removed: removed.filter((x) => x !== id) };
+  waiting.value = { added: [...added, { id, port: Number(draft.port) }], removed: removed.filter((x) => x !== id) };
 }
 export async function removeEngine(id: string): Promise<void> {
   await send("DELETE", `/api/engines/${encodeURIComponent(id)}`);
   const { added, removed } = waiting.value;
-  waiting.value = { added: added.filter((x) => x !== id), removed: [...removed, id] };
+  waiting.value = { added: added.filter((x) => x.id !== id), removed: [...removed, id] };
 }
-/** The network interfaces that are up, and why an engine cannot be kept to one here. */
-export async function readInterfaces(): Promise<{ names: string[]; refused: string }> {
+/** The network interfaces that are up, and whether an engine can be kept to one here. */
+export async function readInterfaces(): Promise<{ names: string[]; bindable: boolean }> {
   const [{ interfaces }, mode] = await Promise.all([
     api<{ interfaces: { name: string }[] }>("/api/network/interfaces"),
-    api<{ bind_interface?: { supported: boolean; reason: string | null } }>("/api/network/mode"),
+    api<{ bind_interface?: { supported: boolean } }>("/api/network/mode"),
   ]);
-  return { names: interfaces.map((i) => i.name), refused: mode.bind_interface?.supported === false ? (mode.bind_interface.reason ?? "") || "-" : "" };
+  return { names: interfaces.map((i) => i.name), bindable: mode.bind_interface?.supported !== false };
 }
 export const restart = () => send("POST", "/api/restart");
 /** An engine whose way out cannot be read in the file is kept off the network. */
 export const NO_WAY_OUT = "unreadable/key";
-export const enginesHere = () => status.value?.engines ?? [];

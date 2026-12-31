@@ -1,5 +1,5 @@
 import { signal } from "@preact/signals";
-import { api } from "../api/client";
+import { api, send as ask } from "../api/client";
 import { inOrder } from "./order";
 import type { RssRule } from "./rss-rules";
 
@@ -63,11 +63,7 @@ export async function readRss(): Promise<void> {
   }
 }
 
-export const send = <T = unknown>(method: string, path: string, body?: unknown) =>
-  api<T>(`/api/rss/${path}`, {
-    method,
-    ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  });
+export const send = <T = unknown>(method: string, path: string, body?: unknown) => ask<T>(method, `/api/rss/${path}`, body);
 /** What is read again after a change is from after it, even when the change was refused halfway. */
 export async function changing<T>(change: Promise<T>): Promise<T> {
   try {

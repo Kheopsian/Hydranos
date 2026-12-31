@@ -1,17 +1,17 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useId } from "preact/hooks";
+import { useEffect, useId, useRef } from "preact/hooks";
 import { status } from "../../api/stream";
 import type { Engine, Role } from "../../api/types";
 import { count, NONE, speed } from "../../format";
 import { t } from "../../i18n";
 import { addEngine, type EngineDraft, type EngineWrong, NO_WAY_OUT, readInterfaces, removeEngine, stillWaiting, wrongEngine } from "../../state/nodes";
+import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { TextInput } from "../../ui/text-input";
 import { PICK } from "../../ui/value-fields";
 import { RemoveEngine, RestartDialog } from "./dialogs";
-import { BUTTON } from "./index";
 
 const nameOf = (id: string) => (id === "race" || id === "hoard" ? t(`nav.${id}`) : id);
 
@@ -21,24 +21,31 @@ export function Engines() {
   const asking = useSignal<"add" | "restart" | { remove: string } | null>(null);
   const asked = asking.value;
   const { added, removed } = stillWaiting(engines ?? []);
+  const add = useRef<HTMLButtonElement>(null);
   return (
     <>
       <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 class="text-base font-semibold">{t("nodes.this")}</h2>
         <p class="min-w-0 flex-1 text-[0.8125rem] text-muted">{engines && t("nodes.engines", { count: engines.length, n: count(engines.length) })}</p>
         {engines && (
-          <button type="button" data-engine-new onClick={() => (asking.value = "add")} class={BUTTON}>
+          <button type="button" ref={add} onClick={() => (asking.value = "add")} class={BUTTON}>
             {t("nodes.add_engine")}
           </button>
         )}
       </header>
       {(added.length > 0 || removed.length > 0) && (
         <div role="status" class="flex flex-wrap items-center gap-3 rounded-lg bg-raised px-4 py-2.5 text-[0.8125rem]">
-          <p class="min-w-0 flex-1 basis-60">
-            {[added.length > 0 && t("nodes.waits_add", { names: added.join(", ") }), removed.length > 0 && t("nodes.waits_remove", { names: removed.join(", ") })]
-              .filter(Boolean)
-              .join(" ")}
-          </p>
+          <div class="min-w-0 flex-1 basis-60">
+            {added.map(({ id, port }) => (
+              <p key={id} class="wrap-anywhere">
+                {t("nodes.waits_add", { name: id, port: String(port) })}{" "}
+                <button type="button" aria-label={t("nodes.remove_engine", { name: id })} onClick={() => (asking.value = { remove: id })} class="cursor-pointer py-2.5 font-semibold text-accent hover:underline md:py-0">
+                  {t("nodes.remove_do")}
+                </button>
+              </p>
+            ))}
+            {removed.length > 0 && <p class="wrap-anywhere">{t("nodes.waits_remove", { names: removed.join(", ") })}</p>}
+          </div>
           <button type="button" onClick={() => (asking.value = "restart")} class={BUTTON}>
             {t("nodes.restart")}
           </button>
@@ -58,7 +65,12 @@ export function Engines() {
       ) : asked === "restart" ? (
         <RestartDialog onClose={() => (asking.value = null)} />
       ) : (
-        asked && <RemoveEngine id={asked.remove} onAct={() => removeEngine(asked.remove)} onClose={() => (asking.value = null)} />
+        asked && <RemoveEngine id={asked.remove} onAct={() => removeEngine(asked.remove)}
+            onClose={(done) => {
+              asking.value = null;
+              // Its button is gone.
+              if (done) setTimeout(() => add.current?.focus());
+            }} />
       )}
     </>
   );
@@ -75,7 +87,7 @@ function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean;
     [t("header.upload"), speed(stats.upload_rate)],
     [t("nodes.peers"), count(stats.peers)],
     ...(i2p
-      ? ([[t("nodes.network"), "I2P"]] as [string, string][])
+      ? ([[t("nodes.network"), "I2P"], [t("nodes.sam"), engine.i2p_sam || NONE]] as [string, string][])
       : ([
           [t("nodes.port"), listen_port ? String(listen_port) : NONE],
           [t("nodes.interface"), lost ? t("nodes.interface_lost") : bind_interface || t("nodes.interface_any")],
@@ -91,25 +103,24 @@ function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean;
         <span class="text-muted tabular-nums">{t("nodes.torrents", { count: stats.torrents, n: count(stats.torrents) })}</span>
         <span class={`ml-auto ${up ? "text-muted" : "text-bad"}`}>{t(i2p ? (up ? "nodes.i2p_up" : "nodes.i2p_down") : up ? "nodes.listening" : "nodes.not_listening")}</span>
       </div>
-      <dl class="flex flex-wrap gap-x-4 gap-y-2 pt-2.5 wide:gap-x-3 full:gap-x-5">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+      <dl class="flex min-w-0 flex-wrap gap-x-4 gap-y-2 pt-2.5 wide:gap-x-3 full:gap-x-5">
         {facts.map(([label, value]) => (
           <div key={label} class="flex flex-col">
             <dt class="text-xs text-muted">{label}</dt>
             <dd class="font-semibold tabular-nums wrap-anywhere">{value}</dd>
           </div>
         ))}
-        {!own && (
-          <div class="ml-auto self-end">
-            {leaving ? (
-              <span class="text-muted">{t("nodes.leaving")}</span>
-            ) : (
-              <button type="button" aria-label={t("nodes.remove_engine", { name: id })} onClick={onRemove} class={BUTTON}>
-                {t("nodes.remove_do")}
-              </button>
-            )}
-          </div>
-        )}
       </dl>
+      {!own &&
+        (leaving ? (
+          <span class="ml-auto text-muted">{t("nodes.leaving")}</span>
+        ) : (
+          <button type="button" aria-label={t("nodes.remove_engine", { name: id })} onClick={onRemove} class={`ml-auto ${BUTTON}`}>
+            {t("nodes.remove_do")}
+          </button>
+        ))}
+      </div>
     </li>
   );
 }
@@ -119,12 +130,16 @@ function AddEngine({ engines, onClose }: { engines: readonly Engine[]; onClose: 
   const draft = useSignal<EngineDraft>({ id: "", role: "hoard", port: "", interface: "", i2p: false, sam: "" });
   const tried = useSignal(false);
   const { busy, failed, reason, run } = useSaving();
-  const net = useSignal<{ names: string[]; refused: string } | null>(null);
-  useEffect(() => void readInterfaces().then((got) => (net.value = got), () => {}), []);
+  const net = useSignal<{ names: string[]; bindable: boolean } | null>(null);
+  const reading = useSaving();
+  const read = () => void reading.run(async () => (net.value = await readInterfaces()));
+  useEffect(read, []);
   const d = draft.value;
   const wrong = tried.value ? wrongEngine(d, engines) : null;
   const put = (part: Partial<EngineDraft>) => (draft.value = { ...draft.value, ...part });
   const save = async () => {
+    // Without the interfaces, nobody could choose the way out.
+    if (!d.i2p && reading.busy.value) return;
     tried.value = true;
     const first = wrongEngine(draft.value, engines);
     if (first) return document.getElementById(`${id}-${FIELD_OF[first]}`)?.focus();
@@ -154,7 +169,7 @@ function AddEngine({ engines, onClose }: { engines: readonly Engine[]; onClose: 
           <DialogButton tone="plain" onClick={onClose}>
             {t("common.cancel")}
           </DialogButton>
-          <DialogButton tone="main" busy={busy.value} onClick={() => void save()}>
+          <DialogButton tone="main" busy={busy.value || (!d.i2p && reading.busy.value)} onClick={() => void save()}>
             {t("nodes.add_do")}
           </DialogButton>
         </>
@@ -193,16 +208,16 @@ function AddEngine({ engines, onClose }: { engines: readonly Engine[]; onClose: 
             : row(
                 "interface",
                 t("nodes.interface"),
-                net.value?.refused ? t("nodes.interface_linux") : t("nodes.interface_hint"),
+                t(reading.failed.value ? "nodes.interface_unread" : net.value?.bindable === false ? "nodes.interface_linux" : "nodes.interface_hint"),
                 <select
                   id={`${id}-interface`}
                   aria-describedby={`${id}-interface-hint`}
-                  disabled={!net.value || !!net.value.refused}
+                  disabled={!net.value?.bindable}
                   value={d.interface}
                   onChange={(e) => put({ interface: e.currentTarget.value })}
                   class={`${PICK} w-full disabled:opacity-60`}
                 >
-                  <option value="">{t("nodes.interface_any")}</option>
+                  <option value="">{t("nodes.interface_role", { role: t(d.role === "race" ? "nav.race" : "nav.hoard") })}</option>
                   {net.value?.names.map((name) => (
                     <option key={name} value={name}>
                       {name}
@@ -212,6 +227,11 @@ function AddEngine({ engines, onClose }: { engines: readonly Engine[]; onClose: 
               )}
           {row("port", t("nodes.port"), t("nodes.port_hint"), <TextInput {...field("port")} decimal value={d.port} onInput={(port) => put({ port })} class="w-28 text-right tabular-nums" />)}
         </div>
+        {reading.failed.value && !d.i2p && (
+          <button type="button" onClick={read} class="cursor-pointer self-start py-1 font-semibold text-accent hover:underline">
+            {t("nodes.interface_retry")}
+          </button>
+        )}
         {failed.value && (
           <p role="alert" class="text-bad wrap-anywhere">
             {t("nodes.not_added", { reason: reason.value })}

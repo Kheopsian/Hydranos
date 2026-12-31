@@ -1,15 +1,18 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useId, useRef } from "preact/hooks";
+import { useEffect, useId, useRef } from "preact/hooks";
 import { count } from "../../format";
 import { t } from "../../i18n";
-import { isSecure, type Node, type NodeDraft, nodeDraft, NodeTaken, type NodeWrong, problemOf, saveNode, testNode, wrongNode } from "../../state/nodes";
+import { isSecure, type Node, type NodeDraft, nodeDraft, nodes, NodeTaken, type NodeWrong, problemOf, saveNode, testNode, wrongNode } from "../../state/nodes";
 import { phone } from "../../state/screen";
+import { BUTTON } from "../../ui/button";
 import { DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
 import { Side } from "../../ui/side";
 import { TextInput } from "../../ui/text-input";
-import { BUTTON, problemWords } from "./index";
+import { problemWords } from "./words";
+
+const FIELD_OF: Record<NodeWrong, keyof NodeDraft> = { name: "name", url: "url", loopback: "url", pinned_url: "url", key: "key", fingerprint: "fingerprint", pinned: "fingerprint" };
 
 /** Declares a node, or changes how it is reached. */
 export function NodeForm(props: {
@@ -26,48 +29,52 @@ export function NodeForm(props: {
   start.current ??= nodeDraft(node);
   const draft = useSignal(start.current);
   /** The one the form was opened for: `node` moves with each read. */
-  const was = useRef(node).current;
+  const was = useRef(node);
+  const closed = useRef(false);
+  useEffect(() => () => void (closed.current = true), []);
   const tried = useSignal(false);
   const saving = useSaving();
   const testing = useSaving();
   const tested = useSignal<{ of: string; found: Node["health"] } | null>(null);
   const d = draft.value;
   const now = JSON.stringify([d.url, d.key, d.fingerprint]);
-  const wrong = tried.value ? wrongNode(d, was) : null;
+  const wrong = tried.value ? wrongNode(d, was.current) : null;
+  const badField = wrong && FIELD_OF[wrong];
   const put = (part: Partial<NodeDraft>) => {
     draft.value = { ...draft.value, ...part };
     saving.failed.value = testing.failed.value = false;
     props.onChanged(JSON.stringify(draft.value) !== JSON.stringify(start.current));
   };
-  const sound = (first = wrongNode(d, was)) => {
+  const sound = (first = wrongNode(d, was.current)) => {
     if (!first) return true;
     tried.value = true;
-    document.getElementById(`${id}-${first === "loopback" ? "url" : first}`)?.focus();
+    document.getElementById(`${id}-${FIELD_OF[first]}`)?.focus();
     return false;
   };
   const test = async () => {
     // Its name says nothing to it.
-    if (sound(wrongNode({ ...d, name: "-" }, was))) await testing.run(async () => (tested.value = { of: now, found: await testNode(draft.value) }));
+    if (sound(wrongNode({ ...d, name: "-" }, was.current))) await testing.run(async () => (tested.value = { of: now, found: await testNode(draft.value) }));
   };
   const save = async () => {
     if (!sound()) return;
     let name = "";
+    const sent = draft.value;
     const done = await saving.run(async () => {
       try {
-        name = await saveNode(draft.value, was);
+        name = await saveNode(sent, was.current);
       } catch (e) {
         if (e instanceof NodeTaken) throw new Error(t("nodes.taken"));
         throw e instanceof Error && problemOf(e.message) ? new Error(problemWords(e.message)) : e;
       }
     });
-    if (done) props.onSaved(name);
+    if (!done || closed.current) return;
+    if (draft.value === sent) return props.onSaved(name);
+    // Something was typed meanwhile: that is still to be saved.
+    start.current = { ...sent, name, key: "" };
+    was.current = nodes.value?.find((n) => n.name === name) ?? null;
+    put({ key: draft.value.key === sent.key ? "" : draft.value.key });
   };
-  const field = (name: NodeWrong, hint: string) => (
-    <p id={`${id}-${name}-hint`} class={`pt-1 text-xs ${wrong === name || (name === "url" && wrong === "loopback") ? "text-bad" : "text-muted"}`}>
-      {wrong === name ? t(`nodes.wrong_${name}`) : name === "url" && wrong === "loopback" ? t("nodes.wrong_loopback") : hint}
-    </p>
-  );
-  const input = (name: "name" | "url" | "key" | "fingerprint", label: string, hint: string, placeholder?: string) => (
+  const input = (name: keyof NodeDraft, label: string, hint: string, placeholder?: string) => (
     <div>
       <label for={`${id}-${name}`} class="mb-1 block font-semibold">
         {label}
@@ -76,11 +83,13 @@ export function NodeForm(props: {
         id={`${id}-${name}`}
         value={d[name]}
         placeholder={placeholder}
-        invalid={wrong === name || (name === "url" && wrong === "loopback")}
+        invalid={badField === name}
         describedby={`${id}-${name}-hint`}
         onInput={(value) => put({ [name]: value })}
       />
-      {field(name, hint)}
+      <p id={`${id}-${name}-hint`} class={`pt-1 text-xs ${badField === name ? "text-bad" : "text-muted"}`}>
+        {wrong && badField === name ? t(`nodes.wrong_${wrong}`) : hint}
+      </p>
     </div>
   );
   const found = tested.value?.of === now ? tested.value.found : null;
@@ -88,7 +97,7 @@ export function NodeForm(props: {
   return (
     <Side
       form={!node}
-      title={was?.name ?? t("nodes.connect_title")}
+      title={was.current?.name ?? t("nodes.connect_title")}
       onClose={props.onLeave}
       footer={
         <>
@@ -127,7 +136,7 @@ export function NodeForm(props: {
         {input("name", t("cat.name"), t("nodes.name_hint"))}
         {input("url", t("nodes.url"), t("nodes.url_hint"), "https://10.0.0.2:8199")}
         {input("key", t("nodes.key"), t(node ? "nodes.key_hint_kept" : "nodes.key_hint"), node ? t("nodes.key_kept") : undefined)}
-        {isSecure(d.url) && input("fingerprint", t("nodes.fingerprint"), t(was?.fingerprint ? "nodes.fingerprint_hint_kept" : "nodes.fingerprint_hint"))}
+        {isSecure(d.url) && input("fingerprint", t("nodes.fingerprint"), t(was.current?.fingerprint ? "nodes.fingerprint_hint_kept" : "nodes.fingerprint_hint"))}
         {/* The key it has is not known here: without one there is nothing to test with, and saving tests too. */}
         {d.key.trim() && (
           <div class="flex flex-wrap items-center gap-3">

@@ -33,6 +33,8 @@ export function readNodes(): Promise<void> {
     .finally(() => (reading = null));
   return reading;
 }
+/** A read that starts after now, for what has just changed. */
+export const readNodesAgain = () => (reading ? reading.then(readNodes) : readNodes());
 
 /** With one engine and no node, there is nothing to choose. */
 export const elsewhere = (engines: readonly Engine[]) =>

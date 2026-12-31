@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { moment } from "../../format";
 import { t } from "../../i18n";
 import { enrol, type Node, removeNode, restart, rotateKey } from "../../state/nodes";
@@ -11,8 +11,11 @@ import { useSaving } from "../../ui/saving";
 /** A text to take elsewhere. It can be selected by hand where copying is not let. */
 function Taken({ text }: { text: string }) {
   const copied = useSignal<boolean | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // What had the focus asked for it, and is gone.
+  useEffect(() => box.current?.querySelector("button")?.focus(), []);
   return (
-    <div class="pt-3">
+    <div ref={box} class="pt-3">
       <pre class="max-h-60 overflow-y-auto rounded-lg border border-line bg-page p-3 text-xs whitespace-pre-wrap select-all wrap-anywhere">{text}</pre>
       <div class="flex items-center gap-3 pt-3">
         <DialogButton tone="main" onClick={async () => (copied.value = await copy(text))}>
@@ -63,21 +66,23 @@ export function RotateDialog({ node, onClose }: { node: Node; onClose: () => voi
   const got = useSignal<{ key: string; problem?: string } | null>(null);
   const { busy, failed, reason, run } = useSaving();
   const { name } = node;
+  // The new key is told once: whoever asked has to see it.
+  const close = () => !busy.value && onClose();
   if (got.value)
     return (
       <Dialog title={t("nodes.new_key", { name })} onClose={onClose}>
         <p>{t("nodes.new_key_body")}</p>
-        {got.value.problem && <Problem>{got.value.problem}</Problem>}
+        {got.value.problem && <Problem>{t("nodes.new_key_unkept", { reason: got.value.problem })}</Problem>}
         <Taken text={got.value.key} />
       </Dialog>
     );
   return (
     <Dialog
       title={t("nodes.rotate_title", { name })}
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
-          <DialogButton tone="plain" autofocus onClick={onClose}>
+          <DialogButton tone="plain" autofocus busy={busy.value} onClick={close}>
             {t("common.cancel")}
           </DialogButton>
           <DialogButton tone="main" busy={busy.value} onClick={() => void run(async () => (got.value = await rotateKey(name)))}>
@@ -95,13 +100,15 @@ export function RotateDialog({ node, onClose }: { node: Node; onClose: () => voi
 /** Asks first, and stays open with the reason when it is refused. */
 function Ask(props: { title: string; body: string; act: string; danger?: boolean; onAct: () => Promise<unknown>; onClose: (done: boolean) => void }) {
   const { busy, failed, reason, run } = useSaving();
+  // What it does afterwards is about the page as it was asked from.
+  const close = () => !busy.value && props.onClose(false);
   return (
     <Dialog
       title={props.title}
-      onClose={() => props.onClose(false)}
+      onClose={close}
       footer={
         <>
-          <DialogButton tone="plain" autofocus onClick={() => props.onClose(false)}>
+          <DialogButton tone="plain" autofocus busy={busy.value} onClick={close}>
             {t("common.cancel")}
           </DialogButton>
           <DialogButton tone={props.danger ? "danger" : "main"} busy={busy.value} onClick={async () => (await run(props.onAct)) && props.onClose(true)}>
