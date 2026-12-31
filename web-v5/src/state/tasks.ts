@@ -71,8 +71,8 @@ export interface Task extends Progress {
   id: number;
   /** The daemon's name for it, once it has started. */
   job?: string;
-  /** The last two only show up here when they fail: an edit of the trackers, once its dialog is closed. */
-  action: Action | "trackers" | "export";
+  /** The daemon runs actions. An edit of the trackers and an export only show up here when they fail. */
+  action: Action | "trackers" | "export" | "add";
   params: Params;
   /** The tag, the category, the folder or the setting. */
   about?: string;
@@ -221,6 +221,17 @@ const NEW = { params: {}, total: 0, done: 0, tally: {}, failed: 0, errors: [], f
 /** Say that something failed, in the place where the tasks are. */
 export function complain(action: Task["action"], trouble: string, about?: string) {
   tasks.value = [...tasks.value, { ...NEW, id: ++last, action, about, finished: true, trouble }];
+}
+
+/** Show something this page does itself. Returns the way to tell how far it is. */
+export function watch(action: Task["action"], total: number): (next: Partial<Task>) => void {
+  const id = ++last;
+  tasks.value = [...tasks.value, { ...NEW, id, action, total }];
+  return (next) => {
+    change(id, next);
+    const task = tasks.value.find((t) => t.id === id);
+    if (next.finished && task && plain(task)) setTimeout(dismiss, LINGER_MS, id);
+  };
 }
 
 async function start(order: Order, picks: TorrentPicks): Promise<boolean> {

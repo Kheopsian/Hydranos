@@ -54,7 +54,7 @@ find something missing.
 | Uptime and ratio | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
 | Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its torrent; in Race, once that page exists |
-| Add torrent button | todo | | Not in the header until it works |
+| Add torrent button | doing | https://github.com/Kheopsian/Hydranos/pull/336 | A "+" on phones |
 | Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |
 | Languages | done | https://github.com/Kheopsian/Hydranos/pull/322 | i18next. Chosen in Config, kept on the server. Texts: see the translation files |
 | Private mode | todo | | Called Incognito in v4 |
@@ -120,10 +120,10 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Files, magnets, server paths | todo | | |
-| Drop files anywhere on the page | todo | | |
-| Content preview | todo | | |
-| Engine, category, default folder | todo | | |
+| Files, magnets, server paths | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
+| Drop files anywhere on the page | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
+| Content preview | doing | https://github.com/Kheopsian/Hydranos/pull/336 | Files only: a magnet has no content yet |
+| Engine, category, default folder | doing | https://github.com/Kheopsian/Hydranos/pull/336 | The default folder of an engine is used, not set yet |
 | Magnets waiting for metadata | todo | | |
 | Import from qBittorrent | todo | | |
 | Import from Transmission | todo | | |

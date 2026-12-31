@@ -1,7 +1,8 @@
-import { ArrowDown, ArrowUp } from "lucide-preact";
+import { ArrowDown, ArrowUp, Plus } from "lucide-preact";
 import { live, status } from "../api/stream";
 import { bytes, count, speed, uptime } from "../format";
 import { languageFailed, t } from "../i18n";
+import { addFiles } from "../state/add";
 import { hoard } from "../state/hoard";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
@@ -71,6 +72,15 @@ export function Header() {
             />
           </div>
         )}
+        <button
+          type="button"
+          aria-label={t("add.go")}
+          onClick={() => void addFiles()}
+          class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-accent text-[0.8125rem] font-semibold whitespace-nowrap text-on-accent hover:brightness-110 md:h-9 md:w-auto md:px-3.5"
+        >
+          <span class="max-md:hidden">{t("add.go")}</span>
+          <Plus size={16} aria-hidden="true" />
+        </button>
       </header>
       <div role="status">
         {!live.value && (
