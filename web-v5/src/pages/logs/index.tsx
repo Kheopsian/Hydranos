@@ -1,9 +1,9 @@
 import { useSignal } from "@preact/signals";
 import { Search } from "lucide-preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useMemo, useRef } from "preact/hooks";
 import { status } from "../../api/stream";
 import { clock, count, moment } from "../../format";
-import { named, t } from "../../i18n";
+import { language, named, t } from "../../i18n";
 import { followLog, issueLink, LEVELS, type Level, log, logFailed, type LogFilter, type LogLine, logText, PERIODS, shortModule } from "../../state/logs";
 import { BUTTON } from "../../ui/button";
 import { copy } from "../../ui/copy";
@@ -12,6 +12,7 @@ import { PICK } from "../../ui/value-fields";
 
 const FIRST = 200;
 const TYPING_MS = 300;
+const SAID_MS = 5000;
 const NONE: LogFilter = { level: "", module: "", since: "", text: "" };
 const LEVEL_KEY = { "": "logs.any_level", INFO: "logs.info_up", WARN: "logs.warn_up", ERROR: "logs.errors" } as const;
 const PERIOD_KEY = { "": "logs.any_time", "5m": "logs.last_5m", "1h": "logs.last_1h", "24h": "logs.last_24h" } as const;
@@ -22,13 +23,26 @@ export function Logs() {
   const typed = useSignal("");
   const most = useSignal(FIRST);
   const copied = useSignal<boolean | null>(null);
+  const tries = useSignal(0);
+  const level = useRef<HTMLSelectElement>(null);
   const f = filter.value;
   const put = (part: Partial<LogFilter>) => {
     filter.value = { ...filter.value, ...part };
     most.value = FIRST;
+    copied.value = null;
   };
-  useEffect(() => followLog(f, live.value), [f, live.value]);
-  useEffect(() => () => void (log.value = null), []);
+  useEffect(() => followLog(f, live.value), [f, live.value, tries.value]);
+  useEffect(
+    () => () => {
+      log.value = logFailed.value = null;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (copied.value === null) return;
+    const gone = setTimeout(() => (copied.value = null), SAID_MS);
+    return () => clearTimeout(gone);
+  }, [copied.value]);
   useEffect(() => {
     if (typed.value === f.text) return;
     const later = setTimeout(() => put({ text: typed.value }), TYPING_MS);
@@ -36,6 +50,7 @@ export function Logs() {
   }, [typed.value]);
 
   const lines = log.value?.lines;
+  const today = new Date().toDateString();
   const shown = lines?.slice(-most.value).reverse() ?? [];
   const errors = f.level === "ERROR" ? [] : (lines?.filter((l) => l.level === "ERROR") ?? []);
   const last = errors.at(-1);
@@ -62,7 +77,7 @@ export function Logs() {
           />
         </label>
         <div class="gap-2 max-md:grid max-md:w-full max-md:grid-cols-2 md:contents [&>select]:min-w-0">
-          <select aria-label={t("logs.level")} value={f.level} onChange={(e) => put({ level: e.currentTarget.value as Level })} class={PICK}>
+          <select ref={level} aria-label={t("logs.level")} value={f.level} onChange={(e) => put({ level: e.currentTarget.value as Level })} class={PICK}>
             {LEVELS.map((level) => (
               <option key={level} value={level}>
                 {t(LEVEL_KEY[level])}
@@ -94,7 +109,12 @@ export function Logs() {
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2 md:ml-auto">
-          <button type="button" aria-disabled={!lines?.length} onClick={async () => lines?.length && (copied.value = await copy(logText(lines)))} class={BUTTON}>
+          <button type="button" aria-disabled={!lines?.length} onClick={async () => {
+              if (!lines?.length) return;
+              // Said again when it is copied again.
+              copied.value = null;
+              copied.value = await copy(logText(lines));
+            }} class={BUTTON}>
             {t("logs.copy")}
           </button>
           <button type="button" aria-disabled={!lines?.length} onClick={() => lines?.length && save()} class={BUTTON}>
@@ -109,18 +129,30 @@ export function Logs() {
         {copied.value !== null && t(copied.value ? "logs.copied" : "logs.not_copied")}
       </p>
       {logFailed.value !== null && (
-        <p role="alert" class="text-bad wrap-anywhere">
-          {t(live.value ? "logs.unread_live" : "logs.unread", { reason: logFailed.value })}
-        </p>
+        <div class="flex flex-wrap items-center gap-3">
+          <p role="alert" class="text-bad wrap-anywhere">
+            {t(live.value ? "logs.unread_live" : "logs.unread", { reason: logFailed.value })}
+          </p>
+          {!live.value && (
+            <button type="button" onClick={() => tries.value++} class={BUTTON}>
+              {t("common.retry")}
+            </button>
+          )}
+        </div>
       )}
       {last && (
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-raised px-4 py-2.5">
           <span aria-hidden="true" class="size-2 shrink-0 rounded-full bg-bad" />
           <p class="line-clamp-2 min-w-0 flex-1 basis-60 wrap-anywhere">
             <span class="font-semibold text-bad">{t("logs.error_count", { count: errors.length, n: count(errors.length) })}</span>{" "}
-            {t("logs.last_error", { time: at(last.ts).time, message: last.msg })}
+            {t("logs.last_error", { time: at(last.ts, today).time, message: last.msg })}
           </p>
-          <button type="button" onClick={() => put({ level: "ERROR" })} class={BUTTON}>
+          <button type="button" onClick={() => {
+              put({ level: "ERROR" });
+              // This button goes.
+              level.current?.focus();
+            }}
+            class={BUTTON}>
             {t("logs.show_errors")}
           </button>
         </div>
@@ -134,7 +166,7 @@ export function Logs() {
           {shown.length ? (
             <ol>
               {shown.map((line) => (
-                <Line key={line.seq} line={line} />
+                <Line key={`${line.seq} ${line.ts}`} line={line} today={today} />
               ))}
             </ol>
           ) : (
@@ -154,16 +186,17 @@ export function Logs() {
 }
 
 /** In the time of this browser, with the day when it is another one. */
-function at(ts: string): { time: string; ms: string; day: string } {
+function at(ts: string, today: string): { time: string; ms: string; day: string } {
   const when = new Date(ts);
   if (Number.isNaN(when.getTime())) return { time: ts, ms: "", day: "" };
-  const today = when.toDateString() === new Date().toDateString();
-  return { time: clock(when), ms: `.${String(when.getMilliseconds()).padStart(3, "0")}`, day: today ? "" : (moment(when.getTime() / 1000).split(",")[0] ?? "") };
+  return { time: clock(when), ms: `.${String(when.getMilliseconds()).padStart(3, "0")}`, day: when.toDateString() === today ? "" : (moment(when.getTime() / 1000).split(",")[0] ?? "") };
 }
 
 const TONE: Record<string, string> = { ERROR: "text-bad", WARN: "text-warn" };
-function Line({ line: { ts, level, module, msg } }: { line: LogLine }) {
-  const { time, ms, day } = at(ts);
+/** Made once: thousands are on screen while others come in. */
+const Line = ({ line, today }: { line: LogLine; today: string }) => useMemo(() => drawn(line, today), [line, today, language.value]);
+function drawn({ ts, level, module, msg }: LogLine, today: string) {
+  const { time, ms, day } = at(ts, today);
   return (
     <li class="grid gap-x-4 border-t border-line px-4 py-2 max-md:grid-cols-[auto_auto_1fr] md:grid-cols-[7.5rem_5.5rem_10rem_1fr]">
       <span class="tabular-nums">

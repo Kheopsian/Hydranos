@@ -23,6 +23,8 @@ export interface Log {
   /** Oldest first. */
   lines: readonly LogLine[];
   modules: readonly string[];
+  /** The query that these answer. */
+  of: string;
 }
 
 /** Null until it is read. */
@@ -47,7 +49,15 @@ export function withLines(old: Log, fresh: readonly LogLine[]): Log {
   const added = fresh.filter((l) => l.seq > last);
   if (!added.length) return old;
   const modules = new Set([...old.modules, ...added.map((l) => l.module)]);
-  return { lines: [...old.lines, ...added].slice(-MOST), modules: modules.size > old.modules.length ? [...modules].sort() : old.modules };
+  return { ...old, lines: [...old.lines, ...added].slice(-MOST), modules: modules.size > old.modules.length ? [...modules].sort() : old.modules };
+}
+
+/** What was just read, after what was held when it follows from it: the page holds more than the daemon. */
+export function joined(old: Log | null, now: Log): Log {
+  const last = old?.lines.at(-1);
+  // A daemon that restarted counts from 1 again: the time tells the two apart.
+  if (!old || !last || old.of !== now.of || !now.lines.some((l) => l.seq === last.seq && l.ts === last.ts)) return now;
+  return { ...withLines(old, now.lines), modules: now.modules };
 }
 
 const AGAIN_MS = 3000;
@@ -73,13 +83,14 @@ export function followLog(filter: LogFilter, live: boolean): () => void {
     source?.close();
     source = null;
   };
+  const of = logQuery(filter);
   const start = async () => {
     close();
     const mine = turn;
     try {
-      const got = await api<{ entries: LogLine[]; last_seq: number; modules: string[] }>(`/api/logs?${logQuery(filter)}`);
+      const got = await api<{ entries: LogLine[]; last_seq: number; modules: string[] }>(`/api/logs?${of}`);
       if (mine !== turn) return;
-      log.value = { lines: got.entries, modules: got.modules };
+      log.value = joined(log.value, { lines: got.entries, modules: got.modules, of });
       logFailed.value = null;
       if (!live) return;
       await ensureSession();
@@ -87,6 +98,8 @@ export function followLog(filter: LogFilter, live: boolean): () => void {
       source = new EventSource(`/api/logs/stream?${logQuery(filter, got.last_seq)}`);
     } catch (e) {
       if (mine !== turn) return;
+      // Those of another filter would pass for what was asked.
+      if (log.value?.of !== of) log.value = null;
       logFailed.value = e instanceof Error ? e.message : String(e);
       if (live) again = setTimeout(start, AGAIN_MS);
       return;

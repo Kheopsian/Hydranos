@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { followLog, issueLink, log, logFailed, type LogFilter, type LogLine, logQuery, logText, MOST, withLines } from "../src/state/logs";
+import { followLog, issueLink, joined, log, logFailed, type LogFilter, type LogLine, logQuery, logText, MOST, withLines } from "../src/state/logs";
 
 const NONE: LogFilter = { level: "", module: "", since: "", text: "" };
 const line = (seq: number, msg = `m${seq}`): LogLine => ({ ts: "2026-12-31T14:29:58.204Z", level: "INFO", module: "hydranos::rss", msg, seq });
@@ -53,7 +53,7 @@ test("a period is for the lines there are, not those to come", () => {
 });
 
 test("new lines follow the old ones, once each and up to a limit", () => {
-  const old = { lines: [line(1), line(2)], modules: ["hydranos::rss"] };
+  const old = { lines: [line(1), line(2)], modules: ["hydranos::rss"], of: "" };
   expect(withLines(old, [line(2)])).toBe(old);
   const next = withLines(old, [line(2), { ...line(3), module: "hydranos::api" }]);
   expect(next.lines.map((l) => l.seq)).toEqual([1, 2, 3]);
@@ -82,6 +82,30 @@ test("it goes on after the last line, and reads all again when the stream ends",
   await settle(5000);
   expect(log.value?.lines).toHaveLength(1);
   expect(asked).toHaveLength(2);
+});
+
+test("read again, it keeps what the daemon holds no more", () => {
+  const read = (lines: LogLine[], of = "") => ({ lines, modules: [], of });
+  const old = read([line(1), line(2), line(3)]);
+  expect(joined(old, read([line(3), line(4)])).lines.map((l) => l.seq)).toEqual([1, 2, 3, 4]);
+  // A gap, another filter, and a daemon that restarted.
+  expect(joined(old, read([line(9)])).lines).toHaveLength(1);
+  expect(joined(old, read([line(3)], "level=WARN")).lines).toHaveLength(1);
+  expect(joined(old, read([line(2), { ...line(3), ts: "2027" }])).lines).toHaveLength(2);
+  expect(joined(null, old)).toBe(old);
+});
+
+test("lines of another filter do not stand for those that could not be read", async () => {
+  followLog(NONE, false)();
+  followLog(NONE, false);
+  await settle();
+  answer = () => new Response("{}", { status: 500 });
+  followLog(NONE, false);
+  await settle();
+  expect(log.value?.lines).toHaveLength(1);
+  followLog({ ...NONE, level: "ERROR" }, false);
+  await settle();
+  expect(log.value).toBeNull();
 });
 
 test("not live, it is read once", async () => {
