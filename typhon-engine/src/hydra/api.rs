@@ -8153,11 +8153,14 @@ async fn get_logs(
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(usize::MAX)
         .max(1);
+    // Before the lines are read: one logged in between comes twice then, once
+    // here and once on the stream, where the other order would lose it.
+    let last_seq = state.logs.last_seq();
     let entries = state.logs.query(&filter, limit);
     Json(serde_json::json!({
         "entries": entries,
         // Where a live tail picks up: `after=<last_seq>` on the stream.
-        "last_seq": state.logs.last_seq(),
+        "last_seq": last_seq,
         "modules": state.logs.modules(),
     }))
     .into_response()
