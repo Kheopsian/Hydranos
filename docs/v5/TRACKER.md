@@ -150,7 +150,7 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Account: password, API key | todo | | |
+| Account: password, API key | doing | https://github.com/Kheopsian/Hydranos/pull/355 | |
 | All settings: search, advanced, save, reset | todo | | |
 | Network per engine | todo | | |
 | WireGuard | todo | | |
