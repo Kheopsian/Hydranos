@@ -131,13 +131,13 @@ function Result({ race, at }: { race: Race; at: At }) {
   );
 }
 
-function Figures({ race: { finish, first, peak } }: { race: Race }) {
+function Figures({ race: { finish, first, peak, missed } }: { race: Race }) {
   if (!finish) return null;
   const figures = [
     [t("race.average"), speed(finish.average)],
-    first === null ? [t("race.peak"), speed(peak)] : [t("race.behind"), lap(finish.took - first)],
+    first !== null ? [t("race.behind"), lap(finish.took - first)] : !missed && [t("race.peak"), speed(peak)],
     [t("race.ratio"), decimal(finish.ratio)],
-  ];
+  ].filter((f) => f !== false);
   return (
     <dl class="grid grid-cols-3 gap-3">
       {figures.map(([label, value]) => (
@@ -196,7 +196,7 @@ function Graph({ race }: { race: Race }) {
           ))}
         </ul>
         <div class="flex justify-between pt-2 text-2xs text-muted tabular-nums">
-          <span>{speed(peak)}</span>
+          <span>{peak > 0 && speed(peak)}</span>
           <span>{percent(1)}</span>
         </div>
         <div class="relative h-45 rounded-sm border-y border-line has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent">
