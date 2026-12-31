@@ -6,7 +6,7 @@ import { categories } from "../../state/labels";
 import { type Doing, DOINGS, newDoing, type Wrong } from "../../state/workflows";
 import { Folder } from "../../ui/folder";
 import { TextInput } from "../../ui/text-input";
-import { Fault, Pick, PICK, type Wrongs } from "./fields";
+import { Fault, Pick, PICK, type Wrongs } from "../../ui/value-fields";
 
 /** What it does to each torrent it finds. */
 export function Actions(props: { then: readonly Doing[]; wrong: Wrongs; onChange: (then: readonly Doing[]) => void }) {

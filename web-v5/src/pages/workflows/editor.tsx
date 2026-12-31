@@ -30,7 +30,7 @@ import { Side } from "../../ui/side";
 import { TextInput } from "../../ui/text-input";
 import { Actions } from "./actions";
 import { RunDialog } from "./ask";
-import { Amount, Fault, PICK, type Wrongs } from "./fields";
+import { Amount, Fault, PICK, type Wrongs } from "../../ui/value-fields";
 import { Linked } from "./linked";
 import { Outcome, summary } from "./preview";
 import { Conditions } from "./rules";

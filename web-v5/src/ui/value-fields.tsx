@@ -1,7 +1,7 @@
 import { useId } from "preact/hooks";
-import { t } from "../../i18n";
-import { amountOf, DURATIONS, SIZES, type Wrong } from "../../state/workflows";
-import { TextInput } from "../../ui/text-input";
+import { t } from "../i18n";
+import { amountOf, DURATIONS, SIZES, type Wrong } from "../state/workflows";
+import { TextInput } from "./text-input";
 
 export type Wrongs = ReadonlyMap<number | string, Wrong>;
 export const PICK =
@@ -26,11 +26,13 @@ export function Amount(props: {
   describedby?: string;
   /** Of bytes per second. */
   rate?: boolean;
+  /** Only these. */
+  units?: readonly string[];
   onInput: (value: string) => void;
 }) {
   const { kind, value, onInput } = props;
   const [n, unit] = amountOf(value, kind);
-  const units = kind === "duration" ? (Object.keys(DURATIONS) as (keyof typeof DURATIONS)[]) : SIZES;
+  const units: readonly string[] = props.units ?? (kind === "duration" ? (Object.keys(DURATIONS) as (keyof typeof DURATIONS)[]) : SIZES);
   return (
     <span class="flex min-w-0 gap-1.5">
       <TextInput
