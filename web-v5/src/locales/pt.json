@@ -43,6 +43,8 @@
   "notice.got_it": "Entendido",
   "notice.download_roots": "As pastas de transferência não estão limitadas",
   "notice.download_roots_about": "Quem tiver a chave da API pode adicionar, mover e listar torrents em qualquer pasta, exceto as que o Hydranos reserva para si. Para proteger uma biblioteca multimédia, indique as pastas permitidas em download_roots, em [daemon] no ficheiro de configuração, e depois reinicie.",
+  "notice.storage": "A base de dados está numa partilha de rede",
+  "notice.storage_about": "O Hydranos funciona aí, mas uma partilha que falhe a meio de uma escrita pode danificar a base de dados. Guarde cópias da pasta de dados ou mova-a para um disco local. As transferências podem ficar na partilha.",
   "engines.none": "Nenhum motor nesta instância",
   "exit.one": "IP de saída {{ip}}",
   "exit.count_one": "{{count}} endereço de saída",

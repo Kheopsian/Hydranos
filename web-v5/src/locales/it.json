@@ -43,6 +43,8 @@
   "notice.got_it": "Ho capito",
   "notice.download_roots": "Le cartelle di download non sono limitate",
   "notice.download_roots_about": "Chi ha la chiave API può aggiungere, spostare ed elencare torrent in qualsiasi cartella, tranne quelle che Hydranos tiene per sé. Per proteggere una libreria multimediale, indica le cartelle consentite in download_roots, sotto [daemon] nel file di configurazione, poi riavvia.",
+  "notice.storage": "Il database è su una condivisione di rete",
+  "notice.storage_about": "Hydranos funziona anche lì, ma una condivisione che cade durante una scrittura può danneggiare il database. Conserva copie della cartella dei dati o spostala su un disco locale. I download possono restare sulla condivisione.",
   "engines.none": "Nessun motore su questa istanza",
   "exit.one": "IP di uscita {{ip}}",
   "exit.count_one": "{{count}} indirizzo di uscita",

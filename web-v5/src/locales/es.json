@@ -43,6 +43,8 @@
   "notice.got_it": "Entendido",
   "notice.download_roots": "Las carpetas de descarga no están limitadas",
   "notice.download_roots_about": "Quien tenga la clave de la API puede añadir, mover y listar torrents en cualquier carpeta, salvo las que Hydranos reserva para sí. Para proteger una biblioteca multimedia, indica las carpetas permitidas en download_roots, en [daemon] del archivo de configuración, y reinicia.",
+  "notice.storage": "La base de datos está en un recurso de red",
+  "notice.storage_about": "Hydranos funciona ahí, pero un recurso que se corta en plena escritura puede dañar la base de datos. Guarda copias de la carpeta de datos o muévela a un disco local. Las descargas pueden quedarse en el recurso de red.",
   "engines.none": "Ningún motor en esta instancia",
   "exit.one": "IP de salida {{ip}}",
   "exit.count_one": "{{count}} dirección de salida",

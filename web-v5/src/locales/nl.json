@@ -40,6 +40,8 @@
   "notice.got_it": "Begrepen",
   "notice.download_roots": "De downloadmappen zijn niet beperkt",
   "notice.download_roots_about": "Wie de API-sleutel heeft, kan torrents toevoegen, verplaatsen en opsommen in elke map, behalve die Hydranos voor zichzelf houdt. Zet om een mediabibliotheek te beschermen de toegestane mappen in download_roots, onder [daemon] in het configuratiebestand, en herstart daarna.",
+  "notice.storage": "De database staat op een netwerkshare",
+  "notice.storage_about": "Hydranos werkt daar, maar een share die midden in een schrijfactie wegvalt, kan de database beschadigen. Bewaar kopieën van de gegevensmap of verplaats die naar een lokale schijf. De downloads kunnen op de share blijven.",
   "engines.none": "Geen engine op deze instantie",
   "exit.one": "Uitgangs-IP {{ip}}",
   "exit.count_one": "{{count}} uitgangsadres",

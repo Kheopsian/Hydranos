@@ -40,6 +40,8 @@
   "notice.got_it": "Got it",
   "notice.download_roots": "Download folders are not limited",
   "notice.download_roots_about": "Whoever has the API key can add, move and list torrents in any folder, except those Hydranos keeps for itself. To protect a media library, list the folders allowed in download_roots, under [daemon] in the configuration file, then restart.",
+  "notice.storage": "The database is on a network share",
+  "notice.storage_about": "Hydranos works there, but a share that drops in the middle of a write can damage the database. Keep copies of the data folder, or move it to a local disk. Downloads can stay on the share.",
   "engines.none": "No engine on this instance",
   "exit.one": "Exit IP {{ip}}",
   "exit.count_one": "{{count}} exit address",

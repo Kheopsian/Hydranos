@@ -40,6 +40,8 @@
   "notice.got_it": "Compris",
   "notice.download_roots": "Les dossiers de téléchargement ne sont pas limités",
   "notice.download_roots_about": "Qui a la clé API peut ajouter, déplacer et lister des torrents dans n'importe quel dossier, sauf ceux que Hydranos garde pour lui. Pour protéger une médiathèque, indiquez les dossiers permis dans download_roots, sous [daemon] dans le fichier de configuration, puis redémarrez.",
+  "notice.storage": "La base de données est sur un partage réseau",
+  "notice.storage_about": "Hydranos y fonctionne, mais un partage qui se coupe en pleine écriture peut abîmer la base de données. Gardez des copies du dossier de données, ou déplacez-le sur un disque local. Les téléchargements peuvent rester sur le partage.",
   "engines.none": "Aucun moteur sur cette instance",
   "exit.one": "IP de sortie {{ip}}",
   "exit.count_one": "{{count}} adresse de sortie",
