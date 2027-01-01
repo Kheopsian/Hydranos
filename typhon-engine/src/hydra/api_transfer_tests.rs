@@ -584,7 +584,10 @@ async fn fetch(s: &TestState, hash: &str, then: &str) -> serde_json::Value {
 #[tokio::test]
 async fn a_fetch_leaves_the_node_its_copy_unless_told_to_move_it() {
     for (then, history) in [("keep", 0), ("remove", 300 * GIB)] {
-        let (a, b) = (node("tr-pull-a"), node("tr-pull-b"));
+        // Folders of their own: a file open since the first round is not the
+        // one the second looks for.
+        let tag = |n: &str| format!("tr-pull-{then}-{n}");
+        let (a, b) = (node(&tag("a")), node(&tag("b")));
         declare(&a, &b, None).await;
         let hash = seed(&a, "hoard", true, &content()).await;
         age(&a, "hoard", &hash);
@@ -937,4 +940,93 @@ async fn old_transfers_are_purged_and_the_totals_stay_right() {
     assert_eq!(read["baseline_uploaded"], 0);
     remove_one_torrent(&b, &hash, &["hoard".into()], "hoard", true).unwrap();
     assert_eq!((brought(), all_time(&b)), ((0, 0), (0, 0)));
+}
+
+/// What the receiving node lost since is not there, whatever it remembers.
+#[tokio::test]
+async fn a_move_keeps_its_source_when_the_received_files_are_gone() {
+    let (a, b) = (node("tr-nofile-a"), node("tr-nofile-b"));
+    let n = Arc::new(AtomicUsize::new(0));
+    let trouble: Trouble = Arc::new(move |_, p| {
+        (p.ends_with("/commit") && n.fetch_add(1, SeqCst) == 0).then_some(false)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    assert!(copy_of(&b, "hoard", &hash).is_whole());
+    std::fs::remove_file(b.dir.join("films/a.mkv")).unwrap();
+    for _ in 0..3 {
+        run_all_once(&a).await;
+    }
+    assert!(a.dir.join("films/a.mkv").exists());
+}
+
+#[tokio::test]
+async fn a_fetch_keeps_its_source_when_the_received_files_are_gone() {
+    let (a, b) = (node("tr-pullnofile-a"), node("tr-pullnofile-b"));
+    let n = Arc::new(AtomicUsize::new(0));
+    let trouble: Trouble = Arc::new(move |_, p| {
+        (p.ends_with("/freeze") && n.fetch_add(1, SeqCst) == 0).then_some(false)
+    });
+    declare(&a, &b, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    fetch(&b, &hash, "remove").await;
+    run_all_once(&b).await;
+    assert!(copy_of(&b, "hoard", &hash).is_whole());
+    std::fs::remove_file(b.dir.join("films/a.mkv")).unwrap();
+    for _ in 0..3 {
+        run_all_once(&b).await;
+    }
+    assert!(a.dir.join("films/a.mkv").exists());
+}
+
+/// The answer to the commit was lost, and so are the files since: "done" was
+/// true once, and the source is still there.
+#[tokio::test]
+async fn a_source_waits_while_the_files_it_gave_are_gone() {
+    let (a, b) = (node("tr-since-a"), node("tr-since-b"));
+    let deaf = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let down = deaf.clone();
+    let trouble: Trouble = Arc::new(move |_, path| {
+        if path.ends_with("/commit") {
+            down.store(true, SeqCst);
+            return Some(true);
+        }
+        down.load(SeqCst).then_some(false)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    let (film, away) = (b.dir.join("films/a.mkv"), b.dir.join("away"));
+    typhon_engine::disk::evict_fds(std::slice::from_ref(&film));
+    std::fs::rename(&film, &away).unwrap();
+    deaf.store(false, SeqCst);
+    run_all_once(&a).await;
+    assert_eq!(job(&a, &v).state, "waiting");
+    assert!(a.dir.join("films/a.mkv").exists());
+    std::fs::rename(&away, &film).unwrap();
+    run_all_once(&a).await;
+    assert_eq!(job(&a, &v).state, "done");
+}
+
+/// Right length, wrong bytes: the length of a file proves little.
+#[tokio::test]
+async fn a_move_keeps_its_source_when_what_arrived_reads_wrong() {
+    let (a, b) = (node("tr-rot-a"), node("tr-rot-b"));
+    let first = AtomicUsize::new(0);
+    let trouble: Trouble = Arc::new(move |_, p| {
+        (p.ends_with("/commit") && first.fetch_add(1, SeqCst) == 0).then_some(false)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    std::fs::write(b.dir.join("films/a.mkv"), vec![9; content().len()]).unwrap();
+    run_all_once(&a).await;
+    assert_eq!(job(&a, &v).state, "failed");
+    let t = copy_of(&a, "hoard", &hash);
+    assert!(!t.is_paused.load(SeqCst) && !t.is_moving());
+    assert!(a.dir.join("films/a.mkv").exists());
 }

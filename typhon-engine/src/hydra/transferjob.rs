@@ -364,7 +364,7 @@ impl<'a> Run<'a> {
         match (status, v["state"].as_str()) {
             (200, Some("done")) => Ok(true),
             (200, Some("receiving" | "preparing")) => Ok(false),
-            (200, _) => Err(later("the node is putting the torrent in place")),
+            (200, _) => Err(in_place(&v)),
             (404, _) if v["error"].is_string() => Ok(false),
             _ => Err(later(why_of(status, &v))),
         }
@@ -392,6 +392,9 @@ impl<'a> Run<'a> {
         let local = transfer::status(self.state, &self.id).map_err(of_refusal)?;
         if local["state"] == "done" {
             return self.release_there(&wire).await;
+        }
+        if local["state"] == "missing" {
+            return Err(in_place(&local));
         }
         if local["state"] != "receiving" || local["checking"] == true {
             return Err(later("the files found here are being checked"));
@@ -424,10 +427,8 @@ impl<'a> Run<'a> {
             record = record.without_history();
         }
         self.advance("committing")?;
-        let (state, id) = (self.state.clone(), self.id.clone());
-        tokio::task::spawn_blocking(move || transfer::commit(&state, &id, record))
+        transfer::commit_read(self.state, &self.id, record)
             .await
-            .map_err(|e| later(e.to_string()))?
             .map_err(of_refusal)?;
         self.release_there(&wire).await
     }
@@ -605,8 +606,17 @@ async fn prepare_there(
             .map(Some)
             .ok_or_else(|| failed("the node did not say what it holds")),
         Some("done") => Ok(None),
-        _ => Err(later("the node is putting the torrent in place")),
+        _ => Err(in_place(&v)),
     }
+}
+
+/// Taken over there, and not to be relied on yet.
+fn in_place(v: &Value) -> Stop {
+    later(
+        v["error"]
+            .as_str()
+            .unwrap_or("the node is putting the torrent in place"),
+    )
 }
 
 /// `Err` with status 0: no answer.

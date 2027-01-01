@@ -242,6 +242,9 @@ struct Received {
     /// Files were there before it: a cancellation leaves them.
     #[serde(default)]
     found_files: bool,
+    /// How many pieces it was taken over with.
+    #[serde(default)]
+    arrived: usize,
     /// Its category bars downloads, whatever the record says.
     #[serde(default)]
     seed_only: bool,
@@ -259,6 +262,14 @@ impl Refused {
     }
     fn conflict(why: impl Into<String>) -> Self {
         Refused(StatusCode::CONFLICT, why.into())
+    }
+    /// What was received has gone from the disk. Not asked again: a disk that is
+    /// not mounted must not be written to either.
+    fn lost() -> Self {
+        Refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "what arrived is no longer on the receiving node's disk, or does not read back".into(),
+        )
     }
     /// Somebody took the torrent out: nothing to send again.
     fn removed() -> Self {
@@ -422,7 +433,7 @@ pub async fn prepare(state: &AppState, req: &Request, blob: &[u8]) -> Result<Val
         left_behind: left,
         found_files: manager.any_file_exists(&t.info_hash),
         seed_only: t.is_seed_only(),
-        running: false,
+        ..Default::default()
     };
     // It would refuse its own pieces: set again once it holds them.
     if kept.seed_only {
@@ -603,8 +614,30 @@ pub fn still_held(t: &TorrentState) -> Vec<u8> {
     field
 }
 
-/// Where a transfer to this node is.
+/// Where a transfer to this node is. One taken over is `done` for as long as
+/// what arrived is on the disk: the other node deletes its files on that word.
 pub fn status(state: &AppState, id: &str) -> Result<Value, Refused> {
+    let mut v = describe(state, id)?;
+    if v["state"] == "done" && lost_since(state, id)? {
+        v["state"] = json!("missing");
+        v["error"] = json!("what arrived is not all on the node's disk, or is being checked");
+    }
+    Ok(v)
+}
+
+/// Whether a torrent taken over, and still here, lacks pieces it came with.
+fn lost_since(state: &AppState, id: &str) -> Result<bool, Refused> {
+    let row = store(state).transfer(id, "in").map_err(Refused::inside)?;
+    // Removed here since: it did arrive.
+    let Some((row, t)) = row.and_then(|r| held_torrent(state, &r).map(|t| (r, t))) else {
+        return Ok(false);
+    };
+    let v: Value = serde_json::from_str(&row.record).unwrap_or_default();
+    let arrived = v["kept"]["arrived"].as_u64().unwrap_or_default() as usize;
+    Ok(pieces_of(&still_held(&t), t.meta.num_pieces()).len() < arrived)
+}
+
+fn describe(state: &AppState, id: &str) -> Result<Value, Refused> {
     let row = store(state)
         .transfer(id, "in")
         .map_err(Refused::inside)?
@@ -658,6 +691,62 @@ pub async fn take_piece(
     }
 }
 
+/// `commit`, once a few of the pieces that arrived were read back.
+pub async fn commit_read(state: &AppState, id: &str, record: Record) -> Result<Value, Refused> {
+    let row = store(state).transfer(id, "in").map_err(Refused::inside)?;
+    if let Some(row) = row.filter(|r| r.state == "receiving") {
+        if let Some(t) = held_torrent(state, &row) {
+            read_some(&t, &record).await?;
+        }
+    }
+    let (state, id) = (state.clone(), id.to_string());
+    blocking(move || commit(&state, &id, record)).await
+}
+
+/// `add_past`, after the same.
+async fn add_past_read(state: &AppState, id: &str, b: PastBody) -> Result<Value, Refused> {
+    let known = store(state).transfer(id, "in").map_err(Refused::inside)?;
+    if known.is_none_or(|r| r.state != "done" && r.state != "adopting") {
+        let t = if b.engine.is_empty() {
+            crate::api::find_torrent(state, &b.info_hash).map(|(_, t)| t)
+        } else {
+            crate::api::find_copy(state, &b.engine, &b.info_hash)
+        };
+        if let Some(t) = t {
+            read_some(&t, &b.record).await?;
+        }
+    }
+    let (state, id) = (state.clone(), id.to_string());
+    blocking(move || add_past(&state, &id, &b.info_hash, &b.engine, b.record)).await
+}
+
+/// Read a few of the pieces claimed and held, as many as the proof of a fast
+/// move asks for: a file can have its length and not its bytes.
+async fn read_some(t: &TorrentState, record: &Record) -> Result<(), Refused> {
+    if t.is_being_checked() {
+        return Ok(()); // refused as such next
+    }
+    let claimed = crate::nodes::unhex(&record.pieces).unwrap_or_default();
+    let held = t.held_bitfield();
+    let both: Vec<u8> = claimed.iter().zip(&held).map(|(c, h)| c & h).collect();
+    let both = pieces_of(&both, t.meta.num_pieces());
+    let some = crate::nodes::pick_proof_pieces(
+        both.len() as u32,
+        t.meta.piece_length as u64,
+        &mut rand::thread_rng(),
+    );
+    let _permit = PIECES_IN_HAND.acquire().await;
+    for i in some {
+        if typhon_engine::disk::read_verified_piece(t, both[i as usize])
+            .await
+            .is_err()
+        {
+            return Err(Refused::lost());
+        }
+    }
+    Ok(())
+}
+
 /// Take the torrent over. Asked twice, the answer is the same.
 pub fn commit(state: &AppState, id: &str, record: Record) -> Result<Value, Refused> {
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
@@ -683,30 +772,44 @@ pub fn commit(state: &AppState, id: &str, record: Record) -> Result<Value, Refus
         .manager;
     holds_all(manager, &t, &record)?;
     let mut kept = received(&row);
+    kept.arrived = claimed(&record, &t);
     if record.renames != t.meta.renamed_files() && kept.left_behind.is_empty() {
         kept.left_behind.push("file names".into());
     }
     adopt(state, &row, &record, &kept, &t)?;
-    status(state, id)
+    describe(state, id)
+}
+
+/// How many pieces the record says the copy holds.
+fn claimed(record: &Record, t: &TorrentState) -> usize {
+    let field = crate::nodes::unhex(&record.pieces).unwrap_or_default();
+    pieces_of(&field, t.meta.num_pieces()).len()
 }
 
 /// Whether the pieces of the record are on the disk here: the other node
 /// deletes its files on the answer.
 fn holds_all(manager: &TorrentManager, t: &TorrentState, record: &Record) -> Result<(), Refused> {
-    // A piece that does not get to the disk is no longer held afterwards.
-    manager.persist_now(&t.info_hash).map_err(Refused::inside)?;
     let claimed = crate::nodes::unhex(&record.pieces).unwrap_or_default();
-    let held = t.held_bitfield();
-    if claimed.len() != held.len() {
+    let missing = |held: &[u8]| pieces_of(&lacking(&claimed, held), t.meta.num_pieces()).len();
+    let all_held = || match missing(&t.held_bitfield()) {
+        0 => Ok(()),
+        n => Err(Refused::conflict(format!("{n} pieces are missing"))),
+    };
+    if claimed.len() != t.held_bitfield().len() {
         return Err(Refused::bad("the list of pieces is not this torrent's"));
     }
     if t.is_being_checked() {
         return Err(Refused::conflict("the torrent is being checked there"));
     }
-    match pieces_of(&lacking(&claimed, &held), t.meta.num_pieces()).len() {
-        0 => Ok(()),
-        n => Err(Refused::conflict(format!("{n} pieces are missing"))),
+    all_held()?;
+    // What it remembers is one thing, its files another: they can have been
+    // deleted since, or their disk be gone.
+    if missing(&still_held(t)) > 0 {
+        return Err(Refused::lost());
     }
+    // A piece that does not get to the disk is no longer held afterwards.
+    manager.persist_now(&t.info_hash).map_err(Refused::inside)?;
+    all_held()
 }
 
 /// The pieces of `these` that `held` has not.
@@ -753,6 +856,7 @@ pub fn add_past(
     holds_all(manager, &t, &record)?;
     let kept = Received {
         running: true,
+        arrived: claimed(&record, &t),
         ..Default::default()
     };
     let row = Transfer {
@@ -774,7 +878,7 @@ pub fn add_past(
             .map_err(Refused::inside)?;
     }
     adopt(state, &row, &record, &kept, &t)?;
-    status(state, id)
+    describe(state, id)
 }
 
 fn adopt(
@@ -1321,7 +1425,7 @@ async fn post_commit(
         Ok(r) => r,
         Err(e) => return Refused::bad(format!("the record does not read: {e}")).into_response(),
     };
-    answer(blocking(move || commit(&state, &id, record)).await)
+    answer(commit_read(&state, &id, record).await)
 }
 
 #[derive(Deserialize)]
@@ -1345,7 +1449,7 @@ async fn post_past(
         Ok(b) => b,
         Err(e) => return Refused::bad(format!("the record does not read: {e}")).into_response(),
     };
-    answer(blocking(move || add_past(&state, &id, &b.info_hash, &b.engine, b.record)).await)
+    answer(add_past_read(&state, &id, b).await)
 }
 
 async fn delete_one(
