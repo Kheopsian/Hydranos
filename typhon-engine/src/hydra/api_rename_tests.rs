@@ -1009,7 +1009,7 @@ async fn missing_files_are_matched_by_size() {
     // Its name and another size: a changed copy, never one of the same size.
     for (folder, len) in [("cut", 1), ("edited", A + 3), ("empty", 0)] {
         std::fs::create_dir_all(data.join(folder)).unwrap();
-        std::fs::write(data.join(folder).join("A.bin"), vec![1; len as usize]).unwrap();
+        std::fs::write(data.join(folder).join("A.bin"), vec![1; len]).unwrap();
     }
     std::fs::write(data.join("a.bin"), b"loose").unwrap();
     // In no folder: a multi-file torrent cannot use it.
