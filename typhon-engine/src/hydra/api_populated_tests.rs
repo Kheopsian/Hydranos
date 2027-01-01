@@ -1685,6 +1685,35 @@ fn unavailable_storage_path_is_not_replaced_by_parent_capacity() {
     assert!(volumes[0].get("free").is_none());
 }
 
+/// Race and hoard on one disk: one row, and each one's folders told apart.
+#[test]
+fn a_shared_volume_keeps_the_folders_of_each_role() {
+    let at = |p: &str| std::path::PathBuf::from(p);
+    let roles = [("/d/race", "race"), ("/d/hoard", "hoard")]
+        .into_iter()
+        .map(|(p, r)| (at(p), [r.to_string()].into_iter().collect()))
+        .collect();
+    let on = || StorageReading::Available(1, (1, 2, 1));
+    let readings = vec![
+        (at("/d"), on()),
+        (at("/d/hoard"), on()),
+        (at("/d/race"), on()),
+    ];
+    let volumes = storage_volume_figures(readings, &Default::default(), &roles);
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(
+        volumes[0]["folders"],
+        serde_json::json!({"hoard": ["/d/hoard"], "race": ["/d/race"]}),
+        "a folder of no category is in neither"
+    );
+    let gone = vec![(at("/d/hoard"), StorageReading::Unavailable)];
+    let volumes = storage_volume_figures(gone, &Default::default(), &roles);
+    assert_eq!(
+        volumes[0]["folders"],
+        serde_json::json!({"hoard": ["/d/hoard"]})
+    );
+}
+
 #[tokio::test]
 async fn storage_volumes_skip_uncreated_categories_but_keep_missing_download_roots() {
     let (s, _) = populated("storage-uncreated-category");

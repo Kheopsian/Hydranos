@@ -5,6 +5,8 @@ import { api } from "../api/client";
 export interface Disk {
   /** The folders of Hydranos on it. */
   paths: readonly string[];
+  /** Which of them each engine's categories use. A daemon older than this field does not send it. */
+  folders?: Partial<Record<"race" | "hoard", readonly string[]>>;
   available: boolean;
   /** Which engines have a category there. None: a download folder with no category yet. */
   roles: readonly ("race" | "hoard")[];
@@ -13,8 +15,9 @@ export interface Disk {
   free?: number;
 }
 
-/** The shortest of its folders: the others are most often in it. */
-export const diskName = ({ paths }: Pick<Disk, "paths">) => [...paths].sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? "";
+/** The shortest of its folders, since the others are most often in it: one of the hoard, on a disk that race shares. */
+export const diskName = ({ paths, folders }: Pick<Disk, "paths" | "folders">) =>
+  [...(folders?.hoard ?? paths)].sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? "";
 /** Those that are not of the race engines alone. What is missing comes first, then the fullest. */
 export const hoardDisks = (all: readonly Disk[]) =>
   all

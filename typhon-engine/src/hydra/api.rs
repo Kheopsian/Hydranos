@@ -6210,18 +6210,34 @@ fn storage_volume_figures(
             continue;
         }
         let StorageReading::Available(id, (used, total, free)) = reading else {
+            let mut folders = serde_json::Map::new();
+            for role in roles.get(&path).into_iter().flatten() {
+                folders.insert(role.clone(), serde_json::json!([path]));
+            }
             unavailable.push(serde_json::json!({"paths": [path], "available": false,
+                "folders": folders,
                 "roles": roles.get(&path).cloned().unwrap_or_default()}));
             continue;
         };
         let entry = volumes.entry(id).or_insert_with(|| {
-            serde_json::json!({"paths": [], "roles": [], "available": true,
+            serde_json::json!({"paths": [], "folders": {}, "roles": [], "available": true,
                 "used": used, "total": total, "free": free})
         });
         entry["paths"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!(path));
+        for role in roles.get(&path).into_iter().flatten() {
+            let of_role = entry["folders"]
+                .as_object_mut()
+                .unwrap()
+                .entry(role.clone())
+                .or_insert_with(|| serde_json::json!([]));
+            of_role
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!(path));
+        }
         let mut merged: std::collections::BTreeSet<String> =
             serde_json::from_value(entry["roles"].clone()).unwrap();
         merged.extend(roles.get(&path).into_iter().flatten().cloned());
