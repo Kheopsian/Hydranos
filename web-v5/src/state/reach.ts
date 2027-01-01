@@ -60,9 +60,10 @@ export function forwardWords({ by, external_port, udp, pending, refused, error }
     case "pending":
       return ["reach.router_waiting", {}];
   }
+  // The daemon can keep the error of a renewal after the next one worked.
+  if (external_port && !pending) return ["reach.vpn", { port }];
   const reason = refused || error;
-  if (reason) return ["reach.not_opened", { reason }];
-  return pending || !external_port ? ["reach.vpn_waiting", {}] : ["reach.vpn", { port }];
+  return reason ? ["reach.not_opened", { reason }] : ["reach.vpn_waiting", {}];
 }
 
 /** Its addresses, or why there is none. */

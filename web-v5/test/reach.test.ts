@@ -8,6 +8,8 @@ test("who opens the port, and why nobody does", () => {
   expect(said({ by: "natpmp", external_port: 6881, udp: false })[0]).toBe("reach.router_tcp");
   expect(said({ by: "wireguard", external_port: 5000, error: "" })).toEqual(["reach.vpn", { port: "5000" }]);
   expect(said({ by: "wireguard", external_port: 0, error: "no answer" })).toEqual(["reach.not_opened", { reason: "no answer" }]);
+  // The port works, whatever an earlier renewal said.
+  expect(said({ by: "wireguard", external_port: 5000, error: "no answer" })).toEqual(["reach.vpn", { port: "5000" }]);
   expect(said({ by: "gluetun", external_port: 0, pending: true })[0]).toBe("reach.vpn_waiting");
   expect(said({ by: "none", refused: "behind a proxy" })).toEqual(["reach.not_opened", { reason: "behind a proxy" }]);
   expect(said({ by: "off" })[0]).toBe("reach.router_off");

@@ -323,7 +323,7 @@
   "setup.mismatch": "The two passwords do not match.",
   "repair.title": "Hydranos cannot open its database",
   "repair.share": "The database is now on a network share. It was made on a local disk, in a mode that a share cannot hold.",
-  "repair.safe": "Nothing was deleted. Hydranos starts no torrent until its database opens.",
+  "repair.safe": "Nothing was deleted.",
   "repair.unsaved": "Some changes are not written into the database yet. Start Hydranos once where the database was before, stop it, then move the database here again.",
   "repair.copy_first": "Hydranos can convert the database. It makes a copy first.",
   "repair.other": "The logs of Hydranos say why. Fix the cause or put a copy of the database back, then restart Hydranos.",

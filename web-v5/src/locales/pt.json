@@ -336,7 +336,7 @@
   "setup.mismatch": "As duas palavras-passe não coincidem.",
   "repair.title": "O Hydranos não consegue abrir a sua base de dados",
   "repair.share": "A base de dados está agora numa partilha de rede. Foi criada num disco local, num modo que uma partilha não suporta.",
-  "repair.safe": "Nada foi eliminado. O Hydranos não inicia nenhum torrent até a sua base de dados abrir.",
+  "repair.safe": "Nada foi eliminado.",
   "repair.unsaved": "Algumas alterações ainda não estão escritas na base de dados. Inicie o Hydranos uma vez onde a base de dados estava antes, pare-o e depois mova de novo a base de dados para aqui.",
   "repair.copy_first": "O Hydranos pode converter a base de dados. Faz primeiro uma cópia.",
   "repair.other": "Os registos do Hydranos dizem porquê. Corrija a causa ou reponha uma cópia da base de dados, e depois reinicie o Hydranos.",

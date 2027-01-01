@@ -1219,7 +1219,7 @@ mod tests {
 
     // ⭐ The torrent's row carries the estimate under keys of its own. The
     // tracker's figures stay the tracker's, a 0 from a tracker included, and a
-    // torrent without an estimate carries none of the new keys at all.
+    // torrent without an estimate carries none of the DHT keys at all.
     #[test]
     fn the_estimate_is_in_its_own_keys_and_the_tracker_figures_do_not_move() {
         let (mgr, root) = manager("estimate-row");
@@ -1234,10 +1234,10 @@ mod tests {
             "dht_swarm_seeds",
             "dht_swarm_leechers",
             "dht_swarm_saturated",
-            "swarm_counted",
         ] {
             assert!(before.get(key).is_none(), "{key} without an estimate");
         }
+        assert_eq!(before["swarm_counted"], true, "counted without an estimate");
 
         let link = t
             .live_trackers
