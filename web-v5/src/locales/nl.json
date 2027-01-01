@@ -320,7 +320,7 @@
   "setup.mismatch": "De wachtwoorden komen niet overeen.",
   "repair.title": "Hydranos kan zijn database niet openen",
   "repair.share": "De database staat nu op een netwerkshare. Hij is gemaakt op een lokale schijf, in een modus die een share niet aankan.",
-  "repair.safe": "Er is niets verwijderd. Hydranos start geen torrent tot zijn database opengaat.",
+  "repair.safe": "Er is niets verwijderd.",
   "repair.unsaved": "Sommige wijzigingen zijn nog niet in de database geschreven. Start Hydranos één keer waar de database eerst stond, stop het, en verplaats de database dan opnieuw hierheen.",
   "repair.copy_first": "Hydranos kan de database omzetten. Het maakt eerst een kopie.",
   "repair.other": "De logboeken van Hydranos zeggen waarom. Los de oorzaak op of zet een kopie van de database terug, en herstart dan Hydranos.",

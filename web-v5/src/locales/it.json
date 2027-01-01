@@ -337,7 +337,7 @@
   "setup.mismatch": "Le due password non coincidono.",
   "repair.title": "Hydranos non riesce ad aprire il suo database",
   "repair.share": "Il database ora è su una condivisione di rete. È stato creato su un disco locale, in una modalità che una condivisione non supporta.",
-  "repair.safe": "Non è stato eliminato nulla. Hydranos non avvia alcun torrent finché il suo database non si apre.",
+  "repair.safe": "Non è stato eliminato nulla.",
   "repair.unsaved": "Alcune modifiche non sono ancora scritte nel database. Avvia Hydranos una volta dove si trovava prima il database, fermalo, poi sposta di nuovo qui il database.",
   "repair.copy_first": "Hydranos può convertire il database. Prima ne fa una copia.",
   "repair.other": "I registri di Hydranos dicono perché. Correggi la causa o rimetti una copia del database, poi riavvia Hydranos.",

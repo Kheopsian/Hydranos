@@ -320,7 +320,7 @@
   "setup.mismatch": "Die beiden Passwörter stimmen nicht überein.",
   "repair.title": "Hydranos kann seine Datenbank nicht öffnen",
   "repair.share": "Die Datenbank liegt jetzt auf einer Netzwerkfreigabe. Sie wurde auf einer lokalen Platte erstellt, in einem Modus, den eine Freigabe nicht unterstützt.",
-  "repair.safe": "Es wurde nichts gelöscht. Hydranos startet keinen Torrent, bis sich seine Datenbank öffnen lässt.",
+  "repair.safe": "Es wurde nichts gelöscht.",
   "repair.unsaved": "Einige Änderungen sind noch nicht in die Datenbank geschrieben. Starte Hydranos einmal dort, wo die Datenbank vorher war, stoppe es und verschiebe die Datenbank dann erneut hierher.",
   "repair.copy_first": "Hydranos kann die Datenbank umwandeln. Vorher legt es eine Kopie an.",
   "repair.other": "Die Protokolle von Hydranos nennen den Grund. Behebe die Ursache oder lege eine Kopie der Datenbank zurück und starte Hydranos dann neu.",
