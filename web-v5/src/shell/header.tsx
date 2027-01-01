@@ -8,6 +8,7 @@ import { isPrivate, privateRefused, setPrivate } from "../state/private";
 import { byRole, ROLES } from "../state/roles";
 import { page } from "../state/route";
 import { GROUPS } from "./pages";
+import { Notices } from "./notices";
 import { RestartNeeded } from "./restart";
 import { Search } from "./search";
 import { StartHeld } from "./startup";
@@ -119,6 +120,7 @@ export function Header() {
       </div>
       <StartHeld />
       <RestartNeeded />
+      <Notices />
     </>
   );
 }
