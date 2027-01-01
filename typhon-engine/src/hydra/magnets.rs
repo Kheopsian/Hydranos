@@ -231,7 +231,7 @@ pub fn request_with_options(
     Ok(hash)
 }
 
-fn validate_magnet_network(
+pub(crate) fn validate_magnet_network(
     state: &AppState,
     engine: &crate::engines::Engine,
     hash: &[u8; 20],
@@ -252,13 +252,22 @@ fn kick(state: &AppState, row: &crate::store::MagnetRow) -> Result<(), String> {
         .get(&row.engine)
         .ok_or_else(|| format!("no engine {}", row.engine))?;
     validate_magnet_network(state, engine, &m.info_hash, &m.trackers)?;
+    resolve_on(state, engine, m)
+}
+
+/// Resolve a magnet in one engine, whose network the caller has checked.
+pub(crate) fn resolve_on(
+    state: &AppState,
+    engine: &crate::engines::Engine,
+    m: typhon_engine::magnet_uri::Magnet,
+) -> Result<(), String> {
     // The binding the peers are dialled from. An engine that is not on the
     // network has none, and resolving from the default route would show the
     // swarm this host's own address.
     let cfg = engine
         .engine_config
         .get()
-        .ok_or_else(|| format!("engine {} is not on the network", row.engine))?;
+        .ok_or_else(|| format!("engine {} is not on the network", engine.id))?;
     // The announce option as it is now, not as the engine started with it.
     let mut cfg = cfg.clone();
     cfg.announce_cleartext_passkey = state
@@ -618,7 +627,11 @@ pub fn spawn(state: AppState) {
                 return;
             }
             let st = state.clone();
-            let _ = tokio::task::spawn_blocking(move || drive(&st)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                drive(&st);
+                crate::magnet_preview::sweep(&st);
+            })
+            .await;
         }
     });
 }

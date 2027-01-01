@@ -240,6 +240,7 @@ async fn every_route_but_the_open_ones_refuses_a_caller_with_no_key() {
     let router_src = fn_body(include_str!("api.rs"), "fn router_with(");
     let merged: &[(&str, &str)] = &[
         ("rulesapi", include_str!("rulesapi.rs")),
+        ("magnet_preview", include_str!("magnet_preview.rs")),
         ("magnets", include_str!("magnets.rs")),
         ("rss", include_str!("rss/routes.rs")),
         ("ipfilter", include_str!("ipfilter.rs")),
