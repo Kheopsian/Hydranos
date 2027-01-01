@@ -1366,9 +1366,18 @@ async fn post_node_handoff(
         )
             .into_response();
     }
-    let (tname, tsize) = find_torrent(&state, &info_hash)
+    let held = find_torrent(&state, &info_hash);
+    let (tname, tsize) = held
+        .as_ref()
         .map(|(_, t)| (t.meta.name.clone(), t.meta.total_size as i64))
         .unwrap_or_default();
+    let original = typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob).ok();
+    let carried = match (&held, &original) {
+        (Some((engine, t)), Some(original)) => {
+            crate::carried::Carried::here(&state, engine, &info_hash, t, original)
+        }
+        _ => Default::default(),
+    };
 
     match crate::nodes::handoff(
         &node.url,
@@ -1378,6 +1387,7 @@ async fn post_node_handoff(
         &from,
         &category,
         &engine,
+        &carried,
     )
     .await
     {
@@ -1421,6 +1431,12 @@ async fn post_node_handoff(
                         )
                             .into_response();
                     }
+                }
+            }
+            // A move sets it once the node has everything.
+            if carried.seed_only && then == "keep" {
+                if let Some(left) = v["left_behind"].as_array_mut() {
+                    left.push("seed-only".into());
                 }
             }
             if let Some(o) = v.as_object_mut() {
@@ -1577,6 +1593,24 @@ async fn handoff_watch_node(
                         if settled {
                             tracing::warn!(hash = %job.info_hash, node = %node_name, why = %why, "handoff: the node's proof failed; the local copy is kept");
                         }
+                        continue;
+                    }
+                }
+                // The one setting that could not go with it: the node had
+                // everything to download.
+                let seed_only =
+                    find_torrent(state, &job.info_hash).is_some_and(|(_, t)| t.is_seed_only());
+                if seed_only {
+                    if let Err(why) = crate::carried::give_seed_only(
+                        &node.url,
+                        &node.api_key,
+                        &engine,
+                        &job.info_hash,
+                    )
+                    .await
+                    {
+                        tracing::warn!(hash = %job.info_hash, node = %node_name, why = %why, "handoff: the node did not take the seed-only setting; the local copy is kept, asked again next pass");
+                        fail_if_past_deadline(state, &job, &node_name, deadline);
                         continue;
                     }
                 }
@@ -2258,11 +2292,48 @@ async fn post_node_fetch(
         }
     };
 
-    let (hash, tname) =
-        match add_torrent_bytes(&state, &blob, &category, "", "", false, false, &engine) {
-            Ok(v) => v,
+    let original = match typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob) {
+        Ok(m) => m,
+        Err(e) => return bad(e),
+    };
+    let carried = match crate::carried::Carried::of_node(
+        &node.url,
+        &node.api_key,
+        &from_engine,
+        &info_hash,
+        &original,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response()
+        }
+    };
+    let after_add = carried.after_add();
+    let tags = carried.tags.join(",");
+    let (hash, tname) = match add_torrent_bytes(
+        &state, &blob, &category, "", &tags, after_add, false, &engine,
+    ) {
+        Ok(v) => v,
+        Err(e) => return bad(e),
+    };
+    let mut left = Vec::new();
+    if after_add {
+        let caller = crate::selection::Caller::new(&state);
+        let at = crate::carried::At::Here(&caller);
+        left = match carried.give(&at, &engine, &hash).await {
+            Ok(left) => left,
             Err(e) => return bad(e),
         };
+    }
+    if carried.seed_only {
+        left.push("seed-only");
+    }
 
     // Where to fetch it from. Unlike a push, no `auto:` is needed: the node's
     // own URL is its address, and the engine list gave us the port.
@@ -2282,7 +2353,8 @@ async fn post_node_fetch(
     }
     Json(serde_json::json!({
         "status": "ok", "info_hash": hash, "name": tname,
-        "engine": engine, "from": format!("{host}:{port}"), "peer_queued": queued
+        "engine": engine, "from": format!("{host}:{port}"), "peer_queued": queued,
+        "left_behind": left
     }))
     .into_response()
 }
@@ -12159,7 +12231,7 @@ fn rename_file_on_copies(
 /// multi-file torrent's folder is the first component of where the file is
 /// (the .torrent's name until the file is renamed into another folder); a
 /// single-file torrent has none.
-fn file_folder_and_path(
+pub(crate) fn file_folder_and_path(
     meta: &typhon_engine::torrent::meta::TorrentMeta,
     i: usize,
 ) -> (Option<String>, String) {
@@ -21201,6 +21273,10 @@ mod api_dedup_config_tests;
 #[cfg(test)]
 #[path = "api_nodes_tests.rs"]
 mod api_nodes_tests;
+
+#[cfg(test)]
+#[path = "api_carried_tests.rs"]
+mod api_carried_tests;
 
 #[cfg(test)]
 #[path = "api_spread_tests.rs"]

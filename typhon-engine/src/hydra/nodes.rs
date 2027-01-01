@@ -811,6 +811,11 @@ mod tests {
 /// which of its addresses the target can reach -- it may sit behind a tunnel,
 /// a NAT, or several interfaces with different fates -- and guessing would
 /// produce a handoff that transfers nothing while reporting success.
+///
+/// `carried`: what is set on the torrent, which the node gives its copy before
+/// it starts.
+// Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
+#[allow(clippy::too_many_arguments)]
 pub async fn handoff(
     url: &str,
     api_key: &str,
@@ -819,6 +824,7 @@ pub async fn handoff(
     from: &str,
     category: &str,
     engine: &str,
+    carried: &crate::carried::Carried,
 ) -> Result<serde_json::Value, String> {
     if let Some(why) = refusal_for(url) {
         return Err(why);
@@ -911,6 +917,13 @@ pub async fn handoff(
     if !engine.is_empty() {
         form = form.text("engine", engine.to_string());
     }
+    if !carried.tags.is_empty() {
+        form = form.text("tags", carried.tags.join(","));
+    }
+    let after_add = carried.after_add();
+    if after_add {
+        form = form.text("paused", "true");
+    }
     let res = client(url)
         .post(format!("{base}/api/torrents/upload"))
         .header("X-API-Key", api_key)
@@ -923,6 +936,22 @@ pub async fn handoff(
             "the node refused the torrent: HTTP {}",
             res.status().as_u16()
         ));
+    }
+
+    // What was set on it, before it starts. The node says which engine took it.
+    let mut left = Vec::new();
+    if after_add {
+        let added: serde_json::Value = json_of(res).await.unwrap_or_default();
+        if let Some(other) = added["node"].as_str() {
+            return Err(format!(
+                "the node sent the torrent on to {other}, where it is stopped without its settings: name an engine of this node"
+            ));
+        }
+        let engine = added["engine"].as_str().ok_or(
+            "the node took the torrent but did not say in which engine; it is stopped there",
+        )?;
+        let at = crate::carried::At::Node { url, key: api_key };
+        left = carried.give(&at, engine, info_hash).await?;
     }
 
     // 2. Where to fetch it from. Without this the torrent sits there knowing
@@ -942,6 +971,7 @@ pub async fn handoff(
         "info_hash": info_hash,
         "from": from,
         "peer": queued,
+        "left_behind": left,
     }))
 }
 
@@ -2009,7 +2039,7 @@ mod relay_tests {
         assert!(e.contains("cleartext"), "{e}");
         let e = prove_pieces(url, key, "ab", &[0], b"n").await.unwrap_err();
         assert!(e.contains("cleartext"), "{e}");
-        let e = handoff(url, key, "ab", vec![1], "from", "", "")
+        let e = handoff(url, key, "ab", vec![1], "from", "", "", &Default::default())
             .await
             .unwrap_err();
         assert!(e.contains("cleartext"), "{e}");
@@ -2274,11 +2304,18 @@ mod relay_tests {
             );
         let node = fake_node(app).await;
         for engine in ["", "hidden"] {
-            assert!(
-                handoff(&node.url, "k", HASH, vec![], "192.0.2.1:1", "", engine)
-                    .await
-                    .is_err()
-            );
+            assert!(handoff(
+                &node.url,
+                "k",
+                HASH,
+                vec![],
+                "192.0.2.1:1",
+                "",
+                engine,
+                &Default::default()
+            )
+            .await
+            .is_err());
         }
         let node = fake_node(metainfo_node(
             serde_json::json!([{"id":"hidden", "network":"i2p", "listen_port":1234}]),
@@ -2393,6 +2430,7 @@ mod relay_tests {
             "192.0.2.7:16171",
             "books",
             "",
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -2418,6 +2456,7 @@ mod relay_tests {
             "192.0.2.7:16171",
             "movies",
             "vpn1",
+            &Default::default(),
         )
         .await
         .expect("handed off");
@@ -2463,9 +2502,18 @@ mod relay_tests {
     #[tokio::test]
     async fn a_handoff_with_no_category_asks_nothing_and_sends_neither_field() {
         let r = receiver(serde_json::json!([]), 200).await;
-        handoff(&r.node.url, "k", HASH, b"m".to_vec(), "192.0.2.7:1", "", "")
-            .await
-            .expect("handed off");
+        handoff(
+            &r.node.url,
+            "k",
+            HASH,
+            b"m".to_vec(),
+            "192.0.2.7:1",
+            "",
+            "",
+            &Default::default(),
+        )
+        .await
+        .expect("handed off");
         assert_eq!(r.categories_asked.load(Ordering::SeqCst), 0);
         let up = r.uploads.lock().unwrap();
         assert!(
@@ -2488,6 +2536,7 @@ mod relay_tests {
             "192.0.2.7:1",
             "anything",
             "",
+            &Default::default(),
         )
         .await
         .expect("handed off");
@@ -2504,9 +2553,18 @@ mod relay_tests {
     #[tokio::test]
     async fn a_refused_upload_stops_the_handoff_with_the_status() {
         let r = receiver(serde_json::json!([]), 503).await;
-        let err = handoff(&r.node.url, "k", HASH, b"m".to_vec(), "192.0.2.7:1", "", "")
-            .await
-            .unwrap_err();
+        let err = handoff(
+            &r.node.url,
+            "k",
+            HASH,
+            b"m".to_vec(),
+            "192.0.2.7:1",
+            "",
+            "",
+            &Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err, "the node refused the torrent: HTTP 503");
         assert!(r.peers.lock().unwrap().is_empty());
     }
@@ -2522,6 +2580,7 @@ mod relay_tests {
             "192.0.2.7:1",
             "",
             "",
+            &Default::default(),
         )
         .await
         .unwrap_err();
