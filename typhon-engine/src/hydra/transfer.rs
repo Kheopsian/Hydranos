@@ -31,6 +31,10 @@ pub const VERSION: u32 = 1;
 /// A torrent nobody sent anything for since is given up, with what it received.
 const ABANDONED_SECS: i64 = 24 * 3600;
 
+/// How long a transfer that is over is remembered: until then, the other node
+/// can still ask how it ended.
+const REMEMBERED_SECS: i64 = 30 * 24 * 3600;
+
 /// Pieces held in memory at once, over every torrent being received or read:
 /// one can be 128 MiB.
 static PIECES_IN_HAND: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -461,15 +465,20 @@ fn room_for(state: &AppState, req: &Request, engine: &str) -> Result<(), Refused
     }
     let path = std::path::Path::new(&path);
     let volume = typhon_engine::torrent::volume::volume_id(path);
+    // Asked once per folder: many torrents arrive in the same few.
+    let mut on_it: std::collections::HashMap<std::path::PathBuf, bool> = Default::default();
     let arriving: u64 = store(state)
         .transfers_in("in", &["receiving"])
         .unwrap_or_default()
         .iter()
         .filter_map(|row| {
             let t = held_torrent(state, row)?;
-            let same = typhon_engine::torrent::volume::volume_id(&t.save_path.read()) == volume;
-            let all = received(row).bytes;
-            same.then(|| all.saturating_sub(held_bytes(&t)))
+            let folder = t.save_path.read().clone();
+            let same = *on_it
+                .entry(folder)
+                .or_insert_with_key(|f| typhon_engine::torrent::volume::volume_id(f) == volume);
+            let held = t.meta.total_size.saturating_sub(t.bytes_left());
+            same.then(|| received(row).bytes.saturating_sub(held))
         })
         .sum();
     match crate::jobs::free_space_near(path) {
@@ -521,10 +530,6 @@ fn held_torrent(state: &AppState, row: &Transfer) -> Option<Arc<TorrentState>> {
 
 pub fn bytes_of(meta: &TorrentMeta, pieces: &[u32]) -> u64 {
     pieces.iter().map(|&i| meta.piece_size(i) as u64).sum()
-}
-
-fn held_bytes(t: &TorrentState) -> u64 {
-    bytes_of(&t.meta, &pieces_of(&t.held_bitfield(), t.meta.num_pieces()))
 }
 
 /// Where a transfer to this node is.
@@ -801,31 +806,6 @@ fn finish(state: &AppState, row: &Transfer) -> Result<(), String> {
     Ok(())
 }
 
-/// Up and down that the torrents here had moved on the node they came from:
-/// `adopt_transfer` took as much off the carry-over, so that they do not count
-/// here as well.
-pub fn brought_in(state: &AppState) -> (i64, i64) {
-    let rows = store(state).transfers_in("in", &["done"]);
-    let mut last: std::collections::HashMap<String, Past> = Default::default();
-    let mut rows = rows.unwrap_or_default();
-    rows.sort_by_key(|r| r.updated_at);
-    for row in rows {
-        let v: Value = serde_json::from_str(&row.record).unwrap_or_default();
-        if let Ok(past) = serde_json::from_value(v["record"]["history"].clone()) {
-            last.insert(row.info_hash, past);
-        }
-    }
-    last.iter()
-        .filter(|(hash, past)| {
-            // Not one removed since, and added again from scratch.
-            crate::api::find_torrent(state, hash)
-                .is_some_and(|(_, t)| t.added_time.load(Ordering::Relaxed) == past.added_time)
-        })
-        .fold((0, 0), |(u, d), (_, past)| {
-            (u + past.uploaded as i64, d + past.downloaded as i64)
-        })
-}
-
 /// Give up a transfer that was not committed, with what it received.
 pub fn cancel(state: &AppState, id: &str) -> Result<(), Refused> {
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1034,9 +1014,13 @@ pub fn hold_again(engines: &crate::engines::EngineHost, store: &crate::store::St
     }
 }
 
-/// Finish what was committed when the daemon stopped, and give up what nobody
-/// sends any more.
+/// Finish what was committed when the daemon stopped, give up what nobody sends
+/// any more, and forget what has long been over.
 pub fn tidy(state: &AppState) {
+    crate::store::log_store(
+        "transfer",
+        store(state).purge_transfers(now() - REMEMBERED_SECS),
+    );
     let rows = store(state).transfers_in("in", &["preparing", "receiving", "adopting"]);
     for row in rows.unwrap_or_default() {
         if row.state == "adopting" {

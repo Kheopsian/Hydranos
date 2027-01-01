@@ -5976,7 +5976,7 @@ async fn get_baseline(
     };
     let ((total_up, total_down), (session_up, session_down), _) = session_and_day(&state);
 
-    let brought = crate::transfer::brought_in(&state);
+    let brought = state.store.lock().unwrap().brought_in();
 
     Json(serde_json::json!({
         // As it was posted: the history of the torrents other nodes sent here
@@ -13575,7 +13575,7 @@ async fn post_baseline(
             .into_response();
     };
     // Another node counts what the torrents it sent here had moved.
-    let brought = crate::transfer::brought_in(&state);
+    let brought = state.store.lock().unwrap().brought_in();
     let written = state.store.lock().unwrap().set_counter(
         "global",
         req.total_uploaded - brought.0,

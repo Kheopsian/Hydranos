@@ -688,3 +688,33 @@ async fn a_torrent_the_node_has_or_has_no_room_for_is_refused() {
     assert_eq!(status, 409, "{v}");
     assert!(!copy_of(&a, "hoard", &hash).is_paused.load(SeqCst));
 }
+
+fn id_of(s: &TestState, v: &serde_json::Value) -> String {
+    let p: serde_json::Value = serde_json::from_str(&job(s, v).params).unwrap();
+    p["id"].as_str().unwrap().to_string()
+}
+
+/// A transfer that is over is forgotten in the end, and what it brought is
+/// still told apart from what this node moved.
+#[tokio::test]
+async fn old_transfers_are_purged_and_the_totals_stay_right() {
+    let (a, b) = (node("tr-purge-a"), node("tr-purge-b"));
+    declare(&b, &a, None).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    age(&a, "hoard", &hash);
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    let id = id_of(&a, &v);
+    let known = || b.store.lock().unwrap().transfer(&id, "in").unwrap();
+    crate::transfer::tidy(&b);
+    assert_eq!(known().unwrap().state, "done");
+    b.store.lock().unwrap().age_transfers(31 * 24 * 3600);
+    crate::transfer::tidy(&b);
+    assert_eq!(known(), None);
+    let brought = || b.store.lock().unwrap().brought_in();
+    assert_eq!(brought(), ((300 * GIB) as i64, (100 * GIB) as i64));
+    let (_, read) = call(&b, "GET", "/api/stats/baseline", serde_json::json!({})).await;
+    assert_eq!(read["baseline_uploaded"], 0);
+    remove_one_torrent(&b, &hash, &["hoard".into()], "hoard", true).unwrap();
+    assert_eq!((brought(), all_time(&b)), ((0, 0), (0, 0)));
+}

@@ -2459,7 +2459,11 @@ impl Store {
                  state TEXT NOT NULL, params TEXT NOT NULL DEFAULT '{}',
                  record TEXT NOT NULL DEFAULT '',
                  updated_at INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY (id, role));",
+                 PRIMARY KEY (id, role));
+             CREATE INDEX IF NOT EXISTS transfers_by_state ON transfers (state, updated_at);
+             CREATE TABLE IF NOT EXISTS brought_in (
+                 info_hash TEXT PRIMARY KEY,
+                 ul INTEGER NOT NULL, dl INTEGER NOT NULL);",
         )?;
         Ok(())
     }
@@ -2492,9 +2496,49 @@ impl Store {
 
     /// The transfers of `role` in one of `states`.
     pub fn transfers_in(&self, role: &str, states: &[&str]) -> anyhow::Result<Vec<Transfer>> {
-        let mut all = self.transfers_where("role = ?1", &[role])?;
-        all.retain(|t| states.contains(&t.state.as_str()));
+        let mut all = Vec::new();
+        for state in states {
+            all.extend(self.transfers_where("state = ?1 AND role = ?2", &[state, role])?);
+        }
         Ok(all)
+    }
+
+    /// Forget the transfers over since `before`.
+    pub fn purge_transfers(&self, before: i64) -> anyhow::Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM transfers
+             WHERE state IN ('done', 'cancelled') AND updated_at < ?1",
+            [before],
+        )?)
+    }
+
+    /// Up and down that the torrents here had moved on the nodes they came
+    /// from: `adopt_transfer` took as much off the carry-over.
+    pub fn brought_in(&self) -> (i64, i64) {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(ul), 0), COALESCE(SUM(dl), 0) FROM brought_in",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or_default()
+    }
+
+    /// What a torrent brought goes with its last copy.
+    fn forget_brought_in(&self, info_hash: &str) {
+        let forgotten = self.conn.execute(
+            "DELETE FROM brought_in WHERE info_hash = ?1
+             AND NOT EXISTS (SELECT 1 FROM torrents WHERE info_hash = ?1)",
+            [info_hash],
+        );
+        // Never a reason to keep a removed torrent.
+        log_store("transfer", forgotten);
+    }
+
+    #[cfg(test)]
+    pub fn age_transfers(&self, secs: i64) {
+        let sql = "UPDATE transfers SET updated_at = updated_at - ?1";
+        self.conn.execute(sql, [secs]).unwrap();
     }
 
     fn transfers_where(&self, which: &str, with: &[&str]) -> anyhow::Result<Vec<Transfer>> {
@@ -2593,6 +2637,14 @@ impl Store {
                 "INSERT INTO counters (key, ul, dl) VALUES (?1, -?2, -?3)
                  ON CONFLICT(key) DO UPDATE SET ul = ul - ?2, dl = dl - ?3",
                 rusqlite::params![key, row.uploaded, row.downloaded],
+            )?;
+        }
+        if row.uploaded > 0 || row.downloaded > 0 {
+            tx.execute(
+                "INSERT INTO brought_in (info_hash, ul, dl) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(info_hash) DO UPDATE SET
+                     ul = ul + excluded.ul, dl = dl + excluded.dl",
+                rusqlite::params![info_hash, row.uploaded, row.downloaded],
             )?;
         }
         tx.execute(
@@ -4768,6 +4820,7 @@ impl Store {
             )?,
             None => tx.execute("DELETE FROM torrents WHERE info_hash = ?1", [info_hash])?,
         };
+        self.forget_brought_in(info_hash);
         // The dates are the torrent's: they go with its last copy.
         tx.execute(
             "DELETE FROM tag_since WHERE info_hash = ?1
@@ -5392,6 +5445,7 @@ impl Store {
         let n = self
             .conn
             .execute("DELETE FROM torrents WHERE info_hash = ?1", [info_hash])?;
+        self.forget_brought_in(info_hash);
         // Its share limits go with it: a re-add starts on the engine's.
         let _ = self
             .conn
@@ -5685,6 +5739,7 @@ impl Store {
             "DELETE FROM torrents WHERE info_hash = ?1 AND session = ?2",
             rusqlite::params![info_hash, session],
         )?;
+        self.forget_brought_in(info_hash);
         // The limits are the torrent's, not the copy's: they go with the last.
         let _ = self.conn.execute(
             "DELETE FROM share_limits WHERE info_hash = ?1
