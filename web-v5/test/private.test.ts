@@ -195,3 +195,12 @@ test("hidden until the server says what it holds, then as this browser last saw 
   access.value = "signed_in";
   expect(attributes.at(-1)).toBe(true);
 });
+
+test("why an engine has no port names no gateway and no server", () => {
+  for (const [reason, real] of [
+    ["no answer from 10.2.0.1:5351 in 5s", "10.2.0.1"],
+    ["http://gluetun.lan:8000/v1/portforward: http 401", "gluetun"],
+    ["http://gluetun:8000/v1/portforward: no port forwarded yet", "gluetun"],
+  ] as const)
+    expect(t("reach.not_opened", { reason })).not.toContain(real);
+});
