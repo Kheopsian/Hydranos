@@ -272,6 +272,8 @@ pub struct AppState {
     pub net_engines: crate::netprobe::Snapshot,
     /// When `?refresh=1` last measured them.
     pub exit_refresh: crate::netprobe::LastRefresh,
+    /// The magnets looked into without being added.
+    pub magnet_previews: crate::magnet_preview::Previews,
     /// Marks that turn the engines' lifetime counters into session and day.
     pub odometer: Odo,
     /// Cached Records card, refreshed off the request path.
@@ -20731,6 +20733,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         // six handlers. Merged before with_state so they share it.
         .merge(crate::rulesapi::routes())
         .merge(crate::magnets::routes())
+        .merge(crate::magnet_preview::routes())
         .merge(crate::rss::routes())
         .merge(crate::ipfilter::routes())
         .merge(crate::watch::routes())
@@ -21253,6 +21256,7 @@ pub(crate) mod testing {
             public_ip: Default::default(),
             net_engines: Default::default(),
             exit_refresh: Default::default(),
+            magnet_previews: Default::default(),
             odometer: Default::default(),
             records: Default::default(),
             bench_path: dir.join("bench.db"),

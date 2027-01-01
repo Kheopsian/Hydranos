@@ -179,6 +179,8 @@ pub(crate) fn check_swarm_add(
         .engines()
         .iter()
         .any(|e| !same_swarm_network(e, target) && e.manager.get(hash).is_some());
+    // A preview asks the public swarm for it, where I2P must not be seen.
+    let looked_into = target.swarm_network_i2p && crate::magnet_preview::resolving(state, hash);
     let store = state.store.lock().map_err(|_| "store lock")?;
     let persisted = store
         .torrent_sessions(&encoded)
@@ -202,7 +204,7 @@ pub(crate) fn check_swarm_add(
                     .get(&m.engine)
                     .is_some_and(|e| !same_swarm_network(e, target))
         });
-    if crossed || pending || persisted {
+    if crossed || pending || persisted || looked_into {
         return Err("I2P and standard engines cannot share a torrent".into());
     }
     Ok(())

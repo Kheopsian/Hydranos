@@ -310,6 +310,9 @@ The legacy 3.x routes `/api/agents*` were removed in 4.4. Any path under `/api/a
 | Route | Method | Purpose | Status |
 |---|---|---|---|
 | `/api/magnets`, `/api/magnets/:hash`, `/api/magnets/:hash/retry` | GET, DELETE, POST | Magnets resolving or failed; drop; retry. | ✓ |
+| `/api/magnets/preview` | POST | See what a magnet holds without adding it: `{"magnet_uri"}`, plus `engine` or `category` to say which engine looks (as for an add) → 202 `{"info_hash","engine","state"}`. The engine asks the trackers, the DHT and peers as it does for an add, by the same way out, then tells the trackers `stopped`. 409 when the torrent is here or being added, 429 past 8 at once, 503 when the engine is not on the network. Kept in memory for 10 minutes. An add of the same magnet on that engine takes over what was found. | ✓ |
+| `/api/magnets/preview/:hash` | GET, DELETE | `state`: `resolving`, `failed` (with `error`) or `ready` (with `name` and `total_size`); DELETE stops it, and leaves an add of the same magnet alone. 404 once it is gone. | ✓ |
+| `/api/magnets/preview/:hash/torrent` | GET | The `.torrent` of a `ready` one, with the trackers of the magnet; 409 before. | ✓ |
 | `/api/watch` | GET, PUT | Watched folders. PUT takes the whole list `[{"path","category","engine","paused","enabled"}]`; path absolute and existing, category must exist. | ✓ |
 | `/api/import/qbit/{preview,start}`, `.../{status,events}` | POST, GET | Import from a qBittorrent instance; progress (`events` is SSE). | ✓ |
 | `/api/import/transmission/{upload,preview,start}` | POST | Import from Transmission (`upload` multipart, up to 4 GiB). | ✓ |

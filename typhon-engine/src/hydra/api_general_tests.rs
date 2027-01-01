@@ -116,6 +116,7 @@ fn state_with(key: &str, password_hash: &str, in_query: bool) -> AppState {
         public_ip: Arc::new(tokio::sync::Mutex::new((String::new(), String::new()))),
         net_engines: Arc::new(tokio::sync::Mutex::new((Vec::new(), 0))),
         exit_refresh: Default::default(),
+        magnet_previews: Default::default(),
         odometer: Default::default(),
         records: Default::default(),
         bench_path: std::path::PathBuf::new(),

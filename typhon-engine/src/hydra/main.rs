@@ -60,6 +60,7 @@ mod killswitch;
 mod linkindex;
 mod linkscan;
 mod logbuf;
+mod magnet_preview;
 mod magnets;
 mod mcp;
 mod netmode;
@@ -1201,6 +1202,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         public_ip: public_ip.clone(),
         net_engines: net_engines.clone(),
         exit_refresh: Default::default(),
+        magnet_previews: Default::default(),
         odometer: odometer.clone(),
         records: records.clone(),
         bench_path: bench_path.clone(),
