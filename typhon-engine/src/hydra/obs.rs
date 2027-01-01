@@ -30,8 +30,9 @@ pub struct EngineStats {
     pub id: String,
     pub role: String,
     pub torrents: usize,
-    /// Keyed by `STATE_NAMES`. `paused` overlaps the others: a paused torrent
-    /// is also counted under its status.
+    /// Keyed by `STATE_NAMES`, plus `seed_only`: the incomplete torrents barred
+    /// from downloading, taken out of `downloading`. `paused` overlaps the
+    /// others: a paused torrent is also counted under its status.
     pub states: std::collections::BTreeMap<&'static str, usize>,
     pub upload_rate: u64,
     pub download_rate: u64,
@@ -83,7 +84,16 @@ pub fn engine_stats(host: &EngineHost) -> Vec<EngineStats> {
 fn one(e: &Engine, trackers: Option<&[crate::benchsampler::TrackerRow]>) -> EngineStats {
     let m = &e.manager;
     let counts = m.status_counts();
-    let states = STATE_NAMES.iter().copied().zip(counts).collect();
+    let mut states: std::collections::BTreeMap<&'static str, usize> =
+        STATE_NAMES.iter().copied().zip(counts).collect();
+    // A seed-only torrent that is not complete runs as `Downloading`, but
+    // never asks for a piece: counted as a download it made 637 of a hoard's
+    // 645, and the list's own "downloading" filter showed 8.
+    let seed_only = m.seed_only_incomplete();
+    if let Some(n) = states.get_mut("downloading") {
+        *n = n.saturating_sub(seed_only);
+    }
+    states.insert("seed_only", seed_only);
     let (lu, ld) = m.totals();
     let (su, sd) = m.moved();
     let (ok, failed) = e.announce_cache.outcomes();

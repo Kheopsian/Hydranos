@@ -1428,9 +1428,7 @@ pub(crate) async fn handle_incoming(
     listen_port: u16,
 ) {
     use crate::crypto::stream::CryptoStream;
-    use crate::wire::codec::BtCodec;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio_util::codec::{Framed, FramedParts};
 
     let i2p_transport = matches!(&stream, PeerTransport::I2p(_));
     let utp_transport = matches!(&stream, PeerTransport::Utp(_));
@@ -1700,9 +1698,7 @@ pub(crate) async fn handle_incoming(
     // The messages that came with an encrypted handshake go straight into the
     // read buffer: decoded before the stream is read, and past its RC4, which
     // they have already been through.
-    let mut parts = FramedParts::new(crypto_stream, BtCodec::new());
-    parts.read_buf.extend_from_slice(&early);
-    let framed = Framed::from_parts(parts);
+    let framed = crate::wire::codec::peer_framed_after(crypto_stream, &early);
     // What the peer is told to call back on (BEP 10 `p`): read now, so it is
     // the public port behind a translating NAT and the new one after a rebind.
     let advertised = torrent_mgr.announced_port(listen_port);
