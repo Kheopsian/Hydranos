@@ -1325,6 +1325,10 @@ pub struct ManagerLink {
     /// take the lock.
     leaving: parking_lot::Mutex<std::collections::HashMap<InfoHash, Vec<LeavingTracker>>>,
     leaving_n: std::sync::atomic::AtomicUsize,
+    /// The torrents changing node (`TorrentManager::set_moving`), and how many:
+    /// nearly always none, and then asking costs one load.
+    pub(crate) moving: dashmap::DashSet<InfoHash>,
+    pub(crate) moving_n: std::sync::atomic::AtomicUsize,
 }
 
 /// A torrent's tracker tiers, with a change signal.
@@ -1487,7 +1491,9 @@ pub struct TorrentState {
     own_peer_tail: OnceLock<[u8; PEER_ID_TAIL]>,
     pub save_path: RwLock<PathBuf>,
     pub info_hash: InfoHash,
-    pub added_time: i64,
+    /// Unix seconds. Moves only when the torrent arrives from another node with
+    /// the date it had there (`handover`).
+    pub added_time: AtomicI64,
     pub completed_time: AtomicI64,
     pub seed_mode: bool,
 
@@ -1862,7 +1868,12 @@ impl TorrentState {
         let book = self.announce_book.lock().unwrap_or_else(|e| e.into_inner());
         let live = self.live_trackers.read();
         let listed: Vec<&str> = live.iter().flatten().map(String::as_str).collect();
-        tracker_error_class(&listed, &book, self.added_time, now_secs())
+        tracker_error_class(
+            &listed,
+            &book,
+            self.added_time.load(Ordering::Relaxed),
+            now_secs(),
+        )
     }
 
     /// A tracker an edit of the tier list dropped held our session: it is
@@ -2539,7 +2550,7 @@ impl TorrentState {
             meta,
             save_path: RwLock::new(save_path),
             info_hash: ih,
-            added_time: added,
+            added_time: AtomicI64::new(added),
             completed_time: AtomicI64::new(completed),
             seed_mode,
             status: AtomicU8::new(status),
@@ -2731,8 +2742,14 @@ impl TorrentState {
             && self.recheck_done.load(Ordering::SeqCst) == 0
     }
 
-    /// True while a proof holds this torrent, and no stop called it off.
+    /// True while a proof holds this torrent, and no stop called it off, or
+    /// while it changes node: either way it is stopped for a moment only, and
+    /// what would act on a stopped torrent has to wait.
     pub fn held_for_proof(&self) -> bool {
+        self.proof_held() || self.is_moving()
+    }
+
+    pub(crate) fn proof_held(&self) -> bool {
         self.proof_holds.load(Ordering::SeqCst) > 0
             && self.proof_gen.load(Ordering::SeqCst) == self.check_gen.load(Ordering::SeqCst)
     }

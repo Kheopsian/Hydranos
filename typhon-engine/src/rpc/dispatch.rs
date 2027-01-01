@@ -308,7 +308,8 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let active_time = (now - t.added_time).max(0);
+    let added_time = t.added_time.load(Ordering::Relaxed);
+    let active_time = (now - added_time).max(0);
     let completed = t.completed_time.load(Ordering::Relaxed);
     // The ACCUMULATED seed time, not the age of the completion. Those two used
     // to be the same expression here, which meant a torrent completed 50 hours
@@ -364,7 +365,7 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
         "list_seeds": scrape_seeders,
         "list_peers": scrape_leechers,
         "save_path": t.save_path.read().to_string_lossy(),
-        "added_time": t.added_time,
+        "added_time": added_time,
         "completed_time": completed,
         "num_pieces": t.meta.num_pieces(),
         "piece_length": t.meta.piece_length,
@@ -374,6 +375,7 @@ pub fn torrent_to_json(t: &Arc<crate::torrent::meta::TorrentState>) -> Value {
         "tracker_host": tracker_host,
         "is_paused": is_paused,
         "seed_only": t.is_seed_only(),
+        "moving": t.is_moving(),
         "is_finished": progress >= 1.0,
         "is_seeding": status_u8 == TorrentStatus::Seeding as u8,
         "is_announced": announce_ok,

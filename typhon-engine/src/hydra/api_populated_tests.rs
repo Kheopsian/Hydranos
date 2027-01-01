@@ -1175,13 +1175,19 @@ async fn an_imported_torrent_keeps_its_dates() {
     let (outcome, stored, t) = import("Held", true);
     assert_eq!(outcome, Ok(Added::Seeded));
     assert_eq!(stored, 1_500_000_000.0);
-    assert_eq!(t.added_time, 1_500_000_000);
+    assert_eq!(
+        t.added_time.load(std::sync::atomic::Ordering::Relaxed),
+        1_500_000_000
+    );
     assert_eq!(t.completed_time.load(Relaxed), 1_500_000_600);
 
     let (outcome, stored, t) = import("Missing", false);
     assert_eq!(outcome, Ok(Added::Resumed));
     assert_eq!(stored, 1_500_000_000.0);
-    assert_eq!(t.added_time, 1_500_000_000);
+    assert_eq!(
+        t.added_time.load(std::sync::atomic::Ordering::Relaxed),
+        1_500_000_000
+    );
     assert_eq!(t.completed_time.load(Relaxed), 0, "nothing completed here");
 }
 

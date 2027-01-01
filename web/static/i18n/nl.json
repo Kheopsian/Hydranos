@@ -983,7 +983,7 @@
   "none of these (NOT)": "geen van deze (NIET)",
   "copy hardlinked files across disks anyway (breaks the link, uses the space twice)": "hard gelinkte bestanden toch tussen schijven kopiëren (breekt de link, gebruikt de ruimte dubbel)",
   "Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.": "Verplaatst de gegevens zoals Locatie instellen, categorie ongewijzigd. Hard gelinkte bestanden worden alleen tussen schijven gekopieerd als het vakje is aangevinkt: anders wordt zo'n torrent als mislukt gemeld.",
-  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A move to a node stops waiting: both copies are kept.": "Deze taak annuleren? Een wachtende taak wordt verworpen. Een verplaatsing naar een andere engine stopt na het huidige bestand en wordt teruggezet zoals ze was; een andere lopende verplaatsing kan niet worden onderbroken en loopt af. Een verplaatsing naar een node stopt met wachten: beide kopieën blijven behouden.",
+  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A fast move to a node stops waiting: both copies are kept. A direct one takes back what it sent, and the torrent stays here.": "Deze taak annuleren? Een wachtende taak wordt verworpen. Een verplaatsing naar een andere engine stopt na het huidige bestand en wordt teruggezet zoals ze was; een andere lopende verplaatsing kan niet worden onderbroken en loopt af. Een snelle verplaatsing naar een node stopt met wachten: beide kopieën blijven. Een directe haalt terug wat is verstuurd, en de torrent blijft hier.",
   "Waiting for the node": "Wacht op de node",
   "Rotate key": "Sleutel vernieuwen",
   "unchanged": "ongewijzigd",
@@ -1527,5 +1527,16 @@
   "Before you go on": "Voordat u verdergaat",
   "Download folders are not limited": "Downloadmappen zijn niet beperkt",
   "The API may name any folder except the configuration folder, the data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "De API mag elke map noemen behalve de configuratiemap, de gegevensmap en de statusmap van een engine. Stel [daemon] download_roots in het configuratiebestand in om de mappen te beperken waarin torrents kunnen worden toegevoegd, verplaatst en weergegeven (dit beschermt uw mediabibliotheek).",
-  "Counting…": "Bezig met tellen…"
+  "Counting…": "Bezig met tellen…",
+  "Copying to the other node": "Kopiëren naar de andere node",
+  "Removing the old copy": "Oude kopie verwijderen",
+  "Handing over (stopped)": "Overdracht (gestopt)",
+  "Moving": "Verplaatsen",
+  "On its way between two nodes: it starts on the other side once everything is there": "Onderweg tussen twee nodes: start aan de andere kant zodra alles daar is",
+  "Between nodes": "Tussen nodes",
+  "As in Settings": "Zoals in Instellingen",
+  "Direct: from the other node only": "Direct: alleen van de andere node",
+  "Fast: from the swarm": "Snel: uit de zwerm",
+  "A fast move downloads the data again from the swarm. For a private torrent, the tracker may count up to its full size as downloaded. Direct copies it from the other node and counts nothing.": "Snel verplaatsen downloadt de gegevens opnieuw uit de zwerm. Bij een privétorrent kan de tracker tot de volledige grootte als gedownload tellen. Direct kopieert van de andere node en telt niets.",
+  "How a torrent goes to another node. direct copies the files from node to node: no tracker counts a download. fast downloads them from the swarm: a private tracker may count up to the full size. automatic, the default: direct for private torrents, fast for public ones. Applied live.": "Hoe een torrent naar een andere node gaat. direct kopieert de bestanden van node naar node: geen tracker telt een download. fast downloadt ze uit de zwerm: een privétracker kan tot de volledige grootte tellen. automatic, de standaard: direct voor privétorrents, fast voor openbare. Direct toegepast."
 }

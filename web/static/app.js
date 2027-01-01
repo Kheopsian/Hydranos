@@ -5466,6 +5466,16 @@ async function _showEnginePicker(ev, then) {
             }
         }
     }
+    _nodeMoveMode = "";
+    if (/_sendToEngineSelected|_fetchFromNode/.test(items)) {
+        const opt = (v, label) => `<option value="${v}">${esc(label)}</option>`;
+        items = `<div class="ctx-label" title="${esc(t(_SETTINGS_DESC.node_move_mode))}">${t("Between nodes")} ` +
+            `<select class="sr-input" data-on-change="_setNodeMoveMode(this.value)">` +
+            opt("", t("As in Settings")) +
+            opt("direct", t("Direct: from the other node only")) +
+            opt("fast", t("Fast: from the swarm")) +
+            `</select></div>` + items;
+    }
     if (!items) items = `<div class="ctx-label">${t("Nowhere else to send it.")}</div>`;
 
     const verb = then === "remove" ? t("Move to engine") : t("Duplicate to engine");
@@ -5476,14 +5486,25 @@ async function _showEnginePicker(ev, then) {
         `<div class="ctx-scroll">${items}</div>`, anchor);
 }
 
-/// Bring a remote torrent here.
-///
-/// The mirror of a handoff: this node adds the torrent and is told the far side
-/// holds the data. Nothing is relayed through the API -- the bytes arrive over
-/// BitTorrent, hash-checked piece by piece like any other transfer.
+/// How the next send or fetch goes between nodes: "" follows the setting
+/// (`[daemon] node_move_mode`), which by default copies private torrents from
+/// node to node and lets public ones download from the swarm.
+let _nodeMoveMode = "";
+function _setNodeMoveMode(mode) { _nodeMoveMode = mode; }
+
+/// Fast is a download like any other, and a private tracker counts it.
+async function _confirmFastMove() {
+    if (_nodeMoveMode !== "fast") return true;
+    return hydraConfirm(t("A fast move downloads the data again from the swarm. For a private torrent, the tracker may count up to its full size as downloaded. Direct copies it from the other node and counts nothing."));
+}
+
+/// Bring a remote torrent here, the mirror of a handoff. The node keeps its
+/// copy.
 async function _fetchFromNode(nodeName, fromEngine, engine) {
     _hideCtxMenu();
-    const j = await _runSelection("node-fetch", { node: nodeName, from_engine: fromEngine, engine: engine }, t("Bring here"));
+    const mode = _nodeMoveMode;
+    if (!await _confirmFastMove()) return;
+    const j = await _runSelection("node-fetch", { node: nodeName, from_engine: fromEngine, engine: engine, mode: mode }, t("Bring here"));
     if (!j) return;
     const ok = (j.tally && j.tally.ok) || 0;
     // Failures and their errors are on the progress panel already.
@@ -5533,15 +5554,16 @@ async function _moveToLocalEngine(engine) {
 
 /// `then` is "keep" to duplicate and "remove" to move.
 ///
-/// A move cannot delete anything now: the target receives the metainfo long
-/// before the bytes. The daemon waits for the far side to report complete and
-/// only then drops the local copy, and it fails safe -- a timeout or a restart
-/// leaves both copies, which is a duplicate to clean up rather than data gone.
+/// A move cannot delete anything now: the target has the metainfo long before
+/// the bytes. The daemon drops the local copy once the far side has everything,
+/// and a job in the Jobs tab follows it until then.
 async function _sendToEngineSelected(nodeName, engine, then) {
     _hideCtxMenu();
+    const mode = _nodeMoveMode;
+    if (!await _confirmFastMove()) return;
     // The daemon reads each torrent's category from its store: the far side
     // routes by category, and one it does not know would land it in the wrong tier.
-    const j = await _runSelection("handoff", { node: nodeName, engine: engine || undefined, then: then }, t("Send to engine"));
+    const j = await _runSelection("handoff", { node: nodeName, engine: engine || undefined, then: then, mode: mode }, t("Send to engine"));
     if (!j) return;
     const sent = (j.tally && j.tally.ok) || 0;
     const target = nodeName + "-" + engine;
@@ -6203,6 +6225,13 @@ function displayState(t) {
             label: window.t("error"),
             cls: "state-error",
             title: t.torrent_error_msg || window.t("Its data could not be read"),
+        };
+    }
+    if (t.moving) {
+        return {
+            label: window.t("Moving"),
+            cls: "state-checking",
+            title: window.t("On its way between two nodes: it starts on the other side once everything is there"),
         };
     }
     // A check outranks the stop: the disk is being read, stopped or not, and the
@@ -9781,6 +9810,7 @@ const _SETTINGS_DESC = {
     api_port: "TCP port for the HTTP API and WebUI.",
     api_key: "Secret required in the X-API-Key header to call the API.",
     data_dir: "Root directory for daemon state (categories, DBs, configs).",
+    node_move_mode: "How a torrent goes to another node. direct copies the files from node to node: no tracker counts a download. fast downloads them from the swarm: a private tracker may count up to the full size. automatic, the default: direct for private torrents, fast for public ones. Applied live.",
     recheck_torrents: "Rechecks (and proofs of data shared with another torrent) reading at once, across every disk. 0 = no cap: each disk is already read by recheck_per_disk checks at a time, and every disk can be checked at once. 0 to 64, default 0. Applied live: a lower count takes effect as running checks end.",
     recheck_per_disk: "Rechecks reading ONE disk at once. 0 = by the kind of disk: 1 on a hard drive (two make it seek between them for every read: measured 64 MiB/s with one, 32.7 with four), 4 on an SSD (measured on NVMe: 4 checks of 8 pieces read the most). Only Linux tells them apart: on Windows and macOS every disk counts as a hard drive, so set it by hand for an SSD there. A USB adapter can also report an SSD as a hard drive. The log says once per disk what it was taken for. 0 to 64, default 0. Applied live.",
     read_cache_mb: "Memory for the data read to serve peers, in MiB, one budget for every engine. A peer asks for 16 KiB at a time: the 128 KiB around it is read once and kept a minute for the next requests. 0 = no cache, every request read from disk. 0 to 65536, default 256. Applied live: a smaller value frees memory at once.",
@@ -9844,7 +9874,7 @@ const _SETTINGS_DESC = {
 };
 const _SETTINGS_COMMON = new Set([
     // WebUI / general (mirrors qBittorrent's everyday Options)
-    "daemon::api_host", "daemon::api_port", "daemon::api_key", "daemon::create_torrent_folder",
+    "daemon::api_host", "daemon::api_port", "daemon::api_key", "daemon::create_torrent_folder", "daemon::node_move_mode",
     "daemon::recheck_torrents", "daemon::recheck_per_disk", "daemon::recheck_pieces", "daemon::verify_on_upload",
     "auth::username", "auth::password_hash",
     // Connection + Speed + Queueing, per engine (race & hoard)
@@ -9887,6 +9917,7 @@ const _SETTINGS_DEFAULT = {
     "daemon::api_host": "0.0.0.0", "daemon::api_port": 8199,
     "daemon::data_dir": "/config",
     "daemon::create_torrent_folder": false,
+    "daemon::node_move_mode": "automatic",
     "daemon::recheck_torrents": 0, "daemon::recheck_per_disk": 0, "daemon::recheck_pieces": 0,
     "daemon::read_cache_mb": 256, "daemon::verify_on_upload": true,
     "race::enable_dht": true, "race::enable_pex": true,
@@ -9918,7 +9949,7 @@ const _SETTINGS_DEFAULT = {
     "race_drain::high_watermark_pct": 95, "race_drain::low_watermark_pct": 85,
     "vpn_speedtest::interval_secs": 0, "vpn_speedtest::duration_secs": 10, "vpn_speedtest::iperf3_port": 5201,
 };
-const _SETTINGS_ENUM = { announce_sort: ["default", "size", "ratio"], share_limit_action: ["stop", "remove", "remove_with_files"] };
+const _SETTINGS_ENUM = { node_move_mode: ["automatic", "direct", "fast"], announce_sort: ["default", "size", "ratio"], share_limit_action: ["stop", "remove", "remove_with_files"] };
 
 // Engine keys the daemon applies live and creates when the file lacks them
 // (LIVE_SESSION_KEYS in api.rs). The editor lists what the file holds, so a
@@ -13190,7 +13221,13 @@ function jobName(j) {
     return seg || "-";
 }
 
-function _jobStateLabel(state) {
+function _jobStateLabel(state, phase) {
+    // A direct move between two nodes, by where it is.
+    if (state === "waiting" && phase) {
+        if (phase === "copying") return t("Copying to the other node");
+        if (phase === "cleanup") return t("Removing the old copy");
+        return t("Handing over (stopped)");
+    }
     switch (state) {
         case "pending": return t("Queued");
         case "running": return t("Running");
@@ -13231,6 +13268,8 @@ async function loadJobs() {
         const pct = Math.min(100, Math.max(0, j.percent || 0));
         const running = ["queued", "pending", "running", "verifying", "waiting"].includes(j.state);
         const target = (j.params && j.params.target) || "";
+        // Why a move between nodes does not go on by itself.
+        const wait = (j.state === "waiting" && j.params && j.params.waiting_for) || "";
         // The error is the whole story on a failed job, so it replaces the
         // progress bar rather than hiding in a tooltip.
         const progressCell = j.state === "failed"
@@ -13244,7 +13283,8 @@ async function loadJobs() {
             ? `<td><button class="btn btn-small" data-id="${esc(j.id)}" data-on-click="cancelJob(this.dataset.id)">${t("Cancel")}</button></td>`
             : "<td></td>";
         return `<tr>` +
-            `<td>${esc(_jobStateLabel(j.state))}</td>` +
+            `<td title="${esc(wait)}">${esc(_jobStateLabel(j.state, j.params && j.params.phase))}` +
+            (wait ? `<div class="sr-desc">${esc(wait)}</div>` : "") + `</td>` +
             `<td>${esc(j.type)}</td>` +
             `<td class="job-torrent"><div class="job-name">${esc(jobName(j))}</div>` +
             `<div class="job-hash">${esc(j.info_hash)}</div></td>` +
@@ -13257,7 +13297,7 @@ async function loadJobs() {
 }
 
 async function cancelJob(id) {
-    if (!await hydraConfirm(t("Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A move to a node stops waiting: both copies are kept."))) return;
+    if (!await hydraConfirm(t("Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A fast move to a node stops waiting: both copies are kept. A direct one takes back what it sent, and the torrent stays here."))) return;
     try {
         const r = await fetch(`/api/jobs/${encodeURIComponent(id)}`, {
             method: "DELETE",

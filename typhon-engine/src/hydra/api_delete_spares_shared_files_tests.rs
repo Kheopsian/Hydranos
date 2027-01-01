@@ -133,6 +133,13 @@ fn a_copy_reading_the_same_files_keeps_them_until_it_goes() {
     assert!(!dir.join("book.epub").exists(), "the last reader is gone");
 }
 
+/// As an unqualified delete with files does.
+fn remove_all_copies(state: &AppState, hash: &str) {
+    let sessions = state.store.lock().unwrap().sessions_of(hash);
+    assert!(!sessions.is_empty());
+    remove_one_torrent(state, hash, &sessions, "", true).expect("removed");
+}
+
 /// Removing every copy at once takes every copy's own payload, not only
 /// the one the last engine happened to read.
 #[test]
@@ -143,7 +150,7 @@ fn removing_everywhere_takes_each_copys_files() {
     let hash = seed_copy(&s, "race", &race);
     seed_copy(&s, "hoard", &hoard);
 
-    let _ = remove_torrent_everywhere(&s.state, &hash, true);
+    remove_all_copies(&s.state, &hash);
     assert!(!race.join("book.epub").exists());
     assert!(!hoard.join("book.epub").exists());
 }
@@ -332,7 +339,7 @@ async fn deleting_with_files_takes_a_seed_mode_torrents_files_under_the_roots() 
     remove_one_torrent(&s.state, &hash, &["hoard".to_string()], "", true).expect("removed");
     assert!(!file.exists(), "its files go with it");
 
-    // Every copy at once (the handoff path) follows the same rule.
+    // Every copy at once follows the same rule.
     let again = roots.join("again");
     std::fs::create_dir_all(&again).unwrap();
     let file = again.join("book.epub");
@@ -348,7 +355,7 @@ async fn deleting_with_files_takes_a_seed_mode_torrents_files_under_the_roots() 
         "hoard",
     )
     .expect("added");
-    let _ = remove_torrent_everywhere(&s.state, &hash, true);
+    remove_all_copies(&s.state, &hash);
     assert!(!file.exists());
 }
 
@@ -359,7 +366,7 @@ async fn deleting_with_files_everywhere_keeps_a_file_in_the_daemon_folders() {
     let mut s = state("delete-files-everywhere-dir");
     let (hash, file) = paused_over_existing(&s, &s.dir.join("data"));
     strict_roots(&mut s, Vec::new());
-    let _ = remove_torrent_everywhere(&s.state, &hash, true);
+    remove_all_copies(&s.state, &hash);
     assert!(!held(&s, &hash));
     assert!(file.exists());
 }

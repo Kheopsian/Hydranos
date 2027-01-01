@@ -350,6 +350,8 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
     // Barred from downloading by the user: serves what it holds, asks for
     // nothing. Its `state` says so too.
     row.insert("seed_only".into(), b(engine, "seed_only").into());
+    // On its way to or from another node: stopped until it has arrived.
+    row.insert("moving".into(), b(engine, "moving").into());
     row.insert(
         "seeding_time".into(),
         facts.seeding_time_under(i(engine, "seeding_time")).into(),
@@ -602,6 +604,7 @@ mod tests {
                 "info_hash",
                 "injected_peers",
                 "injection_hit",
+                "moving",
                 "multi_file",
                 "name",
                 "num_peers",

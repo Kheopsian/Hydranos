@@ -1228,6 +1228,66 @@ async fn get_install_script() -> Response {
         .into_response()
 }
 
+/// The copy a handoff is about: the one named, or the only one.
+///
+/// Several and none named is refused rather than guessed: the wrong one would
+/// go with its settings, and a move would then remove it.
+#[allow(clippy::result_large_err)] // as the other helpers that answer for a route
+fn copy_to_hand_over(
+    state: &AppState,
+    asked: &str,
+    info_hash: &str,
+) -> Result<
+    (
+        String,
+        std::sync::Arc<typhon_engine::torrent::meta::TorrentState>,
+    ),
+    Response,
+> {
+    let asked = asked.strip_prefix("local-").unwrap_or(asked);
+    let mut held: Vec<_> = state
+        .engines
+        .engines()
+        .iter()
+        .filter(|e| asked.is_empty() || e.id == asked)
+        .filter_map(|e| Some((e.id.clone(), find_copy(state, &e.id, info_hash)?)))
+        .collect();
+    if held.len() > 1 {
+        let engines: Vec<&str> = held.iter().map(|(id, _)| id.as_str()).collect();
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": format!(
+                    "several engines here hold this torrent ({}): name one in from_engine",
+                    engines.join(", ")
+                ),
+                "engines": engines,
+            })),
+        )
+            .into_response());
+    }
+    held.pop().ok_or_else(not_found)
+}
+
+/// How a request wants its torrent to go: its own `mode`, else the setting.
+#[allow(clippy::result_large_err)] // as the other helpers that answer for a route
+fn goes_direct(state: &AppState, v: &serde_json::Value, private: bool) -> Result<bool, Response> {
+    let mode = match v.get("mode").and_then(|x| x.as_str()).unwrap_or_default() {
+        "" => state.cfg().daemon.node_move_mode,
+        named => crate::config::MoveMode::named(named)
+            .ok_or_else(|| bad_request("mode must be \"automatic\", \"direct\" or \"fast\""))?,
+    };
+    Ok(mode.is_direct_for(private))
+}
+
+const MOVE_PENDING: &str = "a move of this torrent to a node is already waiting; see Jobs";
+
+/// A torrent goes to a node, or comes from one, one way at a time.
+fn node_move_pending(store: &crate::store::Store, info_hash: &str) -> bool {
+    store.job_pending_for("handoff", info_hash)
+        || store.job_pending_for(crate::transferjob::KIND, info_hash)
+}
+
 /// Hand one torrent to a node.
 ///
 /// Sends the metainfo, then tells the far side where to fetch the data from.
@@ -1274,10 +1334,66 @@ async fn post_node_handoff(
             .into_response();
     }
 
-    if find_torrent(&state, &info_hash)
-        .is_some_and(|(id, _)| state.engines.get(&id).is_some_and(|e| e.swarm_network_i2p))
+    // Which copy goes. Its settings are the ones sent, and a move removes it
+    // and no other.
+    let asked = v
+        .get("from_engine")
+        .and_then(|x| x.as_str())
+        .unwrap_or_default();
+    let (source, torrent) = match copy_to_hand_over(&state, asked, &info_hash) {
+        Ok(copy) => copy,
+        Err(refused) => return refused,
+    };
+    if state
+        .engines
+        .get(&source)
+        .is_some_and(|e| e.swarm_network_i2p)
     {
         return bad_request("I2P node handoff is unsupported; keep this torrent on its I2P engine");
+    }
+
+    let then = v
+        .get("then")
+        .and_then(|x| x.as_str())
+        .unwrap_or("keep")
+        .to_string();
+    if then != "keep" && then != "remove" {
+        return bad_request("then must be \"keep\" or \"remove\"");
+    }
+    match goes_direct(&state, &v, torrent.meta.private) {
+        Ok(false) => {}
+        Ok(true) => {
+            let (node, pending) = {
+                let store = state.store.lock().unwrap();
+                (
+                    store.node(&name).ok().flatten(),
+                    node_move_pending(&store, &info_hash),
+                )
+            };
+            let Some(node) = node else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({"error": "unknown node"})),
+                )
+                    .into_response();
+            };
+            if pending {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({"error": MOVE_PENDING})),
+                )
+                    .into_response();
+            }
+            return match crate::transferjob::push(
+                &state, &node, &source, &torrent, &engine, &category, &then,
+            )
+            .await
+            {
+                Ok(v) => Json(v).into_response(),
+                Err(refused) => refused.into_response(),
+            };
+        }
+        Err(refused) => return refused,
     }
 
     // With no `from`, hand the target `auto:<port>` and let IT fill in the
@@ -1285,14 +1401,9 @@ async fn post_node_handoff(
     // port is the listening port of the engine that actually holds the torrent,
     // which is not necessarily the first engine on this node.
     let from = if from.is_empty() {
-        let Some((engine_id, _)) = find_torrent(&state, &info_hash) else {
-            return not_found();
-        };
         let port = state
             .engines
-            .engines()
-            .iter()
-            .find(|e| e.id == engine_id)
+            .get(&source)
             .map(|e| e.listen_port)
             .unwrap_or(0);
         if port == 0 {
@@ -1334,41 +1445,29 @@ async fn post_node_handoff(
         return not_found();
     };
     // The node that receives it announces to what this one does now.
-    let blob = current_torrent_file(&state, &info_hash.to_lowercase(), blob);
+    let blob = with_live_trackers(&torrent, blob);
 
     // "keep" duplicates, "remove" moves. A move cannot delete now: the target
     // has the metainfo and none of the bytes yet. So it waits for the far side
     // to report complete, and only then drops the local copy.
-    let then = v
-        .get("then")
-        .and_then(|x| x.as_str())
-        .unwrap_or("keep")
-        .to_string();
-    if then != "keep" && then != "remove" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "then must be \"keep\" or \"remove\""})),
-        )
-            .into_response();
-    }
     // One wait per torrent: a second move of the same hash while the first is
     // pending would race it to the deletion.
-    if then == "remove"
-        && state
-            .store
-            .lock()
-            .unwrap()
-            .job_pending_for("handoff", &info_hash)
-    {
+    if then == "remove" && node_move_pending(&state.store.lock().unwrap(), &info_hash) {
         return (
             StatusCode::CONFLICT,
-            Json(serde_json::json!({"error": "a move of this torrent to a node is already waiting; see Jobs"})),
+            Json(serde_json::json!({"error": MOVE_PENDING})),
         )
             .into_response();
     }
-    let (tname, tsize) = find_torrent(&state, &info_hash)
-        .map(|(_, t)| (t.meta.name.clone(), t.meta.total_size as i64))
+    let (tname, tsize) = (torrent.meta.name.clone(), torrent.meta.total_size as i64);
+    let carried = typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob)
+        .map(|original| {
+            crate::carried::Carried::here(&state, &source, &info_hash, &torrent, &original)
+        })
         .unwrap_or_default();
+
+    // What a move through the swarm can add once the node has everything.
+    let takes_past = then == "remove" && crate::transferjob::spoken_by(&node).await == Ok(true);
 
     match crate::nodes::handoff(
         &node.url,
@@ -1378,6 +1477,7 @@ async fn post_node_handoff(
         &from,
         &category,
         &engine,
+        &carried,
     )
     .await
     {
@@ -1396,6 +1496,7 @@ async fn post_node_handoff(
                     "target": if engine.is_empty() { name.clone() } else { format!("{name}-{engine}") },
                     "node": name,
                     "engine": engine,
+                    "from_engine": source,
                     "deadline": now + crate::nodes::HANDOFF_WAIT_SECS,
                 })
                 .to_string();
@@ -1423,7 +1524,19 @@ async fn post_node_handoff(
                     }
                 }
             }
+            // A move sets it once the node has everything.
+            if carried.seed_only && then == "keep" {
+                if let Some(left) = v["left_behind"].as_array_mut() {
+                    left.push("seed-only".into());
+                }
+            }
+            if then == "remove" && !takes_past {
+                if let Some(left) = v["left_behind"].as_array_mut() {
+                    left.push("history".into());
+                }
+            }
             if let Some(o) = v.as_object_mut() {
+                o.insert("mode".into(), "fast".into());
                 o.insert("then".into(), serde_json::Value::String(then));
             }
             Json(v).into_response()
@@ -1505,6 +1618,14 @@ async fn handoff_watch_node(
             .and_then(|x| x.as_str())
             .unwrap_or_default()
             .to_string();
+        // A move asked before the copy was recorded: the one whose settings
+        // went, the first found.
+        let source = match p.get("from_engine").and_then(|x| x.as_str()) {
+            Some(e) => e.to_string(),
+            None => find_torrent(state, &job.info_hash)
+                .map(|(e, _)| e)
+                .unwrap_or_default(),
+        };
         let deadline = p
             .get("deadline")
             .and_then(|x| x.as_i64())
@@ -1548,10 +1669,10 @@ async fn handoff_watch_node(
                     .collect();
                 let mut proof = HandoffProof::Proven;
                 if !owed.is_empty() {
-                    proof = prove_remote_pieces(state, &node, &job.info_hash, &owed).await;
+                    proof = prove_remote_pieces(state, &node, &source, &job.info_hash, &owed).await;
                 }
                 if matches!(proof, HandoffProof::Proven) {
-                    proof = prove_remote_copy(state, &node, &job.info_hash).await;
+                    proof = prove_remote_copy(state, &node, &source, &job.info_hash).await;
                 }
                 match proof {
                     HandoffProof::Proven => {}
@@ -1580,6 +1701,63 @@ async fn handoff_watch_node(
                         continue;
                     }
                 }
+                // The one setting that could not go with it: the node had
+                // everything to download.
+                let seed_only =
+                    find_copy(state, &source, &job.info_hash).is_some_and(|t| t.is_seed_only());
+                if seed_only {
+                    if let Err(why) = crate::carried::give_seed_only(
+                        &node.url,
+                        &node.api_key,
+                        &engine,
+                        &job.info_hash,
+                    )
+                    .await
+                    {
+                        tracing::warn!(hash = %job.info_hash, node = %node_name, why = %why, "handoff: the node did not take the seed-only setting; the local copy is kept, asked again next pass");
+                        fail_if_past_deadline(state, &job, &node_name, deadline);
+                        continue;
+                    }
+                }
+                // What the node did not download it found there: perhaps the
+                // very files of this copy, in a folder both nodes mount. Asked
+                // before the history goes, which raises that figure.
+                let mut keep_files = p[crate::transferjob::KEEP_FILES] == true;
+                if !keep_files {
+                    let size = find_copy(state, &source, &job.info_hash)
+                        .map_or(0, |t| t.meta.files.iter().map(|f| f.length).sum::<u64>());
+                    let got = crate::nodes::remote_downloaded(
+                        &node.url,
+                        &node.api_key,
+                        &job.info_hash,
+                        &engine,
+                    );
+                    keep_files = match got.await {
+                        Ok(got) => got.is_none_or(|n| n < size),
+                        Err(_) => {
+                            fail_if_past_deadline(state, &job, &node_name, deadline);
+                            continue;
+                        }
+                    };
+                    if keep_files {
+                        let yes = serde_json::json!(true);
+                        set_job_param(state, &job.id, crate::transferjob::KEEP_FILES, yes);
+                    }
+                }
+                // Its history, which the node adds to what it moved itself. The
+                // local copy is the only place that has it: it waits for the
+                // node to take it, as for the data.
+                match crate::transferjob::send_past(state, &node, &job, &source, &engine).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::info!(hash = %job.info_hash, node = %node_name, "handoff: the node is too old to take the torrent's totals and dates");
+                    }
+                    Err(why) => {
+                        tracing::warn!(hash = %job.info_hash, node = %node_name, why = %why, "handoff: the node did not take the torrent's totals and dates; the local copy is kept, asked again next pass");
+                        fail_if_past_deadline(state, &job, &node_name, deadline);
+                        continue;
+                    }
+                }
                 let settled = {
                     let store = state.store.lock().unwrap();
                     // One queued while the node was answering.
@@ -1587,10 +1765,16 @@ async fn handoff_watch_node(
                         && store.settle_waiting_job(&job.id, "done", "")
                 };
                 if settled {
-                    tracing::info!(hash = %job.info_hash, node = %node_name, "handoff complete, dropping the local copy");
+                    tracing::info!(hash = %job.info_hash, node = %node_name, keep_files, "handoff complete, dropping the local copy");
                     crate::store::log_store(
                         "handoff: drop the local copy",
-                        remove_torrent_everywhere(state, &job.info_hash, true),
+                        remove_one_torrent(
+                            state,
+                            &job.info_hash.to_lowercase(),
+                            std::slice::from_ref(&source),
+                            &source,
+                            !keep_files,
+                        ),
                     );
                     let store = state.store.lock().unwrap();
                     crate::store::log_store(
@@ -1602,11 +1786,18 @@ async fn handoff_watch_node(
                 continue;
             }
             Ok(Some(progress)) => {
-                let _ = state
-                    .store
-                    .lock()
-                    .unwrap()
-                    .job_progress(&job.id, (progress * job.total_bytes as f64) as i64);
+                let held = (progress * job.total_bytes as f64) as i64;
+                let _ = state.store.lock().unwrap().job_progress(&job.id, held);
+                // Still arriving: the wait starts over.
+                if held > job.progress_bytes {
+                    set_job_param(
+                        state,
+                        &job.id,
+                        "deadline",
+                        serde_json::json!(now_secs() + crate::nodes::HANDOFF_WAIT_SECS),
+                    );
+                    continue;
+                }
             }
             Ok(None) | Err(_) => {}
         }
@@ -1617,15 +1808,20 @@ async fn handoff_watch_node(
 
 /// Whether a move or a graduation of this torrent's files on this node is
 /// queued, running or being cancelled.
-fn local_move_pending(store: &crate::store::Store, info_hash: &str) -> bool {
+pub(crate) fn local_move_pending(store: &crate::store::Store, info_hash: &str) -> bool {
     let hash = info_hash.to_lowercase();
     store.job_pending_for("graduate", &hash) || store.job_pending_for("move_data", &hash)
 }
 
 /// Keep with a waiting handoff the pieces its node has yet to prove, so that a
-/// restart asks for them too. The params are read again under the lock: a
-/// rename of the node may have changed them during the pass.
+/// restart asks for them too.
 fn remember_unproven(state: &AppState, job: &str, pieces: &[u32]) {
+    set_job_param(state, job, "unproven", serde_json::json!(pieces));
+}
+
+/// Set one of a job's params. They are read again under the lock: a rename of
+/// the node may have changed them during the pass.
+pub(crate) fn set_job_param(state: &AppState, job: &str, key: &str, value: serde_json::Value) {
     let store = state.store.lock().unwrap();
     let Some(mut p) = store
         .job(job)
@@ -1634,11 +1830,8 @@ fn remember_unproven(state: &AppState, job: &str, pieces: &[u32]) {
     else {
         return;
     };
-    p["unproven"] = serde_json::json!(pieces);
-    crate::store::log_store(
-        "handoff: pieces to prove",
-        store.set_job_params(job, &p.to_string()),
-    );
+    p[key] = value;
+    crate::store::log_store("job params", store.set_job_params(job, &p.to_string()));
 }
 
 /// A waiting handoff with no verdict this pass: past its deadline, it ends as
@@ -1649,15 +1842,11 @@ fn fail_if_past_deadline(
     node_name: &str,
     deadline: i64,
 ) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    if now >= deadline {
+    if now_secs() >= deadline {
         let settled = state.store.lock().unwrap().settle_waiting_job(
             &job.id,
             "failed",
-            "the node did not report and prove a full copy within 6 hours; the local copy is kept",
+            "the node received nothing more for 6 hours and has not proven a full copy; the local copy is kept",
         );
         if settled {
             tracing::warn!(hash = %job.info_hash, node = %node_name, "handoff not confirmed in time; the local copy is kept");
@@ -1681,13 +1870,14 @@ enum HandoffProof {
 
 /// Ask the node to prove it holds the torrent: a few pieces at random (the
 /// last one always), a fresh nonce, `SHA-256(nonce || piece)` from the node
-/// compared with the same digest of the LOCAL copy, read from disk.
+/// compared with the same digest of the copy in `source`, read from disk.
 async fn prove_remote_copy(
     state: &AppState,
     node: &crate::store::Node,
+    source: &str,
     info_hash: &str,
 ) -> HandoffProof {
-    let Some((_, local)) = find_torrent(state, info_hash) else {
+    let Some(local) = find_copy(state, source, info_hash) else {
         return HandoffProof::Refuted(
             "the local copy is no longer here to check the node's against".into(),
         );
@@ -1700,17 +1890,18 @@ async fn prove_remote_copy(
     if pieces.is_empty() {
         return HandoffProof::Refuted("the local copy has no pieces to check".into());
     }
-    prove_remote_pieces(state, node, info_hash, &pieces).await
+    prove_remote_pieces(state, node, source, info_hash, &pieces).await
 }
 
 /// `prove_remote_copy` for the pieces named, at most a sample of them.
 async fn prove_remote_pieces(
     state: &AppState,
     node: &crate::store::Node,
+    source: &str,
     info_hash: &str,
     pieces: &[u32],
 ) -> HandoffProof {
-    let Some((_, local)) = find_torrent(state, info_hash) else {
+    let Some(local) = find_copy(state, source, info_hash) else {
         return HandoffProof::Refuted(
             "the local copy is no longer here to check the node's against".into(),
         );
@@ -2210,6 +2401,10 @@ async fn post_node_fetch(
     if info_hash.is_empty() || engine.is_empty() {
         return bad("info_hash and engine are required".into());
     }
+    let then = v.get("then").and_then(|x| x.as_str()).unwrap_or("keep");
+    if then != "keep" && then != "remove" {
+        return bad("then must be \"keep\" or \"remove\"".into());
+    }
     if !state.engines.engines().iter().any(|e| e.id == engine) {
         return bad(format!("no engine named {engine} on this node"));
     }
@@ -2258,11 +2453,74 @@ async fn post_node_fetch(
         }
     };
 
-    let (hash, tname) =
-        match add_torrent_bytes(&state, &blob, &category, "", "", false, false, &engine) {
-            Ok(v) => v,
+    let original = match typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob) {
+        Ok(m) => m,
+        Err(e) => return bad(e),
+    };
+    let direct = match goes_direct(&state, &v, original.private) {
+        Ok(d) => d,
+        Err(refused) => return refused,
+    };
+    if direct {
+        return match crate::transferjob::pull(
+            &state,
+            &node,
+            &from_engine,
+            &info_hash,
+            &blob,
+            &engine,
+            &category,
+            then,
+        )
+        .await
+        {
+            Ok(v) => Json(v).into_response(),
+            Err(refused) => refused.into_response(),
+        };
+    }
+    if then == "remove" {
+        return bad(
+            "a fast fetch leaves the node its copy: move it from there, or use direct".into(),
+        );
+    }
+    let carried = match crate::carried::Carried::of_node(
+        &node.url,
+        &node.api_key,
+        &from_engine,
+        &info_hash,
+        &original,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response()
+        }
+    };
+    let after_add = carried.after_add();
+    let tags = carried.tags.join(",");
+    let (hash, tname) = match add_torrent_bytes(
+        &state, &blob, &category, "", &tags, after_add, false, &engine,
+    ) {
+        Ok(v) => v,
+        Err(e) => return bad(e),
+    };
+    let mut left = Vec::new();
+    if after_add {
+        let caller = crate::selection::Caller::new(&state);
+        let at = crate::carried::At::Here(&caller);
+        left = match carried.give(&at, &engine, &hash).await {
+            Ok(left) => left,
             Err(e) => return bad(e),
         };
+    }
+    if carried.seed_only {
+        left.push("seed-only");
+    }
 
     // Where to fetch it from. Unlike a push, no `auto:` is needed: the node's
     // own URL is its address, and the engine list gave us the port.
@@ -2282,7 +2540,8 @@ async fn post_node_fetch(
     }
     Json(serde_json::json!({
         "status": "ok", "info_hash": hash, "name": tname,
-        "engine": engine, "from": format!("{host}:{port}"), "peer_queued": queued
+        "engine": engine, "from": format!("{host}:{port}"), "peer_queued": queued,
+        "left_behind": left
     }))
     .into_response()
 }
@@ -4785,7 +5044,7 @@ pub(crate) async fn engine_page_value(
                             None => unmeasured_key(asc),
                         }
                     }
-                    _ => t.added_time as f64,
+                    _ => t.added_time.load(std::sync::atomic::Ordering::Relaxed) as f64,
                 };
                 keyed.push((key, n, t.info_hash, idx as u32));
             }
@@ -5742,9 +6001,13 @@ async fn get_baseline(
     };
     let ((total_up, total_down), (session_up, session_down), _) = session_and_day(&state);
 
+    let brought = state.store.lock().unwrap().brought_in();
+
     Json(serde_json::json!({
-        "baseline_uploaded": base_up,
-        "baseline_downloaded": base_down,
+        // As it was posted: the history of the torrents other nodes sent here
+        // is taken off the counter itself.
+        "baseline_uploaded": base_up + brought.0,
+        "baseline_downloaded": base_down + brought.1,
         "session_uploaded": session_up,
         "session_downloaded": session_down,
         // The global is the stored baseline plus the LIFETIME totals, not the
@@ -11689,9 +11952,18 @@ pub(crate) fn find_torrent(
 /// blob already says). The info dict is never re-encoded, so the info hash is
 /// the same either way.
 fn current_torrent_file(state: &AppState, info_hash: &str, blob: Vec<u8>) -> Vec<u8> {
-    let Some(tiers) = live_tiers(state, info_hash) else {
-        return blob;
-    };
+    match find_torrent(state, info_hash) {
+        Some((_, torrent)) => with_live_trackers(&torrent, blob),
+        None => blob,
+    }
+}
+
+/// `blob` with the trackers this copy announces to now.
+pub(crate) fn with_live_trackers(
+    torrent: &typhon_engine::torrent::meta::TorrentState,
+    blob: Vec<u8>,
+) -> Vec<u8> {
+    let tiers = torrent.live_trackers.read().clone();
     let unchanged = typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob)
         .is_ok_and(|meta| meta.into_trackers() == tiers);
     if unchanged {
@@ -11982,7 +12254,7 @@ fn find_selected(
 }
 
 /// The copy of a torrent held by one named engine.
-fn find_copy(
+pub(crate) fn find_copy(
     state: &AppState,
     engine_id: &str,
     info_hash: &str,
@@ -12159,7 +12431,7 @@ fn rename_file_on_copies(
 /// multi-file torrent's folder is the first component of where the file is
 /// (the .torrent's name until the file is renamed into another folder); a
 /// single-file torrent has none.
-fn file_folder_and_path(
+pub(crate) fn file_folder_and_path(
     meta: &typhon_engine::torrent::meta::TorrentMeta,
     i: usize,
 ) -> (Option<String>, String) {
@@ -13320,9 +13592,6 @@ async fn post_baseline(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    let cfg = state.cfg();
-    let _ = cfg;
-
     let Ok(req) = serde_json::from_str::<BaselineBody>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -13330,12 +13599,13 @@ async fn post_baseline(
         )
             .into_response();
     };
-    let written =
-        state
-            .store
-            .lock()
-            .unwrap()
-            .set_counter("global", req.total_uploaded, req.total_downloaded);
+    // Another node counts what the torrents it sent here had moved.
+    let brought = state.store.lock().unwrap().brought_in();
+    let written = state.store.lock().unwrap().set_counter(
+        "global",
+        req.total_uploaded - brought.0,
+        req.total_downloaded - brought.1,
+    );
     if let Err(e) = written {
         return store_refused(&state, "baseline", e);
     }
@@ -13450,6 +13720,7 @@ const LIVE_SESSION_KEYS: &[&str] = &[
 /// The `[daemon]` keys a save applies without a restart (`apply_config`
 /// carries them to the engine).
 const LIVE_DAEMON_KEYS: &[&str] = &[
+    "node_move_mode",
     "recheck_torrents",
     "recheck_per_disk",
     "recheck_pieces",
@@ -16035,6 +16306,22 @@ pub(crate) fn absorb_on_remove(
     (wait, hold)
 }
 
+/// The host a torrent's bytes are counted under.
+///
+/// The one baked into the torrent, read the way the Trackers tab reads it, and
+/// bucketed under the same name it uses for a torrent carrying no announce URL
+/// -- otherwise the absorbed bytes land on a row only this path knows about,
+/// and the tab keeps showing the figure without them.
+pub(crate) fn tracker_bucket(tiers: Vec<Vec<String>>) -> String {
+    tiers
+        .iter()
+        .flatten()
+        .next()
+        .map(|u| typhon_engine::rpc::dispatch::tracker_host_of(u))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "(no tracker)".to_string())
+}
+
 /// `absorb_on_remove`, saying whether the store took it.
 fn absorb_checked(
     state: &AppState,
@@ -16047,19 +16334,7 @@ fn absorb_checked(
     let ul = torrent.total_uploaded.load(Ordering::Relaxed) as i64;
     let dl = torrent.total_downloaded.load(Ordering::Relaxed) as i64;
 
-    // The host baked into the torrent, read the way the Trackers tab reads it,
-    // and bucketed under the same name it uses for a torrent carrying no
-    // announce URL -- otherwise the absorbed bytes land on a row only this path
-    // knows about, and the tab keeps showing the figure without them.
-    let host = torrent
-        .live_trackers
-        .read()
-        .iter()
-        .flatten()
-        .next()
-        .map(|u| typhon_engine::rpc::dispatch::tracker_host_of(u))
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "(no tracker)".to_string());
+    let host = tracker_bucket(torrent.live_trackers.read().clone());
 
     let keys = vec![
         "global".to_string(),
@@ -16877,6 +17152,13 @@ pub(crate) async fn post_torrent_engine(
     let Some(dst) = state.engines.get(&target) else {
         return not_found();
     };
+    if torrent.is_moving() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": MOVE_PENDING})),
+        )
+            .into_response();
+    }
     let Some(original) = src.manager.export_state(&ih) else {
         return not_found();
     };
@@ -16953,80 +17235,6 @@ pub(crate) async fn post_torrent_engine(
     }
     tracing::info!(hash = %hash, from = %current, to = %target, "torrent moved between engines");
     Json(serde_json::json!({"status": "ok", "from": current, "to": target})).into_response()
-}
-
-/// Drop a torrent from this node, engine first then store.
-///
-/// Same order as `delete_torrent`, and for the same reason: removing the store
-/// row alone leaves a torrent that still seeds, still announces, and comes back
-/// at the next restart from the engine's own state -- present to the network,
-/// invisible to the interface.
-fn remove_torrent_everywhere(
-    state: &AppState,
-    info_hash: &str,
-    delete_files: bool,
-) -> Result<(), String> {
-    let hash = info_hash.to_lowercase();
-    let keep_data = !delete_files;
-    let mut refused: Option<String> = None;
-    if let Some((_, torrent)) = find_torrent(state, &hash) {
-        let ih = torrent.info_hash;
-        for engine in state.engines.engines() {
-            // This engine's OWN copy: the counters are per copy, and absorbing
-            // the first engine's figures for every engine would credit the
-            // carry-over with bytes the others never moved.
-            if let Some(copy) = engine.manager.get(&ih) {
-                // Every copy goes, each with its own files, minus what a
-                // torrent of another hash reads: copies need not share a path
-                // (see `remove_one_inner`), so "the last copy deletes" left
-                // the others' payloads behind.
-                let held = if keep_data {
-                    None
-                } else {
-                    Some(crate::pathclaim::reserve_for_delete(&copy))
-                };
-                let spare = if keep_data {
-                    Default::default()
-                } else {
-                    let mut spare = crate::jobsrun::files_read_by_other_hashes(state, &copy);
-                    let (outside, _) = files_outside_roots(state, &copy);
-                    if !outside.is_empty() {
-                        tracing::warn!(hash = %hash, session = %engine.id, kept = outside.len(), "{KEPT_OUTSIDE_ROOTS}");
-                        spare.extend(outside);
-                    }
-                    spare
-                };
-                state.engines.spawn_departure(&engine.id, copy.clone());
-                let removed = engine
-                    .manager
-                    .remove_torrent_sparing(&ih, keep_data, &spare)
-                    .0;
-                drop(held);
-                if let Err(e) = removed {
-                    tracing::warn!(hash = %hash, "engine refused removal: {e}");
-                    return Err(e.to_string());
-                }
-                engine.announce_cache.forget(&ih);
-                if let Err(e) = absorb_checked(state, &engine.id, &copy, &hash, Some(&engine.id)).2
-                {
-                    refused = Some(e);
-                }
-            }
-        }
-    }
-    let deleted = state.store.lock().unwrap().delete_torrent(&hash);
-    if let Err(e) = deleted {
-        refused = Some(format!("{e}"));
-    }
-    if let Some(e) = refused {
-        // The engines let go and the store still lists it: the torrent comes
-        // back from the store at the next restart, which is the state the
-        // store knows. Said, not acknowledged.
-        tracing::error!(hash = %hash, "removed from the engines, the store refused to drop it: {e}");
-        return Err(format!("the store refused: {e}"));
-    }
-    tracing::info!(hash = %hash, delete_files, "torrent removed");
-    Ok(())
 }
 
 /// Purge a race torrent: remove it and free its slot.
@@ -19264,6 +19472,19 @@ async fn delete_job(
         )
             .into_response();
     };
+    if kind == crate::transferjob::KIND && job_state == "waiting" {
+        let job = state.store.lock().unwrap().job(&id);
+        let Some(job) = job else { return not_found() };
+        let force = query_param(&query, "force").is_some_and(|v| v == "1" || v == "true");
+        return match crate::transferjob::cancel(&state, &job, force).await {
+            Ok(()) => Json(serde_json::json!({"status": "cancelled"})).into_response(),
+            Err(why) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error": why})),
+            )
+                .into_response(),
+        };
+    }
     if job_state == "running" && kind != "graduate" && kind != "tracker_rehost" {
         return (
             StatusCode::CONFLICT,
@@ -20608,6 +20829,7 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         // six handlers. Merged before with_state so they share it.
         .merge(crate::rulesapi::routes())
         .merge(crate::magnets::routes())
+        .merge(crate::transfer::routes())
         .merge(crate::rss::routes())
         .merge(crate::ipfilter::routes())
         .merge(crate::watch::routes())
@@ -21201,6 +21423,14 @@ mod api_dedup_config_tests;
 #[cfg(test)]
 #[path = "api_nodes_tests.rs"]
 mod api_nodes_tests;
+
+#[cfg(test)]
+#[path = "api_carried_tests.rs"]
+mod api_carried_tests;
+
+#[cfg(test)]
+#[path = "api_transfer_tests.rs"]
+mod api_transfer_tests;
 
 #[cfg(test)]
 #[path = "api_spread_tests.rs"]

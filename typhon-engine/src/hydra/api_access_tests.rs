@@ -244,6 +244,7 @@ async fn every_route_but_the_open_ones_refuses_a_caller_with_no_key() {
         ("ipfilter", include_str!("ipfilter.rs")),
         ("watch", include_str!("watch.rs")),
         ("selection", include_str!("selection.rs")),
+        ("transfer", include_str!("transfer.rs")),
         ("mcp", include_str!("mcp.rs")),
     ];
     // A module merged into the router and missing from the table above would

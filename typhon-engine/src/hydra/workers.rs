@@ -414,7 +414,7 @@ fn enforce_queue(
     }
 
     if manage_seeds {
-        seeds.sort_by_key(|(t, _)| t.added_time);
+        seeds.sort_by_key(|(t, _)| t.added_time.load(Ordering::Relaxed));
         let ceiling = limits.seeds.unwrap_or(usize::MAX).min(
             limits
                 .total
@@ -1758,7 +1758,7 @@ fn drain_volume(
     torrents.sort_by_key(|t| {
         let failed = !failed.is_empty()
             && failed.contains(&typhon_engine::torrent::hex_encode(&t.info_hash));
-        (failed, t.added_time)
+        (failed, t.added_time.load(Ordering::Relaxed))
     });
 
     let mut deleted = 0usize;

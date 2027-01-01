@@ -626,6 +626,105 @@ async fn forward_within(
     Ok((status, bytes, ctype))
 }
 
+/// A node, over one connection kept for a whole transfer: a handshake per piece
+/// would cost more than many a piece.
+pub struct Wire {
+    client: reqwest::Client,
+    base: String,
+    key: String,
+}
+
+/// What a `Wire` says of a node that is not there.
+pub const UNREACHABLE: &str = "the node cannot be reached";
+
+/// Long enough for a piece of 128 MiB on a slow line, and for the check of an
+/// add on a busy disk.
+const WIRE_TIMEOUT: Duration = Duration::from_secs(600);
+
+impl Wire {
+    pub fn to(url: &str, key: &str) -> Result<Self, String> {
+        if let Some(why) = refusal_for(url) {
+            return Err(why);
+        }
+        Ok(Wire {
+            client: client_with(url, WIRE_TIMEOUT),
+            base: url.trim_end_matches('/').to_string(),
+            key: key.to_string(),
+        })
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.base))
+            .header("X-API-Key", &self.key)
+    }
+
+    async fn send(req: reqwest::RequestBuilder, max: usize) -> Result<(u16, Vec<u8>), String> {
+        let res = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "the node took too long to answer".to_string()
+            } else {
+                UNREACHABLE.to_string()
+            }
+        })?;
+        let status = res.status().as_u16();
+        let body = body_of(res, max).await.map_err(|e| match e {
+            NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+            NodeBodyError::Unreadable => "the node's answer was cut short".to_string(),
+        })?;
+        Ok((status, body))
+    }
+
+    /// One call with a JSON answer. `Err`: no answer, so nobody knows what the
+    /// node did with it.
+    pub async fn json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let mut req = self.request(method, path);
+        if let Some(b) = body {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(b.to_string());
+        }
+        let (status, body) = Self::send(req, MAX_NODE_JSON).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    /// Ask the node to receive a torrent.
+    pub async fn prepare(
+        &self,
+        request: &serde_json::Value,
+        torrent: Vec<u8>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let form = reqwest::multipart::Form::new()
+            .text("request", request.to_string())
+            .part("torrent", reqwest::multipart::Part::bytes(torrent));
+        let req = self
+            .request(reqwest::Method::POST, "/api/transfers")
+            .multipart(form);
+        let (status, body) = Self::send(req, MAX_NODE_JSON).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    pub async fn put(&self, path: &str, data: Vec<u8>) -> Result<(u16, serde_json::Value), String> {
+        let req = self
+            .request(reqwest::Method::PUT, path)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(data);
+        let (status, body) = Self::send(req, MAX_NODE_JSON).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    pub async fn get(&self, path: &str, max: usize) -> Result<(u16, Vec<u8>), String> {
+        // An error comes as JSON, whatever was asked for.
+        let max = max.max(64 << 10);
+        Self::send(self.request(reqwest::Method::GET, path), max).await
+    }
+}
+
 /// What a node's selection list names: every copy a filter matches.
 pub struct NodeSelection {
     pub total: i64,
@@ -811,6 +910,11 @@ mod tests {
 /// which of its addresses the target can reach -- it may sit behind a tunnel,
 /// a NAT, or several interfaces with different fates -- and guessing would
 /// produce a handoff that transfers nothing while reporting success.
+///
+/// `carried`: what is set on the torrent, which the node gives its copy before
+/// it starts.
+// Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
+#[allow(clippy::too_many_arguments)]
 pub async fn handoff(
     url: &str,
     api_key: &str,
@@ -819,6 +923,7 @@ pub async fn handoff(
     from: &str,
     category: &str,
     engine: &str,
+    carried: &crate::carried::Carried,
 ) -> Result<serde_json::Value, String> {
     if let Some(why) = refusal_for(url) {
         return Err(why);
@@ -911,6 +1016,13 @@ pub async fn handoff(
     if !engine.is_empty() {
         form = form.text("engine", engine.to_string());
     }
+    if !carried.tags.is_empty() {
+        form = form.text("tags", carried.tags.join(","));
+    }
+    let after_add = carried.after_add();
+    if after_add {
+        form = form.text("paused", "true");
+    }
     let res = client(url)
         .post(format!("{base}/api/torrents/upload"))
         .header("X-API-Key", api_key)
@@ -923,6 +1035,22 @@ pub async fn handoff(
             "the node refused the torrent: HTTP {}",
             res.status().as_u16()
         ));
+    }
+
+    // What was set on it, before it starts. The node says which engine took it.
+    let mut left = Vec::new();
+    if after_add {
+        let added: serde_json::Value = json_of(res).await.unwrap_or_default();
+        if let Some(other) = added["node"].as_str() {
+            return Err(format!(
+                "the node sent the torrent on to {other}, where it is stopped without its settings: name an engine of this node"
+            ));
+        }
+        let engine = added["engine"].as_str().ok_or(
+            "the node took the torrent but did not say in which engine; it is stopped there",
+        )?;
+        let at = crate::carried::At::Node { url, key: api_key };
+        left = carried.give(&at, engine, info_hash).await?;
     }
 
     // 2. Where to fetch it from. Without this the torrent sits there knowing
@@ -942,6 +1070,7 @@ pub async fn handoff(
         "info_hash": info_hash,
         "from": from,
         "peer": queued,
+        "left_behind": left,
     }))
 }
 
@@ -1099,11 +1228,12 @@ pub async fn add_magnet(
     }
 }
 
-/// How long a move to a node waits for the far side to hold a full copy.
+/// How long a move to a node waits with nothing more reaching the far side.
 ///
-/// Six hours: long enough for a large payload over a home link, short enough
+/// Six hours: long enough for a node that is off for a while, short enough
 /// that a forgotten wait does not outlive the reason for it. Counted from the
-/// handoff and stored with the job, so a restart does not start it over.
+/// last progress seen and stored with the job, so a restart does not start it
+/// over.
 pub const HANDOFF_WAIT_SECS: i64 = 6 * 3600;
 
 /// How long one node may take to say how far it is with one torrent, all its
@@ -1130,20 +1260,47 @@ pub async fn remote_progress(
     info_hash: &str,
     engine: &str,
 ) -> Result<Option<f64>, String> {
+    let rows = rows_in_time(url, api_key, info_hash, engine).await?;
+    let progress = |r: &serde_json::Value| r["progress"].as_f64().unwrap_or(0.0);
+    Ok(rows.iter().map(progress).reduce(f64::max))
+}
+
+/// Ask a node what it downloaded itself of a torrent, in bytes. `None`: it does
+/// not say.
+pub async fn remote_downloaded(
+    url: &str,
+    api_key: &str,
+    info_hash: &str,
+    engine: &str,
+) -> Result<Option<u64>, String> {
+    let rows = rows_in_time(url, api_key, info_hash, engine).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r["total_download"].as_u64())
+        .min())
+}
+
+async fn rows_in_time(
+    url: &str,
+    api_key: &str,
+    info_hash: &str,
+    engine: &str,
+) -> Result<Vec<serde_json::Value>, String> {
     tokio::time::timeout(
         PROGRESS_BUDGET,
-        remote_progress_unbounded(url, api_key, info_hash, engine),
+        remote_rows(url, api_key, info_hash, engine),
     )
     .await
     .unwrap_or_else(|_| Err("the node took too long to answer for its engines".into()))
 }
 
-async fn remote_progress_unbounded(
+/// The row of a torrent in each engine of a node that lists it.
+async fn remote_rows(
     url: &str,
     api_key: &str,
     info_hash: &str,
     engine: &str,
-) -> Result<Option<f64>, String> {
+) -> Result<Vec<serde_json::Value>, String> {
     if let Some(why) = refusal_for(url) {
         return Err(why);
     }
@@ -1173,7 +1330,7 @@ async fn remote_progress_unbounded(
     } else {
         vec![engine.to_string()]
     };
-    let mut best: Option<f64> = None;
+    let mut found = Vec::new();
     let mut answered = false;
     for e in &engines {
         let res = client(url)
@@ -1202,14 +1359,13 @@ async fn remote_progress_unbounded(
             })
         });
         if let Some(row) = row {
-            let p = row.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            best = Some(best.map_or(p, |b: f64| b.max(p)));
+            found.push(row.clone());
         }
     }
     if !answered {
         return Err("the node did not answer for any engine".into());
     }
-    Ok(best)
+    Ok(found)
 }
 
 // ---------------------------------------------------------------------------
@@ -2009,7 +2165,7 @@ mod relay_tests {
         assert!(e.contains("cleartext"), "{e}");
         let e = prove_pieces(url, key, "ab", &[0], b"n").await.unwrap_err();
         assert!(e.contains("cleartext"), "{e}");
-        let e = handoff(url, key, "ab", vec![1], "from", "", "")
+        let e = handoff(url, key, "ab", vec![1], "from", "", "", &Default::default())
             .await
             .unwrap_err();
         assert!(e.contains("cleartext"), "{e}");
@@ -2274,11 +2430,18 @@ mod relay_tests {
             );
         let node = fake_node(app).await;
         for engine in ["", "hidden"] {
-            assert!(
-                handoff(&node.url, "k", HASH, vec![], "192.0.2.1:1", "", engine)
-                    .await
-                    .is_err()
-            );
+            assert!(handoff(
+                &node.url,
+                "k",
+                HASH,
+                vec![],
+                "192.0.2.1:1",
+                "",
+                engine,
+                &Default::default()
+            )
+            .await
+            .is_err());
         }
         let node = fake_node(metainfo_node(
             serde_json::json!([{"id":"hidden", "network":"i2p", "listen_port":1234}]),
@@ -2393,6 +2556,7 @@ mod relay_tests {
             "192.0.2.7:16171",
             "books",
             "",
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -2418,6 +2582,7 @@ mod relay_tests {
             "192.0.2.7:16171",
             "movies",
             "vpn1",
+            &Default::default(),
         )
         .await
         .expect("handed off");
@@ -2463,9 +2628,18 @@ mod relay_tests {
     #[tokio::test]
     async fn a_handoff_with_no_category_asks_nothing_and_sends_neither_field() {
         let r = receiver(serde_json::json!([]), 200).await;
-        handoff(&r.node.url, "k", HASH, b"m".to_vec(), "192.0.2.7:1", "", "")
-            .await
-            .expect("handed off");
+        handoff(
+            &r.node.url,
+            "k",
+            HASH,
+            b"m".to_vec(),
+            "192.0.2.7:1",
+            "",
+            "",
+            &Default::default(),
+        )
+        .await
+        .expect("handed off");
         assert_eq!(r.categories_asked.load(Ordering::SeqCst), 0);
         let up = r.uploads.lock().unwrap();
         assert!(
@@ -2488,6 +2662,7 @@ mod relay_tests {
             "192.0.2.7:1",
             "anything",
             "",
+            &Default::default(),
         )
         .await
         .expect("handed off");
@@ -2504,9 +2679,18 @@ mod relay_tests {
     #[tokio::test]
     async fn a_refused_upload_stops_the_handoff_with_the_status() {
         let r = receiver(serde_json::json!([]), 503).await;
-        let err = handoff(&r.node.url, "k", HASH, b"m".to_vec(), "192.0.2.7:1", "", "")
-            .await
-            .unwrap_err();
+        let err = handoff(
+            &r.node.url,
+            "k",
+            HASH,
+            b"m".to_vec(),
+            "192.0.2.7:1",
+            "",
+            "",
+            &Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err, "the node refused the torrent: HTTP 503");
         assert!(r.peers.lock().unwrap().is_empty());
     }
@@ -2522,6 +2706,7 @@ mod relay_tests {
             "192.0.2.7:1",
             "",
             "",
+            &Default::default(),
         )
         .await
         .unwrap_err();

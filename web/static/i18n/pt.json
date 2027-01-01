@@ -983,7 +983,7 @@
   "none of these (NOT)": "nenhuma destas (NÃO)",
   "copy hardlinked files across disks anyway (breaks the link, uses the space twice)": "copiar mesmo assim os ficheiros com ligações físicas entre discos (quebra a ligação, ocupa o espaço duas vezes)",
   "Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.": "Move os dados como Definir localização, sem mudar a categoria. Os ficheiros com ligações físicas só são copiados entre discos se a caixa estiver marcada: caso contrário esse torrent é reportado como falhado.",
-  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A move to a node stops waiting: both copies are kept.": "Cancelar esta tarefa? Uma tarefa em espera é descartada. Uma deslocação para outro motor para após o ficheiro atual e é reposta como estava; outra deslocação em curso não pode ser interrompida e termina. Uma deslocação para um nó deixa de esperar: ambas as cópias são mantidas.",
+  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A fast move to a node stops waiting: both copies are kept. A direct one takes back what it sent, and the torrent stays here.": "Cancelar esta tarefa? Uma tarefa em espera é descartada. Uma deslocação para outro motor para após o ficheiro atual e é reposta como estava; outra deslocação em curso não pode ser interrompida e termina. Uma mudança rápida para um nó deixa de esperar: ambas as cópias ficam. Uma direta retira o que enviou, e o torrent fica aqui.",
   "Waiting for the node": "À espera do nó",
   "Rotate key": "Renovar chave",
   "unchanged": "inalterado",
@@ -1525,5 +1525,16 @@
   "Before you go on": "Antes de continuar",
   "Download folders are not limited": "As pastas de download não estão limitadas",
   "The API may name any folder except the configuration folder, the data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "A API pode indicar qualquer pasta exceto a de configuração, a de dados e a pasta de estado de um motor. Defina [daemon] download_roots no arquivo de configuração para limitar as pastas onde os torrents podem ser adicionados, movidos e listados (protege a sua mediateca).",
-  "Counting…": "A contar…"
+  "Counting…": "A contar…",
+  "Copying to the other node": "A copiar para o outro nó",
+  "Removing the old copy": "A remover a cópia antiga",
+  "Handing over (stopped)": "Passagem (parado)",
+  "Moving": "A mover",
+  "On its way between two nodes: it starts on the other side once everything is there": "A caminho entre dois nós: arranca do outro lado quando tudo lá estiver",
+  "Between nodes": "Entre nós",
+  "As in Settings": "Como nas definições",
+  "Direct: from the other node only": "Direto: só do outro nó",
+  "Fast: from the swarm": "Rápido: do enxame",
+  "A fast move downloads the data again from the swarm. For a private torrent, the tracker may count up to its full size as downloaded. Direct copies it from the other node and counts nothing.": "Uma mudança rápida volta a descarregar os dados do enxame. Num torrent privado, o tracker pode contar até ao tamanho total como descarregado. A direta copia-os do outro nó e não conta nada.",
+  "How a torrent goes to another node. direct copies the files from node to node: no tracker counts a download. fast downloads them from the swarm: a private tracker may count up to the full size. automatic, the default: direct for private torrents, fast for public ones. Applied live.": "Como um torrent vai para outro nó. direct copia os ficheiros de nó para nó: nenhum tracker conta uma descarga. fast descarrega-os do enxame: um tracker privado pode contar até ao tamanho total. automatic, a predefinição: direct para torrents privados, fast para os públicos. Aplicado de imediato."
 }

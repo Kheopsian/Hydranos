@@ -1052,7 +1052,7 @@
   "none of these (NOT)": "aucune de ces conditions (NON)",
   "copy hardlinked files across disks anyway (breaks the link, uses the space twice)": "copier quand même les fichiers hardlinkés d'un disque à l'autre (casse le lien, double l'espace)",
   "Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.": "Déplace les données comme « Définir l'emplacement », sans changer la catégorie. Les fichiers hardlinkés ne sont pas copiés d'un disque à l'autre sauf si la case est cochée : un tel torrent est signalé en échec.",
-  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A move to a node stops waiting: both copies are kept.": "Annuler ce job ? Un job en attente est abandonné. Un déplacement vers un autre engine s'arrête après le fichier en cours et tout est remis comme avant ; un autre déplacement en cours ne peut pas être interrompu et se termine. Un déplacement vers un node cesse d'attendre : les deux copies sont gardées.",
+  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A fast move to a node stops waiting: both copies are kept. A direct one takes back what it sent, and the torrent stays here.": "Annuler ce job ? Un job en attente est abandonné. Un déplacement vers un autre engine s'arrête après le fichier en cours et tout est remis comme avant ; un autre déplacement en cours ne peut pas être interrompu et se termine. Un déplacement rapide vers un nœud cesse d'attendre : les deux copies sont gardées. Un déplacement direct reprend ce qu'il a envoyé, et le torrent reste ici.",
   "Waiting for the node": "En attente du node",
   "Rotate key": "Changer la clé",
   "unchanged": "inchangée",
@@ -1720,5 +1720,16 @@
   "{engine} default folder: {path}": "Dossier par défaut de {engine} : {path}",
   "Set as default for {engine}": "Définir par défaut pour {engine}",
   "Clear {engine} default": "Effacer le dossier par défaut de {engine}",
-  "Choose an engine and enter its default folder first.": "Choisissez un moteur et saisissez son dossier par défaut."
+  "Choose an engine and enter its default folder first.": "Choisissez un moteur et saisissez son dossier par défaut.",
+  "Copying to the other node": "Copie vers l'autre nœud",
+  "Removing the old copy": "Suppression de l'ancienne copie",
+  "Handing over (stopped)": "Passage de relais (arrêté)",
+  "Moving": "Déplacement",
+  "On its way between two nodes: it starts on the other side once everything is there": "En route entre deux nœuds : il démarre de l'autre côté une fois que tout y est",
+  "Between nodes": "Entre nœuds",
+  "As in Settings": "Comme dans les réglages",
+  "Direct: from the other node only": "Direct : depuis l'autre nœud seulement",
+  "Fast: from the swarm": "Rapide : depuis l'essaim",
+  "A fast move downloads the data again from the swarm. For a private torrent, the tracker may count up to its full size as downloaded. Direct copies it from the other node and counts nothing.": "Un déplacement rapide retélécharge les données depuis l'essaim. Pour un torrent privé, le tracker peut compter jusqu'à sa taille complète en téléchargement. Le mode direct les copie depuis l'autre nœud et ne compte rien.",
+  "How a torrent goes to another node. direct copies the files from node to node: no tracker counts a download. fast downloads them from the swarm: a private tracker may count up to the full size. automatic, the default: direct for private torrents, fast for public ones. Applied live.": "Comment un torrent va vers un autre nœud. direct copie les fichiers de nœud à nœud : aucun tracker ne compte de téléchargement. fast les télécharge depuis l'essaim : un tracker privé peut compter jusqu'à la taille complète. automatic, par défaut : direct pour les torrents privés, fast pour les publics. Appliqué à chaud."
 }

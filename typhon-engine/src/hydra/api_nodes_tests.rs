@@ -360,7 +360,7 @@ async fn a_real_node_proves_the_data_it_holds_and_only_that() {
         .unwrap()
         .unwrap();
 
-    let verdict = prove_remote_copy(&controller.state, &rec, &hash).await;
+    let verdict = prove_remote_copy(&controller.state, &rec, "race", &hash).await;
     assert!(matches!(verdict, HandoffProof::Proven), "{verdict:?}");
 
     // The node's data changes under it: no proof any more.
@@ -370,7 +370,7 @@ async fn a_real_node_proves_the_data_it_holds_and_only_that() {
         *b = b.wrapping_add(1);
     }
     std::fs::write(&file, &bytes).unwrap();
-    let verdict = prove_remote_copy(&controller.state, &rec, &hash).await;
+    let verdict = prove_remote_copy(&controller.state, &rec, "race", &hash).await;
     assert!(!matches!(verdict, HandoffProof::Proven), "{verdict:?}");
 
     // The wrong key is refused, like on any other route.
@@ -468,6 +468,67 @@ async fn an_incomplete_move_records_progress_and_fails_safe_at_its_deadline() {
     assert_eq!(j.state, "failed");
     assert!(j.error.contains("local copy is kept"), "{}", j.error);
     assert!(held_locally(&s, &other));
+}
+
+/// ⭐⭐ Two engines here hold the torrent, over the same files. The move of one
+/// removes that one: the other goes on, and its files stay.
+#[tokio::test]
+async fn a_move_removes_only_the_copy_that_was_sent() {
+    for (gone, kept) in [("race", "hoard"), ("hoard", "race")] {
+        let s = st(&format!("handoff-one-of-two-{gone}"));
+        let name = format!("handoff-two-{gone}");
+        let content = content_of(&name);
+        let blob = torrent_with_data(&name, &content);
+        let save = s.dir.join("data");
+        std::fs::create_dir_all(&save).unwrap();
+        std::fs::write(save.join(&name), &content).unwrap();
+        let mut hash = String::new();
+        for engine in [gone, kept] {
+            let source = blob.clone();
+            let m = &s.engines.get(engine).unwrap().manager;
+            m.set_blob_source(std::sync::Arc::new(move |_: &str| Some(source.clone())));
+            // Through the add itself: who else reads a file is asked of the store.
+            let save = save.to_str().unwrap();
+            (hash, _) = add_torrent_bytes(&s, &blob, "", save, "", false, true, engine).unwrap();
+        }
+        let honest = Prover::Honest(content_of(&name));
+        let node = node_with_vpn1_proving(hash.clone(), 1.0, honest).await;
+        declare(&s, "seedbox", &node.url, NODE_KEY);
+        let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+        super::set_job_param(&s.state, &id, "from_engine", serde_json::json!(gone));
+
+        assert_eq!(handoff_watch_once(&s.state).await, 1, "{gone}");
+        assert_eq!(s.store.lock().unwrap().job(&id).unwrap().state, "done");
+        assert!(find_copy(&s.state, gone, &hash).is_none(), "{gone} went");
+        assert!(find_copy(&s.state, kept, &hash).is_some(), "{kept} stays");
+        assert!(s.dir.join("data").join(&name).exists(), "{kept} reads it");
+    }
+}
+
+/// ⭐ A move whose data is still arriving is not ended, however long ago it was
+/// asked; one that stands still is.
+#[tokio::test]
+async fn a_move_that_still_progresses_outlives_its_deadline() {
+    let s = st("handoff-long");
+    let hash = add_local(&s, "handoff-long-alpha");
+    let node = node_with_vpn1(hash.clone(), 0.5).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", 1);
+    let job = || s.store.lock().unwrap().job(&id).unwrap();
+
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(
+        (job().state.as_str(), job().progress_bytes),
+        ("waiting", 8192)
+    );
+    let p: serde_json::Value = serde_json::from_str(&job().params).unwrap();
+    assert!(p["deadline"].as_i64().unwrap() > now_secs(), "{p}");
+    assert_eq!(p["node"], "seedbox", "the rest of the job is as it was");
+
+    super::set_job_param(&s.state, &id, "deadline", serde_json::json!(1));
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(job().state, "failed", "no more than before");
+    assert!(held_locally(&s, &hash));
 }
 
 /// ⭐ A cancelled move never deletes, even when the node reports complete.

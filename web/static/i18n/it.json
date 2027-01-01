@@ -983,7 +983,7 @@
   "none of these (NOT)": "nessuna di queste (NON)",
   "copy hardlinked files across disks anyway (breaks the link, uses the space twice)": "copia comunque i file con hardlink tra dischi (rompe il link, occupa lo spazio due volte)",
   "Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.": "Sposta i dati come Imposta posizione, categoria invariata. I file con hardlink vengono copiati tra dischi solo se la casella è spuntata: altrimenti un torrent del genere viene segnalato come non riuscito.",
-  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A move to a node stops waiting: both copies are kept.": "Annullare questo job? Un job in attesa viene scartato. Uno spostamento verso un altro motore si ferma dopo il file corrente e viene rimesso com'era; un altro spostamento in corso non può essere interrotto e finisce. Uno spostamento verso un nodo smette di attendere: entrambe le copie vengono mantenute.",
+  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A fast move to a node stops waiting: both copies are kept. A direct one takes back what it sent, and the torrent stays here.": "Annullare questo job? Un job in attesa viene scartato. Uno spostamento verso un altro motore si ferma dopo il file corrente e viene rimesso com'era; un altro spostamento in corso non può essere interrotto e finisce. Uno spostamento veloce verso un nodo smette di attendere: entrambe le copie restano. Uno diretto ritira ciò che ha inviato, e il torrent resta qui.",
   "Waiting for the node": "In attesa del nodo",
   "Rotate key": "Rinnova chiave",
   "unchanged": "invariato",
@@ -1527,5 +1527,16 @@
   "Before you go on": "Prima di continuare",
   "Download folders are not limited": "Le cartelle di download non sono limitate",
   "The API may name any folder except the configuration folder, the data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "L’API può indicare qualsiasi cartella tranne quella di configurazione, quella dei dati e la cartella di stato di un motore. Imposta [daemon] download_roots nel file di configurazione per limitare le cartelle in cui i torrent possono essere aggiunti, spostati ed elencati (protegge la tua libreria multimediale).",
-  "Counting…": "Conteggio in corso…"
+  "Counting…": "Conteggio in corso…",
+  "Copying to the other node": "Copia verso l'altro nodo",
+  "Removing the old copy": "Rimozione della vecchia copia",
+  "Handing over (stopped)": "Passaggio di consegne (fermo)",
+  "Moving": "Spostamento",
+  "On its way between two nodes: it starts on the other side once everything is there": "In viaggio tra due nodi: parte dall'altra parte quando tutto è arrivato",
+  "Between nodes": "Tra nodi",
+  "As in Settings": "Come nelle impostazioni",
+  "Direct: from the other node only": "Diretto: solo dall'altro nodo",
+  "Fast: from the swarm": "Veloce: dallo sciame",
+  "A fast move downloads the data again from the swarm. For a private torrent, the tracker may count up to its full size as downloaded. Direct copies it from the other node and counts nothing.": "Uno spostamento veloce riscarica i dati dallo sciame. Per un torrent privato, il tracker può contare fino alla dimensione intera come scaricata. Quello diretto li copia dall'altro nodo e non conta nulla.",
+  "How a torrent goes to another node. direct copies the files from node to node: no tracker counts a download. fast downloads them from the swarm: a private tracker may count up to the full size. automatic, the default: direct for private torrents, fast for public ones. Applied live.": "Come un torrent va su un altro nodo. direct copia i file da nodo a nodo: nessun tracker conta un download. fast li scarica dallo sciame: un tracker privato può contare fino alla dimensione intera. automatic, predefinito: direct per i torrent privati, fast per quelli pubblici. Applicato subito."
 }
