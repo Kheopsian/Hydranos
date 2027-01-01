@@ -1068,6 +1068,9 @@ pub struct Candidate {
     /// The source does not download some of its files: which ones is asked
     /// when it is added. `complete` then speaks of the others only.
     pub skips_files: bool,
+    /// One priority per file, 0 for one not to download, where the source says
+    /// it beforehand. Empty: all normal, or asked when it is added.
+    pub file_prio: Vec<u8>,
     /// What the source client set on this torrent besides where it is.
     pub settings: Settings,
     /// When the source client got and completed it.
@@ -1222,6 +1225,7 @@ impl Candidate {
             source: Source::Qbit(t.hash.clone()),
             size: t.total_size,
             skips_files: t.size.is_some_and(|s| s < t.total_size),
+            file_prio: Vec::new(),
             settings: Settings::from_qbit(t),
             dates: source_dates(t.added_on, t.completion_on, unix_now()),
         }
@@ -2031,7 +2035,7 @@ pub async fn run_job_listed(
                 tokio::task::spawn_blocking(move || {
                     // The torrent's own name and layout, not the source's
                     // display name. Unreadable: the add refuses it anyway.
-                    let mut file_prio = Vec::new();
+                    let mut file_prio = c.file_prio.clone();
                     let mut unmatched = false;
                     let (mut plan, mut note) =
                         match typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes) {
@@ -2266,6 +2270,7 @@ mod tests {
             source: Source::Qbit("aa".into()),
             size: 0,
             skips_files: false,
+            file_prio: Vec::new(),
             settings: Default::default(),
             dates: Default::default(),
         }
@@ -2852,6 +2857,75 @@ pub struct ResumeFacts {
     /// Unix seconds; 0 when the file does not say.
     pub added: i64,
     pub done: i64,
+    /// Per file, in Transmission's own list: not to be downloaded, and its
+    /// priority (-1, 0 or 1). Empty when the file does not say.
+    pub unwanted: Vec<bool>,
+    pub priorities: Vec<i64>,
+    /// One bit per 16 KiB block it holds. Empty when it says it in a word.
+    pub blocks: Vec<u8>,
+}
+
+impl ResumeFacts {
+    /// One priority per file of `meta`; empty when all are normal, or when the
+    /// two lists are not of the same files: a skip put on the wrong one would
+    /// fetch what the user refused.
+    ///
+    /// Transmission lists the padding files too, which `meta` keeps as gaps
+    /// between the others.
+    fn file_prio(&self, meta: &typhon_engine::torrent::meta::TorrentMeta) -> Vec<u8> {
+        use typhon_engine::torrent::piece_picker::{PRIO_HIGH, PRIO_NORMAL, PRIO_SKIP};
+        let of = |n: usize| {
+            let all_listed = n == meta.files.len();
+            let mut at = 0;
+            let (mut end, mut places) = (0, Vec::with_capacity(meta.files.len()));
+            for f in &meta.files {
+                at += usize::from(!all_listed && f.offset > end);
+                places.push(at);
+                at += 1;
+                end = f.offset + f.length;
+            }
+            at += usize::from(!all_listed && meta.total_size > end);
+            (at == n).then_some(places)
+        };
+        let unwanted = of(self.unwanted.len());
+        let ranked = of(self.priorities.len());
+        let prio: Vec<u8> = (0..meta.files.len())
+            .map(|i| {
+                if unwanted.as_ref().is_some_and(|p| self.unwanted[p[i]]) {
+                    PRIO_SKIP
+                } else if ranked.as_ref().is_some_and(|p| self.priorities[p[i]] > 0) {
+                    PRIO_HIGH
+                } else {
+                    PRIO_NORMAL
+                }
+            })
+            .collect();
+        if prio.iter().all(|&p| p == PRIO_NORMAL) {
+            Vec::new()
+        } else {
+            prio
+        }
+    }
+
+    /// Whether it holds every piece of the files that are not skipped.
+    fn holds_wanted(&self, meta: &typhon_engine::torrent::meta::TorrentMeta, prio: &[u8]) -> bool {
+        const BLOCK: u64 = 16 << 10;
+        let piece = u64::from(meta.piece_length.max(1));
+        let held = |b: u64| {
+            self.blocks
+                .get((b / 8) as usize)
+                .is_some_and(|byte| byte & (0x80 >> (b % 8)) != 0)
+        };
+        meta.files
+            .iter()
+            .zip(prio)
+            .filter(|(f, &p)| f.length > 0 && p != typhon_engine::torrent::piece_picker::PRIO_SKIP)
+            .all(|(f, _)| {
+                let from = f.offset / piece * piece;
+                let to = ((f.offset + f.length).div_ceil(piece) * piece).min(meta.total_size);
+                (from / BLOCK..to.div_ceil(BLOCK)).all(held)
+            })
+    }
 }
 
 /// Read a Transmission `.resume` file (bencode).
@@ -2864,6 +2938,12 @@ pub fn resume_facts(data: &[u8], num_pieces: u32) -> Option<ResumeFacts> {
     let value = typhon_engine::torrent::metainfo::bencode_decode(data).ok()?;
     let dict = value.as_dict()?;
     let int = |k: &str| dict.get(k).and_then(|v| v.as_int()).unwrap_or(0);
+    let ints = |k: &str| -> Vec<i64> {
+        dict.get(k)
+            .and_then(|v| v.as_list())
+            .map(|l| l.iter().map(|x| x.as_int().unwrap_or(0)).collect())
+            .unwrap_or_default()
+    };
     let mut out = ResumeFacts {
         destination: dict
             .get("destination")
@@ -2886,6 +2966,9 @@ pub fn resume_facts(data: &[u8], num_pieces: u32) -> Option<ResumeFacts> {
         complete: false,
         added: int("added-date"),
         done: int("done-date"),
+        unwanted: ints("dnd").into_iter().map(|v| v != 0).collect(),
+        priorities: ints("priority"),
+        blocks: Vec::new(),
     };
     if let Some(progress) = dict.get("progress").and_then(|v| v.as_dict()) {
         let says_all = ["have", "blocks", "pieces"]
@@ -2903,6 +2986,12 @@ pub fn resume_facts(data: &[u8], num_pieces: u32) -> Option<ResumeFacts> {
             })
             .unwrap_or(false);
         out.complete = says_all || bits_all;
+        out.blocks = progress
+            .get("blocks")
+            .and_then(|v| v.as_bytes())
+            .filter(|b| *b != b"all" && *b != b"none")
+            .unwrap_or_default()
+            .to_vec();
     }
     Some(out)
 }
@@ -2984,14 +3073,24 @@ pub fn scan_transmission(
         } else {
             String::new()
         };
+        let file_prio = f.file_prio(&meta);
+        let skips_files = file_prio.contains(&typhon_engine::torrent::piece_picker::PRIO_SKIP);
+        // Which files is not known: started, it would fetch them all.
+        let unmatched = !skips_files && f.unwanted.contains(&true);
+        if unmatched {
+            out.problems.push(format!(
+                "{}: Transmission does not download some of its files, and its list does not match the torrent: imported stopped. Set the files to skip, then start it",
+                meta.name
+            ));
+        }
         out.cands.push(Candidate {
             content: join(&f.destination, &meta.name),
             incomplete_dir: String::new(),
             name: meta.name.clone(),
             category,
             save_path: f.destination.clone(),
-            complete: f.complete,
-            stopped: f.paused,
+            complete: f.complete || (skips_files && f.holds_wanted(&meta, &file_prio)),
+            stopped: f.paused || unmatched,
             uploaded: f.uploaded,
             downloaded: f.downloaded,
             tags: if import_labels {
@@ -3001,9 +3100,8 @@ pub fn scan_transmission(
             },
             source: Source::File(path),
             size: meta.total_size,
-            // Its own "do not download" marks are not read: such a torrent is
-            // incomplete here, and is checked.
-            skips_files: false,
+            skips_files,
+            file_prio,
             settings: Default::default(),
             dates: source_dates(f.added, f.done, unix_now()),
         });
@@ -3287,6 +3385,57 @@ mod transmission_tests {
             s.problems[0]
         );
         assert!(s.problems[0].contains("C.c3.torrent"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files of a block each, the second one padding.
+    fn padded() -> Vec<u8> {
+        let mut v = b"d4:infod5:filesl".to_vec();
+        for (attr, path) in [("", "1:a"), ("4:attr1:p", "1:p"), ("", "1:b"), ("", "1:c")] {
+            v.extend_from_slice(format!("d{attr}6:lengthi16384e4:pathl{path}ee").as_bytes());
+        }
+        v.extend_from_slice(b"e4:name4:pack12:piece lengthi16384e6:pieces80:");
+        v.extend_from_slice(&[7; 80]);
+        v.extend_from_slice(b"ee");
+        v
+    }
+
+    /// The files Transmission does not download are not downloaded here, and
+    /// the torrent counts as complete once the others are there.
+    #[test]
+    fn files_left_out_in_transmission_are_left_out_here() {
+        let dir = std::env::temp_dir().join(format!("tr-dnd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("torrents")).unwrap();
+        std::fs::create_dir_all(dir.join("resume")).unwrap();
+        std::fs::write(dir.join("torrents/A.torrent"), padded()).unwrap();
+        let read = |dnd: &str, priority: &str, blocks: u8| {
+            let mut r = format!(
+                "d11:destination5:/data3:dndl{dnd}e8:priorityl{priority}e8:progressd6:blocks1:"
+            )
+            .into_bytes();
+            r.push(blocks);
+            r.extend_from_slice(b"ee");
+            std::fs::write(dir.join("resume/A.resume"), r).unwrap();
+            let c = scan_transmission(&dir, true, true).unwrap().cands.remove(0);
+            (c.file_prio, c.skips_files, c.complete)
+        };
+        let normal = "i0ei0ei0ei0e";
+        // Padding is in Transmission's list, not in this one.
+        assert_eq!(
+            read("i0ei0ei1ei0e", "i0ei0ei0ei1e", 0b1101_0000),
+            (vec![1, 0, 6], true, true)
+        );
+        assert_eq!(
+            read("i0ei0ei1ei0e", normal, 0b1100_0000),
+            (vec![1, 0, 1], true, false),
+            "the last file is missing"
+        );
+        assert_eq!(read(normal, normal, 0b1101_0000), (vec![], false, false));
+        // A list of other files does not say which: not started.
+        assert_eq!(read("i1ei0e", normal, 0xF0).0, Vec::<u8>::new());
+        let s = scan_transmission(&dir, true, true).unwrap();
+        assert!(s.cands[0].stopped && s.problems.len() == 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4298,6 +4447,7 @@ mod qbit_session_tests {
             source: Source::File(path),
             size: 0,
             skips_files: false,
+            file_prio: Vec::new(),
             settings: Default::default(),
             dates: Default::default(),
         }

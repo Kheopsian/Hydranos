@@ -316,7 +316,7 @@ The legacy 3.x routes `/api/agents*` were removed in 4.4. Any path under `/api/a
 | `/api/magnets`, `/api/magnets/:hash`, `/api/magnets/:hash/retry` | GET, DELETE, POST | Magnets resolving or failed; drop; retry. | ✓ |
 | `/api/watch` | GET, PUT | Watched folders. PUT takes the whole list `[{"path","category","engine","paused","enabled"}]`; path absolute and existing, category must exist. | ✓ |
 | `/api/import/qbit/{preview,start}`, `.../{status,events}` | POST, GET | Import from a qBittorrent instance; progress (`events` is SSE). | ✓ |
-| `/api/import/transmission/{upload,preview,start}` | POST | Import from Transmission (`upload` multipart, up to 4 GiB). | ✓ |
+| `/api/import/transmission/{upload,preview,start}` | POST | Import from Transmission (`upload` multipart, up to 4 GiB). Files it does not download stay left out, and its high priority is kept. | ✓ |
 | `/api/import/retry` | POST | Retry the torrents the last import failed, with its choices and (for qBittorrent) its login, held in memory: no password to resend. `{"job_id","torrents"}`; `404` no import, `409` one is running, `400` nothing left to retry. | ✓ |
 | `/api/import/check-paths` | POST | `{"paths":[...]}`: which paths this host can see. One outside the folders this node may name is answered like a missing one. | ✓ |
 | `/api/provenance` | GET | Where the library was imported from: `{"present","source_client","source_date","imported_count","carried_uploaded_bytes"}`. Written at the end of every qBittorrent or Transmission import (and retry) that added at least one torrent; several imports add up, `source_date` is the first one's, every client is named once (`"qBittorrent, Transmission"`). Up to 4.3.1 no 4.x import wrote it. | ✓ |
