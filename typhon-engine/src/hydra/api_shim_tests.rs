@@ -190,7 +190,8 @@ async fn sync_maindata_answers_the_full_state_with_a_moving_rid() {
 async fn file_priorities_are_stored_and_listed() {
     let s = st("shim-fileprio", "");
     let t = multi("prio-multi");
-    let (code, _) = add(&s, &t, &[("savepath", &data(&s))]).await;
+    put_category(&s.state, "keep", "hoard", &data(&s));
+    let (code, _) = add(&s, &t, &[("savepath", &data(&s)), ("category", "keep")]).await;
     assert_eq!(code, StatusCode::OK);
     let h = hash_of(&t);
     let (code, body) = call(
@@ -364,6 +365,46 @@ async fn add_applies_sequential_and_first_last() {
     );
 }
 
+/// ⭐ Files are skipped in a hoard engine only: a race engine answers 409 on
+/// both routes and keeps every file, and a torrent that skips one does not
+/// move there.
+#[tokio::test]
+async fn a_race_engine_skips_no_file() {
+    let s = st("race-no-skip", "");
+    put_category(&s.state, "films", "race", &data(&s));
+    put_category(&s.state, "keep", "hoard", &data(&s));
+    let raced = multi("raced");
+    add(&s, &raced, &[("category", "films")]).await;
+    let h = hash_of(&raced);
+    let order = format!("/api/torrents/{h}/download-order");
+    let skip = r#"{"file_ids":[0],"priority":0}"#;
+    let (code, body) = call(&s, "POST", &order, skip).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    let form = format!("hash={h}&id=0&priority=0");
+    let (code, _) = call(&s, "POST", "/api/v2/torrents/filePrio", &form).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(!held(&s, &h).unwrap().download_order().skips_files());
+    let (code, _) = call(&s, "POST", &order, r#"{"file_ids":[0],"priority":6}"#).await;
+    assert_eq!(code, StatusCode::OK, "an order is still allowed");
+
+    let kept = multi("kept");
+    add(&s, &kept, &[("category", "keep")]).await;
+    let h = hash_of(&kept);
+    let (code, body) = call(
+        &s,
+        "POST",
+        &format!("/api/torrents/{h}/download-order"),
+        skip,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let to_race = format!(r#"{{"engine":"race","save_path":{:?}}}"#, data(&s));
+    let (code, body) = call(&s, "POST", &format!("/api/torrents/{h}/graduate"), &to_race).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("hoard engine"), "{body}");
+    assert_eq!(engine_of(&s, &h).as_deref(), Some("hoard"));
+}
+
 /// The native route: the three settings, 0 included, every file shown with
 /// its priority. A complete torrent takes and shows them, and has nothing to
 /// fetch for them to act on.
@@ -371,7 +412,8 @@ async fn add_applies_sequential_and_first_last() {
 async fn native_download_order_route() {
     let s = st("native-order", "");
     let t = multi("native-order");
-    add(&s, &t, &[("savepath", &data(&s))]).await;
+    put_category(&s.state, "keep", "hoard", &data(&s));
+    add(&s, &t, &[("savepath", &data(&s)), ("category", "keep")]).await;
     let h = hash_of(&t);
     let post = |b: &'static str| {
         let (s, h) = (&s, h.clone());

@@ -2313,7 +2313,7 @@ async function loadTorrentContent(infoHash, bodyId, summaryId, agent, mode, quie
             <td class="tc-num">${f.done == null ? "–" : formatBytes(f.done)}</td>
             <td class="tc-num">${pct == null ? "–" : _pctText(f.progress) + "%"}</td>
             <td class="tc-barcell"><div class="tc-bar"><div class="tc-bar-fill${cls}" style="width:${fill.toFixed(1)}%"></div></div></td>
-            <td>${_filePrioSelect(infoHash, f, remote)}</td>
+            <td>${_filePrioSelect(infoHash, f, remote, mode)}</td>
             <td>${_fileRecheckButton(infoHash, f, remote, agent, bodyId, summaryId, mode)}</td>
         </tr>`;
     }).join("");
@@ -2343,15 +2343,16 @@ async function loadTorrentContent(infoHash, bodyId, summaryId, agent, mode, quie
 }
 
 // Do not download / Normal / High / Maximum: qBittorrent's 0, 1, 6, 7.
+// A race engine skips no file: the daemon refuses it there.
 const _FILE_PRIOS = [[0, "Do not download"], [1, "Normal"], [6, "High"], [7, "Maximum"]];
 
-function _filePrioSelect(infoHash, f, remote) {
+function _filePrioSelect(infoHash, f, remote, mode) {
     const cur = f.priority ?? 1;
     if (remote || f.index == null) {
         const p = _FILE_PRIOS.find(([v]) => v === cur);
         return esc(t(p ? p[1] : "Normal"));
     }
-    const opts = _FILE_PRIOS.map(([v, l]) => `<option value="${v}"${v === cur ? " selected" : ""}>${esc(t(l))}</option>`).join("");
+    const opts = _FILE_PRIOS.filter(([v]) => v !== 0 || cur === 0 || mode !== "race").map(([v, l]) => `<option value="${v}"${v === cur ? " selected" : ""}>${esc(t(l))}</option>`).join("");
     return `<select class="tc-prio" data-hash="${esc(infoHash)}" data-index="${Number(f.index)}" data-on-change="_setFilePriority(this.dataset.hash, Number(this.dataset.index), this)">${opts}</select>`;
 }
 
