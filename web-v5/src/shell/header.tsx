@@ -27,8 +27,9 @@ function Traffic(props: { up: boolean; rate: number; today: number; total: numbe
         {speed(props.rate)}
       </p>
       <p class="text-2xs text-muted">
-        {t("header.today", { size: bytes(props.today) })} ·{" "}
-        {t("header.total", { size: bytes(props.total) })}
+        {t("header.today", { size: bytes(props.today) })}
+        {/* Both would leave no room for the name of the page. */}
+        <span class="max-xl:hidden"> · {t("header.total", { size: bytes(props.total) })}</span>
       </p>
     </div>
   );
@@ -63,8 +64,8 @@ export function Header() {
   return (
     <>
       <header class="flex h-14 shrink-0 items-center gap-3.5 border-b border-line px-4 wide:h-16 wide:px-5">
-        <div class="flex min-w-0 flex-1 flex-col md:flex-row md:items-baseline md:gap-3.5">
-          <h1 class="truncate text-lg leading-6 font-semibold md:text-xl">
+        <div class="flex min-w-0 flex-1 flex-col xl:flex-row xl:items-baseline xl:gap-3.5">
+          <h1 class="truncate text-lg xl:shrink-0 leading-6 font-semibold md:text-xl">
             {t(labels.get(page.value) ?? "nav.more")}
           </h1>
           {s && roles && (
