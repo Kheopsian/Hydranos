@@ -40,6 +40,8 @@
   "notice.got_it": "Verstanden",
   "notice.download_roots": "Die Download-Ordner sind nicht begrenzt",
   "notice.download_roots_about": "Wer den API-Schlüssel hat, kann Torrents in jedem Ordner hinzufügen, dorthin verschieben und auflisten, außer in denen, die Hydranos für sich behält. Um eine Mediathek zu schützen, trage die erlaubten Ordner in download_roots ein, unter [daemon] in der Konfigurationsdatei, und starte dann neu.",
+  "notice.storage": "Die Datenbank liegt auf einer Netzwerkfreigabe",
+  "notice.storage_about": "Hydranos läuft dort, aber eine Freigabe, die mitten im Schreiben ausfällt, kann die Datenbank beschädigen. Bewahre Kopien des Datenordners auf oder verschiebe ihn auf eine lokale Platte. Die Downloads können auf der Freigabe bleiben.",
   "engines.none": "Keine Engine auf dieser Instanz",
   "exit.one": "Ausgangs-IP {{ip}}",
   "exit.count_one": "{{count}} Ausgangsadresse",

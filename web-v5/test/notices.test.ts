@@ -1,9 +1,9 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { api } from "../src/api/client";
-import { acknowledge, unseen } from "../src/state/notices";
+import { api, open } from "../src/api/client";
+import { acknowledge, readNotices, unseen } from "../src/state/notices";
 import { receive } from "../src/state/settings";
 
-vi.mock("../src/api/client", () => ({ api: vi.fn(async () => ({})) }));
+vi.mock("../src/api/client", () => ({ api: vi.fn(async () => ({})), open: vi.fn() }));
 
 const notice = (id: string) => ({ id, title: id, body: "" });
 const ids = () => unseen([notice("a"), notice("b")]).map((n) => n.id);
@@ -28,4 +28,11 @@ test("one that could not be saved comes back", async () => {
 test("a setting that is not a list hides nothing", () => {
   receive({ notices_seen: "a" });
   expect(ids()).toEqual(["a", "b"]);
+});
+
+test("a database on a share is a notice too, and comes first", async () => {
+  vi.mocked(api).mockResolvedValue([notice("a")]);
+  vi.mocked(open).mockResolvedValueOnce({ network_storage: "network share" }).mockResolvedValueOnce({ network_storage: "" });
+  expect((await readNotices()).map((n) => n.id)).toEqual(["network-storage", "a"]);
+  expect((await readNotices()).map((n) => n.id)).toEqual(["a"]);
 });

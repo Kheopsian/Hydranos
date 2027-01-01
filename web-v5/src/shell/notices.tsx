@@ -1,7 +1,6 @@
-import { api } from "../api/client";
 import { usePolled } from "../api/poll";
 import { t } from "../i18n";
-import { acknowledge, KNOWN, type Notice, unseen } from "../state/notices";
+import { acknowledge, KNOWN, readNotices, unseen } from "../state/notices";
 import { mask } from "../state/private";
 import { arrived } from "../state/settings";
 import { BUTTON } from "../ui/button";
@@ -9,7 +8,7 @@ import { useSaving } from "../ui/saving";
 
 /** On every page until someone has read them. Which ones were is known once the settings are. */
 export function Notices() {
-  const { data } = usePolled(() => api<Notice[]>("/api/notices"), 10 * 60_000).value;
+  const { data } = usePolled(readNotices, 10 * 60_000).value;
   const { failed, reason, run } = useSaving();
   if (!data || !arrived.value) return null;
   return (
