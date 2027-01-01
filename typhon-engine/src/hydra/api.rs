@@ -1371,6 +1371,17 @@ async fn post_node_handoff(
         .as_ref()
         .map(|(_, t)| (t.meta.name.clone(), t.meta.total_size as i64))
         .unwrap_or_default();
+    if let Some(why) = held
+        .as_ref()
+        .filter(|_| then == "remove")
+        .and_then(|(_, t)| lost_by_moving(t))
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": why})),
+        )
+            .into_response();
+    }
     let original = typhon_engine::torrent::metainfo::parse_torrent_bytes(&blob).ok();
     let carried = match (&held, &original) {
         (Some((engine, t)), Some(original)) => {
@@ -1726,15 +1737,51 @@ async fn prove_remote_copy(
             "the local copy is no longer here to check the node's against".into(),
         );
     };
-    let pieces = crate::nodes::pick_proof_pieces(
-        local.meta.num_pieces(),
+    if let Some(name) = lost_by_moving(&local) {
+        return HandoffProof::Refuted(name);
+    }
+    // 100 % is of the files the node downloads: it may skip one that is wanted
+    // here, which a sample of the pieces can miss.
+    let theirs = match crate::nodes::skipped_files(&node.url, &node.api_key, info_hash).await {
+        Ok(skipped) => skipped,
+        Err(why) => return HandoffProof::Retry(why, Vec::new()),
+    };
+    let order = local.download_order();
+    if let Some(i) = theirs.into_iter().find(|&i| {
+        i < local.meta.files.len()
+            && order.file_priority(i) != typhon_engine::torrent::piece_picker::PRIO_SKIP
+    }) {
+        return HandoffProof::Retry(
+            format!(
+                "the node does not download {}",
+                file_folder_and_path(&local.meta, i).1
+            ),
+            Vec::new(),
+        );
+    }
+    let wanted = local.wanted_pieces();
+    let pieces: Vec<u32> = crate::nodes::pick_proof_pieces(
+        wanted.len() as u32,
         local.meta.piece_length as u64,
         &mut rand::thread_rng(),
-    );
+    )
+    .into_iter()
+    .map(|i| wanted[i as usize])
+    .collect();
     if pieces.is_empty() {
         return HandoffProof::Refuted("the local copy has no pieces to check".into());
     }
     prove_remote_pieces(state, node, info_hash, &pieces).await
+}
+
+/// Why a move would lose data: a skipped file held here whole, which the node
+/// is not going to download.
+fn lost_by_moving(t: &typhon_engine::torrent::meta::TorrentState) -> Option<String> {
+    let i = t.skipped_but_here()?;
+    Some(format!(
+        "{} is set not to be downloaded, but it is here: the node would not get it. Set it to be downloaded, or send a copy",
+        file_folder_and_path(&t.meta, i).1
+    ))
 }
 
 /// `prove_remote_copy` for the pieces named, at most a sample of them.
