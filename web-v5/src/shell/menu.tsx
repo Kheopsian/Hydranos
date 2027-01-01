@@ -44,7 +44,7 @@ export function Version() {
           ? t("account.update", { version: update.latest ?? "" })
           : t("account.version", { version })
       }
-      class="flex flex-wrap items-center justify-center gap-x-1.5 text-2xs text-muted hover:text-text wide:text-xs"
+      class="flex min-h-6 flex-wrap items-center justify-center gap-x-1.5 text-2xs text-muted hover:text-text wide:justify-start wide:text-xs"
     >
       v{version}
       {update?.update_available && (

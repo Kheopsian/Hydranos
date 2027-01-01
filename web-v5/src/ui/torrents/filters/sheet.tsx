@@ -16,7 +16,7 @@ export function FilterSheet({ list }: { list: TorrentList }) {
       <button
         type="button"
         onClick={() => sheet.current?.showModal()}
-        class="flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-line-strong px-3.5 text-[0.8125rem] font-semibold text-muted"
+        class="flex h-11 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-line-strong px-3.5 text-[0.8125rem] font-semibold text-muted"
       >
         <ListFilter size={14} aria-hidden="true" />
         {t("filter.title")}

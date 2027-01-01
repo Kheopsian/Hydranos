@@ -129,7 +129,7 @@ export function Config() {
     );
   return (
     <div class="flex items-start gap-6 text-[0.8125rem]">
-      <div class="sticky top-0 flex w-44 shrink-0 flex-col gap-3">
+      <div class="sticky top-0 flex w-50 shrink-0 flex-col gap-3">
         {search}
         <Menu current={text ? "" : (chosen?.id ?? group?.sections[0]?.id ?? "")} onPick={() => (looked.value = "")} />
       </div>

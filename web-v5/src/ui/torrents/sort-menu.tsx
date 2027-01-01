@@ -25,7 +25,7 @@ export function SortMenu({ list }: { list: TorrentList }) {
           const next = CHOICES[Number(e.currentTarget.value)];
           if (next) list.sortBy({ key: next.key, ascending: next.ascending });
         }}
-        class="h-9 max-w-full cursor-pointer appearance-none text-ellipsis rounded-full border border-line-strong bg-page pr-9 pl-3.5 text-[0.8125rem] font-semibold text-muted"
+        class="h-11 max-w-full cursor-pointer appearance-none text-ellipsis rounded-full border border-line-strong bg-page pr-9 pl-3.5 text-[0.8125rem] font-semibold text-muted"
       >
         {/* An order chosen on a wider screen that this menu does not offer. */}
         {now < 0 && <option value={-1}>{t("sort.by")}</option>}

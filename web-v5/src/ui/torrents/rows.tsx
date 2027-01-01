@@ -121,7 +121,7 @@ function Title({ column, list }: { column: Column; list: TorrentList }) {
         <button
           type="button"
           onClick={press}
-          class="inline-flex max-w-full cursor-pointer items-center gap-1 hover:text-text"
+          class="inline-flex h-8 max-w-full cursor-pointer items-center gap-1 hover:text-text wide:h-9"
         >
           <span class="truncate">{t(column.label)}</span>
           {mine && <Arrow size={13} class="shrink-0 text-accent" aria-hidden="true" />}

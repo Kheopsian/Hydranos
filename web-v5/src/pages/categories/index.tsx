@@ -178,7 +178,7 @@ function Line(props: { category: Category; homes: readonly string[]; fed: boolea
           type="button"
           data-name={category.name}
           aria-current={here || undefined}
-          class="block w-full cursor-pointer truncate text-left text-sm font-semibold"
+          class="-my-1.5 block w-full cursor-pointer truncate py-1.5 text-left text-sm font-semibold max-md:-my-3 max-md:py-3"
         >
           {mask.category(category.name)}
         </button>
