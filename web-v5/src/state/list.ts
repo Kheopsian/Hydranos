@@ -11,6 +11,14 @@ export const SORTS = [
   "num_peers",
   "upload_rate",
   "ratio",
+  "progress",
+  "download_rate",
+  "total_upload",
+  "total_download",
+  "completed_time",
+  "seeding_time",
+  "link_count",
+  "external_links",
 ] as const;
 export type SortKey = (typeof SORTS)[number];
 export interface Sort {
@@ -28,7 +36,7 @@ export const REACH = 5000;
 export const SPAN = 200;
 
 /** Orders that follow figures which move all the time. */
-const MOVING: readonly SortKey[] = ["num_peers", "upload_rate", "ratio"];
+const MOVING: readonly SortKey[] = ["num_peers", "upload_rate", "ratio", "progress", "download_rate"];
 const REFRESH_MS = 20_000;
 /** For an order that moves, and after a failure. */
 const REFRESH_SOON_MS = 5_000;

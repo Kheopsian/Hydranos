@@ -157,6 +157,17 @@ export interface Torrent {
   upload_rate: number;
   download_rate: number;
   ratio: number;
+  /** An older node may not send those below. */
+  total_upload?: number;
+  total_download?: number;
+  completed_time?: number;
+  seeding_time?: number;
+  swarm_seeds?: number;
+  swarm_leechers?: number;
+  /** Other names of its files on the disk, and those out of the library. Hoard only, once they were looked at. */
+  link_count?: number;
+  external_links?: number;
+  links_checked_at?: number;
 }
 
 export interface TorrentPage {
