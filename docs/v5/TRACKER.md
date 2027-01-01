@@ -115,7 +115,7 @@ find something missing.
 | Pieces map | doing | https://github.com/Kheopsian/Hydranos/pull/332 | The daemon gives a count, drawn as a bar |
 | Peers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
 | Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | Announced peer ID still to do |
-| Files | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/396 | Priority and recheck of one file. Missing files matched with those on disk under another name, found by size |
+| Files | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/396, https://github.com/Kheopsian/Hydranos/pull/397 | Priority and recheck of one file. Files to download or not, by folder. Missing files matched with those on disk under another name, found by size |
 | Workflows that apply | doing | https://github.com/Kheopsian/Hydranos/pull/346 | |
 | Race timeline | doing | https://github.com/Kheopsian/Hydranos/pull/339 | In the torrent panel. Not the speed of each peer, nor the list of announces |
 
@@ -125,7 +125,7 @@ find something missing.
 |---|---|---|---|
 | Files, magnets, server paths | doing | https://github.com/Kheopsian/Hydranos/pull/336 | The folder fields, here and elsewhere, open a browser of the folders of the server |
 | Drop files anywhere on the page | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
-| Content preview | doing | https://github.com/Kheopsian/Hydranos/pull/336 | Of files, and of magnets on demand: a new daemon route asks the trackers and peers without adding |
+| Content preview | doing | https://github.com/Kheopsian/Hydranos/pull/336, https://github.com/Kheopsian/Hydranos/pull/397 | Of files, and of magnets on demand: a new daemon route asks the trackers and peers without adding. The files to download are chosen there |
 | Engine, category, default folder | doing | https://github.com/Kheopsian/Hydranos/pull/336 | The default folder of an engine is used, not set yet |
 | Magnets waiting for metadata | doing | https://github.com/Kheopsian/Hydranos/pull/337 | In the Add window. Not drawn in the design |
 | Import from qBittorrent | doing | https://github.com/Kheopsian/Hydranos/pull/363 | |
