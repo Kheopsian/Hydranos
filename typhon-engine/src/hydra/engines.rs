@@ -366,16 +366,15 @@ impl EngineHost {
             // (an install predating the store), where record_matches_file
             // refuses the mismatch rather than restoring the wrong torrent.
             //
-            // Read-only, and its own handle: the shared store is opened later
-            // in main, after the engines are up, and reordering a daemon's
-            // startup to borrow it would be a bigger change than this is worth.
+            // Read-only, and its own handle: main has opened and checked the
+            // store by now, but shares it only once the engines are up.
             //
             // The writer is opened FIRST because it is what creates hydra.db
-            // and its schema. On a fresh install the file did not exist yet
-            // when the read-only handle was tried, so the engine ran its whole
-            // first session with no source of piece hashes and refused every
-            // piece it downloaded ("cannot write to disk: no piece hashes")
-            // until the daemon was restarted.
+            // and its schema when main has not (the tests). On a fresh install
+            // the file did not exist yet when the read-only handle was tried,
+            // so the engine ran its whole first session with no source of piece
+            // hashes and refused every piece it downloaded ("cannot write to
+            // disk: no piece hashes") until the daemon was restarted.
             let blob_db = std::path::Path::new(&config.daemon.data_dir).join("hydra.db");
             let rw = match crate::store::Store::open(&blob_db, false) {
                 Ok(rw) => Some(std::sync::Mutex::new(rw)),

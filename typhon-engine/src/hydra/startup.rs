@@ -26,12 +26,13 @@ use typhon_engine::torrent::TorrentManager;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Phase {
+    /// `hydra.db` is opened and checked. No engine has started: a store that
+    /// is refused leads to `Rescue` from here.
+    OpeningStore = 0,
     /// The engines read their resume records and rebuild the catalogue.
-    Loading = 0,
+    Loading = 1,
     /// Listeners, tunnels and the announcers come up.
-    Connecting = 1,
-    /// `hydra.db` is opened and checked.
-    OpeningStore = 2,
+    Connecting = 2,
     /// The background workers start; the router is about to be served.
     StartingWorkers = 3,
     Ready = 4,
@@ -53,8 +54,8 @@ impl Phase {
 
     fn from_u8(v: u8) -> Phase {
         match v {
-            1 => Phase::Connecting,
-            2 => Phase::OpeningStore,
+            0 => Phase::OpeningStore,
+            2 => Phase::Connecting,
             3 => Phase::StartingWorkers,
             4 => Phase::Ready,
             5 => Phase::Rescue,
@@ -63,7 +64,7 @@ impl Phase {
     }
 }
 
-static PHASE: AtomicU8 = AtomicU8::new(Phase::Loading as u8);
+static PHASE: AtomicU8 = AtomicU8::new(Phase::OpeningStore as u8);
 static STARTED: OnceLock<i64> = OnceLock::new();
 /// The engines being restored, in load order. Registered before each one
 /// reads its records, so a reader sees the engine as soon as it starts.
