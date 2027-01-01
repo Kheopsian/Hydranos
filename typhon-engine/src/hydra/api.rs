@@ -1636,11 +1636,18 @@ async fn handoff_watch_node(
                 continue;
             }
             Ok(Some(progress)) => {
-                let _ = state
-                    .store
-                    .lock()
-                    .unwrap()
-                    .job_progress(&job.id, (progress * job.total_bytes as f64) as i64);
+                let held = (progress * job.total_bytes as f64) as i64;
+                let _ = state.store.lock().unwrap().job_progress(&job.id, held);
+                // Still arriving: the wait starts over.
+                if held > job.progress_bytes {
+                    set_job_param(
+                        state,
+                        &job.id,
+                        "deadline",
+                        serde_json::json!(now_secs() + crate::nodes::HANDOFF_WAIT_SECS),
+                    );
+                    continue;
+                }
             }
             Ok(None) | Err(_) => {}
         }
@@ -1657,9 +1664,14 @@ fn local_move_pending(store: &crate::store::Store, info_hash: &str) -> bool {
 }
 
 /// Keep with a waiting handoff the pieces its node has yet to prove, so that a
-/// restart asks for them too. The params are read again under the lock: a
-/// rename of the node may have changed them during the pass.
+/// restart asks for them too.
 fn remember_unproven(state: &AppState, job: &str, pieces: &[u32]) {
+    set_job_param(state, job, "unproven", serde_json::json!(pieces));
+}
+
+/// Set one of a job's params. They are read again under the lock: a rename of
+/// the node may have changed them during the pass.
+fn set_job_param(state: &AppState, job: &str, key: &str, value: serde_json::Value) {
     let store = state.store.lock().unwrap();
     let Some(mut p) = store
         .job(job)
@@ -1668,11 +1680,8 @@ fn remember_unproven(state: &AppState, job: &str, pieces: &[u32]) {
     else {
         return;
     };
-    p["unproven"] = serde_json::json!(pieces);
-    crate::store::log_store(
-        "handoff: pieces to prove",
-        store.set_job_params(job, &p.to_string()),
-    );
+    p[key] = value;
+    crate::store::log_store("job params", store.set_job_params(job, &p.to_string()));
 }
 
 /// A waiting handoff with no verdict this pass: past its deadline, it ends as
@@ -1683,15 +1692,11 @@ fn fail_if_past_deadline(
     node_name: &str,
     deadline: i64,
 ) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    if now >= deadline {
+    if now_secs() >= deadline {
         let settled = state.store.lock().unwrap().settle_waiting_job(
             &job.id,
             "failed",
-            "the node did not report and prove a full copy within 6 hours; the local copy is kept",
+            "the node received nothing more for 6 hours and has not proven a full copy; the local copy is kept",
         );
         if settled {
             tracing::warn!(hash = %job.info_hash, node = %node_name, "handoff not confirmed in time; the local copy is kept");

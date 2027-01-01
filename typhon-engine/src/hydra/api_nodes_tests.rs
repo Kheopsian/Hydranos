@@ -470,6 +470,29 @@ async fn an_incomplete_move_records_progress_and_fails_safe_at_its_deadline() {
     assert!(held_locally(&s, &other));
 }
 
+/// ⭐ A move whose data is still arriving is not ended, however long ago it was
+/// asked; one that stands still is.
+#[tokio::test]
+async fn a_move_that_still_progresses_outlives_its_deadline() {
+    let s = st("handoff-long");
+    let hash = add_local(&s, "handoff-long-alpha");
+    let node = node_with_vpn1(hash.clone(), 0.5).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", 1);
+    let job = || s.store.lock().unwrap().job(&id).unwrap();
+
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!((job().state.as_str(), job().progress_bytes), ("waiting", 8192));
+    let p: serde_json::Value = serde_json::from_str(&job().params).unwrap();
+    assert!(p["deadline"].as_i64().unwrap() > now_secs(), "{p}");
+    assert_eq!(p["node"], "seedbox", "the rest of the job is as it was");
+
+    super::set_job_param(&s.state, &id, "deadline", serde_json::json!(1));
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(job().state, "failed", "no more than before");
+    assert!(held_locally(&s, &hash));
+}
+
 /// ⭐ A cancelled move never deletes, even when the node reports complete.
 #[tokio::test]
 async fn a_cancelled_move_keeps_the_local_copy() {

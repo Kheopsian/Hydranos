@@ -1129,11 +1129,12 @@ pub async fn add_magnet(
     }
 }
 
-/// How long a move to a node waits for the far side to hold a full copy.
+/// How long a move to a node waits with nothing more reaching the far side.
 ///
-/// Six hours: long enough for a large payload over a home link, short enough
+/// Six hours: long enough for a node that is off for a while, short enough
 /// that a forgotten wait does not outlive the reason for it. Counted from the
-/// handoff and stored with the job, so a restart does not start it over.
+/// last progress seen and stored with the job, so a restart does not start it
+/// over.
 pub const HANDOFF_WAIT_SECS: i64 = 6 * 3600;
 
 /// How long one node may take to say how far it is with one torrent, all its
