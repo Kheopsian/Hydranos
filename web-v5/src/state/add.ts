@@ -3,6 +3,7 @@ import { api, ApiError } from "../api/client";
 import type { Engine } from "../api/types";
 import { status } from "../api/stream";
 import { t } from "../i18n";
+import { leftOut } from "./choice";
 import type { Category } from "./labels";
 import { type Metainfo, metainfo } from "./metainfo";
 import { meet } from "./private";
@@ -15,6 +16,8 @@ export interface AddedFile {
   meta?: Metainfo;
   /** Why it cannot be added. */
   wrong?: "unreadable" | "large";
+  /** The files left out by hand, by their place in the torrent. Absent: as the category says. */
+  out?: ReadonlySet<number>;
 }
 /** Where the torrents go and how they start. "" is what the category says. */
 export interface Choice {
@@ -111,6 +114,19 @@ export function placeOf(choice: Choice, categories: readonly Category[], engines
   if (!away && !folder) return null;
   return { engines: among, folder: away ? null : folder, then };
 }
+
+/** Only a hoard engine of this node can leave files out: a race is for the whole torrent. */
+export const canChoose = (place: Place | null, engines: readonly Engine[]) =>
+  !!place && place.engines.every((e) => !isAway(e) && (engines.find(({ id }) => id === e)?.role ?? e) === "hoard");
+
+const NONE: ReadonlySet<number> = new Set();
+export const itemsOf = (meta: Metainfo) => meta.files.map((f, index) => ({ ...f, index }));
+/** The files of a torrent that will not be downloaded. */
+export const outOf = ({ meta, out }: AddedFile, rules: readonly string[]): ReadonlySet<number> =>
+  out ?? (meta && rules.length ? leftOut(rules, itemsOf(meta)) : NONE);
+export const leaveOut = (id: number, out: ReadonlySet<number>) => {
+  adding.value = adding.value?.map((f) => (f.id === id ? { ...f, out } : f)) ?? null;
+};
 
 /** An engine of another node. */
 export const isAway = (target: string) => target.includes(":");
@@ -209,6 +225,8 @@ function report(total: number) {
 type Report = ReturnType<typeof report>;
 type Fields = Record<string, string | boolean>;
 
+const prioritiesOf = ({ meta, out }: AddedFile) => meta?.files.map((_, i) => (out?.has(i) ? 0 : 1)).join(",") ?? "";
+
 const isThere = ({ file }: AddedFile) =>
   file
     .slice(0, 1)
@@ -260,12 +278,15 @@ async function sendLink(link: string, fields: Fields, { say, lost }: Report): Pr
   }
 }
 
-/** Send them, one request after the other. */
-export async function addAll(files: readonly AddedFile[], links: readonly string[], choice: Choice): Promise<void> {
+/** Send them, one request after the other. `chosen`: what was chosen of their files is followed. */
+export async function addAll(files: readonly AddedFile[], links: readonly string[], choice: Choice, chosen = false): Promise<void> {
   const told = report(files.length + links.length);
   const fields = options(choice, status.value?.engines ?? []);
+  const own = (file: AddedFile) => chosen && !!file.out;
   const steps = [
-    ...groupsOf(files, limit()).map((group) => () => sendFiles(group, fields, told)),
+    ...groupsOf(files.filter((f) => !own(f)), limit()).map((group) => () => sendFiles(group, fields, told)),
+    // A choice is for one torrent.
+    ...files.filter(own).map((file) => () => sendFiles([file], { ...fields, file_priorities: prioritiesOf(file) }, told)),
     ...links.map((link) => () => sendLink(link, fields, told)),
   ];
   for (const step of steps) {

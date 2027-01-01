@@ -16,7 +16,7 @@ vi.mock("../src/api/client", () => ({
   },
 }));
 const { ApiError } = await import("../src/api/client");
-const { addAll, addFiles, adding, dropFile, freeAt, groupsOf, linksIn, placeOf, sourceOf } = await import("../src/state/add");
+const { addAll, addFiles, adding, canChoose, dropFile, freeAt, groupsOf, leaveOut, linksIn, outOf, placeOf, sourceOf } = await import("../src/state/add");
 const { metainfo } = await import("../src/state/metainfo");
 const { tasks } = await import("../src/state/tasks");
 
@@ -182,4 +182,30 @@ test("nothing more is sent once the session ended", async () => {
   await addAll([], ["magnet:?xt=1", "magnet:?xt=2", "magnet:?xt=3"], PLAIN);
   expect(asked).toHaveBeenCalledTimes(1);
   expect(tasks.value[0]).toMatchObject({ finished: true, failed: 3 });
+});
+
+test("files can be left out in the hoard engines of this node only", () => {
+  const able = (more: object) => canChoose(place(more), ENGINES);
+  expect(able({ engine: "hoard" })).toBe(true);
+  expect(able({ category: "wide" })).toBe(true);
+  expect(able({ category: "films", engine: "vpn2" })).toBe(true);
+  for (const more of [{}, { folder: "/x" }, { category: "films" }, { category: "far" }]) expect(able(more)).toBe(false);
+});
+
+test("a choice of files goes with its torrent alone, and only where it is followed", async () => {
+  await addFiles([file("a.torrent", ONE), file("b.torrent", TWO), file("c.torrent", `${ONE} `)]);
+  const two = adding.value?.[1];
+  if (!two) throw new Error("not read");
+  // The category's rules, until something is chosen by hand.
+  expect([...outOf(two, ["y"])]).toEqual([1]);
+  leaveOut(two.id, new Set([0]));
+  const files = adding.value ?? [];
+  expect([...outOf(files[1] ?? two, ["y"])]).toEqual([0]);
+  const forms = () => asked.mock.calls.map(([, { body }]) => [(body as FormData).getAll("torrents").length, (body as FormData).get("file_priorities")]);
+  asked.mockResolvedValue({ results: [{ status: "added" }] });
+  await addAll(files, [], PLAIN, true);
+  expect(forms()).toEqual([[2, null], [1, "0,1"]]);
+  asked.mockClear();
+  await addAll(files, [], PLAIN, false);
+  expect(forms()).toEqual([[3, null]]);
 });

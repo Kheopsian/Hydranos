@@ -312,7 +312,7 @@ export interface TorrentFile {
   size: number;
   /** Null when the engine cannot tell. */
   done: number | null;
-  /** 1, 6 or 7: first, the highest. */
+  /** 0 when it is not to be downloaded, else 1, 6 or 7: first, the highest. */
   priority: number;
   checking: boolean;
 }

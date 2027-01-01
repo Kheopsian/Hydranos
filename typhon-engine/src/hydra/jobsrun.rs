@@ -572,6 +572,14 @@ fn graduate(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
         }
         return Err(why.into());
     }
+    // Only before it leaves its source: a move already under way is finished.
+    if src
+        .manager
+        .get(&ih)
+        .is_some_and(|t| crate::engines::refuses_skipped_files(dst, &t))
+    {
+        return Err(crate::engines::RACE_SKIPS_NO_FILE.into());
+    }
     // The metainfo must be reachable before anything moves: the target
     // adopts by reading it from the store.
     let metainfo = {
@@ -2705,9 +2713,7 @@ fn as_it_is_now(
 /// the record does not select (priority 0) can still sit in a piece had for
 /// the file next to it without a byte of its own ever being wanted, so for it
 /// only a piece lying wholly inside it counts: such a file smaller than a
-/// piece, or with no whole piece had, never stops the move. The engine never
-/// stores a priority 0 -- it fetches every file -- so today every file is
-/// selected; the second rule is for a record that says otherwise.
+/// piece, or with no whole piece had, never stops the move.
 ///
 /// A seed-mode record carries no bitfield: the engine trusts it complete, and
 /// so does this. A bitfield that is not hex says nothing, the way the engine

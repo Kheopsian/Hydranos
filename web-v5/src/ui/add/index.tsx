@@ -10,11 +10,15 @@ import {
   type AddedFile,
   addFiles,
   adding,
+  canChoose,
   type Choice,
   dropFile,
   freeAt,
   isAway,
+  itemsOf,
+  leaveOut,
   linksIn,
+  outOf,
   type Place,
   placeOf,
   sourceOf,
@@ -26,6 +30,7 @@ import { canShow, leavePreviews, previews, showFiles, stopPreview } from "../../
 import { mask } from "../../state/private";
 import { BUTTON } from "../button";
 import { Dialog, DialogButton } from "../dialog";
+import { FileChoice } from "../file-choice";
 import { dragging } from "./drop";
 import { Magnets } from "./magnets";
 import { Folder } from "../folder";
@@ -35,8 +40,6 @@ import { TextInput } from "../text-input";
 const FIELD = "h-11 w-full min-w-0 rounded-md border border-line-strong bg-page px-2 text-base md:h-9 md:text-[0.8125rem]";
 /** Shown before the rest is asked for. */
 const FEW = 5;
-/** Files listed of one torrent. */
-const LISTED = 200;
 
 /** Kept from one time to the next: torrents often come in the same category. */
 let last = "";
@@ -84,13 +87,18 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   const n = good.length + links.length;
   const all = files.length + links.length;
   const place = placeOf(chosen, known, engines);
+  const able = canChoose(place, engines);
+  const rules = (able && !chosen.skip && known.find((c) => c.name === chosen.category)?.skip_files) || [];
+  /** All of its files were left out. */
+  const empty = able && good.some((f) => f.meta && f.out?.size === f.meta.files.length);
+  const blocked = !n || wrong || reading || !place || empty;
   const close = () => (adding.value = null);
   const go = () => {
-    if (!n || wrong || reading || !place) return;
+    if (blocked) return;
     last = chosen.category;
     leavePreviews(true);
     close();
-    void addAll(good, links, chosen);
+    void addAll(good, links, chosen, able);
   };
   return (
     <Dialog
@@ -101,7 +109,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
           <DialogButton tone="plain" onClick={close}>
             {t("common.cancel")}
           </DialogButton>
-          <DialogButton tone="main" disabled={!n || wrong || reading || !place} onClick={go}>
+          <DialogButton tone="main" disabled={blocked} onClick={go}>
             {n > 1 ? t("add.go_many", { count: n, n: count(n) }) : t("add.go")}
           </DialogButton>
         </>
@@ -115,7 +123,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
         }}
       >
         <Choose />
-        <FileList files={files} />
+        <FileList files={files} able={able} rules={rules} />
         <div>
           <label for={`${id}-link`} class="mb-1 block text-xs font-semibold text-muted">
             {t("add.link")}
@@ -171,7 +179,18 @@ function Open({ files }: { files: readonly AddedFile[] }) {
           </select>
           {unread.value && <p class="mt-1 text-xs text-bad">{t("add.unread")}</p>}
         </div>
-        <Where place={place} files={good} known={!links.length} there={chosen.skip} volumes={volumes.value} />
+        <Where
+          place={place}
+          size={good.reduce((sum, f) => sum + wantedOf(f, able, rules), 0)}
+          many={good.length > 1 && !links.length}
+          there={chosen.skip}
+          volumes={volumes.value}
+        />
+        {!able && place && good.some((f) => f.out?.size) && (
+          <p role="status" class="text-xs text-warn">
+            {t("add.takes_all")}
+          </p>
+        )}
         <div>
           <button
             type="button"
@@ -256,7 +275,13 @@ function Choose() {
 }
 
 /** Those that cannot be read come first. */
-function FileList({ files }: { files: readonly AddedFile[] }) {
+const wantedOf = (file: AddedFile, able: boolean, rules: readonly string[]) => {
+  const out = able ? outOf(file, rules) : null;
+  return file.meta?.files.reduce((sum, f, i) => sum + (out?.has(i) ? 0 : f.size), 0) ?? 0;
+};
+
+/** `able`: files can be left out. `rules`: those the category leaves out. */
+function FileList({ files, able, rules }: { files: readonly AddedFile[]; able: boolean; rules: readonly string[] }) {
   const all = useSignal(false);
   const open = unfolded;
   const box = useRef<HTMLUListElement>(null);
@@ -274,7 +299,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
   const shown = all.value ? sorted : sorted.slice(0, Math.max(FEW, bad.length));
   return (
     <ul ref={box} class="overflow-hidden rounded-lg border border-line">
-      {shown.map(({ id, file, meta, wrong }, i) => (
+      {shown.map(({ id, file, meta, wrong, out }, i) => (
         <li key={id} class="border-t border-line first:border-t-0">
           <div class="flex items-center">
             <button
@@ -297,7 +322,7 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
                     ? t(`add.${wrong}`)
                     : !meta
                       ? t("add.reading")
-                      : t("add.size_files", { count: meta.files.length, n: count(meta.files.length), size: bytes(meta.size) })}
+                      : about(files.find((f) => f.id === id), able ? rules : null)}
                 </span>
               </span>
             </button>
@@ -315,18 +340,8 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
             </button>
           </div>
           {meta && open.value === id && (
-            <div class="max-h-48 overflow-y-auto border-t border-line bg-page px-3 py-2 text-xs">
-              <ul>
-                {meta.files.slice(0, LISTED).map((f, at) => (
-                  <li key={at} class="flex gap-3 py-0.5">
-                    <span class="min-w-0 flex-1 wrap-anywhere">{mask.file(f.path)}</span>
-                    <span class="shrink-0 text-muted tabular-nums">{bytes(f.size)}</span>
-                  </li>
-                ))}
-              </ul>
-              {meta.files.length > LISTED && (
-                <p class="py-0.5 text-muted">{t("add.more_files", { n: count(meta.files.length - LISTED) })}</p>
-              )}
+            <div class="max-h-80 overflow-y-auto border-t border-line bg-page px-3 py-2 text-xs">
+              <Content file={{ id, file, meta, out }} able={able} rules={rules} />
               <p class="pt-1 wrap-anywhere text-muted">
                 {meta.private && `${t("add.private")} `}
                 {meta.trackers.length ? t("add.trackers", { hosts: meta.trackers.map(mask.tracker).join(", ") }) : t("add.no_trackers")}
@@ -353,6 +368,40 @@ function FileList({ files }: { files: readonly AddedFile[] }) {
   );
 }
 
+/** Its size and files, and how much of them is taken. */
+function about(file: AddedFile | undefined, rules: readonly string[] | null): string {
+  if (!file?.meta) return "";
+  const { files, size } = file.meta;
+  const out = rules ? outOf(file, rules).size : 0;
+  const left = files.length - out;
+  return out
+    ? t("add.size_part", { size: bytes(wantedOf(file, true, rules ?? [])), whole: bytes(size), n: count(left), all: count(files.length) })
+    : t("add.size_files", { count: files.length, n: count(files.length), size: bytes(size) });
+}
+
+/** The files of one torrent, to leave some out. */
+function Content({ file, able, rules }: { file: AddedFile; able: boolean; rules: readonly string[] }) {
+  const { id, meta } = file;
+  if (!meta) return null;
+  const items = itemsOf(meta);
+  const out = able ? outOf(file, rules) : new Set<number>();
+  const change = (some: readonly { index: number }[], on: boolean) => {
+    const next = new Set(out);
+    for (const { index } of some) next[on ? "delete" : "add"](index);
+    leaveOut(id, next);
+  };
+  return (
+    <>
+      <FileChoice files={items} out={out} change={able && items.length > 1 ? change : undefined} />
+      <p role="status" class="py-1 empty:hidden">
+        {out.size === items.length && <span class="text-bad">{t("file.none_left")}</span>}
+        {out.size > 0 && out.size < items.length && !file.out && <span class="text-muted">{t("add.by_category")} </span>}
+        {out.size > 0 && out.size < items.length && meta.private && <span class="text-warn">{t("file.private")}</span>}
+      </p>
+    </>
+  );
+}
+
 function nameOf(engine: string): string {
   if (engine === "race" || engine === "hoard") return t(`nav.${engine}`);
   const [node, there] = engine.split(":");
@@ -362,14 +411,15 @@ function nameOf(engine: string): string {
 /** Said before Add is pressed. */
 function Where(props: {
   place: Place | null;
-  files: readonly AddedFile[];
-  /** The size of all of them is. */
-  known: boolean;
+  /** Of what will be downloaded, as far as it is known. */
+  size: number;
+  /** There are several, and it is the size of all. */
+  many: boolean;
   /** The data is on the disk already. */
   there: boolean;
   volumes: readonly Volume[];
 }) {
-  const { place, files, volumes } = props;
+  const { place, size, volumes } = props;
   if (!place)
     return (
       <p role="status" class="rounded-lg bg-raised px-3.5 py-2.5 text-[0.8125rem]">
@@ -379,14 +429,13 @@ function Where(props: {
   const { engines, folder, then } = place;
   const [only = ""] = engines;
   const names = engines.map(nameOf).join(", ");
-  const size = files.reduce((sum, f) => sum + (f.meta?.size ?? 0), 0);
   const free = folder === null || engines.some(isAway) ? null : freeAt(folder, volumes);
   const short = !props.there && free !== null && size > free;
   const words = [
     then && t("add.then", { category: mask.category(then) }),
     short
       ? t("add.short", { size: bytes(size), free: bytes(free) })
-      : free !== null && t(files.length > 1 && props.known ? "add.size_free" : "add.free", { size: bytes(size), free: bytes(free) }),
+      : free !== null && t(props.many ? "add.size_free" : "add.free", { size: bytes(size), free: bytes(free) }),
   ];
   return (
     <div role="status" class="flex items-center gap-2.5 rounded-lg bg-accent/20 px-3.5 py-2.5">

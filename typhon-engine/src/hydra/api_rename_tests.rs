@@ -988,3 +988,75 @@ async fn the_shim_renames_a_folder_with_every_file_in_it() {
         ["Copy.B/a.bin", "Copy.B/extras/b.bin"]
     );
 }
+
+/// ⭐ A missing file is listed with the files of its exact size under the save
+/// path, the likeliest first; the rename takes the one chosen as it is given,
+/// and the file is then no longer missing. Nothing on disk changes.
+#[tokio::test]
+async fn missing_files_are_matched_by_size() {
+    let mut s = st("match-size");
+    let data = s.dir.join("data");
+    let mut roots = (*s.state.boot_roots).clone();
+    roots.download_roots = vec![data.clone()];
+    s.state.boot_roots = std::sync::Arc::new(roots);
+    let t = pack("pack");
+    std::fs::create_dir_all(data.join("old name")).unwrap();
+    std::fs::create_dir_all(data.join("pack")).unwrap();
+    std::fs::write(data.join("old name/film.bin"), a_bytes()).unwrap();
+    std::fs::write(data.join("old name/a.bin"), a_bytes()).unwrap();
+    std::fs::write(data.join("old name/short.bin"), &a_bytes()[1..]).unwrap();
+    // In no folder: a multi-file torrent cannot use it.
+    std::fs::write(data.join("loose.bin"), a_bytes()).unwrap();
+    std::fs::write(data.join("pack/b.bin"), b_bytes()).unwrap();
+    add(&s, &t, true).await;
+    let h = hash_of(&t);
+    let uri = format!("/api/torrents/{h}/files/matches");
+    let (code, _, _) = send(&s, "GET", &uri, "", false).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+
+    // The add checks the files it finds: wait for the end of it.
+    let mut v = serde_json::Value::Null;
+    for _ in 0..200 {
+        let (code, body) = call(&s, "GET", &uri, "").await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        v = serde_json::from_str(&body).unwrap();
+        if v["can_rename"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(v["can_rename"], true, "{v}");
+    assert_eq!(
+        v["files"],
+        serde_json::json!([{
+            "index": 0, "folder": "pack", "path": "a.bin", "size": A,
+            "found": ["old name/a.bin", "old name/film.bin"],
+        }]),
+        "b.bin is there: {v}"
+    );
+    assert!(v.get("truncated").is_none());
+
+    let (code, body) = call(
+        &s,
+        "POST",
+        &format!("/api/torrents/{h}/files/rename"),
+        r#"{"from":"a.bin","from_folder":"pack","folder":"old name","to":"film.bin"}"#,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (_, body) = call(&s, "GET", &uri, "").await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["files"], serde_json::json!([]), "{v}");
+    assert_eq!(
+        std::fs::read(data.join("old name/film.bin")).unwrap(),
+        a_bytes()
+    );
+
+    // Without its folder, everything is missing and nothing is found.
+    std::fs::remove_dir_all(&data).unwrap();
+    let (code, body) = call(&s, "GET", &uri, "").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["files"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(v["files"][0]["found"], serde_json::json!([]));
+}

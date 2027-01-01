@@ -257,6 +257,8 @@ fn facts_of(
     let downloaded = t.total_downloaded.load(Ordering::Relaxed) as f64;
     let uploaded = t.total_uploaded.load(Ordering::Relaxed) as f64;
     let size = t.meta.total_size as f64;
+    // What the torrent is after: all of it, or the files not skipped.
+    let wanted = t.wanted_size().map_or(size, |w| w as f64);
     let completed = t.completed_time.load(Ordering::Relaxed);
 
     Facts {
@@ -281,8 +283,8 @@ fn facts_of(
         // From the pieces held, not from what this client downloaded: a
         // torrent added over its data (seed mode, a cross-seed) read about 0 %
         // in 4.3 while the list showed it complete.
-        progress: if size > 0.0 {
-            ((size - t.bytes_left() as f64) / size * 100.0).clamp(0.0, 100.0)
+        progress: if wanted > 0.0 {
+            ((wanted - t.bytes_to_fetch() as f64) / wanted * 100.0).clamp(0.0, 100.0)
         } else {
             0.0
         },

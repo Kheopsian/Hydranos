@@ -134,6 +134,8 @@ function Inside({ picks, at, onClose }: Props) {
               engine={engine}
               role={picks.view}
               edit={() => (asking.value = { about: "edit_trackers", selection: one.now.value })}
+              match={() => (asking.value = { about: "match", selection: one.now.value })}
+              matching={asking.value?.about === "match"}
             />
           </>
         ) : (
@@ -218,27 +220,37 @@ interface Shown {
   role: Role;
   /** Change its trackers. */
   edit: () => void;
+  /** Find its missing files under other names. */
+  match: () => void;
+  /** It is being done. */
+  matching: boolean;
 }
 
-function Parts({ row, role, detail, engine, edit }: Shown & { detail: Detail | null; engine: string | null }) {
+function Parts({ row, role, detail, engine, edit, match, matching }: Shown & { detail: Detail | null; engine: string | null }) {
   if (!detail || engine === null) return <Where row={row} detail={detail} />;
-  return <Known row={row} role={role} detail={detail} engine={engine} edit={edit} />;
+  return <Known row={row} role={role} detail={detail} engine={engine} edit={edit} match={match} matching={matching} />;
 }
 
-function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; engine: string }) {
+function Known({ row, role, detail, engine, edit, match, matching }: Shown & { detail: Detail; engine: string }) {
   const id = useId();
   const tab = useSignal<Tab>(last[role]);
   const few = phone.value || huge.value;
   const moving = row.state === "downloading" || row.state === "checking_files";
   const list = useMemo(() => torrentFiles(row.info_hash, engine), []);
   const seen = few || tab.value === "files";
+  // A check that was too short to be seen still changes it.
+  const settled = moving ? null : row.progress;
   useEffect(() => {
     void list.load();
+    // Once more in any case: a check just asked for may not have begun yet.
+    let again = true;
     const timer = setInterval(() => {
-      if (!document.hidden && (list.due() || (seen && moving))) void list.load();
+      if (document.hidden || !(again || list.due() || (seen && moving))) return;
+      again = false;
+      void list.load();
     }, FILES_MS);
     return () => clearInterval(timer);
-  }, [seen, moving]);
+  }, [seen, moving, settled, matching]);
   const where = <Where row={row} detail={detail} />;
   const waits = (
     <Section title={t("wf.wait")}>
@@ -251,7 +263,7 @@ function Known({ row, role, detail, engine, edit }: Shown & { detail: Detail; en
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
     timeline: <Timeline engine={engine} torrent={row} />,
     peers: <Peers peers={detail.peers} first={few ? FEW : MANY} />,
-    files: <Files list={list} downloads={!detail.seed_only} first={few ? FEW : MANY} />,
+    files: <Files list={list} downloads={!detail.seed_only} chooses={role === "hoard"} first={few ? FEW : undefined} match={match} />,
     trackers: <Trackers trackers={detail.trackers} stopped={stopped} edit={edit} />,
   };
   if (few)

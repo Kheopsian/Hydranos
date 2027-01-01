@@ -8,6 +8,7 @@ import { announces, atLeastOne, hostOf, narrower } from "../../../state/detail";
 import type { FileList } from "../../../state/files";
 import { isPrivate, mask } from "../../../state/private";
 import { engineOf } from "../../../state/selection";
+import { FileChoice } from "../../file-choice";
 
 /** A name on the left, what it is on the right. */
 export function Line(props: { label: string; children: ComponentChildren; tone?: string }) {
@@ -176,8 +177,9 @@ const PRIORITIES: readonly [number, Key][] = [
   [7, "file.highest"],
 ];
 
-/** `downloads`: it fetches what is missing, so an order makes sense. */
-export function Files({ list, downloads, first }: { list: FileList; downloads: boolean; first: number }) {
+/** `downloads`: it fetches what is missing, so an order makes sense. `chooses`: it can leave files out. */
+export function Files(props: { list: FileList; downloads: boolean; chooses: boolean; first?: number; match: () => void }) {
+  const { list, downloads } = props;
   const now = list.read.value;
   const said = list.said.value;
   if (!now)
@@ -188,31 +190,52 @@ export function Files({ list, downloads, first }: { list: FileList; downloads: b
     );
   if (!now.files.length) return <Note>{t("panel.no_files")}</Note>;
   const whole = (f: TorrentFile) => f.done === null || f.done >= f.size;
-  // What is missing is what the list is opened for.
-  const sorted = [...now.files].sort((a, b) => Number(whole(a)) - Number(whole(b)) || b.size - a.size);
-  const missing = now.files.reduce((sum, f) => sum + (whole(f) || f.checking ? 0 : f.size - (f.done ?? 0)), 0);
+  // What is missing is what the list is opened for. Then by name, as the seasons of a show go.
+  const sorted = [...now.files].sort((a, b) => Number(whole(a)) - Number(whole(b)) || a.path.localeCompare(b.path, undefined, { numeric: true }));
+  const out = new Set(now.files.filter((f) => !f.priority && !whole(f)).map((f) => f.index));
+  const toCome = (some: readonly TorrentFile[]) => some.reduce((sum, f) => sum + (whole(f) || f.checking ? 0 : f.size - (f.done ?? 0)), 0);
+  const missing = toCome(now.files.filter((f) => !out.has(f.index)));
+  const skipped = toCome(now.files.filter((f) => out.has(f.index)));
+  const orders = downloads && !now.complete;
   return (
     <>
-      {missing > 0 && <p class="pt-1.5 text-muted">{t("panel.missing", { size: bytes(missing) })}</p>}
-      <Some items={sorted} first={first}>
-        {(f) => (
-          <li key={f.index} class="flex items-center gap-3 py-1.25">
-            <div class="min-w-0 flex-1">
-              <p class="wrap-anywhere">{mask.file(f.path)}</p>
-              <p class="text-xs text-muted tabular-nums">
-                {f.checking && f.done !== null
-                  ? t("torrent.checking_at", { percent: percent(f.size ? f.done / f.size : 1) })
-                  : whole(f)
-                    ? bytes(f.size)
-                    : t("torrent.done_of", { percent: percent((f.done ?? 0) / f.size), size: bytes(f.size) })}
-              </p>
-            </div>
-            {downloads && !now.complete && !whole(f) && (
+      {(missing > 0 || skipped > 0) && (
+        <div class="flex flex-wrap items-center justify-between gap-x-3 pt-1.5">
+          <p class="text-muted">
+            {[missing > 0 && t("panel.missing", { size: bytes(missing) }), skipped > 0 && t("panel.left_out", { size: bytes(skipped) })]
+              .filter(Boolean)
+              .join(", ")}
+          </p>
+          {missing > 0 && (
+            <button type="button" onClick={props.match} class="h-11 cursor-pointer font-semibold text-accent hover:underline md:h-7">
+              {t("match.open")}
+            </button>
+          )}
+        </div>
+      )}
+      <FileChoice
+        files={sorted}
+        out={out}
+        first={props.first}
+        fixed={whole}
+        change={orders && props.chooses && now.files.length > 1 ? (some, on) => void list.setPriority(some.map((f) => f.index), on ? 1 : 0) : undefined}
+        about={(f) =>
+          f.checking && f.done !== null
+            ? t("torrent.checking_at", { percent: percent(f.size ? f.done / f.size : 1) })
+            : whole(f)
+              ? bytes(f.size)
+              : out.has(f.index)
+                ? t("file.left_out", { size: bytes(f.size) })
+                : t("torrent.done_of", { percent: percent((f.done ?? 0) / f.size), size: bytes(f.size) })
+        }
+        actions={(f) => (
+          <>
+            {orders && !whole(f) && !out.has(f.index) && (
               <select
                 aria-label={t("file.priority", { name: mask.file(f.path) })}
                 title={t("file.order_hint")}
                 value={f.priority}
-                onChange={(e) => void list.setPriority(f.index, Number(e.currentTarget.value))}
+                onChange={(e) => void list.setPriority([f.index], Number(e.currentTarget.value))}
                 class="h-11 shrink-0 rounded-md border border-line-strong bg-surface px-1.5 md:h-8"
               >
                 {PRIORITIES.map(([value, label]) => (
@@ -235,9 +258,10 @@ export function Files({ list, downloads, first }: { list: FileList; downloads: b
                 <ShieldCheck size={15} aria-hidden="true" />
               </button>
             )}
-          </li>
+          </>
         )}
-      </Some>
+      />
+      {skipped > 0 && <p class="pt-1 text-xs text-muted">{t("file.shared_hint")} {t("file.private")}</p>}
       <p role="status" class="wrap-anywhere text-muted">
         {said && ("whole" in said ? t("file.whole") : t("file.refused", { error: said.error }))}
       </p>

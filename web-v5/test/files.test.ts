@@ -37,8 +37,8 @@ test("an answer from before a change does not undo it", async () => {
   answer = (path, body) => (path.includes("/files?") ? new Promise((done) => (late = done)) : usual(path, body));
   const slow = list.load();
   answer = usual;
-  void list.setPriority(0, 6);
-  const done = list.setPriority(0, 7);
+  void list.setPriority([0], 6);
+  const done = list.setPriority([0], 7);
   expect(priority(list)).toBe(7);
   late({ complete: false, files: [file] });
   await slow;
@@ -56,7 +56,7 @@ test("a refusal is said, and the old priority comes back", async () => {
     if (body) throw new Error("no");
     return usual(path, body);
   };
-  await list.setPriority(0, 7);
+  await list.setPriority([0], 7);
   expect(list.said.value).toEqual({ error: "no" });
   expect(priority(list)).toBe(1);
 });

@@ -78,8 +78,9 @@ function inTree(tree: Value | undefined, folder: string): { path: string; size: 
     return file instanceof Map ? [{ path: folder + name, size: asNumber(file.get("length")) }] : inTree(below, `${folder}${name}/`);
   });
 }
-/** Filler between the files, never written to disk. */
-const isPadding = (f: Map<string, Value>) => asText(f.get("attr")).includes("p");
+/** Filler between the files, never written to disk. The daemon numbers the others without it. */
+const isPadding = (f: Map<string, Value>) =>
+  asText(f.get("attr")).includes("p") || asText(asList(f.get("path.utf-8") ?? f.get("path"))[0]).startsWith(".pad");
 
 /** Null when it is not a .torrent file. */
 export function metainfo(data: Uint8Array): Metainfo | null {

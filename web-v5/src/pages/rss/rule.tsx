@@ -27,6 +27,7 @@ import { Dialog, DialogButton } from "../../ui/dialog";
 import { Folder } from "../../ui/folder";
 import { useSaving } from "../../ui/saving";
 import { Side } from "../../ui/side";
+import { SkipRules } from "../../ui/skip-rules";
 import { Switch } from "../../ui/switch";
 import { TextInput } from "../../ui/text-input";
 import { Fault, Pick } from "../../ui/value-fields";
@@ -229,6 +230,7 @@ export function RuleEditor(props: {
               </div>
             </div>
             <Switch label={t("rss.stopped")} hint={t("rss.stopped_hint")} on={d.stopped} onChange={(stopped) => put({ stopped })} />
+            <SkipRules value={d.skips} hint={t("rss.rules_hint")} onInput={(skips) => put({ skips })} />
           </Part>
           {!full.value && <Part title={t("wf.preview")}>{outcome}</Part>}
           <button type="submit" hidden />

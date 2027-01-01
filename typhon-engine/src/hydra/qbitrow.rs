@@ -124,6 +124,8 @@ pub struct Facts {
     pub files_absent: bool,
     pub progress: f64,
     pub total_size: i64,
+    /// Bytes of the files not skipped, while some of those skipped are lacking.
+    pub wanted_size: Option<i64>,
     pub total_download: i64,
     pub total_upload: i64,
     pub download_rate: i64,
@@ -159,6 +161,7 @@ impl Facts {
             files_absent: t.files_absent.load(Relaxed),
             progress: crate::row::shown_progress(core.state, core.progress),
             total_size: int(t.meta.total_size),
+            wanted_size: typhon_engine::rpc::dispatch::wanted_size_of(t, &core).map(int),
             total_download: int(t.total_downloaded.load(Relaxed)),
             total_upload: int(t.total_uploaded.load(Relaxed)),
             download_rate: int(t.download_rate.get()),
@@ -188,6 +191,7 @@ impl Facts {
             files_absent: b(native, "files_absent"),
             progress: f(native, "progress"),
             total_size: i(native, "total_size"),
+            wanted_size: native.get("wanted_size").and_then(Value::as_i64),
             total_download: i(native, "total_download"),
             total_upload: i(native, "total_upload"),
             download_rate: i(native, "download_rate"),
@@ -373,6 +377,9 @@ impl Row {
         };
 
         let total_size = facts.total_size;
+        // qBittorrent's `size`, `completed` and `amount_left` leave out the files
+        // that are not downloaded, as `progress` does; `total_size` does not.
+        let size = facts.wanted_size.unwrap_or(total_size);
         // The real lifetime figures. 3.x read "total_downloaded" / "total_uploaded"
         // off a native row that carries "total_download" / "total_upload", so
         // every qBittorrent client saw uploaded = 0 and ratio = 0 for the whole
@@ -389,20 +396,20 @@ impl Row {
         // recheck) not at all. A torrent missing one piece it had re-downloaded
         // read one piece OVER its size, with a negative amount left.
         let (completed, amount_left) = if progress >= 1.0 {
-            (total_size, 0)
+            (size, 0)
         } else {
             // `max(0)`: `clamp` panics on a range upside down, and this is the
             // row every *arr polls.
-            let held = ((progress.max(0.0) * total_size as f64) as i64).clamp(0, total_size.max(0));
+            let held = ((progress.max(0.0) * size as f64) as i64).clamp(0, size.max(0));
             // Never 0 left on a torrent that is not complete: a client reads that
             // as done.
-            (held, (total_size - held).max(i64::from(total_size > 0)))
+            (held, (size - held).max(i64::from(size > 0)))
         };
         // A finished torrent reports zero bytes downloaded, because the engine only
         // counts this session. Left alone, *arr sees a complete torrent that never
         // downloaded anything and refuses to import it.
         if progress >= 1.0 && downloaded == 0 {
-            downloaded = total_size;
+            downloaded = size;
         }
 
         let ratio = if downloaded > 0 {
@@ -480,7 +487,7 @@ impl Row {
             seeding_time_limit: own.seeding_minutes,
             seen_complete: 0,
             seq_dl: false,
-            size: total_size,
+            size,
             state,
             super_seeding: false,
             tags: facts.tags,

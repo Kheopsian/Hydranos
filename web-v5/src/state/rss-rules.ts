@@ -1,6 +1,7 @@
 import { api } from "../api/client";
 import { type Article, changing, type Rss, rss, send } from "./rss";
 import { type Group, isGroup, newId } from "./tree";
+import { rulesIn } from "./choice";
 import { categories } from "./labels";
 import { amountOf, DURATIONS, isFolder, secondsOf, SIZES, type Wrong } from "./workflows";
 
@@ -26,6 +27,8 @@ export interface RssRule {
   assignedCategory: string;
   savePath: string;
   conditions?: StoredCond | null;
+  /** Files that what it adds does not download. */
+  skipFiles?: string[];
 }
 
 export interface Test {
@@ -58,6 +61,8 @@ export interface RuleDraft {
   category: string;
   folder: string;
   stopped: boolean;
+  /** One on each line. */
+  skips: string;
   when: Group<Test>;
 }
 
@@ -99,6 +104,7 @@ export function ruleDraft(rule: RssRule | null): RuleDraft {
     category: rule?.assignedCategory ?? "",
     folder: rule?.savePath ?? "",
     stopped: rule?.addPaused ?? false,
+    skips: rule?.skipFiles?.join("\n") ?? "",
     when: root ? (isGroup(root) ? root : { id: newId(), kind: "all", of: [root] }) : { id: newId(), kind: "all", of: [] },
   };
 }
@@ -118,6 +124,7 @@ export const ruleBody = (draft: RuleDraft, was: RssRule | null) => ({
   addPaused: draft.stopped || (was?.addPaused === false ? false : null),
   // Null takes them out.
   conditions: condOf(draft.when),
+  skipFiles: rulesIn(draft.skips),
 });
 
 const bytesOf = (value: string) => {

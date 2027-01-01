@@ -1357,7 +1357,7 @@ pub(super) async fn qbit_torrent_files(
                 "is_seed": complete,
                 "name": qbit_file_name(&torrent.meta, index),
                 "piece_range": [first, last],
-                // 1, 6 or 7: never 0, every file is downloaded.
+                // 0 (not downloaded), 1, 6 or 7.
                 "priority": order.file_priority(index),
                 "progress": progress,
                 "size": f.length,
@@ -2023,6 +2023,7 @@ pub(super) async fn qbit_torrent_add(
     let mut seed_mode = false;
     // Born seed-only; wins over skip_checking (the torrent is verified).
     let mut seed_only = false;
+    let mut priorities = String::new();
     let mut urls: Vec<String> = Vec::new();
     let mut up_limit: Option<u64> = None;
     let mut dl_limit: Option<u64> = None;
@@ -2167,6 +2168,7 @@ pub(super) async fn qbit_torrent_add(
                     // which come at all.
                     "sequentialDownload" => sequential = value == "true" || value == "1",
                     "firstLastPiecePrio" => first_last = value == "true" || value == "1",
+                    "filePriorities" => priorities = value,
                     "engine" => engine = value,
                     "mode" => mode = value,
                     // Accepted and without effect, said in the log once per
@@ -2185,6 +2187,22 @@ pub(super) async fn qbit_torrent_add(
         refuse("no link or file: neither `urls` nor a torrent file", &seen);
         return (StatusCode::BAD_REQUEST, "Bad request").into_response();
     }
+    // One per file of one torrent, as in qBittorrent, which takes it with a
+    // single link only; a single file is as clear.
+    let choice = match crate::skipfiles::parse_priorities(&priorities) {
+        Ok(p) if !p.is_empty() && urls.len() + files.len() > 1 => {
+            tracing::warn!("qbit add refused: filePriorities with several torrents");
+            return (StatusCode::BAD_REQUEST, "Fails.").into_response();
+        }
+        Ok(priorities) => crate::skipfiles::Choice {
+            priorities,
+            rules: Vec::new(),
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "qbit add refused");
+            return (StatusCode::BAD_REQUEST, "Fails.").into_response();
+        }
+    };
     if !ignored.is_empty() {
         tracing::info!(fields = ?ignored, "qbit add: these fields have no effect in Hydranos");
     }
@@ -2261,6 +2279,8 @@ pub(super) async fn qbit_torrent_add(
                 subfolder,
                 no_subfolder,
                 seed_only,
+                file_priorities: choice.priorities.clone(),
+                skip_files: Vec::new(),
             };
             tokio::task::spawn_blocking(move || {
                 crate::magnets::request_with_options(
@@ -2328,7 +2348,7 @@ pub(super) async fn qbit_torrent_add(
                 };
             match add_torrent_bytes_flagged(
                 &state, bytes, &category, &save_path, &tags, paused, seed_mode, &engine,
-                seed_only,
+                seed_only, &choice,
             ) {
                 // upLimit / dlLimit and the download order land on the torrent
                 // the moment it exists, and persist with it. A magnet keeps them
@@ -2828,13 +2848,12 @@ pub(super) async fn qbit_set_force_start(
     qbit_ok()
 }
 
-/// `torrents/filePrio`: the ORDER files are fetched in, never the set.
+/// `torrents/filePrio`: which files are fetched, and in what order.
 ///
-/// 1, 6 and 7 ("normal", "high", "maximal") set the file's priority on every
-/// local copy: the pieces of a higher file are picked first. Priority 0 ("do
-/// not download") is refused (409) rather than answered 200 over a file that
-/// will be downloaded anyway: Hydranos is a seeding client, and a torrent
-/// left incomplete by choice is one it could never seed.
+/// Set on every local copy. 1, 6 and 7 ("normal", "high", "maximal"): the
+/// pieces of a higher file are picked first. 0 ("do not download"): the pieces
+/// that lie in such files only are not fetched, and the torrent is done, and
+/// seeds, once it holds the others.
 pub(super) async fn qbit_file_prio(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -2865,9 +2884,6 @@ pub(super) async fn qbit_file_prio(
     {
         return qbit_refuse(StatusCode::CONFLICT, "file id is not valid");
     }
-    if prio == 0 {
-        return qbit_refuse(StatusCode::CONFLICT, FILE_PRIO_ZERO_REFUSAL);
-    }
     let ids: Vec<usize> = ids
         .split('|')
         .filter_map(|i| i.trim().parse().ok())
@@ -2877,6 +2893,9 @@ pub(super) async fn qbit_file_prio(
         &typhon_engine::torrent::hex_encode(&torrent.info_hash),
         "",
     );
+    if prio == 0 && any_in_race(&state, &copies) {
+        return qbit_refuse(StatusCode::CONFLICT, crate::engines::RACE_SKIPS_NO_FILE);
+    }
     let applied = edit_download_order(&state, &copies, |o| {
         for &id in &ids {
             o.set_file_priority(id, n, prio as u8);

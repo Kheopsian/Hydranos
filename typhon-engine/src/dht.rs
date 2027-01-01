@@ -261,9 +261,9 @@ struct Tracked {
     wake: Arc<Notify>,
 }
 
-/// Whether a torrent has nothing left to download.
+/// Whether a torrent has nothing left to download. Skipped files are not.
 pub(crate) fn is_finished(t: &TorrentState) -> bool {
-    t.is_whole()
+    t.lacks_nothing_wanted()
 }
 
 /// Whether the DHT should keep searching peers for this torrent: never a
