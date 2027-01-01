@@ -181,3 +181,109 @@ async fn a_tcp_transport_says_it_is_tcp() {
     assert_eq!(a.kind(), "tcp");
     assert_eq!(b.kind(), "tcp");
 }
+
+/// Frames far larger than the 1 KiB a connection's buffers start at cross an
+/// encrypted connection whole, in both directions and in a mixed order: a
+/// bitfield of a 1,000,000-piece torrent (125 KB), full blocks, and small
+/// messages between them. Encrypted peers write through the buffered path,
+/// where the buffers grow for a frame and the write one is let go after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_frames_cross_an_encrypted_connection_whole() {
+    use futures::{SinkExt, StreamExt};
+    use typhon_engine::crypto::stream::CryptoStream;
+    use typhon_engine::peer::message::Message;
+    use typhon_engine::wire::codec::{peer_framed, BtCodec};
+
+    let (mut initiator, mut receiver) = connected_pair().await;
+    let out = tokio::spawn(async move {
+        let r = typhon_engine::crypto::mse::handshake_outgoing(
+            &mut initiator,
+            &INFO_HASH,
+            b"-TY0001-initiator000",
+        )
+        .await;
+        (r, initiator)
+    });
+    use tokio::io::AsyncReadExt;
+    let mut first = [0u8; 1];
+    receiver.read_exact(&mut first).await.unwrap();
+    let mut rest = [0u8; 95];
+    receiver.read_exact(&mut rest).await.unwrap();
+    let incoming = typhon_engine::crypto::mse::handshake_incoming(
+        &mut receiver,
+        first[0],
+        &rest,
+        b"-TY0001-receiver0000",
+        |_ih| Some(INFO_HASH),
+    )
+    .await;
+    let (outgoing, initiator) = out.await.unwrap();
+    let (enc_a, dec_a, _) = outgoing.expect("the initiator completed MSE");
+    let (enc_b, dec_b, _) = incoming.expect("the receiver completed MSE");
+
+    // One end through the small-buffer constructor the daemon uses, the other
+    // through the plain codec, so both are exercised against each other.
+    let mut a = peer_framed(CryptoStream::new(initiator, Some(enc_a), Some(dec_a)));
+    let mut b = tokio_util::codec::Framed::new(
+        CryptoStream::new(receiver, Some(enc_b), Some(dec_b)),
+        BtCodec::new(),
+    );
+
+    let bitfield: Vec<u8> = (0..125_000usize).map(|i| (i % 253) as u8).collect();
+    let block: Vec<u8> = (0..16_384usize).map(|i| (i * 7 % 251) as u8).collect();
+    let sent = {
+        let (bitfield, block) = (bitfield.clone(), block.clone());
+        tokio::spawn(async move {
+            a.send(Message::Bitfield {
+                data: bitfield.into(),
+            })
+            .await
+            .unwrap();
+            for i in 0..40u32 {
+                a.send(Message::Piece {
+                    index: i,
+                    begin: 0,
+                    data: block.clone().into(),
+                })
+                .await
+                .unwrap();
+                a.send(Message::Have { piece: i }).await.unwrap();
+            }
+            a.send(Message::KeepAlive).await.unwrap();
+            a
+        })
+    };
+    match b.next().await.unwrap().unwrap() {
+        Message::Bitfield { data } => assert_eq!(&data[..], &bitfield[..], "the bitfield"),
+        other => panic!("expected the bitfield, got {other:?}"),
+    }
+    for i in 0..40u32 {
+        match b.next().await.unwrap().unwrap() {
+            Message::Piece { index, begin, data } => {
+                assert_eq!((index, begin), (i, 0));
+                assert_eq!(&data[..], &block[..], "block {i}");
+            }
+            other => panic!("expected block {i}, got {other:?}"),
+        }
+        assert!(matches!(
+            b.next().await.unwrap().unwrap(),
+            Message::Have { piece } if piece == i
+        ));
+    }
+    assert!(matches!(
+        b.next().await.unwrap().unwrap(),
+        Message::KeepAlive
+    ));
+
+    // And back, the other way round: the small-buffer end reads a large frame.
+    let mut a = sent.await.unwrap();
+    b.send(Message::Bitfield {
+        data: bitfield.clone().into(),
+    })
+    .await
+    .unwrap();
+    match a.next().await.unwrap().unwrap() {
+        Message::Bitfield { data } => assert_eq!(&data[..], &bitfield[..], "the reply"),
+        other => panic!("expected the bitfield back, got {other:?}"),
+    }
+}
