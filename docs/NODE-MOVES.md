@@ -1,6 +1,6 @@
 # Moving a torrent between nodes
 
-Status: built. "Today" means before it, as of PR #400 (`f4725649`). The code is
+Status: built. "Today" means before it, as of 4.15.1. The code is
 in `hydra/transfer.rs` (both ends), `hydra/transferjob.rs` (the side that runs
 it) and `torrent/handover.rs` (the engine).
 
@@ -21,7 +21,7 @@ does the same between two nodes, and adds the transfer of the files.
 
 ## What a move does today
 
-1. A sends the .torrent to B, then the settings (PR #400).
+1. A sends the .torrent to B, and nothing else.
 2. B joins the swarm as a new downloader, with A given to it as a peer.
 3. B announces to the trackers and downloads from A, and from any other peer.
 4. A polls B until it holds 100 % and proves it on a few random pieces.
@@ -34,8 +34,8 @@ does the same between two nodes, and adds the transfer of the files.
 | The account ratio on a private tracker moves towards 1 | The transfer is swarm traffic: A reports it as uploaded, B as downloaded |
 | It can be worse than that | Pieces B takes from other peers are download only |
 | One more completed download ("snatch") is reported | B sends `completed` when it finishes |
-| The torrent's own ratio, dates and seeding time restart | Only the .torrent and the settings travel |
-| Share limits start over | The limit travels, the progress towards it does not |
+| The torrent's own ratio, dates and seeding time restart | Only the .torrent travels |
+| Tags, limits, priorities and file names are lost | The same |
 | The wrong copy can be sent, and all are deleted | The request names a hash, not an engine |
 | A large torrent can never finish moving | The wait ends 6 hours after the request, whatever the progress |
 
@@ -149,9 +149,9 @@ downloaded again. Today it is.
 
 ## What travels
 
-| Data | Today | Proposed |
+| Data | Today | Now |
 |---|---|---|
-| Tags, speed limits, share limits, file priorities, order, force download, renamed files, seed-only | Yes (PR #400) | Yes |
+| Tags, speed limits, share limits, file priorities, order, force download, renamed files, seed-only | No | Yes |
 | Trackers as edited | Yes | Yes |
 | Uploaded and downloaded totals, so the ratio | No | Yes |
 | Seeding time | No | Yes |
