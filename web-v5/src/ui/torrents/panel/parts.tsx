@@ -177,7 +177,7 @@ const PRIORITIES: readonly [number, Key][] = [
 ];
 
 /** `downloads`: it fetches what is missing, so an order makes sense. */
-export function Files({ list, downloads, first }: { list: FileList; downloads: boolean; first: number }) {
+export function Files({ list, downloads, first, match }: { list: FileList; downloads: boolean; first: number; match: () => void }) {
   const now = list.read.value;
   const said = list.said.value;
   if (!now)
@@ -193,7 +193,14 @@ export function Files({ list, downloads, first }: { list: FileList; downloads: b
   const missing = now.files.reduce((sum, f) => sum + (whole(f) || f.checking ? 0 : f.size - (f.done ?? 0)), 0);
   return (
     <>
-      {missing > 0 && <p class="pt-1.5 text-muted">{t("panel.missing", { size: bytes(missing) })}</p>}
+      {missing > 0 && (
+        <div class="flex flex-wrap items-center justify-between gap-x-3 pt-1.5">
+          <p class="text-muted">{t("panel.missing", { size: bytes(missing) })}</p>
+          <button type="button" onClick={match} class="h-11 cursor-pointer font-semibold text-accent hover:underline md:h-7">
+            {t("match.open")}
+          </button>
+        </div>
+      )}
       <Some items={sorted} first={first}>
         {(f) => (
           <li key={f.index} class="flex items-center gap-3 py-1.25">
