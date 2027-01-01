@@ -232,7 +232,15 @@ impl<'a> Run<'a> {
         if t.is_being_checked() {
             return Err(later("the torrent is being checked"));
         }
-        let mut held = prepare_there(self.state, &wire, &self.id, &self.here, &t, self).await?;
+        let there = prepare_there(self.state, &wire, &self.id, &self.here, &t, self).await?;
+        let Some(mut held) = there else {
+            // Only the answer was lost. A move asks that before anything else.
+            return if self.moves {
+                Err(later("the node has just taken the torrent over"))
+            } else {
+                Ok(())
+            };
+        };
         held = self.push_pieces(&wire, &t, held).await?;
         if !self.moves {
             let record = Record::of(self.state, &self.here, &t)
@@ -504,7 +512,8 @@ fn record_in(v: &Value) -> Result<Record, Stop> {
         .map_err(|e| failed(format!("the node's record does not read: {e}")))
 }
 
-/// Have the node expect the torrent. What it holds of it already.
+/// Have the node expect the torrent. What it holds of it already; `None` once it
+/// has taken it over.
 async fn prepare_there(
     state: &AppState,
     wire: &Wire,
@@ -512,7 +521,7 @@ async fn prepare_there(
     engine: &str,
     t: &Arc<TorrentState>,
     to: &Run<'_>,
-) -> Result<Vec<u8>, Stop> {
+) -> Result<Option<Vec<u8>>, Stop> {
     let v = ask_to_prepare(state, wire, id, engine, t, &to.there, &to.category)
         .await
         .map_err(|(status, why)| match status {
@@ -524,7 +533,9 @@ async fn prepare_there(
             Err(later("the node is checking the files it found"))
         }
         Some("receiving") => crate::nodes::unhex(v["pieces"].as_str().unwrap_or_default())
+            .map(Some)
             .ok_or_else(|| failed("the node did not say what it holds")),
+        Some("done") => Ok(None),
         _ => Err(later("the node is putting the torrent in place")),
     }
 }

@@ -718,3 +718,19 @@ async fn old_transfers_are_purged_and_the_totals_stay_right() {
     remove_one_torrent(&b, &hash, &["hoard".into()], "hoard", true).unwrap();
     assert_eq!((brought(), all_time(&b)), ((0, 0), (0, 0)));
 }
+
+#[tokio::test]
+async fn a_duplicate_whose_commit_answer_is_lost_ends_done() {
+    let (a, b) = (node("tr-duplost-a"), node("tr-duplost-b"));
+    let n = Arc::new(AtomicUsize::new(0));
+    let trouble: Trouble = Arc::new(move |_, p| {
+        (p.ends_with("/commit") && n.fetch_add(1, SeqCst) == 0).then_some(true)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "keep", "direct").await;
+    for _ in 0..3 {
+        run_all_once(&a).await;
+    }
+    assert_eq!(job(&a, &v).state, "done");
+}
