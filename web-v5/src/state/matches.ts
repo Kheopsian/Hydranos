@@ -54,6 +54,13 @@ export function asRename(file: Missing, path: string) {
   return { from: file.path, from_folder: file.folder, folder: path.slice(0, cut), to: path.slice(cut + 1) };
 }
 
+/** Of the size the torrent does not expect: a start would write over it. */
+export const isChanged = (file: Missing, path: string | undefined) => file.changed.some((one) => one.path === path);
+
+/** Whether the torrent is to be seed only, when nobody said: it already is, or a changed file is chosen. */
+export const seedOnlyByDefault = (now: Matches, chosen: ReadonlyMap<number, string>) =>
+  now.seed_only || now.files.some((file) => isChanged(file, chosen.get(file.index)));
+
 export const setSeedOnly = (hash: string, engine: string, on: boolean) =>
   send("POST", `/api/torrents/${hash}/seed-only?engine=${encodeURIComponent(engine)}`, { seed_only: on });
 

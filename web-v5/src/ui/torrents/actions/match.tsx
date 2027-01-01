@@ -2,7 +2,7 @@ import { useSignal } from "@preact/signals";
 import { useEffect, useId, useRef } from "preact/hooks";
 import { bytes, count } from "../../../format";
 import { t } from "../../../i18n";
-import { guess, isBelow, type Matches, type Missing, pointAt, readMatches, setSeedOnly } from "../../../state/matches";
+import { guess, isBelow, isChanged, type Matches, type Missing, pointAt, readMatches, seedOnlyByDefault, setSeedOnly } from "../../../state/matches";
 import { mask } from "../../../state/private";
 import { engineOf, type Picked, type Selection, type TorrentPicks } from "../../../state/selection";
 import { complain, run } from "../../../state/tasks";
@@ -62,13 +62,15 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
   }, [waits]);
 
   const files = now.value?.files ?? [];
-  const seedOnly = only.value ?? now.value?.seed_only ?? false;
+  const seedOnly = only.value ?? (now.value !== null && seedOnlyByDefault(now.value, chosen.value));
   const wrong = files.some((f) => chosen.value.has(f.index) && !isBelow(chosen.value.get(f.index) ?? "", f));
   const n = chosen.value.size;
-  const choose = (index: number, path: string | null) => {
+  const choose = (file: Missing, path: string | null) => {
     const next = new Map(chosen.value);
-    if (path === null) next.delete(index);
-    else next.set(index, path);
+    if (path === null) next.delete(file.index);
+    else next.set(file.index, path);
+    // Turned off before this changed file was chosen: that was not about it.
+    if (path !== null && isChanged(file, path) && only.value === false) only.value = null;
     chosen.value = next;
     trouble.value = "";
   };
@@ -76,7 +78,8 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
     busy.value = true;
     trouble.value = "";
     // Before the files are its own: from then on, a start could write over them.
-    if (seedOnly !== now.value?.seed_only) {
+    // When on, it is always sent: it may have been turned off elsewhere since the last look.
+    if (seedOnly || now.value?.seed_only) {
       try {
         await setSeedOnly(row.hash, engine, seedOnly);
       } catch (e) {
@@ -131,7 +134,7 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
         {files.length > 0 && (
           <ul class="divide-y divide-line rounded-lg border border-line">
             {files.slice(0, shown.value).map((file) => (
-              <Line key={file.index} file={file} path={chosen.value.get(file.index)} choose={(path) => choose(file.index, path)} />
+              <Line key={file.index} file={file} path={chosen.value.get(file.index)} choose={(path) => choose(file, path)} />
             ))}
           </ul>
         )}
@@ -167,7 +170,7 @@ function Line({ file, path, choose }: { file: Missing; path: string | undefined;
   const id = useId();
   const typing = useSignal(false);
   const name = mask.file(file.path);
-  const edited = !typing.value && file.changed.some((one) => one.path === path);
+  const edited = !typing.value && isChanged(file, path);
   const bad = path !== undefined && path !== "" && !isBelow(path, file);
   return (
     <li class="flex flex-col gap-1.5 px-3 py-2.5">

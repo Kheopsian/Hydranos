@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { asRename, guess, isBelow, type Missing, pointAt, setSeedOnly } from "../src/state/matches";
+import { asRename, guess, isBelow, type Matches, type Missing, pointAt, seedOnlyByDefault, setSeedOnly } from "../src/state/matches";
 
 const sent: unknown[] = [];
 let refuse = "";
@@ -34,6 +34,16 @@ test("a file two of them could be is left to the user", () => {
 
 test("a file of another size is never chosen without asking", () => {
   expect(guess([{ ...file(0, "a.mkv"), changed: [{ path: "old/a.mkv", size: 8 }] }]).size).toBe(0);
+});
+
+test("seed only is on by default once a file of another size is chosen", () => {
+  const edited = { ...file(0, "a.mkv", ["old/b.mkv"]), changed: [{ path: "old/a.mkv", size: 8 }] };
+  const now: Matches = { save_path: "/d", can_rename: true, seed_only: false, files: [edited, file(1, "c.mkv", ["old/a.mkv"])] };
+  expect(seedOnlyByDefault(now, new Map())).toBe(false);
+  expect(seedOnlyByDefault(now, new Map([[0, "old/b.mkv"]]))).toBe(false);
+  expect(seedOnlyByDefault(now, new Map([[1, "old/a.mkv"]]))).toBe(false);
+  expect(seedOnlyByDefault(now, new Map([[0, "old/a.mkv"]]))).toBe(true);
+  expect(seedOnlyByDefault({ ...now, seed_only: true }, new Map())).toBe(true);
 });
 
 test("seed only is set on the copy that was asked about", async () => {
