@@ -18,10 +18,13 @@ import {
   type Place,
   placeOf,
   sourceOf,
+  unfolded,
   type Volume,
 } from "../../state/add";
 import { categories, readLabels, unread } from "../../state/labels";
+import { canShow, leavePreviews, previews, showFiles, stopPreview } from "../../state/preview";
 import { mask } from "../../state/private";
+import { BUTTON } from "../button";
 import { Dialog, DialogButton } from "../dialog";
 import { dragging } from "./drop";
 import { Magnets } from "./magnets";
@@ -65,11 +68,14 @@ function Open({ files }: { files: readonly AddedFile[] }) {
       (got) => (volumes.value = got.volumes),
       () => {},
     );
+    return leavePreviews;
   }, []);
 
   const engines = status.value?.engines ?? [];
   const known = categories.value ?? [];
   const links = linksIn(link.value);
+  // One taken out of the field is not wanted any more.
+  useEffect(() => previews.value.filter((p) => !links.includes(p.link)).forEach(stopPreview), [link.value]);
   // It may be gone since it was chosen.
   const chosen = known.some((c) => c.name === choice.value.category) ? choice.value : { ...choice.value, category: "" };
   const wrong = links.some((one) => !sourceOf(one));
@@ -82,6 +88,7 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   const go = () => {
     if (!n || wrong || reading || !place) return;
     last = chosen.category;
+    leavePreviews(true);
     close();
     void addAll(good, links, chosen);
   };
@@ -124,6 +131,26 @@ function Open({ files }: { files: readonly AddedFile[] }) {
           <p id={`${id}-link-hint`} class={`mt-1 text-xs ${wrong ? "text-bad" : "text-muted"}`}>
             {t(wrong ? "add.link_wrong" : "add.link_hint")}
           </p>
+          <Previews />
+          {!wrong && canShow(links) && (
+            <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button
+                type="button"
+                aria-describedby={`${id}-preview-hint`}
+                onClick={() =>
+                  showFiles(links, chosen, (found) => {
+                    link.value = linksIn(link.value).filter((one) => one !== found).join(" ");
+                  })
+                }
+                class={BUTTON}
+              >
+                {t("preview.show")}
+              </button>
+              <p id={`${id}-preview-hint`} class="min-w-0 flex-1 basis-60 text-xs text-muted">
+                {t("preview.about")}
+              </p>
+            </div>
+          )}
         </div>
         <div>
           <label for={`${id}-category`} class="mb-1 block text-xs font-semibold text-muted">
@@ -166,6 +193,33 @@ function Open({ files }: { files: readonly AddedFile[] }) {
   );
 }
 
+/** The magnets whose files are looked for. */
+function Previews() {
+  return (
+    <ul role="status" class="empty:hidden">
+      {previews.value.map((preview) => (
+        <li key={preview.link} class="mt-2 flex items-center rounded-lg border border-line pl-3">
+          <div class="min-w-0 flex-1 py-1.5">
+            <p class="truncate text-[0.8125rem] font-semibold">{mask.name(preview.name)}</p>
+            <p class={`text-xs wrap-anywhere ${preview.failed === undefined ? "text-muted" : "text-bad"}`}>
+              {preview.failed === undefined ? t("preview.asking") : t("preview.failed", { reason: preview.failed })}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label={t("preview.stop", { name: mask.name(preview.name) })}
+            title={t("common.cancel")}
+            onClick={() => stopPreview(preview)}
+            class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center text-muted hover:text-text"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Choose() {
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -204,7 +258,7 @@ function Choose() {
 /** Those that cannot be read come first. */
 function FileList({ files }: { files: readonly AddedFile[] }) {
   const all = useSignal(false);
-  const open = useSignal<number | null>(null);
+  const open = unfolded;
   const box = useRef<HTMLUListElement>(null);
   /** The row the focus goes to once what had it is gone. */
   const next = useRef<number | null>(null);

@@ -35,7 +35,12 @@ function forgetKey(): void {
 }
 
 async function read<T>(res: Response): Promise<T> {
-  if (res.ok) return (await res.json()) as T;
+  return (await good(res)).json() as Promise<T>;
+}
+
+/** The answer, unless the daemon refused. */
+async function good(res: Response): Promise<Response> {
+  if (res.ok) return res;
   let reason: string | undefined;
   let retryAfter: number | undefined;
   let body: Record<string, unknown> | undefined;
@@ -62,7 +67,12 @@ export async function open<T>(path: string, body?: unknown): Promise<T> {
   return read<T>(await fetch(path, init));
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+export const api = async <T>(path: string, init?: RequestInit): Promise<T> => read<T>(await ask(path, init));
+
+/** What is not JSON, to be read as a file. */
+export const fileAt = async (path: string): Promise<Blob> => (await good(await ask(path))).blob();
+
+async function ask(path: string, init: RequestInit = {}): Promise<Response> {
   const key = heldKey();
   const headers = new Headers(init.headers);
   headers.set("X-Api-Key", key);
@@ -70,7 +80,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   // Only if the key was not replaced meanwhile: a late answer to an old key
   // must not sign out the new one.
   if (res.status === 401 && key === heldKey() && !replacing) access.value = "signed_out";
-  return read<T>(res);
+  return res;
 }
 
 const PATIENCE_MS = 1000;

@@ -36,6 +36,9 @@ const ENVELOPE = 512;
 /** The files of the open window, null when it is closed. */
 export const adding = signal<readonly AddedFile[] | null>(null);
 
+/** The one whose content is unfolded. */
+export const unfolded = signal<number | null>(null);
+
 let last = 0;
 /** Open the window, or put more files in it. */
 export async function addFiles(files: Iterable<File> = []): Promise<void> {
@@ -278,7 +281,7 @@ export async function addAll(files: readonly AddedFile[], links: readonly string
 }
 
 /** Without what can hold a passkey. */
-function nameOf(link: string): string {
+export function nameOf(link: string): string {
   const name = /[?&]dn=([^&]*)/i.exec(link)?.[1];
   try {
     if (name) return decodeURIComponent(name.replace(/\+/g, " "));
