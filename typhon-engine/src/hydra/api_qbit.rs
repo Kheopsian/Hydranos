@@ -2023,6 +2023,7 @@ pub(super) async fn qbit_torrent_add(
     let mut seed_mode = false;
     // Born seed-only; wins over skip_checking (the torrent is verified).
     let mut seed_only = false;
+    let mut priorities = String::new();
     let mut urls: Vec<String> = Vec::new();
     let mut up_limit: Option<u64> = None;
     let mut dl_limit: Option<u64> = None;
@@ -2167,6 +2168,7 @@ pub(super) async fn qbit_torrent_add(
                     // which come at all.
                     "sequentialDownload" => sequential = value == "true" || value == "1",
                     "firstLastPiecePrio" => first_last = value == "true" || value == "1",
+                    "filePriorities" => priorities = value,
                     "engine" => engine = value,
                     "mode" => mode = value,
                     // Accepted and without effect, said in the log once per
@@ -2185,6 +2187,22 @@ pub(super) async fn qbit_torrent_add(
         refuse("no link or file: neither `urls` nor a torrent file", &seen);
         return (StatusCode::BAD_REQUEST, "Bad request").into_response();
     }
+    // One per file of one torrent, as in qBittorrent, which takes it with a
+    // single link only; a single file is as clear.
+    let choice = match crate::skipfiles::parse_priorities(&priorities) {
+        Ok(p) if !p.is_empty() && urls.len() + files.len() > 1 => {
+            tracing::warn!("qbit add refused: filePriorities with several torrents");
+            return (StatusCode::BAD_REQUEST, "Fails.").into_response();
+        }
+        Ok(priorities) => crate::skipfiles::Choice {
+            priorities,
+            rules: Vec::new(),
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "qbit add refused");
+            return (StatusCode::BAD_REQUEST, "Fails.").into_response();
+        }
+    };
     if !ignored.is_empty() {
         tracing::info!(fields = ?ignored, "qbit add: these fields have no effect in Hydranos");
     }
@@ -2261,6 +2279,8 @@ pub(super) async fn qbit_torrent_add(
                 subfolder,
                 no_subfolder,
                 seed_only,
+                file_priorities: choice.priorities.clone(),
+                skip_files: Vec::new(),
             };
             tokio::task::spawn_blocking(move || {
                 crate::magnets::request_with_options(
@@ -2328,7 +2348,7 @@ pub(super) async fn qbit_torrent_add(
                 };
             match add_torrent_bytes_flagged(
                 &state, bytes, &category, &save_path, &tags, paused, seed_mode, &engine,
-                seed_only,
+                seed_only, &choice,
             ) {
                 // upLimit / dlLimit and the download order land on the torrent
                 // the moment it exists, and persist with it. A magnet keeps them

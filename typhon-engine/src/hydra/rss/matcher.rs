@@ -75,6 +75,9 @@ pub struct Rule {
     pub add_paused: Option<bool>,
     /// Hydranos: the condition tree, `None` = no condition.
     pub conditions: Option<Cond>,
+    /// Hydranos: files of what it adds that are not downloaded, besides those
+    /// of the category (`skipfiles`).
+    pub skip_files: Vec<String>,
 }
 
 /// Deepest nesting and most nodes a condition tree may have: a rule is read
@@ -615,6 +618,7 @@ impl Rule {
                 None | Some(Value::Null) => None,
                 Some(c) => Cond::from_json(c, 1, &mut 0)?,
             },
+            skip_files: crate::skipfiles::clean_rules(&list("skipFiles")?)?,
         };
         r.check()?;
         Ok(r)
@@ -673,6 +677,9 @@ impl Rule {
         // it is the document qBittorrent writes.
         if let Some(c) = &self.conditions {
             doc["conditions"] = c.to_json();
+        }
+        if !self.skip_files.is_empty() {
+            doc["skipFiles"] = json!(self.skip_files);
         }
         doc
     }

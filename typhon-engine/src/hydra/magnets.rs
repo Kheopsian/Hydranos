@@ -120,6 +120,12 @@ pub struct AddOptions {
     /// only piece data is barred).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub seed_only: bool,
+    /// One per file, known once the metadata is in; see `skipfiles::Choice`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_priorities: Vec<u8>,
+    /// Rules of what adds it, besides those of the category.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_files: Vec<String>,
 }
 
 impl AddOptions {
@@ -201,6 +207,14 @@ pub fn request_with_options(
         .get(&engine_id)
         .ok_or_else(|| format!("no engine {engine_id}"))?;
     validate_magnet_network(state, engine, &m.info_hash, &m.trackers)?;
+    // Now, not once the metadata is in and nobody is looking any more.
+    if engine.role == "race"
+        && options
+            .file_priorities
+            .contains(&typhon_engine::torrent::piece_picker::PRIO_SKIP)
+    {
+        return Err(crate::engines::RACE_SKIPS_NO_FILE.into());
+    }
     if engine.manager.get(&m.info_hash).is_some() {
         return Err(format!("{hash}: already added"));
     }
@@ -420,6 +434,10 @@ pub(crate) fn complete(
         row.seed_mode,
         &row.engine,
         opts.seed_only,
+        &crate::skipfiles::Choice {
+            priorities: opts.file_priorities,
+            rules: opts.skip_files,
+        },
     ) {
         Ok((hash, _)) => {
             crate::api::apply_add_options(
@@ -809,6 +827,8 @@ mod flow_tests {
             subfolder: true,
             no_subfolder: false,
             seed_only: false,
+            file_priorities: vec![6],
+            skip_files: vec!["*.nfo".into()],
         };
         let hash =
             request_with_options(&s.state, &uri, "", "/tmp", "", true, false, "hoard", &opts)

@@ -1251,8 +1251,8 @@ impl AddError {
 /// a `.torrent` fetched by the target engine's way out, then placed by its
 /// category like any other add.
 ///
-/// `size_check`: the rule that took the article while its size was unknown.
-/// A `.torrent` is judged again on its real size once it is parsed, and
+/// `rule`: the one that took the article, and whether it did so while the size
+/// was unknown. Then a `.torrent` is judged again on its real size once it is parsed, and
 /// refused (final, so it is not fetched again) if the rule does not take
 /// that size. A magnet has no size before it is added and is not checked.
 #[allow(clippy::too_many_arguments)]
@@ -1264,7 +1264,7 @@ pub async fn add_article(
     save_path: &str,
     tags: &str,
     paused: bool,
-    size_check: Option<&Rule>,
+    rule: Option<(&Rule, bool)>,
 ) -> Result<Added, AddError> {
     let url = a.torrent_url.trim().to_string();
     let hide = |e: String| {
@@ -1280,10 +1280,27 @@ pub async fn add_article(
         save_path.to_string(),
         tags.to_string(),
     );
+    let choice = crate::skipfiles::Choice {
+        rules: rule.map(|(r, _)| r.skip_files.clone()).unwrap_or_default(),
+        ..Default::default()
+    };
     if is_magnet(&url) {
         let u = url.clone();
         let res = tokio::task::spawn_blocking(move || {
-            crate::magnets::request_with(&st, &u, &cat, &sp, &tg, paused, false, "")
+            crate::magnets::request_with_options(
+                &st,
+                &u,
+                &cat,
+                &sp,
+                &tg,
+                paused,
+                false,
+                "",
+                &crate::magnets::AddOptions {
+                    skip_files: choice.rules,
+                    ..Default::default()
+                },
+            )
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
@@ -1351,7 +1368,7 @@ pub async fn add_article(
         )));
     }
     let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes).ok();
-    if let (Some(rule), Some(m)) = (size_check, &meta) {
+    if let (Some((rule, true)), Some(m)) = (rule, &meta) {
         let view = ArticleView::from_row(a, crate::store::now_secs());
         rule.check_size(&view, i64::try_from(m.total_size).unwrap_or(i64::MAX))
             .map_err(AddError::Refused)?;
@@ -1371,7 +1388,9 @@ pub async fn add_article(
     let res = tokio::task::spawn_blocking(move || {
         let subfolder = st.cfg().daemon.create_torrent_folder;
         let sp = crate::api::add_save_path(&st, &bytes, &cat, &engine, &sp, subfolder)?;
-        crate::api::add_torrent_bytes(&st, &bytes, &cat, &sp, &tg, paused, false, &engine)
+        crate::api::add_torrent_bytes_flagged(
+            &st, &bytes, &cat, &sp, &tg, paused, false, &engine, false, &choice,
+        )
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -1617,7 +1636,7 @@ pub async fn run_rules(state: &AppState, only: Option<i64>) -> usize {
                 &r.save_path,
                 &tags,
                 r.add_paused.unwrap_or(false),
-                recheck.then_some(&r),
+                Some((&r, recheck)),
             )
             .await;
             record(state, &r.name, a, &res);

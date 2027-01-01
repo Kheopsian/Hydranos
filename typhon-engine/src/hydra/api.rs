@@ -3319,6 +3319,10 @@ struct Category {
     /// and never downloads. Torrents already in the category are not touched.
     #[serde(default, skip_serializing_if = "is_false")]
     seed_only: bool,
+    /// Files a torrent ADDED into this category does not download, by name
+    /// (`*sample*`, `*.nfo`): see `skipfiles`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skip_files: Vec<String>,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
@@ -3602,12 +3606,13 @@ pub(crate) fn add_torrent_bytes(
         seed_mode,
         engine_override,
         false,
+        &Default::default(),
     )
 }
 
 /// `add_torrent_bytes`, with `seed_only`: the torrent is born barred from
 /// downloading. Also true when the category says so, whatever the caller
-/// passes (OR, never an override).
+/// passes (OR, never an override). `choice`: the files it does not download.
 // Every argument is a distinct input the caller already holds; a parameter struct would only move the list.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_torrent_bytes_flagged(
@@ -3620,6 +3625,7 @@ pub(crate) fn add_torrent_bytes_flagged(
     seed_mode: bool,
     engine_override: &str,
     seed_only: bool,
+    choice: &crate::skipfiles::Choice,
 ) -> Result<(String, String), String> {
     // The category's spread, decided ONCE and here: the engine it names is then
     // passed down as if the caller had asked for it, so the add, the "on add"
@@ -3633,6 +3639,16 @@ pub(crate) fn add_torrent_bytes_flagged(
         None
     };
     let engine_override = spread.as_deref().unwrap_or(engine_override);
+    let file_prio = {
+        let meta = typhon_engine::torrent::metainfo::parse_torrent_bytes(bytes)
+            .map_err(|e| format!("torrent file did not parse: {e}"))?;
+        let races = engine_role(state, &placement(state, category, engine_override).0) == "race";
+        let follow = !races && !seed_mode && !born_seed_only(state, category, seed_only);
+        let rules = category_entry(state, category)
+            .map(|c| c.skip_files)
+            .unwrap_or_default();
+        crate::skipfiles::priorities(choice, &rules, follow, &meta)?
+    };
     let added = place_torrent_bytes(
         state,
         bytes,
@@ -3645,7 +3661,7 @@ pub(crate) fn add_torrent_bytes_flagged(
         false,
         seed_only,
         Default::default(),
-        &[],
+        &file_prio,
     )
     .map(|p| (p.hash, p.name))?;
     // The "on add" workflows: after the engine holds it, so the facts they
@@ -6857,6 +6873,22 @@ fn checked_category(mut incoming: serde_json::Value) -> Result<serde_json::Value
         Some(serde_json::Value::Bool(true)) => {}
         Some(_) => return Err("seed_only must be true or false".into()),
     }
+    match obj.get("skip_files") {
+        None | Some(serde_json::Value::Null) => {
+            obj.remove("skip_files");
+        }
+        Some(v) => {
+            let rules: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| {
+                "skip_files must be a list of names, like [\"*sample*\", \"*.nfo\"]".to_string()
+            })?;
+            let rules = crate::skipfiles::clean_rules(&rules)?;
+            if rules.is_empty() {
+                obj.remove("skip_files");
+            } else {
+                obj.insert("skip_files".into(), serde_json::json!(rules));
+            }
+        }
+    }
     // Every other field, by the type it is stored as: one that does not read
     // is refused here, not found out when the entry is written.
     if let Some(why) = obj.iter().find_map(|(k, v)| category_field_problem(k, v)) {
@@ -9810,6 +9842,9 @@ struct StoredCategory {
     /// See `Category::seed_only`; listed here or the next save drops it.
     #[serde(default, skip_serializing_if = "is_false")]
     seed_only: bool,
+    /// See `Category::skip_files`; the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skip_files: Vec<String>,
 }
 
 /// How long the store is let go between two packets of a bulk verb: enough for
@@ -15443,6 +15478,13 @@ pub(crate) async fn post_torrent_add(
         .or_else(|| flag("skip_recheck"))
         .unwrap_or(false);
     let seed_only = flag("seed_only").unwrap_or(false);
+    let choice = match crate::skipfiles::read_priorities(payload.get("file_priorities")) {
+        Ok(priorities) => crate::skipfiles::Choice {
+            priorities,
+            rules: Vec::new(),
+        },
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
+    };
     let subfolder =
         flag("create_subfolder").unwrap_or_else(|| state.cfg().daemon.create_torrent_folder);
 
@@ -15487,6 +15529,9 @@ pub(crate) async fn post_torrent_add(
                     node,
                     engine: remote,
                 }) => {
+                    if !choice.priorities.is_empty() {
+                        return refuse(StatusCode::CONFLICT, CHOICE_IS_LOCAL.into());
+                    }
                     let opts = crate::nodes::RemoteAdd {
                         category: &s("category"),
                         engine: &remote,
@@ -15542,6 +15587,7 @@ pub(crate) async fn post_torrent_add(
                 &engine,
                 &crate::magnets::AddOptions {
                     seed_only,
+                    file_priorities: choice.priorities,
                     ..Default::default()
                 },
             )
@@ -15598,6 +15644,9 @@ pub(crate) async fn post_torrent_add(
                 node,
                 engine: remote,
             }) => {
+                if !choice.priorities.is_empty() {
+                    return refuse(StatusCode::CONFLICT, CHOICE_IS_LOCAL.into());
+                }
                 let hash = typhon_engine::torrent::metainfo::parse_torrent_bytes(&bytes)
                     .map(|m| typhon_engine::torrent::hex_encode(&m.info_hash))
                     .unwrap_or_default();
@@ -15664,6 +15713,7 @@ pub(crate) async fn post_torrent_add(
         seed_mode,
         &engine,
         seed_only,
+        &choice,
     ) {
         Ok((hash, name)) => {
             let (engine_id, _) = placement(&state, &s("category"), &engine);
@@ -15809,6 +15859,10 @@ enum UploadOutcome {
     },
 }
 
+/// A node may be too old to know of the choice, and would download everything.
+const CHOICE_IS_LOCAL: &str = "files are chosen in an engine of this node: name one, \
+     or add the torrent on the other node";
+
 /// The fields of a native upload, applied to every file of it.
 #[derive(Clone)]
 struct UploadFields {
@@ -15821,6 +15875,8 @@ struct UploadFields {
     /// Resolved by `add_target_engine`; empty lets the category decide.
     engine: String,
     subfolder: bool,
+    /// Of the one file of the request.
+    choice: crate::skipfiles::Choice,
 }
 
 /// One file of a native upload: its folder, then the add.
@@ -15870,6 +15926,7 @@ fn upload_one(state: &AppState, f: &UploadFields, bytes: &[u8]) -> UploadOutcome
         f.seed_mode,
         &f.engine,
         f.seed_only,
+        &f.choice,
     ) {
         Ok((info_hash, name)) => {
             let engine = placement(state, &f.category, &f.engine).0;
@@ -15919,6 +15976,12 @@ async fn upload_remote(
             error: "torrent file did not parse".into(),
         };
     };
+    if !f.choice.priorities.is_empty() {
+        return UploadOutcome::Refused {
+            info_hash: hash,
+            error: CHOICE_IS_LOCAL.into(),
+        };
+    }
     let opts = crate::nodes::RemoteAdd {
         category: &f.category,
         engine,
@@ -16031,6 +16094,7 @@ async fn post_torrent_upload(
         (String::new(), String::new(), String::new(), String::new());
     let (mut paused, mut seed_mode, mut batch) = (false, false, false);
     let mut seed_only = false;
+    let mut priorities = String::new();
     let mut mode = String::new();
     let mut subfolder = state.cfg().daemon.create_torrent_folder;
 
@@ -16069,6 +16133,7 @@ async fn post_torrent_upload(
             "mode" => mode = value,
             "create_subfolder" => subfolder = value == "true" || value == "1",
             "batch" => batch = value == "true" || value == "1",
+            "file_priorities" => priorities = value,
             _ => {}
         }
     }
@@ -16082,6 +16147,16 @@ async fn post_torrent_upload(
         Ok(e) => e,
         Err(e) => return bad(e),
     };
+    let choice = match crate::skipfiles::parse_priorities(&priorities) {
+        Ok(p) if !p.is_empty() && files.len() > 1 => {
+            return bad("file_priorities goes with one torrent file at a time".into())
+        }
+        Ok(priorities) => crate::skipfiles::Choice {
+            priorities,
+            rules: Vec::new(),
+        },
+        Err(e) => return bad(e),
+    };
     let fields = UploadFields {
         category,
         save_path,
@@ -16091,6 +16166,7 @@ async fn post_torrent_upload(
         seed_only,
         engine,
         subfolder,
+        choice,
     };
     let single = files.len() == 1 && !batch;
 
@@ -21541,6 +21617,10 @@ mod api_access_tests;
 #[cfg(test)]
 #[path = "api_rename_tests.rs"]
 mod api_rename_tests;
+
+#[cfg(test)]
+#[path = "api_skip_files_tests.rs"]
+mod api_skip_files_tests;
 
 #[cfg(test)]
 #[path = "api_seed_only_tests.rs"]

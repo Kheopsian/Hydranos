@@ -1275,6 +1275,54 @@ async fn a_spread_category_does_not_add_an_article_an_engine_already_holds() {
     );
 }
 
+/// ⭐ The files a rule leaves out are left out of what it adds, besides those
+/// of the category; the rule is stored with them.
+#[tokio::test]
+async fn a_rule_leaves_files_out() {
+    let s = st("rss-skip-files", "");
+    let dir = s.dir.join("lib").display().to_string();
+    let doc = json!({"c": {"save_path": dir, "mode": "hoard", "skip_files": ["*.nfo"]}});
+    s.store
+        .lock()
+        .unwrap()
+        .put_meta("categories", &doc.to_string())
+        .unwrap();
+    let rule = Rule::from_json("r", &json!({"skipFiles": [" *sample* ", ""]})).unwrap();
+    assert_eq!(rule.to_json()["skipFiles"], json!(["*sample*"]));
+    assert!(Rule::default().to_json().get("skipFiles").is_none());
+
+    let mut torrent = b"d4:infod5:filesl".to_vec();
+    for path in ["5:a.mkv", "5:a.nfo", "12:a.sample.mkv"] {
+        torrent.extend_from_slice(format!("d6:lengthi16384e4:pathl{path}ee").as_bytes());
+    }
+    torrent.extend_from_slice(b"e4:name4:pack12:piece lengthi16384e6:pieces60:");
+    torrent.extend_from_slice(&[b'x'; 60]);
+    torrent.extend_from_slice(b"ee");
+    let hash = typhon_engine::torrent::metainfo::parse_torrent_bytes(&torrent)
+        .unwrap()
+        .info_hash;
+    let fake = Fake::start().await;
+    fake.serve("/a.torrent", 200, torrent);
+    let article = crate::store::RssArticleRow {
+        guid: "g".into(),
+        title: "t".into(),
+        torrent_url: fake.url("/a.torrent"),
+        feed_id: feed_row(&s, &fake.url("/feed")),
+        ..Default::default()
+    };
+    let rule = Some((&rule, false));
+    add_article(&s, &Exits::new(&s), &article, "c", "", "", true, rule)
+        .await
+        .expect("added");
+    let t = s.engines.get("hoard").unwrap().manager.get(&hash).unwrap();
+    let order = t.download_order();
+    assert_eq!(
+        [0, 1, 2].map(|i| order.file_priority(i)),
+        [1, 0, 0],
+        "the category's rule and its own"
+    );
+}
+
 /// A feed of the store at `url`: the row an article's `feed_id` names, whose
 /// URL judges where the article's link may lead.
 fn feed_row(s: &TestState, url: &str) -> i64 {

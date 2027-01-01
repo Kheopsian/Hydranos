@@ -90,6 +90,7 @@ mod selection;
 mod session;
 mod sharelimits;
 mod shutdown;
+mod skipfiles;
 mod speedtest;
 mod spoofmigration;
 mod spread;
