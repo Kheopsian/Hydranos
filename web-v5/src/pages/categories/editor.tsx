@@ -25,6 +25,7 @@ import { ROLES } from "../../state/roles";
 import { DialogButton } from "../../ui/dialog";
 import { Folder } from "../../ui/folder";
 import { Side } from "../../ui/side";
+import { SkipRules } from "../../ui/skip-rules";
 import { Switch } from "../../ui/switch";
 import { TextInput } from "../../ui/text-input";
 import type { Subject } from ".";
@@ -248,6 +249,7 @@ function Fields(props: { draft: CategoryDraft; put: Put; tried: boolean; was: st
         on={draft.seedOnly}
         onChange={(seedOnly) => put({ seedOnly })}
       />
+      {!race && !draft.seedOnly && <SkipRules value={draft.skips} hint={t("file.rules_hint")} onInput={(skips) => put({ skips })} />}
     </>
   );
 }

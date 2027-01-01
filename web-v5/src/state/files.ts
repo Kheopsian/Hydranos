@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { api } from "../api/client";
-import type { TorrentFile, TorrentFiles } from "../api/types";
+import type { TorrentFiles } from "../api/types";
 
 interface Order {
   engine: string;
@@ -63,19 +63,18 @@ export function torrentFiles(hash: string, engine: string) {
     });
     return last;
   };
-  const change = (index: number, next: Partial<TorrentFile>) => {
-    if (read.value)
-      read.value = { ...read.value, files: read.value.files.map((f) => (f.index === index ? { ...f, ...next } : f)) };
-  };
 
   return {
     read,
     failed,
     said,
     load,
-    setPriority(index: number, priority: number) {
-      change(index, { priority });
-      return ask("download-order", { file_ids: [index], priority });
+    /** 0 for those not to download. */
+    setPriority(indexes: readonly number[], priority: number) {
+      const mine = new Set(indexes);
+      if (read.value)
+        read.value = { ...read.value, files: read.value.files.map((f) => (mine.has(f.index) ? { ...f, priority } : f)) };
+      return ask("download-order", { file_ids: indexes, priority });
     },
     recheck: (index: number) => ask("files/recheck", { index }),
     /** Something is still to come, whatever the torrent does. */

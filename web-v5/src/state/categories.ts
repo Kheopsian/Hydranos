@@ -2,6 +2,7 @@ import { signal } from "@preact/signals";
 import { api } from "../api/client";
 import type { Role, TorrentPage } from "../api/types";
 import { type Category, readLabels } from "./labels";
+import { rulesIn } from "./choice";
 import { ROLES } from "./roles";
 
 /** A label torrents still have, though no category has that name. */
@@ -66,6 +67,8 @@ export interface CategoryDraft {
   next: string;
   transit: boolean;
   seedOnly: boolean;
+  /** Files it leaves out, one on each line. */
+  skips: string;
   /** In order. Empty for every engine of the role on this node. */
   targets: readonly string[];
   /** "" for the engine named like the role. */
@@ -87,6 +90,7 @@ export function draftOf(from: Category | Orphan | null): CategoryDraft {
     next: known.graduate_to ?? "",
     transit: known.transit ?? false,
     seedOnly: known.seed_only ?? false,
+    skips: known.skip_files?.join("\n") ?? "",
     targets: known.targets ?? [],
     spread: SPREADS.find((s) => s === known.spread) ?? "",
     reserve: reserveText(known.reserve_bytes),
@@ -117,6 +121,7 @@ export function bodyOf(was: Category | null, draft: CategoryDraft): Record<strin
     graduate_to: race ? draft.next : "",
     transit: !race && draft.transit,
     seed_only: draft.seedOnly,
+    skip_files: rulesIn(draft.skips),
     targets: draft.targets,
     spread: draft.spread,
     // Shown rounded: left alone, it stays as it was.

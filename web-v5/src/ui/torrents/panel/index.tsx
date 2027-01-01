@@ -263,7 +263,7 @@ function Known({ row, role, detail, engine, edit, match, matching }: Shown & { d
   const parts: Record<Exclude<Tab, "summary">, ComponentChildren> = {
     timeline: <Timeline engine={engine} torrent={row} />,
     peers: <Peers peers={detail.peers} first={few ? FEW : MANY} />,
-    files: <Files list={list} downloads={!detail.seed_only} first={few ? FEW : MANY} match={match} />,
+    files: <Files list={list} downloads={!detail.seed_only} chooses={role === "hoard"} first={few ? FEW : undefined} match={match} />,
     trackers: <Trackers trackers={detail.trackers} stopped={stopped} edit={edit} />,
   };
   if (few)

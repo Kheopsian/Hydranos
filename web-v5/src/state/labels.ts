@@ -13,6 +13,8 @@ export interface Category {
   transit?: boolean;
   /** What is added to it never downloads. */
   seed_only?: boolean;
+  /** Files that what is added to it does not download, such as "*.nfo". */
+  skip_files?: string[];
   /** With any of these, each new torrent goes to one of several engines. */
   targets?: string[];
   spread?: string;
