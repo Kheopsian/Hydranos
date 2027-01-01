@@ -26,7 +26,8 @@ export function Records({ records, failed }: { records: RecordsAnswer | null; fa
                 key={r.label}
                 label={name ? t(name) : r.label}
                 note={shortDate(r.date)}
-                value={r.unit ? `${figure(r.value)} ${r.unit}` : count(r.value)}
+                // The daemon keeps two decimals, and only records what there was.
+                value={r.unit ? `${r.value ? figure(r.value) : `< ${figure(0.01)}`} ${r.unit}` : count(r.value)}
               />
             );
           })}

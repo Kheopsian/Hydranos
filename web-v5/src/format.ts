@@ -38,7 +38,9 @@ export function figure(n: number): string {
 export function bytes(n: number | null | undefined): string {
   if (n == null) return NONE;
   if (n < 1) return "0 B";
-  const step = Math.min(Math.floor(Math.log2(n) / 10), SIZES.length - 1);
+  let step = Math.min(Math.floor(Math.log2(n) / 10), SIZES.length - 1);
+  // What rounds to 1,024 is 1 of the next.
+  if (step < SIZES.length - 1 && Math.round(n / 1024 ** step) >= 1024) step++;
   const value = n / 1024 ** step;
   if (step === 0) return `${count(value)} B`;
   const digits = Math.min(2, Math.max(0, 3 - Math.floor(Math.log10(value))));
