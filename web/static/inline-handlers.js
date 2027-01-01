@@ -39,7 +39,7 @@
         "_limitRateSelected", "_moveOnNode", "_moveToLocalEngine", "_newTagKey", "_pauseSelected",
         "_pinSelected", "_reannounceSelected", "_recheckFile", "_recheckSelected",
         "_removeSelected", "_rpToggleHist", "_rpVolDrain", "_rpVolSave", "_selectHoardEngine",
-        "_sendToEngineSelected", "_setFilePriority", "_setLocationSelected", "_shareLimitsSelected",
+        "_sendToEngineSelected", "_setNodeMoveMode", "_setFilePriority", "_setLocationSelected", "_shareLimitsSelected",
         "_showCategoryPicker", "_showEnginePicker", "_showPasskeyPicker", "_showTagPicker",
         "_sortColumn", "_toggleOrderSelected", "_toggleSeedOnlySelected", "_toggleTagSelected",
         "_wfSyncTrigger", "activateTab", "addActionRow", "addBan", "addWatchRow", "adoptCategory",

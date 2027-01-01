@@ -984,7 +984,7 @@
   "none of these (NOT)": "ninguna de estas (NO)",
   "copy hardlinked files across disks anyway (breaks the link, uses the space twice)": "copiar los archivos con enlaces duros entre discos de todos modos (rompe el enlace, ocupa el espacio dos veces)",
   "Moves the data as Set location does, category unchanged. Hardlinked files are not copied across disks unless the box is ticked: such a torrent is reported as failed.": "Mueve los datos como Fijar ubicación, sin cambiar la categoría. Los archivos con enlaces duros solo se copian entre discos si la casilla está marcada: si no, ese torrent se informa como fallido.",
-  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A move to a node stops waiting: both copies are kept.": "¿Cancelar esta tarea? Una tarea en espera se descarta. Un movimiento a otro motor se detiene tras el archivo actual y se deja como estaba; otro movimiento en curso no se puede interrumpir y termina. Un movimiento a un nodo deja de esperar: se conservan ambas copias.",
+  "Cancel this job? A waiting job is dropped. A move to another engine stops after the current file and is put back as it was; another running move cannot be interrupted and finishes. A fast move to a node stops waiting: both copies are kept. A direct one takes back what it sent, and the torrent stays here.": "¿Cancelar esta tarea? Una tarea en espera se descarta. Un movimiento a otro motor se detiene tras el archivo actual y se deja como estaba; otro movimiento en curso no se puede interrumpir y termina. Un traslado rápido a un nodo deja de esperar: se conservan ambas copias. Uno directo retira lo que envió, y el torrent se queda aquí.",
   "Waiting for the node": "Esperando al nodo",
   "Rotate key": "Renovar clave",
   "unchanged": "sin cambios",
@@ -1528,5 +1528,16 @@
   "Before you go on": "Antes de continuar",
   "Download folders are not limited": "Las carpetas de descarga no están limitadas",
   "The API may name any folder except the configuration folder, the data folder and an engine's state folder. Set [daemon] download_roots in the configuration file to limit the folders torrents can be added to, moved to and listed from (this protects your media library).": "La API puede nombrar cualquier carpeta salvo la de configuración, la de datos y la carpeta de estado de un motor. Defina [daemon] download_roots en el archivo de configuración para limitar las carpetas donde se pueden añadir, mover y listar torrents (protege su mediateca).",
-  "Counting…": "Contando…"
+  "Counting…": "Contando…",
+  "Copying to the other node": "Copiando al otro nodo",
+  "Removing the old copy": "Eliminando la copia antigua",
+  "Handing over (stopped)": "Traspaso (detenido)",
+  "Moving": "Moviendo",
+  "On its way between two nodes: it starts on the other side once everything is there": "En camino entre dos nodos: arranca en el otro lado cuando todo está allí",
+  "Between nodes": "Entre nodos",
+  "As in Settings": "Como en los ajustes",
+  "Direct: from the other node only": "Directo: solo desde el otro nodo",
+  "Fast: from the swarm": "Rápido: desde el enjambre",
+  "A fast move downloads the data again from the swarm. For a private torrent, the tracker may count up to its full size as downloaded. Direct copies it from the other node and counts nothing.": "Un traslado rápido vuelve a descargar los datos del enjambre. En un torrent privado, el tracker puede contar hasta su tamaño completo como descargado. El directo los copia del otro nodo y no cuenta nada.",
+  "How a torrent goes to another node. direct copies the files from node to node: no tracker counts a download. fast downloads them from the swarm: a private tracker may count up to the full size. automatic, the default: direct for private torrents, fast for public ones. Applied live.": "Cómo va un torrent a otro nodo. direct copia los archivos de nodo a nodo: ningún tracker cuenta una descarga. fast los descarga del enjambre: un tracker privado puede contar hasta el tamaño completo. automatic, por defecto: direct para los torrents privados, fast para los públicos. Se aplica al momento."
 }
