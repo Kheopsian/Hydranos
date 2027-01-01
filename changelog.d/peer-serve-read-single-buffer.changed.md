@@ -1,0 +1,1 @@
+- Data read from disk for a peer goes straight into the buffer it is served from, instead of into a zeroed one that was then copied. Serving peers that cannot use zero-copy (encrypted, uTP, ZFS) costs less CPU.
