@@ -12,8 +12,11 @@ const RECORD_NAMES: Record<string, Key> = {
   "Best line test": "record.best_line_test",
 };
 
+/** Those something was done for. The daemon keeps two decimals and sends zeros too: what is under 0.01 is one. */
+export const reached = (all: RecordsAnswer["records"]) => all.filter((r) => r.value > 0);
+
 export function Records({ records, failed }: { records: RecordsAnswer | null; failed: boolean }) {
-  const rows = records?.records ?? [];
+  const rows = reached(records?.records ?? []);
   return (
     <Card class="order-5 flex-1 lg:order-none">
       <CardTitle>{t("overview.records")}</CardTitle>
@@ -26,8 +29,7 @@ export function Records({ records, failed }: { records: RecordsAnswer | null; fa
                 key={r.label}
                 label={name ? t(name) : r.label}
                 note={shortDate(r.date)}
-                // The daemon keeps two decimals, and only records what there was.
-                value={r.unit ? `${r.value ? figure(r.value) : `< ${figure(0.01)}`} ${r.unit}` : count(r.value)}
+                value={r.unit ? `${figure(r.value)} ${r.unit}` : count(r.value)}
               />
             );
           })}
