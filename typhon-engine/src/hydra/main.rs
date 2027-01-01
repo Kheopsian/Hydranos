@@ -712,13 +712,8 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
 
     // ⚠ Create data_dir HERE, before anything opens a database in it. SQLite
     // makes the FILE but never the DIRECTORY: a data_dir that does not exist
-    // fails with "unable to open database file", and the engines -- which
-    // start below and read the store themselves -- fall back to the .torrent
-    // files while the daemon drops into rescue mode.
-    //
-    // ⚠ Placing this next to store_path (some 25 lines down) is too late:
-    // EngineHost::start runs first and has already failed by then. That is
-    // exactly the mistake this comment exists to stop someone repeating.
+    // fails with "unable to open database file", and the daemon drops into
+    // rescue mode.
     //
     // The container never hit any of it, because entrypoint.sh does its own
     // mkdir -p. Every bare-metal install did, on Linux as much as on Windows.
@@ -809,32 +804,14 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
         },
     ));
 
-    // The engines live here now, not in a child process behind a socket.
-    let config_dir = config_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("/config"))
-        .to_path_buf();
-    // Before any engine builds its peer id: the fingerprint's four characters
-    // ARE the version to every client that decodes them, and ours said 2.4.3.0 // leak-ok: a version
-    // on a 4.x daemon for the whole life of the project.
-    typhon_engine::config::set_version(api::HYDRANOS_VERSION);
-    let engine_host = Arc::new(engines::EngineHost::start(&config, &config_dir).await);
-    // Stopped while loading: save what was loaded and leave, rather than
-    // starting a dozen workers only to stop them.
-    if shutdown::stopping() {
-        tracing::warn!("stop requested during startup; flushing and leaving");
-        engine_host
-            .depart_all(std::time::Duration::from_secs(5))
-            .await;
-        flush_on_shutdown(&engine_host, stop_budget).await;
-        let _ = engine_host.wireguard_down().await;
-        return Ok(());
-    }
     startup::set_phase(startup::Phase::OpeningStore);
 
     // Same file 3.x writes: the store is what makes the switch reversible.
     let cfg_data_dir = config.daemon.data_dir.clone();
     let store_path = std::path::Path::new(&cfg_data_dir).join("hydra.db");
+    // Before the engines start: once they have, every torrent is loaded and its
+    // trackers told of it, by a daemon that then only serves the repair page.
+    //
     // A store that will not open is not a reason to die silently: the daemon
     // comes up in rescue mode instead, serving just enough to explain the
     // problem and offer the fix. See api::rescue_router.
@@ -863,6 +840,30 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
             .await
         }
     };
+
+    // The engines live here now, not in a child process behind a socket.
+    let config_dir = config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("/config"))
+        .to_path_buf();
+    // Before any engine builds its peer id: the fingerprint's four characters
+    // ARE the version to every client that decodes them, and ours said 2.4.3.0 // leak-ok: a version
+    // on a 4.x daemon for the whole life of the project.
+    typhon_engine::config::set_version(api::HYDRANOS_VERSION);
+    startup::set_phase(startup::Phase::Loading);
+    let engine_host = Arc::new(engines::EngineHost::start(&config, &config_dir).await);
+    // Stopped while loading: save what was loaded and leave, rather than
+    // starting a dozen workers only to stop them.
+    if shutdown::stopping() {
+        tracing::warn!("stop requested during startup; flushing and leaving");
+        engine_host
+            .depart_all(std::time::Duration::from_secs(5))
+            .await;
+        flush_on_shutdown(&engine_host, stop_budget).await;
+        let _ = engine_host.wireguard_down().await;
+        return Ok(());
+    }
+
     // Fleet nodes declared over cleartext http:// outside loopback and the
     // managed WireGuard networks are refused (nodes::refusal_for): said once at
     // start, the node stays declared and says why when it is used.
