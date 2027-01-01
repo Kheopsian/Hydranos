@@ -46,10 +46,10 @@ test("the hardlinks of a file do not count the file itself", () => {
 });
 
 test("a swarm no tracker counted is not a swarm of 0", () => {
-  for (const id of ["swarm_seeds", "swarm_leechers"] as const) {
-    expect(cell(id, { [id]: 0, swarm_counted: false })).toBe("–");
-    expect(cell(id, { [id]: 0, swarm_counted: true })).toBe("0");
+  for (const [id, field] of [["seeds", "num_seeds"], ["swarm_seeds", "swarm_seeds"], ["swarm_leechers", "swarm_leechers"]] as const) {
+    expect(cell(id, { [field]: 0, swarm_counted: false })).toBe("–");
+    expect(cell(id, { [field]: 0, swarm_counted: true })).toBe("0");
     // An older node does not say.
-    expect(cell(id, { [id]: 7 })).toBe("7");
+    expect(cell(id, { [field]: 7 })).toBe("7");
   }
 });

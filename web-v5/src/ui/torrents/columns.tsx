@@ -63,7 +63,7 @@ const COLUMNS: Readonly<Record<ColumnId, Column>> = {
     cell: (row) => mask.category(row.category),
   },
   tags: { label: "torrent.tags", width: 7, room: "hidden full:table-cell", cell: (row) => row.tags?.map(mask.tag).join(", ") },
-  seeds: { label: "torrent.seeds", width: 4.5, class: END, room: "hidden full:table-cell", cell: (row) => count(row.num_seeds) },
+  seeds: { label: "torrent.seeds", width: 4.5, class: END, room: "hidden full:table-cell", cell: (row) => swarm(row, row.num_seeds) },
   peers: { label: "torrent.peers", sort: "num_peers", width: 4.5, class: END, room: "hidden full:table-cell", cell: (row) => count(row.num_peers) },
   added: { label: "torrent.added", sort: "added_time", width: 8, class: "tabular-nums", cell: (row) => moment(row.added_time) },
   activity: {
