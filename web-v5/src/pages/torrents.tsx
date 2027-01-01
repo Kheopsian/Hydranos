@@ -129,6 +129,7 @@ function Torrents({ library }: { library: Library }) {
           {running && !(phone.value && picking) && !list.filters.value.length && <Running list={running} />}
           <Bar library={library} picking={picking} asking={asking} />
           <TorrentRows
+            role={role}
             picks={picks}
             picking={picking}
             label={t(role === "race" ? "nav.race" : "nav.hoard")}

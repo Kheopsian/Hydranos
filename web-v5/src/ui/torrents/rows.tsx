@@ -1,107 +1,18 @@
 import { useSignal } from "@preact/signals";
-import { ArrowDown, ArrowUp } from "lucide-preact";
+import { ArrowDown, ArrowUp, Columns3 } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef } from "preact/hooks";
-import type { Torrent } from "../../api/types";
-import { bytes, count, decimal, moment, percent, speed } from "../../format";
-import { type Key, t } from "../../i18n";
+import type { Role, Torrent } from "../../api/types";
+import { bytes, count, decimal, percent, speed } from "../../format";
+import { t } from "../../i18n";
 import { activity } from "../../state/activity";
 import type { Place } from "../../state/detail";
 import { mask } from "../../state/private";
 import { countOf, has, type TorrentPicks } from "../../state/selection";
-import { REACH, type SortKey, type TorrentList } from "../../state/list";
+import { REACH, type TorrentList } from "../../state/list";
 import { full, phone, wide } from "../../state/screen";
+import { type Column, ColumnsDialog, columnsOf, NAME } from "./columns";
 import { MarkIcon, tone } from "./mark";
-
-interface Column {
-  label: Key;
-  /** Absent where the daemon has no order for it. */
-  sort?: SortKey;
-  /** A first press sorts names from A, and figures from the largest. */
-  ascending?: boolean;
-  /** Width and side; hidden where the screen has no room for it. */
-  class: string;
-  cell: (row: Torrent) => ComponentChildren;
-}
-
-const END = "text-right tabular-nums";
-const COLUMNS: readonly Column[] = [
-  {
-    label: "torrent.name",
-    sort: "name",
-    ascending: true,
-    class: "",
-    cell: (row) => {
-      const { mark } = activity(row);
-      return (
-        <span class="flex items-center gap-2.5">
-          <MarkIcon mark={mark} size={14} />
-          <span class="min-w-0 truncate text-sm font-semibold text-text" title={mask.name(row.name)}>
-            {mask.name(row.name)}
-          </span>
-        </span>
-      );
-    },
-  },
-  {
-    label: "torrent.size",
-    sort: "total_size",
-    class: `w-24 ${END}`,
-    cell: (row) => bytes(row.total_size),
-  },
-  {
-    label: "torrent.tracker",
-    sort: "tracker_host",
-    ascending: true,
-    class: "w-40 hidden lg:table-cell",
-    cell: (row) => mask.tracker(row.tracker_host),
-  },
-  {
-    label: "torrent.category",
-    sort: "category",
-    ascending: true,
-    // The filter panel takes its room between the two widths.
-    class: "w-28 hidden lg:table-cell wide:hidden full:table-cell",
-    cell: (row) => mask.category(row.category),
-  },
-  {
-    label: "torrent.tags",
-    class: "w-28 hidden full:table-cell",
-    cell: (row) => row.tags?.map(mask.tag).join(", "),
-  },
-  {
-    label: "torrent.seeds",
-    class: `w-18 hidden full:table-cell ${END}`,
-    cell: (row) => count(row.num_seeds),
-  },
-  {
-    label: "torrent.peers",
-    sort: "num_peers",
-    class: `w-18 hidden full:table-cell ${END}`,
-    cell: (row) => count(row.num_peers),
-  },
-  {
-    label: "torrent.added",
-    sort: "added_time",
-    class: "w-32 tabular-nums",
-    cell: (row) => moment(row.added_time),
-  },
-  {
-    label: "torrent.activity",
-    sort: "upload_rate",
-    class: `w-40 ${END}`,
-    cell: (row) => {
-      const { mark, text } = activity(row);
-      return <span class={`${tone(mark)} ${mark === "idle" ? "" : "font-semibold"}`}>{text}</span>;
-    },
-  },
-  {
-    label: "torrent.ratio",
-    sort: "ratio",
-    class: `w-18 ${END}`,
-    cell: (row) => <span class="text-text">{decimal(row.ratio)}</span>,
-  },
-];
 
 function Title({ column, list }: { column: Column; list: TorrentList }) {
   const { key, ascending } = list.sort.value;
@@ -115,7 +26,9 @@ function Title({ column, list }: { column: Column; list: TorrentList }) {
     <th
       scope="col"
       aria-sort={mine ? (ascending ? "ascending" : "descending") : undefined}
-      class={`sticky top-0 z-10 h-8 bg-raised px-2 text-left text-xs font-semibold first:pl-4 last:pr-4 wide:h-9 ${mine ? "text-text" : "text-muted"} ${column.class}`}
+      class={`sticky top-0 z-10 h-8 bg-raised px-2 text-left text-xs font-semibold first:pl-4 wide:h-9 ${mine ? "text-text" : "text-muted"} ${column.class ?? ""} ${column.room ?? ""}`}
+      style={column.width ? { width: `${column.width}rem` } : undefined}
+      title={t(column.label)}
     >
       {column.sort ? (
         <button
@@ -169,6 +82,7 @@ const rowHeight = () => (phone.value ? 56 : full.value ? 40 : wide.value ? 38 : 
  * others, so the scrollbar is right without a million elements.
  */
 export function TorrentRows(props: {
+  role: Role;
   picks: TorrentPicks;
   /** On a phone, each row is a box to tick. */
   picking: boolean;
@@ -191,6 +105,7 @@ export function TorrentRows(props: {
   const marked = useRef(false);
   const top = useSignal(0);
   const height = useSignal(0);
+  const choosing = useSignal(false);
   const each = rowHeight();
   const known = list.filtered.value;
   const length = Math.min(known ?? 0, REACH);
@@ -343,6 +258,8 @@ export function TorrentRows(props: {
   });
   const above = first * each;
   const below = (length - last) * each;
+  const { columns, least } = columnsOf(props.role);
+  const all = [NAME, ...columns];
   const dim = list.stale.value ? "opacity-50" : "";
   return (
     <>
@@ -350,7 +267,7 @@ export function TorrentRows(props: {
         ref={box}
         aria-busy={list.stale.value}
         onScroll={(e) => (top.value = e.currentTarget.scrollTop)}
-        class="min-h-0 overflow-y-auto rounded-xl [@media(height<50rem)]:min-h-48 border border-line bg-surface has-[table:focus-visible]:outline-2 has-[table:focus-visible]:outline-accent"
+        class="min-h-0 overflow-auto rounded-xl [@media(height<50rem)]:min-h-48 border border-line bg-surface has-[table:focus-visible]:outline-2 has-[table:focus-visible]:outline-accent"
       >
         {phone.value ? (
           <ul data-list tabIndex={-1} class={`outline-none ${dim}`} aria-label={props.label}>
@@ -400,12 +317,24 @@ export function TorrentRows(props: {
             onKeyDown={keys}
             onContextMenu={menu}
             class="w-full outline-none table-fixed border-separate border-spacing-0"
+            style={{ minWidth: least }}
           >
             <thead>
               <tr aria-rowindex={1}>
-                {COLUMNS.map((c) => (
+                {all.map((c) => (
                   <Title key={c.label} column={c} list={list} />
                 ))}
+                <th scope="col" class="sticky top-0 right-0 z-20 w-9 bg-raised p-0">
+                  <button
+                    type="button"
+                    aria-label={t("columns.choose")}
+                    title={t("columns.choose")}
+                    onClick={() => (choosing.value = true)}
+                    class="flex h-8 w-9 cursor-pointer items-center justify-center text-muted hover:text-text wide:h-9"
+                  >
+                    <Columns3 size={14} aria-hidden="true" />
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody class={`text-[0.8125rem] text-muted ${dim}`}>
@@ -431,14 +360,15 @@ export function TorrentRows(props: {
                   }}
                   class={`cursor-default ${row && has(chosen, row) ? "bg-accent/20" : "hover:bg-raised/50"} ${place === cursor ? "in-focus-visible:outline-2 in-focus-visible:-outline-offset-2 in-focus-visible:outline-accent" : ""}`}
                 >
-                  {COLUMNS.map((c) => (
+                  {all.map((c) => (
                     <td
                       key={c.label}
-                      class={`truncate border-t border-line px-2 py-0 first:pl-4 last:pr-4 ${row && has(chosen, row) ? "first:shadow-[inset_4px_0_var(--color-accent)]" : ""} ${c.class}`}
+                      class={`truncate border-t border-line px-2 py-0 first:pl-4 ${row && has(chosen, row) ? "first:shadow-[inset_4px_0_var(--color-accent)]" : ""} ${c.class ?? ""} ${c.room ?? ""}`}
                     >
                       {row && c.cell(row)}
                     </td>
                   ))}
+                  <td class="border-t border-line p-0" />
                 </tr>
               ))}
               <tr aria-hidden="true" style={{ height: px(below) }} />
@@ -446,6 +376,7 @@ export function TorrentRows(props: {
           </table>
         )}
       </div>
+      {choosing.value && <ColumnsDialog role={props.role} onClose={() => (choosing.value = false)} />}
       {/* Always there, or a screen reader would not say what appears in it. */}
       <p class="text-xs text-muted empty:-mt-3" role="status">
         {list.failed.value

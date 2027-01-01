@@ -84,7 +84,7 @@ find something missing.
 |---|---|---|---|
 | Hoard table, paged by the server | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Stops at 5,000 rows. Seen with a made-up million; still to try on a real daemon that large |
 | Race table | doing | https://github.com/Kheopsian/Hydranos/pull/338 | Same table as Hoard. Running races on top: https://github.com/Kheopsian/Hydranos/pull/341. Still to do: the place during a race, the columns v4 has only there (progress, download speed, completed, leechers) and its totals (ratio, peers, announced, grabbed, average share) |
-| Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Sorting done, not kept after a reload |
+| Columns: sort, order, show or hide, width | doing | https://github.com/Kheopsian/Hydranos/pull/325 | Each library has its own choice and order of columns, kept for all devices. The sorting is not kept after a reload, and the widths are fixed |
 | Filters: state, tracker, category, tag, error | doing | https://github.com/Kheopsian/Hydranos/pull/326 | Not kept after a reload |
 | Select several, select all matching | doing | https://github.com/Kheopsian/Hydranos/pull/328 | |
 | Bulk action progress | doing | https://github.com/Kheopsian/Hydranos/pull/328 | Lost on a reload of the page |
