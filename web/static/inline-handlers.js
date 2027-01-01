@@ -44,7 +44,7 @@
         "_sortColumn", "_toggleOrderSelected", "_toggleSeedOnlySelected", "_toggleTagSelected",
         "_wfSyncTrigger", "activateTab", "addActionRow", "addBan", "addWatchRow", "adoptCategory",
         "banPeer", "cancelJob", "cancelTrackerMove", "changePassword", "chooseLandingPage",
-        "chooseTheme", "clearTrackerPasskey", "closeBulkAnnounce", "closeDetail",
+        "chooseTheme", "clearTrackerAlert", "clearTrackerPasskey", "closeBulkAnnounce", "closeDetail",
         "closeHoardDetail", "closeNetPanel", "closeTrackerEditor", "closeTrackerErrors",
         "copyAccountApiKey", "copyEnrol", "copyField", "copyLogs", "deleteCategory",
         "deleteWorkflow", "editCategory", "editNode", "editTracker", "editWorkflow", "enrolNode",
