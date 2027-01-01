@@ -1225,7 +1225,7 @@ pub fn plan_move_checked(
         plan.files.iter().map(|f| f.from.clone()).collect();
     // This torrent's copy in another engine counts: seeded from the same path
     // (POST /copy), it would be left serving files moved out from under it.
-    let (hashes, _) = scan_shared(state, t, &plan.old_root, &mine, false);
+    let (hashes, _) = scan_shared(state, t, &plan.old_root, &mine);
     plan.shared_with = hashes;
     plan
 }
@@ -1248,34 +1248,18 @@ pub fn files_read_by_others(
     let root = t.save_path.read().clone();
     let mine: std::collections::HashSet<std::path::PathBuf> =
         rel_paths(t).into_iter().map(|p| root.join(p)).collect();
-    scan_shared(state, t, &root, &mine, false).1
-}
-
-/// `files_read_by_others`, not counting the copies of `t` in other engines:
-/// for a removal that takes every copy at once.
-pub fn files_read_by_other_hashes(
-    state: &AppState,
-    t: &typhon_engine::torrent::meta::TorrentState,
-) -> std::collections::HashSet<std::path::PathBuf> {
-    let root = t.save_path.read().clone();
-    let mine: std::collections::HashSet<std::path::PathBuf> =
-        rel_paths(t).into_iter().map(|p| root.join(p)).collect();
-    scan_shared(state, t, &root, &mine, true).1
+    scan_shared(state, t, &root, &mine).1
 }
 
 /// Every other torrent that reads one of `mine` (files of `t`, under `root`),
-/// and which of those files they read. `skip_copies` leaves out the copies of
-/// `t` held by other engines; `t` itself is always left out.
+/// and which of those files they read. `t` itself is left out.
 fn scan_shared(
     state: &AppState,
     t: &typhon_engine::torrent::meta::TorrentState,
     root: &std::path::Path,
     mine: &std::collections::HashSet<std::path::PathBuf>,
-    skip_copies: bool,
 ) -> (Vec<String>, std::collections::HashSet<std::path::PathBuf>) {
-    let skip = |other: &typhon_engine::torrent::meta::TorrentState| {
-        std::ptr::eq(other, t) || (skip_copies && other.meta.info_hash == t.meta.info_hash)
-    };
+    let skip = |other: &typhon_engine::torrent::meta::TorrentState| std::ptr::eq(other, t);
     // Compared by `path_key` (case-folded on Windows), answered with the
     // caller's own spelling of each path: the caller looks its files up in
     // what comes back.
@@ -2557,7 +2541,7 @@ fn read_by_another(
     let root = t.save_path.read().clone();
     let mine: std::collections::HashSet<std::path::PathBuf> =
         rel_paths(t).into_iter().map(|p| root.join(p)).collect();
-    let (hashes, _) = scan_shared(state, t, &root, &mine, false);
+    let (hashes, _) = scan_shared(state, t, &root, &mine);
     (!hashes.is_empty()).then(|| {
         format!(
             "another torrent reads the same files now ({}); moving them would leave it serving nothing",
