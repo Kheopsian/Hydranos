@@ -568,6 +568,17 @@ pub fn start(
     bump_tx
 }
 
+/// The event written in the request. BEP 21: a partial seed says `paused` in
+/// its periodic announces, so the tracker does not count it as downloading.
+/// `started` and `stopped` still open and close its session, as in libtorrent.
+/// UDP has no such event (BEP 15): `udp::event_code` sends none.
+fn wire_event(event: &'static str, partial_seed: bool) -> &'static str {
+    match event {
+        "" if partial_seed => "paused",
+        other => other,
+    }
+}
+
 /// One torrent, every tracker it carries, in tier order.
 ///
 /// Stops at the first tier that answers: that is what a tier is for. Walking
@@ -921,10 +932,14 @@ pub(super) async fn announce_one(
         };
     }
 
+    // Its missing files are skipped: it seeds, whatever `left` says, and dials
+    // no one it would only download from.
+    let partial_seed = torrent.is_partial_seed();
+    let seeds = left == 0 || partial_seed;
     // Sampled self-check. Only on a torrent that is already seeding: a leecher
     // asks for peers anyway, so its answer says nothing about numwant.
     let verify_this = typhon_engine::i2p::for_proxy(&policy.proxy).is_none()
-        && left == 0
+        && seeds
         && cache.next_verify_tick().is_multiple_of(VERIFY_EVERY);
 
     // The list actually announced to: the operator can edit it at runtime,
@@ -1053,20 +1068,23 @@ pub(super) async fn announce_one(
                 // A reachable seed the tracker says is wanted, and that nobody
                 // dialled, reaches out -- once a pass, however many trackers a
                 // race announces to, and within the engine's budget.
-                let numwant_this = if left == 0 && event != "stopped" {
-                    seed_numwant(cache.verify_for(&host).as_ref(), verify_this).or_else(|| {
-                        if reached_out {
-                            return None;
-                        }
-                        let n = super::seedreach::numwant(
-                            torrent.scrape_leechers.load(Ordering::Relaxed),
-                            torrent.peers_connected.load(Ordering::Relaxed),
-                            cache.seed_reach(),
-                            std::time::Instant::now(),
-                        );
-                        reached_out = n.is_some();
-                        n
-                    })
+                let numwant_this = if seeds && event != "stopped" {
+                    seed_numwant(cache.verify_for(&host).as_ref(), verify_this)
+                        .or_else(|| {
+                            if reached_out {
+                                return None;
+                            }
+                            let n = super::seedreach::numwant(
+                                torrent.scrape_leechers.load(Ordering::Relaxed),
+                                torrent.peers_connected.load(Ordering::Relaxed),
+                                cache.seed_reach(),
+                                std::time::Instant::now(),
+                            );
+                            reached_out = n.is_some();
+                            n
+                        })
+                        // Unasked, `left` above 0 would ask for 200.
+                        .or(partial_seed.then_some(0))
                 } else {
                     None
                 };
@@ -1082,7 +1100,7 @@ pub(super) async fn announce_one(
                             uploaded,
                             downloaded,
                             left,
-                            family_event,
+                            wire_event(family_event, partial_seed),
                             numwant_this,
                             tracker_id.as_deref(),
                             *family,
@@ -4530,6 +4548,56 @@ mod announce_one_tests {
             slot.last_ok -= secs;
             slot.not_before -= secs;
         }
+    }
+
+    /// ⭐ BEP 21: a torrent that lacks only skipped files says `paused` in its
+    /// periodic announces, with the real `left`, and asks for no crowd of
+    /// peers. Wanted again, the file makes it an ordinary leecher.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_partial_seed_announces_paused() {
+        use std::sync::atomic::Ordering;
+        use typhon_engine::torrent::meta::TorrentStatus;
+        let t = recording_tracker(OPEN_BODY).await;
+        let (mgr, root) = manager("partial-paused");
+        let mut bytes = b"d4:infod5:filesld6:lengthi16384e4:pathl1:aeed6:lengthi16384e4:pathl1:beee4:name4:pack12:piece lengthi16384e6:pieces40:".to_vec();
+        bytes.extend_from_slice(&[7; 40]);
+        bytes.extend_from_slice(b"ee");
+        let (ih, _) = mgr
+            .add_torrent_bytes(&bytes, "/tmp", false, false)
+            .expect("parses");
+        let hash = typhon_engine::torrent::hex_encode(&ih);
+        let st = state(&mgr, &hash);
+        *st.live_trackers.write() = vec![vec![t.url.clone()]];
+        st.status
+            .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+        st.picker.get().unwrap().lock().unwrap().set_have(0);
+        let skip = |prio| {
+            mgr.update_download_order(&ih, |o| o.set_file_priority(1, 2, prio))
+                .unwrap()
+        };
+        skip(0);
+        assert!(st.is_partial_seed());
+        let (policy, breaker, cache) = parts();
+
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        assert_eq!(param(&t.last(), "event").as_deref(), Some("started"));
+        for _ in 0..2 {
+            age_book(&mgr, &hash, 3600);
+            run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+            let q = t.last();
+            assert_eq!(param(&q, "event").as_deref(), Some("paused"), "{q}");
+            assert_eq!(param(&q, "left").as_deref(), Some("16384"), "{q}");
+            assert_ne!(param(&q, "numwant").as_deref(), Some("200"), "{q}");
+        }
+
+        skip(1);
+        age_book(&mgr, &hash, 3600);
+        run(&mgr, &policy, &breaker, &cache, Mode::Hoard, &hash).await;
+        let q = t.last();
+        assert_eq!(param(&q, "event"), None, "it downloads again: {q}");
+        assert_eq!(param(&q, "numwant").as_deref(), Some("200"), "{q}");
+        assert_eq!(t.queries().len(), 4);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// ⭐ Each tracker keeps its own interval. A answers 60 s, B 1800 s: the
