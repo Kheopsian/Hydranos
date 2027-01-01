@@ -64,7 +64,7 @@ impl Phase {
     }
 }
 
-static PHASE: AtomicU8 = AtomicU8::new(Phase::Loading as u8);
+static PHASE: AtomicU8 = AtomicU8::new(Phase::OpeningStore as u8);
 static STARTED: OnceLock<i64> = OnceLock::new();
 /// The engines being restored, in load order. Registered before each one
 /// reads its records, so a reader sees the engine as soon as it starts.
