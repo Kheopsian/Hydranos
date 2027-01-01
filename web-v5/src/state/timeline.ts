@@ -127,6 +127,7 @@ export function raceOf({ events, snapshots }: Timeline, addedAt: number) {
           ratio: completed.upload_total / completed.download_total,
         }
       : null;
+  const peak = moments.reduce((most, m) => Math.max(most, m.rate), 0);
   return {
     finish,
     found,
@@ -136,7 +137,9 @@ export function raceOf({ events, snapshots }: Timeline, addedAt: number) {
     first: first?.finished ?? null,
     before: before?.finished ?? null,
     others: all.length,
-    peak: moments.reduce((most, m) => Math.max(most, m.rate), 0),
+    peak,
+    /** A short race falls between two looks: the highest rate seen is then no peak. */
+    missed: finish !== null && peak < finish.average,
     moments,
     /** Those just before it, then the ones that came closest. */
     drawn: [...ahead.slice(-DRAWN), ...behind].slice(0, DRAWN),

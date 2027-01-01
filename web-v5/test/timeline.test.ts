@@ -24,6 +24,12 @@ test("the place counts the racers seen whole before it, not the seeds", () => {
   expect(race?.finish).toEqual({ took: 30, average: 1000 / 30, ratio: 0.5 });
   expect(race?.drawn.map((r) => r.finished)).toEqual([10, 20, null]);
   expect(race?.peak).toBe(120);
+  expect(race?.missed).toBe(false);
+});
+
+test("a race that ended between two looks has no peak to tell", () => {
+  const race = raceOf({ events: [event("added", 100), event("completed", 101, { download_time: 1 })], snapshots: [{ ...look(101, 0.5), download_rate: 0 }] }, 100);
+  expect(race).toMatchObject({ peak: 0, missed: true, finish: { average: 1000 } });
 });
 
 test("added again, it is a new race, and what comes after its finish is left out", () => {
