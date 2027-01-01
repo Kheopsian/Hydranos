@@ -99,7 +99,7 @@ find something missing.
 | Recheck, reannounce | doing | https://github.com/Kheopsian/Hydranos/pull/328 | On a selection |
 | Copy passkey, edit trackers, replace announce URL | doing | https://github.com/Kheopsian/Hydranos/pull/334 | |
 | Change category, with or without moving files | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
-| Set location | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection. The folder is typed, no browser yet |
+| Set location | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection |
 | Tags | doing | https://github.com/Kheopsian/Hydranos/pull/329 | On a selection, in Hoard only: the daemon skips race torrents |
 | Speed limits, share limits | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
 | Sequential, first and last piece first, seed only | doing | https://github.com/Kheopsian/Hydranos/pull/330 | On a selection |
@@ -123,7 +123,7 @@ find something missing.
 
 | v4 feature | Status | PR | Notes |
 |---|---|---|---|
-| Files, magnets, server paths | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
+| Files, magnets, server paths | doing | https://github.com/Kheopsian/Hydranos/pull/336 | The folder fields, here and elsewhere, open a browser of the folders of the server |
 | Drop files anywhere on the page | doing | https://github.com/Kheopsian/Hydranos/pull/336 | |
 | Content preview | doing | https://github.com/Kheopsian/Hydranos/pull/336 | Files only: a magnet has no content yet |
 | Engine, category, default folder | doing | https://github.com/Kheopsian/Hydranos/pull/336 | The default folder of an engine is used, not set yet |
