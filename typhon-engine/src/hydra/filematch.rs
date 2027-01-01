@@ -3,7 +3,8 @@
 //!
 //! Reads names and sizes only, and changes nothing. `POST .../files/rename` then
 //! points the torrent at the one chosen, and a recheck says whether it is the
-//! same data: an equal size is a guess, never a proof.
+//! same data: an equal size is a guess, never a proof. A file of the same name and
+//! another size is named apart: it can only be a changed copy.
 
 use crate::api::{authorised, guard, unauthorised, AppState};
 use axum::{
@@ -13,6 +14,7 @@ use axum::{
     Json,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use typhon_engine::torrent::meta::{TorrentMeta, TorrentState};
 
@@ -32,7 +34,28 @@ fn is_absent(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// The files below `root`, relative to it, whose size is in `wanted`, and
+/// What a walk looks for.
+#[derive(Default)]
+struct Wanted {
+    sizes: HashSet<u64>,
+    /// File names as `plain_name` writes them.
+    names: HashSet<OsString>,
+}
+
+/// What it found, relative to where it started. A file can be in both.
+#[derive(Default)]
+struct Found {
+    sized: HashMap<u64, Vec<PathBuf>>,
+    /// With their sizes. An empty file holds nothing of any other: left out.
+    named: HashMap<OsString, Vec<(u64, PathBuf)>>,
+}
+
+/// A file name without its case.
+fn plain_name(path: &Path) -> Option<OsString> {
+    path.file_name().map(|n| n.to_ascii_lowercase())
+}
+
+/// The files below `root`, relative to it, whose size or name is `wanted`, and
 /// whether the walk stopped before the end. `first` is a folder to read before
 /// the others: the torrent's own, where its files most likely are. Links are
 /// not followed, so the walk cannot leave `root` nor turn in circles. `kept`:
@@ -41,12 +64,12 @@ fn walk(
     root: &Path,
     first: Option<&Path>,
     kept: &[PathBuf],
-    wanted: &HashSet<u64>,
+    wanted: &Wanted,
     most_entries: usize,
     budget: std::time::Duration,
-) -> (HashMap<u64, Vec<PathBuf>>, bool) {
+) -> (Found, bool) {
     let started = std::time::Instant::now();
-    let mut found: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    let mut found = Found::default();
     let mut todo: VecDeque<PathBuf> = VecDeque::from([PathBuf::new()]);
     let first = first
         .filter(|f| std::fs::symlink_metadata(root.join(f)).is_ok_and(|m| m.file_type().is_dir()));
@@ -72,8 +95,16 @@ fn walk(
                 }
             } else if kind.is_file() {
                 if let Ok(size) = e.metadata().map(|m| m.len()) {
-                    if wanted.contains(&size) {
-                        found.entry(size).or_default().push(rel);
+                    let name = plain_name(&rel).filter(|n| size > 0 && wanted.names.contains(n));
+                    if let Some(name) = name {
+                        found
+                            .named
+                            .entry(name)
+                            .or_default()
+                            .push((size, rel.clone()));
+                    }
+                    if wanted.sizes.contains(&size) {
+                        found.sized.entry(size).or_default().push(rel);
                     }
                 }
             }
@@ -97,7 +128,8 @@ fn likeness(missing: &Path, other: &Path) -> u8 {
     }
 }
 
-/// The missing files of a torrent, each with the files of its exact size.
+/// The missing files of a torrent, each with the files of its exact size, and
+/// apart those of its name and another size.
 fn matches(
     meta: &TorrentMeta,
     root: &Path,
@@ -112,7 +144,13 @@ fn matches(
     if missing.is_empty() {
         return (Vec::new(), false);
     }
-    let wanted: HashSet<u64> = missing.iter().map(|&i| meta.files[i].length).collect();
+    let wanted = Wanted {
+        sizes: missing.iter().map(|&i| meta.files[i].length).collect(),
+        names: missing
+            .iter()
+            .filter_map(|&i| plain_name(&rels[i]))
+            .collect(),
+    };
     let own = meta.common_root().map(PathBuf::from);
     let (found, cut) = walk(root, own.as_deref(), kept, &wanted, most_entries, budget);
     // Without the case, as the rename compares two paths.
@@ -120,22 +158,41 @@ fn matches(
         .iter()
         .filter_map(|r| slashed(r).map(|s| s.to_lowercase()))
         .collect();
+    // The path of one a rename would take.
+    let usable = |p: &Path| {
+        // A multi-file torrent keeps its files in a folder.
+        if meta.multi_file && p.components().count() < 2 {
+            return None;
+        }
+        // `\` is a plain character on Linux, and no path of a rename.
+        slashed(p).filter(|p| !p.contains('\\') && !taken.contains(&p.to_lowercase()))
+    };
     let files = missing
         .into_iter()
         .map(|i| {
             let size = meta.files[i].length;
             let mut near: Vec<(u8, String)> = found
+                .sized
                 .get(&size)
                 .into_iter()
                 .flatten()
-                // A multi-file torrent keeps its files in a folder.
-                .filter(|p| !meta.multi_file || p.components().count() > 1)
-                .filter_map(|p| Some((likeness(&rels[i], p), slashed(p)?)))
-                // `\` is a plain character on Linux, and no path of a rename.
-                .filter(|(_, p)| !p.contains('\\') && !taken.contains(&p.to_lowercase()))
+                .filter_map(|p| Some((likeness(&rels[i], p), usable(p)?)))
                 .collect();
             near.sort();
             near.truncate(MOST_FOUND);
+            // The nearest size first: an edit changes little.
+            let mut changed: Vec<&(u64, PathBuf)> = plain_name(&rels[i])
+                .and_then(|n| found.named.get(&n))
+                .into_iter()
+                .flatten()
+                .filter(|(s, _)| *s != size)
+                .collect();
+            changed.sort_by_key(|(s, p)| (s.abs_diff(size), p));
+            let changed: Vec<_> = changed
+                .into_iter()
+                .filter_map(|(s, p)| Some(serde_json::json!({"path": usable(p)?, "size": s})))
+                .take(MOST_FOUND)
+                .collect();
             let (folder, path) = meta.folder_split(i);
             serde_json::json!({
                 "index": i,
@@ -143,6 +200,7 @@ fn matches(
                 "path": slashed(&path),
                 "size": size,
                 "found": near.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
+                "changed": changed,
             })
         })
         .collect();
@@ -201,6 +259,7 @@ pub(crate) async fn get_file_matches(
         let mut out = serde_json::json!({
             "save_path": save.to_string_lossy(),
             "can_rename": can_rename(&torrent),
+            "seed_only": torrent.is_seed_only(),
             "files": files,
         });
         if cut {
@@ -246,16 +305,19 @@ mod tests {
             put(&root, &format!("a{i}"), 7);
         }
         put(&root, "zz/mine", 7);
-        let sizes = HashSet::from([7]);
+        let sizes = Wanted {
+            sizes: HashSet::from([7]),
+            ..Wanted::default()
+        };
         let long = Duration::from_secs(60);
         let (found, cut) = walk(&root, Some(Path::new("zz")), &[], &sizes, 1, long);
         assert!(cut);
-        assert_eq!(found[&7], vec![Path::new("zz").join("mine")]);
+        assert_eq!(found.sized[&7], vec![Path::new("zz").join("mine")]);
         let (found, cut) = walk(&root, Some(Path::new("zz")), &[], &sizes, 1000, long);
         assert!(!cut);
-        assert_eq!(found[&7].len(), 51, "and it is not read twice");
+        assert_eq!(found.sized[&7].len(), 51, "and it is not read twice");
         let (found, _) = walk(&root, None, &[root.join("zz")], &sizes, 1000, long);
-        assert_eq!(found[&7].len(), 50, "a kept folder is not entered");
+        assert_eq!(found.sized[&7].len(), 50, "a kept folder is not entered");
         let _ = std::fs::remove_dir_all(root);
     }
 

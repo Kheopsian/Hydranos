@@ -990,7 +990,8 @@ async fn the_shim_renames_a_folder_with_every_file_in_it() {
 }
 
 /// ⭐ A missing file is listed with the files of its exact size under the save
-/// path, the likeliest first; the rename takes the one chosen as it is given,
+/// path, the likeliest first, and apart those of its name and another size, the
+/// nearest first; the rename takes the one chosen as it is given,
 /// and the file is then no longer missing. Nothing on disk changes.
 #[tokio::test]
 async fn missing_files_are_matched_by_size() {
@@ -1005,6 +1006,12 @@ async fn missing_files_are_matched_by_size() {
     std::fs::write(data.join("old name/film.bin"), a_bytes()).unwrap();
     std::fs::write(data.join("old name/a.bin"), a_bytes()).unwrap();
     std::fs::write(data.join("old name/short.bin"), &a_bytes()[1..]).unwrap();
+    // Its name and another size: a changed copy, never one of the same size.
+    for (folder, len) in [("cut", 1), ("edited", A + 3), ("empty", 0)] {
+        std::fs::create_dir_all(data.join(folder)).unwrap();
+        std::fs::write(data.join(folder).join("A.bin"), vec![1; len as usize]).unwrap();
+    }
+    std::fs::write(data.join("a.bin"), b"loose").unwrap();
     // In no folder: a multi-file torrent cannot use it.
     std::fs::write(data.join("loose.bin"), a_bytes()).unwrap();
     std::fs::write(data.join("pack/b.bin"), b_bytes()).unwrap();
@@ -1031,10 +1038,24 @@ async fn missing_files_are_matched_by_size() {
         serde_json::json!([{
             "index": 0, "folder": "pack", "path": "a.bin", "size": A,
             "found": ["old name/a.bin", "old name/film.bin"],
+            "changed": [
+                {"path": "edited/A.bin", "size": A + 3},
+                {"path": "cut/A.bin", "size": 1},
+            ],
         }]),
         "b.bin is there: {v}"
     );
     assert!(v.get("truncated").is_none());
+    assert_eq!(v["seed_only"], false);
+    let only = format!("/api/torrents/{h}/seed-only");
+    let (code, body) = call(&s, "POST", &only, r#"{"seed_only":true}"#).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (_, body) = call(&s, "GET", &uri, "").await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&v["seed_only"], &v["can_rename"]),
+        (&true.into(), &true.into())
+    );
 
     let (code, body) = call(
         &s,
