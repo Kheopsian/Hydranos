@@ -986,14 +986,9 @@ fn download_order_body(sequential: Option<bool>, first_last_piece: Option<bool>)
     Value::Object(b)
 }
 
-fn category_of(state: &AppState, hash: &str) -> String {
+fn category_of(state: &AppState, hash: &str, engine: &str) -> String {
     let store = state.store.read().unwrap_or_else(|p| p.into_inner());
-    store
-        .export_rows(&[hash.to_string()])
-        .ok()
-        .and_then(|r| r.into_iter().next())
-        .map(|r| r.category)
-        .unwrap_or_default()
+    store.category_of(hash, engine).unwrap_or_default()
 }
 
 async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outcome {
@@ -1195,7 +1190,7 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
                 return Outcome::skip("not_here");
             }
             // The category travels with it: the far side routes by category.
-            let category = category_of(state, h);
+            let category = category_of(state, h, &t.engine());
             // A move is not done when the node took the metainfo: the local
             // copy goes once the node holds all of it, a job on the Jobs tab.
             // 4.3 counted it "done" here.
@@ -1207,7 +1202,10 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
             c.simple(
                 Method::POST,
                 &format!("/api/nodes/{}/handoff", enc(node)),
-                Some(json!({"info_hash": h, "engine": engine, "category": category, "then": then})),
+                Some(json!({
+                    "info_hash": h, "from_engine": t.engine(), "engine": engine,
+                    "category": category, "then": then,
+                })),
                 h,
                 key,
             )

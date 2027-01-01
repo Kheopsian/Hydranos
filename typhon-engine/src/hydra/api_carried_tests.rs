@@ -120,6 +120,46 @@ async fn a_torrent_sent_to_a_node_keeps_its_settings() {
     assert!(!t.is_paused.load(std::sync::atomic::Ordering::Relaxed));
 }
 
+/// ⭐ Two engines here hold it, each with settings of its own: the ones of the
+/// copy named go. With none named, nothing is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_sent_are_those_of_the_copy_named() {
+    let (here, there) = (st("carried-two-from"), st("carried-two-to"));
+    let hash = set_up(&here).await;
+    // The same torrent in the engine that is looked at first.
+    let elsewhere = here.dir.join("race");
+    let elsewhere = elsewhere.to_str().unwrap();
+    add_torrent_bytes(
+        &here,
+        &torrent().0,
+        "",
+        elsewhere,
+        "other",
+        true,
+        false,
+        "race",
+    )
+    .unwrap();
+    assert_eq!(find_torrent(&here, &hash).unwrap().0, "race");
+    declare(super::router(there.state.clone()), &here).await;
+    let mut body = serde_json::json!({
+        "info_hash": hash, "from": "192.0.2.1:1", "engine": "hoard", "category": "films"
+    });
+    let caller = crate::selection::Caller::new(&here);
+    let uri = "/api/nodes/nas/handoff";
+    let (status, v) = caller
+        .call(axum::http::Method::POST, uri, Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["engines"], serde_json::json!(["race", "hoard"]));
+    assert!(find_torrent(&there, &hash).is_none());
+
+    body["from_engine"] = serde_json::json!("hoard");
+    ask(&here, "POST", uri, body).await;
+    assert_eq!(of(&there, &hash).tags, ["one", "two"]);
+    assert_eq!(of(&there, &hash).up_kib, 100);
+}
+
 /// ⭐ The same when this node is the one that fetches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_torrent_fetched_from_a_node_keeps_its_settings() {
