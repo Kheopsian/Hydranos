@@ -688,6 +688,7 @@
   "add.gone": "{{name}} : n'est plus sur cet appareil, ou a changé depuis",
   "magnet.title": "Magnets pas encore ajoutés",
   "magnet.asking": "Cherche ses détails…",
+  "magnet.asking_again": "Cherche de nouveau ses détails. Dernier essai : {{why}}",
   "magnet.again_one": "Nouvel essai dans {{n}} minute : {{why}}",
   "magnet.again_many": "Nouvel essai dans {{n}} minutes : {{why}}",
   "magnet.again_other": "Nouvel essai dans {{n}} minutes : {{why}}",

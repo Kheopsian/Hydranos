@@ -649,6 +649,7 @@
   "add.gone": "{{name}}: no longer on this device, or changed since",
   "magnet.title": "Magnets not added yet",
   "magnet.asking": "Looking for its details…",
+  "magnet.asking_again": "Looking for its details again. Last try: {{why}}",
   "magnet.again_one": "Next try in {{n}} minute: {{why}}",
   "magnet.again_other": "Next try in {{n}} minutes: {{why}}",
   "magnet.failed": "Failed: {{why}}",

@@ -17,7 +17,7 @@ import { mask } from "../../state/private";
 function say(magnet: Magnet): string {
   if (magnet.state === "failed") return t("magnet.failed", { why: magnet.error });
   const wait = waitOf(magnet);
-  if (wait === null) return t("magnet.asking");
+  if (wait === null) return magnet.error ? t("magnet.asking_again", { why: magnet.error }) : t("magnet.asking");
   return t("magnet.again", { count: wait, n: count(wait), why: magnet.error });
 }
 
