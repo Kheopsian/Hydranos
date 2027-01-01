@@ -1,7 +1,8 @@
 # Moving a torrent between nodes
 
-Status: proposal, nothing here is built. It describes the code as of PR #400
-(`f4725649`).
+Status: built. "Today" means before it, as of PR #400 (`f4725649`). The code is
+in `hydra/transfer.rs` (both ends), `hydra/transferjob.rs` (the side that runs
+it) and `torrent/handover.rs` (the engine).
 
 **Words.** A *node* is one Hydranos instance. An *engine* is one BitTorrent
 client inside a node (`hoard`, `race`, `vpn1`). A *copy* is a torrent in one
@@ -62,7 +63,7 @@ download that B reports, so it costs ratio and brings no speed.
 default. Automatic reads the private flag of each .torrent: direct when it is
 set, fast when it is not. A selection can hold both kinds, and each torrent
 follows its own. The move dialog can change the mode for one move. Choosing fast
-for a private torrent shows: "The tracker may count up to <size> as downloaded."
+warns that, for a private torrent, the tracker may count up to its full size.
 
 Fast needs no piece transfer, but the rest is the same: only the selected copy
 moves, and the record is sent at the end. B adds A's history to what it moved
@@ -117,7 +118,12 @@ restart.
 change is needed in the fast move, where the limit is 6 hours in total today
 (`HANDOFF_WAIT_SECS`).
 
-**Cancel.** Possible until the commit. B deletes what it received.
+**Cancel.** Possible until the commit. B deletes what it received. After it, only
+B can say where the torrent is, so a cancel is refused; `?force=1` is for a B that
+will never answer again, and starts A's copy.
+
+**B away.** A stops only for the last pieces and the commit. When B cannot be
+reached before the commit was sent, A starts again and the copy resumes later.
 
 ### Network path and VPN
 
@@ -153,7 +159,7 @@ downloaded again. Today it is.
 | Date each tag was set (workflows read it) | No | Yes |
 | Stopped state | No | Yes: B does not have to run to receive |
 | Pieces held | No, downloaded again | Yes |
-| A check still owed | No | Yes, B runs it |
+| A check still owed | No | No need: A waits for its own, and B checks every piece |
 | Category | By name, B must have it | Same |
 
 These stay on A, because they only mean something there:
@@ -191,8 +197,8 @@ global and per tracker, in the same transaction that stores the torrent.
 | B deletes the torrent | 300 | 50 | |
 
 The carry-over can go below zero. The sum cannot, but every reader of the
-counters has to be checked for that, as must `POST` of the baseline, which
-overwrites the value.
+counters takes that. The baseline an operator types (`/api/stats/baseline`) is
+stored less the history of the torrents received, and read back as typed.
 
 ## Several copies on A
 
@@ -228,20 +234,24 @@ receive it directly". The user can choose fast, which works as today, and
 `left_behind` lists the history that could not go. Direct never turns into fast
 by itself.
 
-## API sketch
+## API
 
 On the receiving node, with its API key:
 
 | Route | Purpose |
 |---|---|
-| `POST /api/transfers` | Prepare: .torrent, engine, category, pieces that will come. Answers an id |
+| `POST /api/transfers` | Prepare: .torrent, engine, category, bytes that will come, an id chosen by A |
 | `GET /api/transfers/:id` | State and pieces held. Used to resume, and after an unknown commit |
 | `PUT /api/transfers/:id/pieces/:index` | One piece, checked on arrival |
 | `POST /api/transfers/:id/commit` | The final record. Safe to repeat |
+| `POST /api/transfers/:id/history` | The record of a fast move, added to what B did |
 | `DELETE /api/transfers/:id` | Cancel before the commit |
 
 For a fetch, the asking node does steps 1, 2 and 4 on itself. The source node
-needs routes to read a piece, freeze the copy and release it.
+needs routes to read a piece, freeze the copy, thaw it and release it
+(`/api/transfer-source`). If the asking node vanishes for good while the source is
+frozen, the source stays stopped until someone calls `thaw`: starting by itself
+could leave both running.
 
 A piece can be 128 MiB, so the number sent at once is bounded by memory, and the
 body limit of the route has to allow one.
@@ -288,12 +298,8 @@ With two real instances and a tracker that records what it receives:
 - Trackers' own rules. Minimum seeding time is counted by the tracker, and most
   but not all count it per account. Nothing here can guarantee it.
 
-## To decide
+## Decided
 
-1. **Does a direct move send the files over HTTP?** It is what protects the
-   ratio. The cost is new transfer code.
-   Recommended: yes.
-2. **Do all-time totals stay with the node that moved the bytes?** The other way
-   is to let them follow the torrent, and then A's figure drops.
-   Recommended: they stay.
-3. **Does a move take only the selected copy?** Recommended: yes.
+1. A direct move sends the files over HTTP. It is what protects the ratio.
+2. All-time totals stay with the node that moved the bytes.
+3. A move takes only the selected copy.
