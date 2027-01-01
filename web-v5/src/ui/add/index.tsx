@@ -25,6 +25,7 @@ import { mask } from "../../state/private";
 import { Dialog, DialogButton } from "../dialog";
 import { dragging } from "./drop";
 import { Magnets } from "./magnets";
+import { Folder } from "../folder";
 import { Switch } from "../switch";
 import { TextInput } from "../text-input";
 
@@ -355,7 +356,7 @@ function Options(props: { choice: Choice; ready: boolean; set: (next: Partial<Ch
   const fallback = choice.category ? undefined : engines.find((e) => e.id === choice.engine)?.default_save_path;
   return (
     <div class="mt-2 flex flex-col gap-2">
-      <div class="grid gap-3 md:grid-cols-2">
+      <div class="flex flex-col gap-3">
         <div>
           <label for={`${id}-engine`} class="mb-1 block text-xs font-semibold text-muted">
             {t("add.engine")}
@@ -378,12 +379,12 @@ function Options(props: { choice: Choice; ready: boolean; set: (next: Partial<Ch
           <label for={`${id}-folder`} class="mb-1 block text-xs font-semibold text-muted">
             {t("add.folder")}
           </label>
-          <TextInput
+          <Folder
             id={`${id}-folder`}
             value={choice.folder}
+            invalid={false}
             onInput={(folder) => set({ folder })}
             placeholder={mask.folder(fallback ?? "") || t("add.from_category")}
-            class="w-full md:h-9"
           />
         </div>
       </div>

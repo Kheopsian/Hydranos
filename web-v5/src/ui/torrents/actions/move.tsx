@@ -5,7 +5,7 @@ import { t } from "../../../i18n";
 import { countOf, type Selection, type TorrentPicks } from "../../../state/selection";
 import { run } from "../../../state/tasks";
 import { Dialog, DialogButton } from "../../dialog";
-import { TextInput } from "../../text-input";
+import { Folder } from "../../folder";
 
 /** Move the files of a selection, taken when the question opened. */
 export function MoveDialog(props: { picks: TorrentPicks; selection: Selection; onClose: () => void }) {
@@ -44,13 +44,7 @@ export function MoveDialog(props: { picks: TorrentPicks; selection: Selection; o
         <label for={id} class="mb-1 block text-[0.8125rem] font-semibold">
           {t("move.folder")}
         </label>
-        <TextInput
-          id={id}
-          autofocus
-          value={typed.value}
-          onInput={(value) => (typed.value = value)}
-          describedby={`${id}-hint`}
-        />
+        <Folder id={id} autofocus value={typed.value} invalid={false} onInput={(value) => (typed.value = value)} />
       </form>
       <p id={`${id}-hint`} class="mt-2 text-[0.8125rem] text-muted">
         {t("move.hint")}
