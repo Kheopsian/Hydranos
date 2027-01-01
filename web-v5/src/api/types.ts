@@ -164,7 +164,7 @@ export interface Torrent {
   seeding_time?: number;
   swarm_seeds?: number;
   swarm_leechers?: number;
-  /** Other names of its files on the disk, and those out of the library. Hoard only, once they were looked at. */
+  /** The names of its files on the disk, their own included, and those out of the library. Hoard only, once they were looked at. */
   link_count?: number;
   external_links?: number;
   links_checked_at?: number;

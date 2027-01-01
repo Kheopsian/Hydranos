@@ -84,7 +84,7 @@ const COLUMNS: Readonly<Record<ColumnId, Column>> = {
   swarm_seeds: { label: "torrent.swarm_seeds", width: 9, class: END, cell: (row) => count(row.swarm_seeds) },
   swarm_leechers: { label: "torrent.swarm_leechers", width: 10, class: END, cell: (row) => count(row.swarm_leechers) },
   folder: { label: "panel.folder", width: 18, cell: (row) => <span title={mask.folder(row.save_path)}>{mask.folder(row.save_path)}</span> },
-  links: { label: "torrent.links", sort: "link_count", width: 8, class: END, cell: (row) => links(row, row.link_count) },
+  links: { label: "torrent.links", sort: "link_count", width: 8, class: END, cell: (row) => links(row, Math.max(0, (row.link_count ?? 0) - 1)) },
   links_outside: { label: "torrent.links_outside", sort: "external_links", width: 11, class: END, cell: (row) => links(row, row.external_links) },
   engine: { label: "panel.engine", width: 7, cell: (row) => engineOf(row) ?? mask.node(row.agent) },
 };
