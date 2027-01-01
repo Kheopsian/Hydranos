@@ -1805,32 +1805,44 @@ mod metadata_serve_tests {
         let p = our_ext_handshake(&public, true, 6881, false).unwrap();
         assert!(!has_upload_only(&p), "not seed-only: not advertised");
         // Its files are all skipped but those it holds: the same partial seed.
-        {
-            use crate::torrent::piece_picker::{DownloadOrder, PickOrder};
-            let two = |i: u64| crate::torrent::meta::FileEntry {
-                path: std::path::PathBuf::from(format!("f{i}")),
-                length: 16,
-                offset: i * 16,
-            };
-            let o = DownloadOrder {
-                file_prio: vec![1, 0],
-                ..Default::default()
-            };
-            let mut picker = crate::torrent::piece_picker::PiecePicker::new(2);
-            picker.set_order(PickOrder::build(&o, &[two(0), two(1)], 16, 2));
-            picker.set_have(0);
-            let slot = public.picker.get_or_init(|| {
-                Arc::new(std::sync::Mutex::new(
-                    crate::torrent::piece_picker::PiecePicker::new(2),
-                ))
-            });
-            *slot.lock().unwrap() = picker;
-        }
-        public
-            .status
-            .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
+        skip_what_is_missing(&public);
         let p = our_ext_handshake(&public, true, 6881, false).unwrap();
         assert!(has_upload_only(&p), "wanted files held: advertised");
+
+        // A private torrent says it too, and still names no extension.
+        let (private, _) = served("p2.bin", true);
+        skip_what_is_missing(&private);
+        let p = our_ext_handshake(&private, true, 6881, false).unwrap();
+        assert!(has_upload_only(&p));
+        assert_eq!(
+            our_ext_handshake(&private, true, 0, false).as_deref(),
+            Some(&b"d1:mde11:upload_onlyi1ee"[..])
+        );
+    }
+
+    /// Two files of one piece: the first held, the second skipped.
+    fn skip_what_is_missing(t: &TorrentState) {
+        use crate::torrent::piece_picker::{DownloadOrder, PickOrder};
+        let two = |i: u64| crate::torrent::meta::FileEntry {
+            path: std::path::PathBuf::from(format!("f{i}")),
+            length: 16,
+            offset: i * 16,
+        };
+        let o = DownloadOrder {
+            file_prio: vec![1, 0],
+            ..Default::default()
+        };
+        let mut picker = crate::torrent::piece_picker::PiecePicker::new(2);
+        picker.set_order(PickOrder::build(&o, &[two(0), two(1)], 16, 2));
+        picker.set_have(0);
+        let slot = t.picker.get_or_init(|| {
+            Arc::new(std::sync::Mutex::new(
+                crate::torrent::piece_picker::PiecePicker::new(2),
+            ))
+        });
+        *slot.lock().unwrap() = picker;
+        t.status
+            .store(TorrentStatus::Downloading as u8, Ordering::Relaxed);
     }
 
     /// ⭐ A private torrent says it is a partial seed only while it is one, with
