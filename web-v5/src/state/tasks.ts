@@ -97,13 +97,14 @@ export const questions = signal<readonly Asked[]>([]);
 
 /** Outcomes with nothing left to read or do. */
 const PLAIN = ["ok", "unchanged", "queued", "in_flight"];
-/** How long one that went well stays on screen. */
+/** How long one that went well stays on screen, and one that has more to say. */
 const LINGER_MS = 4000;
+const READ_MS = 12_000;
 const POLL_MS = 1000;
 /** Missed answers before saying so. The action goes on without us. */
 const MISSES = 3;
 
-export const plain = (task: Task) =>
+const plain = (task: Task) =>
   task.finished &&
   task.total > 0 &&
   !task.trouble &&
@@ -112,9 +113,21 @@ export const plain = (task: Task) =>
   !task.failed &&
   Object.entries(task.tally).every(([key, n]) => !n || PLAIN.includes(key));
 
+/** How long it stays once it is over. Null: something failed, so it stays until it is closed. */
+export function stays(task: Task): number | null {
+  if (plain(task)) return LINGER_MS;
+  const failed = task.trouble || task.unsure || task.uncancelled || task.failed || task.errors.length || task.tally.failed || task.tally.unsure;
+  return task.finished && !failed ? READ_MS : null;
+}
+
 export const dismiss = (id: number) => {
   tasks.value = tasks.value.filter((t) => t.id !== id);
 };
+function leave(id: number) {
+  const task = tasks.value.find((t) => t.id === id);
+  const ms = task && stays(task);
+  if (ms) setTimeout(dismiss, ms, id);
+}
 const change = (id: number, next: Partial<Task>) => {
   tasks.value = tasks.value.map((t) => (t.id === id ? { ...t, ...next } : t));
 };
@@ -166,11 +179,7 @@ async function follow(id: number, job: string, order: Order, picks: TorrentPicks
   }
   picks.list.changed();
   await settleLinks(id, order, picks);
-  const task = tasks.value.find((t) => t.id === id);
-  if (task && plain(task)) {
-    await wait(LINGER_MS);
-    dismiss(id);
-  }
+  leave(id);
 }
 
 /** Show the new label on what is selected, once every torrent has it. */
@@ -229,8 +238,7 @@ export function watch(action: Task["action"], total: number): (next: Partial<Tas
   tasks.value = [...tasks.value, { ...NEW, id, action, total }];
   return (next) => {
     change(id, next);
-    const task = tasks.value.find((t) => t.id === id);
-    if (next.finished && task && plain(task)) setTimeout(dismiss, LINGER_MS, id);
+    if (next.finished) leave(id);
   };
 }
 
