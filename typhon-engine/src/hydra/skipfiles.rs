@@ -20,6 +20,17 @@ pub(crate) struct Choice {
     pub rules: Vec<String>,
 }
 
+impl Choice {
+    /// Every file of `n`, whatever the rules say: a torrent that comes from
+    /// another node brings its own selection.
+    pub fn all(n: usize) -> Choice {
+        Choice {
+            priorities: vec![PRIO_NORMAL; n],
+            rules: Vec::new(),
+        }
+    }
+}
+
 /// `1,0,7`: the priorities as a form sends them.
 pub(crate) fn parse_priorities(text: &str) -> Result<Vec<u8>, String> {
     text.split(',')

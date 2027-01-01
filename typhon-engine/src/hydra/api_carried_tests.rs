@@ -187,3 +187,30 @@ async fn a_node_that_refuses_a_setting_does_not_keep_the_torrent() {
         .waiting_jobs("handoff")
         .is_empty());
 }
+
+/// ⭐ The files a category leaves out are for new torrents: one that comes from
+/// another node keeps its own selection, both ways.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rules_of_a_category_do_not_touch_a_torrent_from_another_node() {
+    for (way, tag) in [
+        ("handoff", "carried-rules-out"),
+        ("fetch", "carried-rules-in"),
+    ] {
+        let (here, there) = (st(tag), st(&format!("{tag}-node")));
+        let (from, to) = if way == "handoff" {
+            (&here, &there)
+        } else {
+            (&there, &here)
+        };
+        let (bytes, hash) = torrent();
+        add_torrent_bytes(from, &bytes, "films", "", "", true, false, "hoard").unwrap();
+        let rules = serde_json::json!({"skip_files": ["*.nfo"]});
+        ask(to, "PUT", "/api/categories/films", rules).await;
+        declare(super::router(there.state.clone()), &here).await;
+        let body = serde_json::json!({
+            "info_hash": hash, "from": "192.0.2.1:1", "engine": "hoard", "category": "films"
+        });
+        ask(&here, "POST", &format!("/api/nodes/nas/{way}"), body).await;
+        assert_eq!(of(to, &hash).priorities, Vec::<u8>::new(), "{way}");
+    }
+}

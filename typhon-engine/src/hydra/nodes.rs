@@ -903,6 +903,8 @@ pub async fn handoff(
 
     // 1. The metainfo. Through the qBit shim: the native upload route is one of
     //    the handlers the port left refusing everything.
+    let files = typhon_engine::torrent::metainfo::parse_torrent_bytes(&torrent)
+        .map_or(0, |m| m.files.len());
     let part = reqwest::multipart::Part::bytes(torrent)
         .file_name(format!("{info_hash}.torrent"))
         .mime_str("application/x-bittorrent")
@@ -919,6 +921,11 @@ pub async fn handoff(
     }
     if !carried.tags.is_empty() {
         form = form.text("tags", carried.tags.join(","));
+    }
+    // All of them, or the rules of the category there would pick: what this
+    // torrent skips is among its settings.
+    if files > 0 {
+        form = form.text("file_priorities", vec!["1"; files].join(","));
     }
     let after_add = carried.after_add();
     if after_add {

@@ -2369,8 +2369,18 @@ async fn post_node_fetch(
     };
     let after_add = carried.after_add();
     let tags = carried.tags.join(",");
-    let (hash, tname) = match add_torrent_bytes(
-        &state, &blob, &category, "", &tags, after_add, false, &engine,
+    let every_file = crate::skipfiles::Choice::all(original.files.len());
+    let (hash, tname) = match add_torrent_bytes_flagged(
+        &state,
+        &blob,
+        &category,
+        "",
+        &tags,
+        after_add,
+        false,
+        &engine,
+        false,
+        &every_file,
     ) {
         Ok(v) => v,
         Err(e) => return bad(e),
