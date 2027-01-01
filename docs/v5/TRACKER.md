@@ -52,7 +52,7 @@ find something missing.
 | Upload and download, all time | done | https://github.com/Kheopsian/Hydranos/pull/317 | On a phone, in the first Overview card |
 | Version and update badge | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
 | Uptime and ratio | done | https://github.com/Kheopsian/Hydranos/pull/317 |  |
-| Exit IP and network paths panel | doing | https://github.com/Kheopsian/Hydranos/pull/317 | Exit address done, panel to do |
+| Exit IP and network paths panel | done | https://github.com/Kheopsian/Hydranos/pull/317 | The account menu has the address. Each engine has its own on the Nodes page, with who opens its port and whether peers came in |
 | Search from any page | doing | https://github.com/Kheopsian/Hydranos/pull/327 | New in v5. A match opens its torrent |
 | Add torrent button | doing | https://github.com/Kheopsian/Hydranos/pull/336 | A "+" on phones |
 | Themes: Abyss and Daylight | done | https://github.com/Kheopsian/Hydranos/pull/322 | Both work. Chosen in Config, kept on the server |

@@ -6,7 +6,9 @@ import type { Engine, Role } from "../../api/types";
 import { count, NONE, speed } from "../../format";
 import { t } from "../../i18n";
 import { addEngine, type EngineDraft, type EngineWrong, forgetWaiting, NO_WAY_OUT, readInterfaces, removeEngine, stillWaiting, wrongEngine } from "../../state/nodes";
+import { every } from "../../state/drain";
 import { mask } from "../../state/private";
+import { type Exit, exits, exitWords, forwardWords, type Inbound, inbound, readExits, readReach, reachUnread } from "../../state/reach";
 import { BUTTON } from "../../ui/button";
 import { Dialog, DialogButton } from "../../ui/dialog";
 import { useSaving } from "../../ui/saving";
@@ -14,6 +16,7 @@ import { TextInput } from "../../ui/text-input";
 import { PICK } from "../../ui/value-fields";
 import { RemoveEngine } from "./dialogs";
 
+const MINUTE = 60_000;
 const nameOf = (id: string) => (id === "race" || id === "hoard" ? t(`nav.${id}`) : id);
 
 /** What this instance runs. */
@@ -23,19 +26,34 @@ export function Engines() {
   const asked = asking.value;
   const { added, removed } = stillWaiting(engines ?? []);
   const add = useRef<HTMLButtonElement>(null);
+  const look = useSaving();
+  useEffect(() => every(readReach, MINUTE / 2), []);
+  useEffect(() => every(() => readExits().catch(() => {}), MINUTE), []);
+  /** The setting that forbids it is the same for all. */
+  const asksOutside = [...exits.value.values()].some((e) => e.exit_probe !== "off");
   const up = status.value?.uptime;
   useEffect(() => void (up !== undefined && forgetWaiting(up)), [up]);
   return (
     <>
       <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 class="text-base font-semibold">{t("nodes.this")}</h2>
-        <p class="min-w-0 flex-1 text-[0.8125rem] text-muted">{engines && t("nodes.engines", { count: engines.length, n: count(engines.length) })}</p>
+        <p class="flex-auto text-[0.8125rem] text-muted">{engines && t("nodes.engines", { count: engines.length, n: count(engines.length) })}</p>
+        {asksOutside && (
+          <button type="button" aria-disabled={look.busy.value} onClick={() => void look.run(() => readExits(true))} class={BUTTON}>
+            {t(look.busy.value ? "reach.looking" : "reach.look")}
+          </button>
+        )}
         {engines && (
           <button type="button" ref={add} onClick={() => (asking.value = "add")} class={BUTTON}>
             {t("nodes.add_engine")}
           </button>
         )}
       </header>
+      {(look.failed.value || reachUnread.value) && (
+        <p role="status" class="text-[0.8125rem] text-bad wrap-anywhere">
+          {look.failed.value ? t("nodes.not_done", { reason: look.reason.value }) : t("reach.unread")}
+        </p>
+      )}
       {(added.length > 0 || removed.length > 0) && (
         <div role="status" class="flex flex-wrap items-center gap-3 rounded-lg bg-raised px-4 py-2.5 text-[0.8125rem]">
           <div class="min-w-0 flex-1 basis-60">
@@ -54,7 +72,7 @@ export function Engines() {
       {engines ? (
         <ul class="grid gap-3 md:grid-cols-[repeat(auto-fit,minmax(21rem,1fr))]">
           {engines.map((engine) => (
-            <Card key={engine.id} engine={engine} leaving={removed.includes(engine.id)} onRemove={() => (asking.value = { remove: engine.id })} />
+            <Card key={engine.id} engine={engine} way={inbound.value.get(engine.id)} exit={exits.value.get(engine.id)} leaving={removed.includes(engine.id)} onRemove={() => (asking.value = { remove: engine.id })} />
           ))}
         </ul>
       ) : (
@@ -79,7 +97,7 @@ export function Engines() {
   );
 }
 
-function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean; onRemove: () => void }) {
+function Card({ engine, way, exit, leaving, onRemove }: { engine: Engine; way: Inbound | undefined; exit: Exit | undefined; leaving: boolean; onRemove: () => void }) {
   const { id, role, listening, stats, listen_port, bind_interface, enable_ipv6 } = engine;
   const i2p = engine.network === "i2p";
   // Over I2P nothing listens on a port: it is the router that is joined.
@@ -95,6 +113,7 @@ function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean;
           [t("nodes.port"), listen_port ? String(listen_port) : NONE],
           [t("nodes.interface"), lost ? t("nodes.interface_lost") : bind_interface || t("nodes.interface_any")],
           ["IPv6", t(enable_ipv6 ? "nodes.on" : "nodes.off")],
+          ...(exit ? [[t("reach.exit"), exitOf(exit)]] : []),
         ] as [string, string][])),
   ];
   return (
@@ -124,7 +143,24 @@ function Card({ engine, leaving, onRemove }: { engine: Engine; leaving: boolean;
             </button>
           ))}
       </div>
+      {way && !i2p && <Way way={way} />}
     </li>
+  );
+}
+
+function exitOf(exit: Exit): string {
+  const found = exitWords(exit);
+  return typeof found === "string" ? t(found) : found.map(mask.address).join(", ");
+}
+
+/** Whether peers can come in, and who opens the way. */
+function Way({ way: { listening, inbound_peers: n, forward } }: { way: Inbound }) {
+  // The card says already that nothing listens.
+  if (!listening) return null;
+  return (
+    <p class="pt-2.5 text-xs text-muted wrap-anywhere">
+      <span class={n ? "text-good" : ""}>{n ? t("reach.yes", { count: n, n: count(n) }) : t("reach.unproven")}</span> {t(...forwardWords(forward))}
+    </p>
   );
 }
 
