@@ -1,4 +1,5 @@
 pub mod fastresume;
+pub mod handover;
 pub mod merkle;
 pub mod meta;
 pub mod metainfo;
@@ -1581,7 +1582,7 @@ impl TorrentManager {
             paused: stopped,
             total_uploaded: 0,
             total_downloaded: 0,
-            added_time: state.added_time,
+            added_time: state.added_time.load(Ordering::Relaxed),
             completed_time: state.completed_time.load(Ordering::Relaxed),
             bitfield: String::new(),
             trackers: state.live_trackers.read().clone(),
@@ -1836,6 +1837,9 @@ impl TorrentManager {
 
     fn start_torrent_inner(self: &Arc<Self>, info_hash: &InfoHash) -> Result<(), String> {
         let t = self.get(info_hash).ok_or("torrent not found")?;
+        if t.is_moving() {
+            return Err("the torrent is moving between two nodes: it starts once it has".into());
+        }
         let was_paused = t.is_paused.swap(false, Ordering::Relaxed);
         if was_paused {
             // A resume opens a new announce session: the trackers dropped us
@@ -3481,7 +3485,7 @@ impl TorrentManager {
             paused: t.is_paused.load(Ordering::Relaxed),
             total_uploaded: t.total_uploaded.load(Ordering::Relaxed),
             total_downloaded: t.total_downloaded.load(Ordering::Relaxed),
-            added_time: t.added_time,
+            added_time: t.added_time.load(Ordering::Relaxed),
             completed_time: t.completed_time.load(Ordering::Relaxed),
             bitfield,
             trackers: t.live_trackers.read().clone(),

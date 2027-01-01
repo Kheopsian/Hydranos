@@ -4921,7 +4921,7 @@ pub(crate) async fn engine_page_value(
                             None => unmeasured_key(asc),
                         }
                     }
-                    _ => t.added_time as f64,
+                    _ => t.added_time.load(std::sync::atomic::Ordering::Relaxed) as f64,
                 };
                 keyed.push((key, n, t.info_hash, idx as u32));
             }

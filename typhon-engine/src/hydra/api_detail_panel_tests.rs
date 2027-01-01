@@ -917,7 +917,7 @@ async fn a_second_engine_differs_only_by_its_row(
     assert_sources(&now, &t, &hash, name, category, true);
 
     let engine_save = t.save_path.read().to_string_lossy().into_owned();
-    let added = t.added_time;
+    let added = t.added_time.load(std::sync::atomic::Ordering::Relaxed);
     // Before: no row in the session called after the role, so every store
     // fact fell back to the engine's own figure or to empty.
     assert_eq!(before["category"], "", "old: no row, no category");

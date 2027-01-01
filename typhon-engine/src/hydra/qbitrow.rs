@@ -166,7 +166,8 @@ impl Facts {
             num_peers: int(t.peers_connected.load(Relaxed) as u64),
             swarm_seeds: t.scrape_seeders.load(Relaxed).into(),
             swarm_leechers: t.scrape_leechers.load(Relaxed).into(),
-            added_time: stored.added_time_or(t.added_time),
+            added_time: stored
+                .added_time_or(t.added_time.load(std::sync::atomic::Ordering::Relaxed)),
             completed_time: stored.completed_time_or(t.completed_time.load(Relaxed)),
             seeding_time: stored.seeding_time_under(t.seed_time_now(now)),
             category: stored.category,
