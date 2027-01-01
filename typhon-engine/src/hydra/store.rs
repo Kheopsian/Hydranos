@@ -49,6 +49,44 @@ pub struct Job {
     pub updated_at: i64,
 }
 
+/// A torrent between this node and another (`transfer`).
+///
+/// `in`: received here, `preparing` -> `receiving` -> `adopting` -> `done`, or
+/// `cancelled`. `out`: a copy of this node held stopped (`frozen`) while the
+/// other one takes over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transfer {
+    pub id: String,
+    pub role: String,
+    pub info_hash: String,
+    pub engine: String,
+    pub state: String,
+    /// JSON.
+    pub params: String,
+    /// JSON: what the torrent had on the node it leaves, once received.
+    pub record: String,
+    pub updated_at: i64,
+}
+
+/// What the row of a torrent takes from the node it leaves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AdoptedRow {
+    pub tags: Vec<String>,
+    /// Since when, for those of `tags` whose date is known.
+    pub tag_dates: std::collections::BTreeMap<String, i64>,
+    pub share: crate::sharelimits::TorrentShareLimits,
+    pub pinned: bool,
+    pub paused: bool,
+    /// 0: what the row has stays.
+    pub added_time: i64,
+    pub completed_time: i64,
+    /// Bytes the OTHER node moved, and the counters here that would otherwise
+    /// count them (`adopt_transfer`).
+    pub uploaded: i64,
+    pub downloaded: i64,
+    pub counters: Vec<String>,
+}
+
 /// One Hydra in the fleet, other than this one.
 ///
 /// A node is an ENTIRE Hydra reached over its normal HTTP API -- not an agent
@@ -1878,6 +1916,7 @@ impl Store {
         self.ensure_link_index()?;
         self.ensure_claim_top()?;
         self.ensure_share_limits_table()?;
+        self.ensure_transfers_table()?;
         self.ensure_rss_tables()?;
         // After the tables exist, and before anything reads them.
         self.migrate_composite_key()?;
@@ -2408,6 +2447,212 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Torrents between this node and another. Additive: an older build never
+    /// reads it.
+    fn ensure_transfers_table(&self) -> anyhow::Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS transfers (
+                 id TEXT NOT NULL, role TEXT NOT NULL,
+                 info_hash TEXT NOT NULL, session TEXT NOT NULL DEFAULT '',
+                 state TEXT NOT NULL, params TEXT NOT NULL DEFAULT '{}',
+                 record TEXT NOT NULL DEFAULT '',
+                 updated_at INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (id, role));",
+        )?;
+        Ok(())
+    }
+
+    /// Record a transfer unless it is there already. Whether it was added.
+    pub fn open_transfer(&self, t: &Transfer) -> anyhow::Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO transfers
+                 (id, role, info_hash, session, state, params, record, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                t.id,
+                t.role,
+                t.info_hash,
+                t.engine,
+                t.state,
+                t.params,
+                t.record,
+                now_secs()
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn transfer(&self, id: &str, role: &str) -> anyhow::Result<Option<Transfer>> {
+        Ok(self
+            .transfers_where("id = ?1 AND role = ?2", &[id, role])?
+            .pop())
+    }
+
+    /// The transfers of `role` in one of `states`.
+    pub fn transfers_in(&self, role: &str, states: &[&str]) -> anyhow::Result<Vec<Transfer>> {
+        let mut all = self.transfers_where("role = ?1", &[role])?;
+        all.retain(|t| states.contains(&t.state.as_str()));
+        Ok(all)
+    }
+
+    fn transfers_where(&self, which: &str, with: &[&str]) -> anyhow::Result<Vec<Transfer>> {
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT id, role, info_hash, session, state, params, record, updated_at
+             FROM transfers WHERE {which} ORDER BY updated_at"
+        ))?;
+        let rows = st.query_map(rusqlite::params_from_iter(with), |r| {
+            Ok(Transfer {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                info_hash: r.get(2)?,
+                engine: r.get(3)?,
+                state: r.get(4)?,
+                params: r.get(5)?,
+                record: r.get(6)?,
+                updated_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Move a transfer received here from `from` to `to`. Whether it was there.
+    pub fn move_transfer(&self, id: &str, from: &str, to: &str) -> anyhow::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE transfers SET state = ?3, updated_at = ?4
+             WHERE id = ?1 AND role = 'in' AND state = ?2",
+            rusqlite::params![id, from, to, now_secs()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The torrent of a transfer is in place: where, and what was found.
+    pub fn transfer_placed(&self, id: &str, engine: &str, params: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE transfers SET state = 'receiving', session = ?2, params = ?3, updated_at = ?4
+             WHERE id = ?1 AND role = 'in' AND state = 'preparing'",
+            rusqlite::params![id, engine, params, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Something still arrives: written once a minute at most.
+    pub fn touch_transfer(&self, id: &str) {
+        let now = now_secs();
+        let _ = self.conn.execute(
+            "UPDATE transfers SET updated_at = ?2
+             WHERE id = ?1 AND role = 'in' AND updated_at < ?2 - 60",
+            rusqlite::params![id, now],
+        );
+    }
+
+    pub fn drop_transfer(&self, id: &str, role: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM transfers WHERE id = ?1 AND role = ?2",
+            [id, role],
+        )?;
+        Ok(())
+    }
+
+    /// The transfer `id` is this node's from here on: its record kept, the row
+    /// of its torrent filled in, and its history taken out of what this node
+    /// says it moved, in ONE transaction.
+    ///
+    /// A total is the carry-over plus the sum of the torrents loaded, so a
+    /// torrent arriving with 300 GB would raise it by 300 GB nobody moved here.
+    /// The carry-over goes down by as much, below zero if it must; the day the
+    /// torrent is removed, `delete_absorb` gives it back.
+    ///
+    /// `false`: already done, or no longer expected in state `from`.
+    pub fn adopt_transfer(
+        &self,
+        id: &str,
+        from: &str,
+        info_hash: &str,
+        engine: &str,
+        record: &str,
+        row: &AdoptedRow,
+    ) -> anyhow::Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let now = now_secs();
+        let n = tx.execute(
+            "UPDATE transfers SET state = 'adopting', record = ?3, updated_at = ?4
+             WHERE id = ?1 AND role = 'in' AND state = ?2",
+            rusqlite::params![id, from, record, now],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        for key in row
+            .counters
+            .iter()
+            .filter(|_| row.uploaded > 0 || row.downloaded > 0)
+        {
+            tx.execute(
+                "INSERT INTO counters (key, ul, dl) VALUES (?1, -?2, -?3)
+                 ON CONFLICT(key) DO UPDATE SET ul = ul - ?2, dl = dl - ?3",
+                rusqlite::params![key, row.uploaded, row.downloaded],
+            )?;
+        }
+        tx.execute(
+            "UPDATE torrents SET paused = ?3, pinned = ?4,
+                 added_time = CASE WHEN ?5 > 0 THEN ?5 ELSE added_time END,
+                 completed_time = CASE WHEN ?6 > 0 THEN ?6 ELSE completed_time END
+             WHERE info_hash = ?1 AND session = ?2",
+            rusqlite::params![
+                info_hash,
+                engine,
+                i64::from(row.paused),
+                i64::from(row.pinned),
+                row.added_time,
+                row.completed_time
+            ],
+        )?;
+        self.register_tags(&row.tags)?;
+        self.set_tags(info_hash, &row.tags)?;
+        for (tag, since) in row.tag_dates.iter().filter(|(t, _)| row.tags.contains(t)) {
+            tx.execute(
+                "INSERT OR REPLACE INTO tag_since (info_hash, tag, since) VALUES (?1, ?2, ?3)",
+                rusqlite::params![info_hash, tag, since],
+            )?;
+        }
+        if row.share != Default::default() {
+            tx.execute(
+                "INSERT OR REPLACE INTO share_limits
+                     (info_hash, ratio, seeding_minutes, inactive_minutes)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    info_hash,
+                    row.share.ratio,
+                    row.share.seeding_minutes,
+                    row.share.inactive_minutes
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub fn date_tag(&self, info_hash: &str, tag: &str, since: i64) {
+        let sql = "UPDATE tag_since SET since = ?3 WHERE info_hash = ?1 AND tag = ?2";
+        let n = self
+            .conn
+            .execute(sql, rusqlite::params![info_hash, tag, since]);
+        assert_eq!(n.unwrap(), 1);
+    }
+
+    /// Whether the operator stopped this copy; `None` without a row.
+    pub fn paused_copy(&self, info_hash: &str, session: &str) -> Option<bool> {
+        self.conn
+            .query_row(
+                "SELECT paused FROM torrents WHERE info_hash = ?1 AND session = ?2",
+                [info_hash, session],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+            .map(|p| p != 0)
     }
 
     /// Per-torrent share limits, qBittorrent's `setShareLimits`.
@@ -3842,6 +4087,18 @@ impl Store {
             .execute(
                 "UPDATE jobs SET state = ?2, error = ?3, updated_at = ?4 WHERE id = ?1 AND state = 'waiting'",
                 rusqlite::params![id, state, error, now_secs()],
+            )
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// Move a waiting job on to `phase`, unless it was cancelled meanwhile.
+    pub fn advance_waiting_job(&self, id: &str, phase: &str) -> bool {
+        self.conn
+            .execute(
+                "UPDATE jobs SET params = json_set(params, '$.phase', ?2), updated_at = ?3
+                 WHERE id = ?1 AND state = 'waiting'",
+                rusqlite::params![id, phase, now_secs()],
             )
             .unwrap_or(0)
             > 0

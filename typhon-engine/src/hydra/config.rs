@@ -13,6 +13,38 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// `[daemon] node_move_mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveMode {
+    #[default]
+    Automatic,
+    /// The files are copied from node to node: no tracker counts a download.
+    Direct,
+    /// The node downloads them from the swarm, the other node included.
+    Fast,
+}
+
+impl MoveMode {
+    /// As an API names it; `None` for another word.
+    pub fn named(s: &str) -> Option<Self> {
+        match s {
+            "automatic" => Some(MoveMode::Automatic),
+            "direct" => Some(MoveMode::Direct),
+            "fast" => Some(MoveMode::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn is_direct_for(self, private: bool) -> bool {
+        match self {
+            MoveMode::Automatic => private,
+            MoveMode::Direct => true,
+            MoveMode::Fast => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Daemon {
     #[serde(default)]
@@ -125,6 +157,11 @@ pub struct Daemon {
     /// address or a CIDR stops the daemon at start, naming this setting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_trusted_networks: Vec<String>,
+    /// How a torrent goes from one node to another: `automatic` (the default)
+    /// copies a private one from node to node and lets a public one download
+    /// from the swarm, `direct` always copies, `fast` always downloads.
+    #[serde(default)]
+    pub node_move_mode: MoveMode,
     /// Whether the daemon asks an address-echo service which address it leaves
     /// by (the header's exit address, `/api/public-ip`, the Network tab's
     /// check). Absent = yes. `false` sends nothing to any echo service: what

@@ -121,6 +121,17 @@ impl At<'_> {
 }
 
 impl Carried {
+    /// The names only, as `now` has them.
+    pub fn renamed(original: &TorrentMeta, now: &TorrentMeta) -> Self {
+        let now: Vec<_> = (0..now.files.len())
+            .map(|i| crate::api::file_folder_and_path(now, i))
+            .collect();
+        Carried {
+            renames: renames(original, &now),
+            ..Default::default()
+        }
+    }
+
     /// Of a copy held here. `original`: its .torrent, as it was added.
     pub fn here(
         state: &crate::api::AppState,
@@ -338,7 +349,7 @@ impl Carried {
 
     /// Whether every file got its name. One can wait for another to leave the
     /// name it takes, hence the rounds.
-    async fn rename(&self, at: &At<'_>, path: &str) -> bool {
+    pub async fn rename(&self, at: &At<'_>, path: &str) -> bool {
         let mut todo: Vec<&Rename> = self.renames.iter().collect();
         for _ in 0..RENAME_TRIES {
             let (before, mut later) = (todo.len(), Vec::new());

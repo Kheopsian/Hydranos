@@ -626,6 +626,105 @@ async fn forward_within(
     Ok((status, bytes, ctype))
 }
 
+/// A node, over one connection kept for a whole transfer: a handshake per piece
+/// would cost more than many a piece.
+pub struct Wire {
+    client: reqwest::Client,
+    base: String,
+    key: String,
+}
+
+/// What a `Wire` says of a node that is not there.
+pub const UNREACHABLE: &str = "the node cannot be reached";
+
+/// Long enough for a piece of 128 MiB on a slow line, and for the check of an
+/// add on a busy disk.
+const WIRE_TIMEOUT: Duration = Duration::from_secs(600);
+
+impl Wire {
+    pub fn to(url: &str, key: &str) -> Result<Self, String> {
+        if let Some(why) = refusal_for(url) {
+            return Err(why);
+        }
+        Ok(Wire {
+            client: client_with(url, WIRE_TIMEOUT),
+            base: url.trim_end_matches('/').to_string(),
+            key: key.to_string(),
+        })
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.base))
+            .header("X-API-Key", &self.key)
+    }
+
+    async fn send(req: reqwest::RequestBuilder, max: usize) -> Result<(u16, Vec<u8>), String> {
+        let res = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "the node took too long to answer".to_string()
+            } else {
+                UNREACHABLE.to_string()
+            }
+        })?;
+        let status = res.status().as_u16();
+        let body = body_of(res, max).await.map_err(|e| match e {
+            NodeBodyError::TooLarge(m) => NodeBodyError::message(m),
+            NodeBodyError::Unreadable => "the node's answer was cut short".to_string(),
+        })?;
+        Ok((status, body))
+    }
+
+    /// One call with a JSON answer. `Err`: no answer, so nobody knows what the
+    /// node did with it.
+    pub async fn json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let mut req = self.request(method, path);
+        if let Some(b) = body {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(b.to_string());
+        }
+        let (status, body) = Self::send(req, MAX_NODE_JSON).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    /// Ask the node to receive a torrent.
+    pub async fn prepare(
+        &self,
+        request: &serde_json::Value,
+        torrent: Vec<u8>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let form = reqwest::multipart::Form::new()
+            .text("request", request.to_string())
+            .part("torrent", reqwest::multipart::Part::bytes(torrent));
+        let req = self
+            .request(reqwest::Method::POST, "/api/transfers")
+            .multipart(form);
+        let (status, body) = Self::send(req, MAX_NODE_JSON).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    pub async fn put(&self, path: &str, data: Vec<u8>) -> Result<(u16, serde_json::Value), String> {
+        let req = self
+            .request(reqwest::Method::PUT, path)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(data);
+        let (status, body) = Self::send(req, MAX_NODE_JSON).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    pub async fn get(&self, path: &str, max: usize) -> Result<(u16, Vec<u8>), String> {
+        // An error comes as JSON, whatever was asked for.
+        let max = max.max(64 << 10);
+        Self::send(self.request(reqwest::Method::GET, path), max).await
+    }
+}
+
 /// What a node's selection list names: every copy a filter matches.
 pub struct NodeSelection {
     pub total: i64,

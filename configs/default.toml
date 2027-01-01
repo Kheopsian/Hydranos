@@ -169,6 +169,12 @@ create_torrent_folder = false
 # ranges; empty (the default) = none. An entry that cannot be read stops the
 # daemon at start.
 # node_trusted_networks = ["192.0.2.0/24"]
+# How a torrent goes to another node. "direct" copies the files from node to
+# node: no peer is involved and no tracker counts a download. "fast" has the
+# other node download them from the swarm: a private tracker may count up to the
+# full size. "automatic" (the default): direct for private torrents, fast for
+# public ones. Read at each move, no restart.
+# node_move_mode = "automatic"
 # Exit-address probe. The daemon asks an address-echo service which address it
 # leaves by (header, /api/public-ip, Network tab check) every 3 minutes.
 # exit_probe = false sends nothing to any echo service: whatever needs that

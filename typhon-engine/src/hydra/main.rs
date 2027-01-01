@@ -95,6 +95,8 @@ mod store;
 mod tomledit;
 mod trackeredit;
 mod trackerlists;
+mod transfer;
+mod transferjob;
 mod tray;
 mod trayicon;
 mod volumes;
@@ -1065,6 +1067,8 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     // A stop rather than a flag, because the stagger start may already have
     // started some of them -- it runs from a task spawned moments ago. It is
     // idempotent and self-correcting either way.
+    // Before them, the torrents that were moving to or from another node.
+    transfer::hold_again(&engine_host, &shared_store);
     for engine in engine_host.engines() {
         let (hashes, unread) = shared_store
             .lock()
@@ -1316,6 +1320,7 @@ async fn async_main(workers: usize) -> anyhow::Result<()> {
     // Moves to a node waiting for the far side to hold a full copy: their own
     // watcher, so an hours-long wait never holds the runner's single slot.
     api::spawn_handoff_watcher(state.clone());
+    transferjob::spawn(state.clone());
 
     // The workflow timer, before the router takes ownership of the state.
     // It waits two minutes of its own so it never fires against a catalogue

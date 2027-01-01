@@ -304,15 +304,19 @@ pub enum Action {
     MoveEngine {
         engine: String,
     },
+    /// `mode`: how the data goes, empty for the setting (`node_move_mode`).
     Handoff {
         node: String,
         engine: String,
         then: String,
+        mode: String,
     },
     NodeFetch {
         node: String,
         from_engine: String,
         engine: String,
+        then: String,
+        mode: String,
     },
     NodeMove {
         node: String,
@@ -402,6 +406,8 @@ struct HandoffParams {
     node: String,
     engine: String,
     then: String,
+    #[serde(default)]
+    mode: String,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +417,20 @@ struct FetchParams {
     #[serde(default)]
     from_engine: String,
     engine: String,
+    #[serde(default)]
+    then: String,
+    #[serde(default)]
+    mode: String,
+}
+
+/// The `mode` of a move between nodes, as the routes take it.
+fn move_mode(mode: String) -> Result<String, Refusal> {
+    if mode.is_empty() || crate::config::MoveMode::named(&mode).is_some() {
+        return Ok(mode);
+    }
+    Err(Refusal::bad(
+        "params.mode must be \"automatic\", \"direct\" or \"fast\"",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -531,14 +551,24 @@ impl Action {
                     node: h.node,
                     engine: h.engine,
                     then: h.then,
+                    mode: move_mode(h.mode)?,
                 }
             }
             "node-fetch" => {
                 let f: FetchParams = params(p)?;
+                if !matches!(f.then.as_str(), "" | "keep" | "remove") {
+                    return Err(Refusal::bad("params.then must be \"keep\" or \"remove\""));
+                }
                 Action::NodeFetch {
                     node: f.node,
                     from_engine: f.from_engine,
                     engine: f.engine,
+                    then: if f.then.is_empty() {
+                        "keep".into()
+                    } else {
+                        f.then
+                    },
+                    mode: move_mode(f.mode)?,
                 }
             }
             "limits" => {
@@ -1185,7 +1215,12 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
             )
             .await
         }
-        Action::Handoff { node, engine, then } => {
+        Action::Handoff {
+            node,
+            engine,
+            then,
+            mode,
+        } => {
             if !t.is_local() {
                 return Outcome::skip("not_here");
             }
@@ -1204,7 +1239,7 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
                 &format!("/api/nodes/{}/handoff", enc(node)),
                 Some(json!({
                     "info_hash": h, "from_engine": t.engine(), "engine": engine,
-                    "category": category, "then": then,
+                    "category": category, "then": then, "mode": mode,
                 })),
                 h,
                 key,
@@ -1215,6 +1250,8 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
             node,
             from_engine,
             engine,
+            then,
+            mode,
         } => {
             let from = if from_engine.is_empty() {
                 t.engine()
@@ -1224,9 +1261,10 @@ async fn one(state: &AppState, c: &Caller, action: &Action, t: &Target) -> Outco
             c.simple(
                 Method::POST,
                 &format!("/api/nodes/{}/fetch", enc(node)),
-                Some(
-                    json!({"info_hash": h, "engine": engine, "from_engine": from, "category": ""}),
-                ),
+                Some(json!({
+                    "info_hash": h, "engine": engine, "from_engine": from, "category": "",
+                    "then": then, "mode": mode,
+                })),
                 h,
                 "ok",
             )
@@ -2600,7 +2638,9 @@ mod tests {
             "handoff",
             &json!({"node": "nas", "engine": "race", "then": "remove"}),
         ) {
-            Ok(Action::Handoff { node, engine, then }) => assert_eq!(
+            Ok(Action::Handoff {
+                node, engine, then, ..
+            }) => assert_eq!(
                 (node.as_str(), engine.as_str(), then.as_str()),
                 ("nas", "race", "remove")
             ),
@@ -2621,6 +2661,7 @@ mod tests {
                 node,
                 from_engine,
                 engine,
+                ..
             }) => assert_eq!(
                 (node.as_str(), from_engine.as_str(), engine.as_str()),
                 ("nas", "", "race")
@@ -3479,6 +3520,7 @@ mod tests {
                 node: "nas".into(),
                 engine: "race".into(),
                 then: "keep".into(),
+                mode: String::new(),
             },
         ] {
             let j = run_to_end(&s, action.clone(), vec![remote("aa", "hoard", "hoard")]).await;
@@ -3523,6 +3565,7 @@ mod tests {
                 node: "nas".into(),
                 engine: "race".into(),
                 then: then.into(),
+                mode: String::new(),
             };
             let j = run_to_end(&s, action, vec![target(&h[0], "local-hoard", "hoard")]).await;
             assert_eq!((j.done, j.failed), (1, 0), "{then}: {:?}", j.errors);
@@ -3660,11 +3703,14 @@ mod tests {
                 node: "ghost".into(),
                 from_engine: String::new(),
                 engine: "race".into(),
+                then: "keep".into(),
+                mode: String::new(),
             },
             Action::Handoff {
                 node: "ghost".into(),
                 engine: "race".into(),
                 then: "remove".into(),
+                mode: String::new(),
             },
         ] {
             let j = run_to_end(&s, action.clone(), vec![t(0), t(1)]).await;
