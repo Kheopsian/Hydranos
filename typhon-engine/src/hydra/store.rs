@@ -52,8 +52,9 @@ pub struct Job {
 /// A torrent between this node and another (`transfer`).
 ///
 /// `in`: received here, `preparing` -> `receiving` -> `adopting` -> `done`, or
-/// `cancelled`. `out`: a copy of this node held stopped (`frozen`) while the
-/// other one takes over.
+/// `cancelled` (taken out), `left` (given up, what arrived stays, stopped) or
+/// `removed` (by the operator, while it arrived). `out`: a copy of this node
+/// held stopped (`frozen`) while the other one takes over, or `removed` since.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transfer {
     pub id: String,
@@ -63,7 +64,8 @@ pub struct Transfer {
     pub state: String,
     /// JSON.
     pub params: String,
-    /// JSON: what the torrent had on the node it leaves, once received.
+    /// JSON: what the torrent had on the node it leaves, once received or
+    /// frozen.
     pub record: String,
     pub updated_at: i64,
 }
@@ -2461,6 +2463,7 @@ impl Store {
                  updated_at INTEGER NOT NULL DEFAULT 0,
                  PRIMARY KEY (id, role));
              CREATE INDEX IF NOT EXISTS transfers_by_state ON transfers (state, updated_at);
+             CREATE INDEX IF NOT EXISTS transfers_by_hash ON transfers (info_hash);
              CREATE TABLE IF NOT EXISTS brought_in (
                  info_hash TEXT PRIMARY KEY,
                  ul INTEGER NOT NULL, dl INTEGER NOT NULL);",
@@ -2507,7 +2510,7 @@ impl Store {
     pub fn purge_transfers(&self, before: i64) -> anyhow::Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM transfers
-             WHERE state IN ('done', 'cancelled') AND updated_at < ?1",
+             WHERE state IN ('done', 'cancelled', 'left', 'removed') AND updated_at < ?1",
             [before],
         )?)
     }
@@ -2524,15 +2527,33 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// What a torrent brought goes with its last copy.
-    fn forget_brought_in(&self, info_hash: &str) {
+    /// A torrent leaves this node, one copy (`session`) or all: no transfer is
+    /// about it any more, and one added again later is another one.
+    fn end_transfers(&self, info_hash: &str, session: Option<&str>) {
+        let marked = self.conn.execute(
+            "UPDATE transfers SET state = 'removed', updated_at = ?3
+             WHERE info_hash = ?1 AND (?2 IS NULL OR session = ?2)
+               AND state IN ('preparing', 'receiving', 'left', 'frozen')",
+            rusqlite::params![info_hash, session, now_secs()],
+        );
+        // Never a reason to keep a removed torrent, here and below.
+        log_store("transfer", marked);
         let forgotten = self.conn.execute(
             "DELETE FROM brought_in WHERE info_hash = ?1
              AND NOT EXISTS (SELECT 1 FROM torrents WHERE info_hash = ?1)",
             [info_hash],
         );
-        // Never a reason to keep a removed torrent.
         log_store("transfer", forgotten);
+    }
+
+    /// Keep the last record of a copy held stopped: the other node may need it
+    /// once the copy is gone.
+    pub fn keep_record(&self, id: &str, record: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE transfers SET record = ?2 WHERE id = ?1 AND role = 'out'",
+            [id, record],
+        )?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -4820,7 +4841,7 @@ impl Store {
             )?,
             None => tx.execute("DELETE FROM torrents WHERE info_hash = ?1", [info_hash])?,
         };
-        self.forget_brought_in(info_hash);
+        self.end_transfers(info_hash, session);
         // The dates are the torrent's: they go with its last copy.
         tx.execute(
             "DELETE FROM tag_since WHERE info_hash = ?1
@@ -5445,7 +5466,7 @@ impl Store {
         let n = self
             .conn
             .execute("DELETE FROM torrents WHERE info_hash = ?1", [info_hash])?;
-        self.forget_brought_in(info_hash);
+        self.end_transfers(info_hash, None);
         // Its share limits go with it: a re-add starts on the engine's.
         let _ = self
             .conn
@@ -5739,7 +5760,7 @@ impl Store {
             "DELETE FROM torrents WHERE info_hash = ?1 AND session = ?2",
             rusqlite::params![info_hash, session],
         )?;
-        self.forget_brought_in(info_hash);
+        self.end_transfers(info_hash, Some(session));
         // The limits are the torrent's, not the copy's: they go with the last.
         let _ = self.conn.execute(
             "DELETE FROM share_limits WHERE info_hash = ?1

@@ -1749,6 +1749,8 @@ impl TorrentManager {
         // that grows between two ticks of a mass delete.
         self.link.hot.remove(info_hash);
         if let Some((_, t)) = &removed {
+            // The hold was this copy's: one added again is not changing node.
+            self.set_moving(info_hash, false);
             let was = t.save_path.read().clone();
             self.uncount_save_path(&was);
             t.forget_absent_park();

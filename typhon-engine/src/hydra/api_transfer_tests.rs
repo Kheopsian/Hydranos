@@ -694,29 +694,46 @@ fn id_of(s: &TestState, v: &serde_json::Value) -> String {
     p["id"].as_str().unwrap().to_string()
 }
 
-/// A transfer that is over is forgotten in the end, and what it brought is
-/// still told apart from what this node moved.
 #[tokio::test]
-async fn old_transfers_are_purged_and_the_totals_stay_right() {
-    let (a, b) = (node("tr-purge-a"), node("tr-purge-b"));
-    declare(&b, &a, None).await;
+async fn a_torrent_added_again_survives_the_cancel_of_its_old_transfer() {
+    let (a, b) = (node("tr-again-a"), node("tr-again-b"));
+    let trouble: Trouble = Arc::new(|m, _| (m == "PUT").then_some(false));
+    declare(&b, &a, Some(trouble)).await;
     let hash = seed(&a, "hoard", true, &content()).await;
-    age(&a, "hoard", &hash);
     let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    let uri = format!("/api/torrents/{hash}?engine=hoard&delete_files=true");
+    assert_eq!(call(&b, "DELETE", &uri, serde_json::json!({})).await.0, 200);
+    seed(&b, "hoard", true, &content()).await;
+    let _ = crate::transfer::cancel(&b, &id_of(&a, &v));
+    assert!(b.dir.join("films/a.mkv").exists());
+}
+
+#[tokio::test]
+async fn a_source_removed_while_committing_leaves_the_received_copy() {
+    let (a, b) = (node("tr-gone-a"), node("tr-gone-b"));
+    let trouble: Trouble = Arc::new(|_, p| p.ends_with("/commit").then_some(false));
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    send(&a, &hash, "hoard", "remove", "direct").await;
     run_all_once(&a).await;
-    let id = id_of(&a, &v);
-    let known = || b.store.lock().unwrap().transfer(&id, "in").unwrap();
-    crate::transfer::tidy(&b);
-    assert_eq!(known().unwrap().state, "done");
-    b.store.lock().unwrap().age_transfers(31 * 24 * 3600);
-    crate::transfer::tidy(&b);
-    assert_eq!(known(), None);
-    let brought = || b.store.lock().unwrap().brought_in();
-    assert_eq!(brought(), ((300 * GIB) as i64, (100 * GIB) as i64));
-    let (_, read) = call(&b, "GET", "/api/stats/baseline", serde_json::json!({})).await;
-    assert_eq!(read["baseline_uploaded"], 0);
-    remove_one_torrent(&b, &hash, &["hoard".into()], "hoard", true).unwrap();
-    assert_eq!((brought(), all_time(&b)), ((0, 0), (0, 0)));
+    assert!(copy_of(&b, "hoard", &hash).is_whole());
+    remove_one_torrent(&a, &hash, &["hoard".into()], "hoard", true).unwrap();
+    run_all_once(&a).await;
+    assert!(b.dir.join("films/a.mkv").exists());
+}
+
+#[tokio::test]
+async fn a_source_removed_during_a_fetch_leaves_the_received_copy() {
+    let (a, b) = (node("tr-pullgone-a"), node("tr-pullgone-b"));
+    let trouble: Trouble = Arc::new(|_, p| p.ends_with("/freeze").then_some(false));
+    declare(&a, &b, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    fetch(&b, &hash, "remove").await;
+    run_all_once(&b).await;
+    assert!(copy_of(&b, "hoard", &hash).is_whole());
+    remove_one_torrent(&a, &hash, &["hoard".into()], "hoard", true).unwrap();
+    run_all_once(&b).await;
+    assert!(b.dir.join("films/a.mkv").exists());
 }
 
 #[tokio::test]
@@ -733,6 +750,78 @@ async fn a_duplicate_whose_commit_answer_is_lost_ends_done() {
         run_all_once(&a).await;
     }
     assert_eq!(job(&a, &v).state, "done");
+}
+
+/// The torrent was removed on the node it was going to: that is an answer, not
+/// something to send again. One added there since is another one.
+#[tokio::test]
+async fn a_torrent_removed_while_it_arrives_ends_the_move() {
+    let (a, b) = (node("tr-rm-a"), node("tr-rm-b"));
+    let trouble: Trouble =
+        Arc::new(|m, path| (m == "PUT" && path.ends_with("/3")).then_some(false));
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    remove_one_torrent(&b, &hash, &["hoard".into()], "hoard", true).unwrap();
+    assert_eq!(seed(&b, "hoard", true, &content()).await, hash);
+    assert!(!copy_of(&b, "hoard", &hash).is_moving());
+    run_all_once(&a).await;
+    assert_eq!(job(&a, &v).state, "failed");
+    for s in [&a, &b] {
+        let t = copy_of(s, "hoard", &hash);
+        assert!(t.is_whole() && !t.is_paused.load(SeqCst) && !t.is_moving());
+        assert!(s.dir.join("films/a.mkv").exists());
+    }
+}
+
+/// The source is removed when the node has everything but the word to take it
+/// over: it still gets that, with the history.
+#[tokio::test]
+async fn a_move_ends_without_its_source_once_everything_has_gone() {
+    let (a, b) = (node("tr-orphan-a"), node("tr-orphan-b"));
+    let first = AtomicUsize::new(0);
+    let trouble: Trouble = Arc::new(move |_, path| {
+        (path.ends_with("/commit") && first.fetch_add(1, SeqCst) == 0).then_some(false)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    age(&a, "hoard", &hash);
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    remove_one_torrent(&a, &hash, &["hoard".into()], "hoard", true).unwrap();
+    // Added again meanwhile: not the copy that moves, so it stays.
+    assert_eq!(seed(&a, "hoard", true, &content()).await, hash);
+    run_all_once(&a).await;
+    assert_eq!(job(&a, &v).state, "done");
+    let t = copy_of(&b, "hoard", &hash);
+    assert!(t.is_whole() && !t.is_paused.load(SeqCst));
+    assert_eq!(t.total_uploaded.load(SeqCst), 300 * GIB);
+    let again = copy_of(&a, "hoard", &hash);
+    assert!(!again.is_moving() && !again.is_paused.load(SeqCst));
+    assert!(a.dir.join("films/a.mkv").exists());
+}
+
+/// The torrent is still listed where it comes from, its files are not there any
+/// more: what arrived may be all there is.
+#[tokio::test]
+async fn a_cancel_leaves_what_arrived_when_the_source_lost_its_files() {
+    let (a, b) = (node("tr-nofile-a"), node("tr-nofile-b"));
+    let trouble: Trouble =
+        Arc::new(|m, path| (m == "PUT" && path.ends_with("/3")).then_some(false));
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    typhon_engine::disk::evict_fds(&[a.dir.join("films/a.mkv")]);
+    std::fs::remove_file(a.dir.join("films/a.mkv")).unwrap();
+    let uri = format!("/api/jobs/{}", job(&a, &v).id);
+    let (status, why) = call(&a, "DELETE", &uri, serde_json::json!({})).await;
+    assert_eq!(status, 200, "{why}");
+    assert!(b.dir.join("films/a.mkv").exists());
+    let t = copy_of(&b, "hoard", &hash);
+    assert!(t.is_paused.load(SeqCst) && !t.is_moving(), "stopped, free");
+    assert_ne!(t.held_bitfield(), [0]);
 }
 
 /// The other node deletes its copy on this answer.
@@ -756,4 +845,96 @@ async fn a_history_is_refused_while_pieces_are_missing() {
         "{sent:?}"
     );
     assert_eq!(copy_of(&b, "hoard", &hash).total_uploaded.load(SeqCst), 0);
+}
+
+/// Cancelled for good while a new try is under way: that try stops nothing
+/// here, and leaves nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forced_cancel_during_a_retry_leaves_the_source_running() {
+    use std::sync::atomic::AtomicBool;
+    let (a, b) = (node("tr-force-a"), node("tr-force-b"));
+    let gate = Arc::new([const { AtomicBool::new(false) }; 3]);
+    let g = gate.clone();
+    let trouble: Trouble = Arc::new(move |method, path| {
+        let [armed, reached, open] = &*g;
+        if method == "POST" && path == "/api/transfers" && armed.load(SeqCst) {
+            reached.store(true, SeqCst);
+            // The other tasks of this thread go on elsewhere meanwhile.
+            tokio::task::block_in_place(|| {
+                while !open.load(SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+        }
+        path.ends_with("/commit").then_some(false)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    gate[0].store(true, SeqCst);
+    let j = job(&a, &v);
+    let cancelled = async {
+        while !gate[1].load(SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let r = crate::transferjob::cancel(&a, &j, true).await;
+        gate[2].store(true, SeqCst);
+        r
+    };
+    let (_, r) = tokio::join!(run_all_once(&a), cancelled);
+    r.unwrap();
+    let t = copy_of(&a, "hoard", &hash);
+    assert!(!t.is_paused.load(SeqCst) && !t.is_moving(), "A runs");
+    assert!(find_torrent(&b, &hash).is_none(), "nothing stays on B");
+}
+
+/// Nobody sends any more: the node that did may be gone with its disk. What
+/// arrived stays, and the move goes on from there should it come back.
+#[tokio::test]
+async fn a_transfer_nobody_sends_any_more_keeps_what_arrived() {
+    let (a, b) = (node("tr-away-a"), node("tr-away-b"));
+    let first = AtomicUsize::new(0);
+    let trouble: Trouble = Arc::new(move |m, path| {
+        (m == "PUT" && path.ends_with("/3") && first.fetch_add(1, SeqCst) == 0).then_some(false)
+    });
+    declare(&b, &a, Some(trouble)).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    let had = copy_of(&b, "hoard", &hash).held_bitfield();
+    b.store.lock().unwrap().age_transfers(2 * 24 * 3600);
+    crate::transfer::tidy(&b);
+    let t = copy_of(&b, "hoard", &hash);
+    assert!(t.is_paused.load(SeqCst) && !t.is_moving());
+    assert_eq!(t.held_bitfield(), had);
+    assert!(b.dir.join("films/a.mkv").exists());
+    run_all_once(&a).await;
+    assert_eq!(job(&a, &v).state, "done");
+    assert!(t.is_whole() && !t.is_paused.load(SeqCst));
+}
+
+/// A transfer that is over is forgotten in the end, and what it brought is
+/// still told apart from what this node moved.
+#[tokio::test]
+async fn old_transfers_are_purged_and_the_totals_stay_right() {
+    let (a, b) = (node("tr-purge-a"), node("tr-purge-b"));
+    declare(&b, &a, None).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    age(&a, "hoard", &hash);
+    let v = send(&a, &hash, "hoard", "remove", "direct").await;
+    run_all_once(&a).await;
+    let id = id_of(&a, &v);
+    let known = || b.store.lock().unwrap().transfer(&id, "in").unwrap();
+    crate::transfer::tidy(&b);
+    assert_eq!(known().unwrap().state, "done");
+    b.store.lock().unwrap().age_transfers(31 * 24 * 3600);
+    crate::transfer::tidy(&b);
+    assert_eq!(known(), None);
+    let brought = || b.store.lock().unwrap().brought_in();
+    assert_eq!(brought(), ((300 * GIB) as i64, (100 * GIB) as i64));
+    let (_, read) = call(&b, "GET", "/api/stats/baseline", serde_json::json!({})).await;
+    assert_eq!(read["baseline_uploaded"], 0);
+    remove_one_torrent(&b, &hash, &["hoard".into()], "hoard", true).unwrap();
+    assert_eq!((brought(), all_time(&b)), ((0, 0), (0, 0)));
 }

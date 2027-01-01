@@ -118,7 +118,19 @@ restart.
 change is needed in the fast move, where the limit is 6 hours in total today
 (`HANDOFF_WAIT_SECS`).
 
-**Cancel.** Possible until the commit. B deletes what it received. After it, only
+**What B received is never the last copy to go.** When a move fails or is
+cancelled, A says which pieces its disk still has, and B deletes what it
+received only if all of it is among them. If A's copy was removed, lost its
+files or cannot be read, or A does not answer, B keeps what arrived: stopped,
+and free to be started or removed. The same when nobody sends anything for a
+day; the move goes on from there if A comes back.
+
+**Torrent removed meanwhile.** Removed on B while it arrives, the move fails and
+A goes on. Removed on A once B was told to commit, B gets the last record A kept
+and takes over. A torrent added again is a new copy: the old move never
+touches it.
+
+**Cancel.** Possible until the commit, as above. After it, only
 B can say where the torrent is, so a cancel is refused; `?force=1` is for a B that
 will never answer again, and starts A's copy.
 
@@ -245,7 +257,10 @@ On the receiving node, with its API key:
 | `PUT /api/transfers/:id/pieces/:index` | One piece, checked on arrival |
 | `POST /api/transfers/:id/commit` | The final record. Safe to repeat |
 | `POST /api/transfers/:id/history` | The record of a fast move, added to what B did |
-| `DELETE /api/transfers/:id` | Cancel before the commit |
+| `DELETE /api/transfers/:id` | Cancel before the commit, saying which pieces A still has |
+
+B remembers a transfer for 30 days after its end, so that A can still ask.
+What the torrents brought is kept apart, for as long as they are here.
 
 For a fetch, the asking node does steps 1, 2 and 4 on itself. The source node
 needs routes to read a piece, freeze the copy, thaw it and release it
@@ -291,6 +306,8 @@ With two real instances and a tracker that records what it receives:
   selection
 - a move that still progresses after 6 hours is not stopped
 - a damaged piece is refused and sent again
+- a torrent removed on either side, at any step, takes no other copy with it
+- a source without its files never makes the other node delete what it received
 
 ## Not in scope
 

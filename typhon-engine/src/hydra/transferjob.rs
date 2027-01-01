@@ -19,7 +19,7 @@ use futures::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use typhon_engine::torrent::meta::{TorrentMeta, TorrentState};
@@ -105,6 +105,9 @@ struct Run<'a> {
     moves: bool,
     pull: bool,
     phase: String,
+    /// A piece of the copy it comes from could not be read: that disk is no
+    /// reason to delete what has arrived.
+    unreadable: AtomicBool,
 }
 
 impl<'a> Run<'a> {
@@ -125,6 +128,7 @@ impl<'a> Run<'a> {
             moves: s("then") == "remove",
             pull,
             phase: s("phase"),
+            unreadable: AtomicBool::new(false),
         }
     }
 
@@ -180,7 +184,7 @@ impl<'a> Run<'a> {
         let one = &one;
         // After a failure no more are started, and those on their way land:
         // what has arrived need not be sent again.
-        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let stopped = AtomicBool::new(false);
         let todo = todo.iter().copied();
         let mut sent = futures::stream::iter(todo.take_while(|_| !stopped.load(Relaxed)))
             .map(|i| async move { one(i).await.map(|()| i) })
@@ -227,6 +231,11 @@ impl<'a> Run<'a> {
         if told && self.taken_there(&wire).await? {
             return self.clean_up().await;
         }
+        if told {
+            if let Some(record) = transfer::last_record(self.state, &self.id) {
+                return self.commit_without_source(&wire, &record).await;
+            }
+        }
         let t = crate::api::find_copy(self.state, &self.here, &self.job.info_hash)
             .ok_or_else(|| failed("the torrent is no longer in the engine it was to leave"))?;
         if t.is_being_checked() {
@@ -257,7 +266,8 @@ impl<'a> Run<'a> {
         // the last pieces and one answer take.
         // Told once, it stays told: a commit that is slow there may still go
         // through, so nothing here may take the phase back.
-        let job = (!told).then_some(self.job.id.as_str());
+        let phase = if told { "committing" } else { "frozen" };
+        let job = Some((self.job.id.as_str(), phase));
         let record = transfer::freeze(self.state, &self.id, &self.here, &self.job.info_hash, job)
             .await
             .map_err(|r| match r.0.as_u16() {
@@ -267,6 +277,28 @@ impl<'a> Run<'a> {
         self.push_pieces(&wire, &t, held).await?;
         self.advance("committing")?;
         self.commit_there(&wire, &record).await?;
+        self.clean_up().await
+    }
+
+    /// The copy here was removed when the node had been told to take over. With
+    /// all of its pieces there, its last record is all that is missing.
+    async fn commit_without_source(&self, wire: &Wire, record: &Record) -> Result<(), Stop> {
+        let (status, v) = wire
+            .json(Method::GET, &format!("/api/transfers/{}", self.id), None)
+            .await
+            .map_err(Stop::Later)?;
+        if status == 200 && v["checking"] == true {
+            return Err(later("the node is checking the files it found"));
+        }
+        if status == 200 && v["state"] == "receiving" {
+            let unhex = |s: &str| crate::nodes::unhex(s).unwrap_or_default();
+            let there = unhex(v["pieces"].as_str().unwrap_or_default());
+            let lacks = transfer::lacking(&unhex(&record.pieces), &there);
+            if lacks.iter().any(|b| *b != 0) {
+                return Err(failed("the torrent was removed before all of it had gone"));
+            }
+        }
+        self.commit_there(wire, record).await?;
         self.clean_up().await
     }
 
@@ -290,7 +322,10 @@ impl<'a> Run<'a> {
         self.copy(&t.meta, &todo, held, |i| async move {
             let path = format!("/api/transfers/{}/pieces/{i}", self.id);
             for left in (0..PIECE_TRIES).rev() {
-                let data = transfer::read_piece(t, i).await.map_err(Stop::Failed)?;
+                let data = transfer::read_piece(t, i).await.map_err(|why| {
+                    self.unreadable.store(true, Relaxed);
+                    Stop::Failed(why)
+                })?;
                 let (status, v) = wire.put(&path, data).await.map_err(Stop::Later)?;
                 match status {
                     200 => return Ok(()),
@@ -418,6 +453,7 @@ impl<'a> Run<'a> {
                 let path = self.source(&format!("/pieces/{i}"));
                 let (status, data) = wire.get(&path, max).await.map_err(Stop::Later)?;
                 if status != 200 {
+                    self.unreadable.fetch_or(status == 422, Relaxed);
                     let v = serde_json::from_slice(&data).unwrap_or_default();
                     return Err(of_status(status, &v));
                 }
@@ -449,49 +485,82 @@ impl<'a> Run<'a> {
 
     // -- stopping short -------------------------------------------------------
 
-    /// Undo what can be: what the other side received goes, and the copy that
-    /// was to move runs again. `sure`: only once the node says it gave the
-    /// transfer up. Whether it is undone.
-    async fn back_out(&self, sure: bool) -> bool {
+    /// Undo what can be: what was received goes, unless it may be the last copy
+    /// (`transfer::give_up`), and the copy that was to move runs again. `sure`:
+    /// only once the node says it gave the transfer up. `None`: not undone;
+    /// otherwise whether what was received stays.
+    async fn back_out(&self, sure: bool) -> Option<bool> {
         if self.pull {
-            let mut thawed = !self.moves;
-            if let Ok(wire) = self.wire() {
-                let path = self.source("/thaw");
-                thawed = thawed || self.try_hard(|| wire.json(Method::POST, &path, None)).await;
-            }
-            if sure && !thawed {
-                return false;
-            }
-            if !thawed {
-                tracing::warn!(hash = %self.job.info_hash, node = %self.node, "the node cannot be told that the move was cancelled: its copy may still be stopped there");
-            }
-            let (state, id) = (self.state.clone(), self.id.clone());
-            let r = tokio::task::spawn_blocking(move || transfer::cancel(&state, &id)).await;
-            if let Ok(Err(e)) = r {
-                tracing::warn!(hash = %self.job.info_hash, why = %e.1, "a cancelled transfer was not taken out");
-            }
-            return true;
+            return self.back_out_pull(sure).await;
         }
+        let still = self.still_here().await;
         let path = format!("/api/transfers/{}", self.id);
+        let body = json!({"held": transfer::hex(&still)});
         // Should it never hear of this, the node gives the transfer up in a day.
         let given_up = match self.wire() {
             Ok(wire) => {
-                self.try_hard(|| wire.json(Method::DELETE, &path, None))
+                self.try_hard(|| wire.json(Method::DELETE, &path, Some(&body)))
                     .await
             }
-            Err(_) => false,
+            Err(_) => None,
         };
-        if sure && !given_up {
-            return false;
+        if sure && given_up.is_none() {
+            return None;
         }
         if let Err(why) = transfer::thaw(self.state, &self.id).await {
             tracing::error!(hash = %self.job.info_hash, why = %why, "a torrent that was to move could not be started again");
         }
-        true
+        Some(given_up.map_or(still.is_empty(), |v| v["status"] == "left"))
     }
 
-    /// Whether the node said yes, asked a few times.
-    async fn try_hard<F, Fut>(&self, call: F) -> bool
+    async fn back_out_pull(&self, sure: bool) -> Option<bool> {
+        let (mut thawed, mut still) = (!self.moves, Vec::new());
+        if let Ok(wire) = self.wire() {
+            let path = self.source("/thaw");
+            thawed = thawed
+                || self
+                    .try_hard(|| wire.json(Method::POST, &path, None))
+                    .await
+                    .is_some();
+            let path = self.source("") + "&held=1";
+            if !self.unreadable.load(Relaxed) {
+                let v = self.try_hard(|| wire.json(Method::GET, &path, None)).await;
+                still = v
+                    .and_then(|v| crate::nodes::unhex(v["held"].as_str()?))
+                    .unwrap_or_default();
+            }
+        }
+        if sure && !thawed {
+            return None;
+        }
+        if !thawed {
+            tracing::warn!(hash = %self.job.info_hash, node = %self.node, "the node cannot be told that the move was cancelled: its copy may still be stopped there");
+        }
+        let (state, id) = (self.state.clone(), self.id.clone());
+        let r = tokio::task::spawn_blocking(move || transfer::give_up(&state, &id, &still)).await;
+        match r {
+            Ok(Ok(left)) => Some(left),
+            Ok(Err(e)) => {
+                tracing::warn!(hash = %self.job.info_hash, why = %e.1, "a cancelled transfer was not taken out");
+                Some(true)
+            }
+            Err(_) => Some(true),
+        }
+    }
+
+    /// The pieces the copy here still has on its disk.
+    async fn still_here(&self) -> Vec<u8> {
+        let t = crate::api::find_copy(self.state, &self.here, &self.job.info_hash);
+        match t.filter(|_| !self.unreadable.load(Relaxed)) {
+            Some(t) => tokio::task::spawn_blocking(move || transfer::still_held(&t))
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// What the node answers once it says yes, asked a few times.
+    async fn try_hard<F, Fut>(&self, call: F) -> Option<Value>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<(u16, Value), String>>,
@@ -499,11 +568,11 @@ impl<'a> Run<'a> {
         for pause in [0, 1, 3] {
             tokio::time::sleep(Duration::from_secs(pause)).await;
             match call().await {
-                Ok((status, _)) if status < 500 => return status == 200,
+                Ok((status, v)) if status < 500 => return (status == 200).then_some(v),
                 _ => {}
             }
         }
-        false
+        None
     }
 }
 
@@ -702,7 +771,10 @@ pub async fn pull(
             "pull": true, "node": node.name, "engine": here, "from_engine": from_engine,
             "then": then, "id": request.id, "target": here,
         }),
-    )?;
+    )
+    .inspect_err(|_| {
+        let _ = transfer::cancel(state, &request.id);
+    })?;
     Ok(json!({
         "status": "ok", "mode": "direct", "info_hash": hash, "name": t.meta.name,
         "engine": here, "from": node.name, "then": then, "job": job,
@@ -850,20 +922,20 @@ pub(crate) async fn run_one(state: &AppState, job: &Job) {
         store.job(&job.id)
     };
     let Some(now) = now else { return };
+    if now.state != "waiting" {
+        // Whoever cancelled it backed out, perhaps before this run last had the
+        // node expect the torrent, or stop its copy.
+        run.back_out(false).await;
+        return;
+    }
     let p: Value = serde_json::from_str(&now.params).unwrap_or_default();
     let told = matches!(p["phase"].as_str(), Some("committing" | "cleanup"));
     // Pulled, the commit is this node's own: what it holds is the verdict.
     let told = told
         && !(run.pull && transfer::status(state, &run.id).is_ok_and(|v| v["state"] == "receiving"));
     let (why, over) = match stop {
-        // Whoever cancelled it backed out, perhaps before this run had the node
-        // stop its copy.
-        Stop::Cancelled => {
-            if run.pull && run.moves {
-                run.back_out(false).await;
-            }
-            return;
-        }
+        // Still waiting, so the copy went: the next run says so.
+        Stop::Cancelled => return,
         Stop::Failed(why) => (why, true),
         Stop::Later(why) => {
             if why == crate::nodes::UNREACHABLE {
@@ -876,8 +948,13 @@ pub(crate) async fn run_one(state: &AppState, job: &Job) {
     };
     if over {
         // Told to take over, it has to say that it did not.
-        if run.back_out(told || (run.pull && run.moves)).await {
-            end(&run, &format!("{why}; the torrent stays where it was"));
+        if let Some(left) = run.back_out(told || (run.pull && run.moves)).await {
+            let now = match (left, run.pull) {
+                (false, _) => "the torrent stays where it was",
+                (true, false) => "what the node received stays there, stopped",
+                (true, true) => "what arrived stays here, stopped",
+            };
+            end(&run, &format!("{why}; {now}"));
             return;
         }
     }

@@ -260,6 +260,13 @@ impl Refused {
     fn conflict(why: impl Into<String>) -> Self {
         Refused(StatusCode::CONFLICT, why.into())
     }
+    /// Somebody took the torrent out: nothing to send again.
+    fn removed() -> Self {
+        Refused(
+            StatusCode::GONE,
+            "the torrent was removed on the receiving node while it arrived".into(),
+        )
+    }
     fn gone() -> Self {
         Refused(
             StatusCode::NOT_FOUND,
@@ -331,11 +338,15 @@ pub async fn prepare(state: &AppState, req: &Request, blob: &[u8]) -> Result<Val
     let known = store(state)
         .transfer(&req.id, "in")
         .map_err(Refused::inside)?
-        // Given up as abandoned while the other side was busy elsewhere.
         .filter(|row| row.state != "cancelled");
     match &known {
         Some(row) if row.info_hash != hash => {
             return Err(Refused::conflict("this transfer id is another torrent's"))
+        }
+        Some(row) if row.state == "removed" => return Err(Refused::removed()),
+        Some(row) if row.state == "left" => {
+            take_up(state, row)?;
+            return status(state, &req.id);
         }
         Some(row) if row.state != "preparing" => return status(state, &req.id),
         Some(_) => {}
@@ -425,6 +436,30 @@ pub async fn prepare(state: &AppState, req: &Request, blob: &[u8]) -> Result<Val
         .map_err(Refused::inside)?;
     tracing::info!(hash = %hash, engine = %engine, "receiving a torrent from another node");
     status(state, &req.id)
+}
+
+/// Go on with a transfer given up here while the other node was away.
+fn take_up(state: &AppState, row: &Transfer) -> Result<(), Refused> {
+    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+    let (Some(t), Some(e)) = (held_torrent(state, row), state.engines.get(&row.engine)) else {
+        return Err(Refused::removed());
+    };
+    e.manager.set_moving(&t.info_hash, true);
+    if !t.is_paused.load(Ordering::Relaxed) {
+        e.manager.set_moving(&t.info_hash, false);
+        return Err(Refused::conflict(
+            "the torrent was started on the receiving node since: stop it there to go on",
+        ));
+    }
+    if received(row).seed_only {
+        e.manager
+            .set_seed_only(&t.info_hash, false)
+            .map_err(Refused::inside)?;
+    }
+    store(state)
+        .move_transfer(&row.id, "left", "receiving")
+        .map(|_| ())
+        .map_err(Refused::inside)
 }
 
 async fn target_engine(
@@ -533,12 +568,47 @@ pub fn bytes_of(meta: &TorrentMeta, pieces: &[u32]) -> u64 {
     pieces.iter().map(|&i| meta.piece_size(i) as u64).sum()
 }
 
+/// The pieces of a copy that are on its disk, as far as the length of its files
+/// tells. Empty while it is being checked: nobody knows yet.
+pub fn still_held(t: &TorrentState) -> Vec<u8> {
+    if t.is_being_checked() {
+        return Vec::new();
+    }
+    let mut field = t.held_bitfield();
+    let (root, size) = (t.save_path.read().clone(), t.meta.piece_length as u64);
+    let bit = |i: u64| (i as usize / 8, 0x80u8 >> (i % 8));
+    for (i, f) in t
+        .meta
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.length > 0)
+    {
+        let end = f.offset + f.length;
+        let pieces = f.offset / size..=(end - 1) / size;
+        let held = |p: &u64| field.get(bit(*p).0).is_some_and(|b| b & bit(*p).1 != 0);
+        let Some(last) = pieces.clone().rev().find(held) else {
+            continue;
+        };
+        let needed = ((last + 1) * size).min(end) - f.offset;
+        let there = std::fs::metadata(t.meta.disk_path(&root, i));
+        if !there.is_ok_and(|m| m.is_file() && m.len() >= needed) {
+            for (byte, mask) in pieces.map(bit) {
+                if let Some(b) = field.get_mut(byte) {
+                    *b &= !mask;
+                }
+            }
+        }
+    }
+    field
+}
+
 /// Where a transfer to this node is.
 pub fn status(state: &AppState, id: &str) -> Result<Value, Refused> {
     let row = store(state)
         .transfer(id, "in")
         .map_err(Refused::inside)?
-        .filter(|r| r.state != "cancelled")
+        .filter(|r| !matches!(r.state.as_str(), "cancelled" | "left" | "removed"))
         .ok_or_else(Refused::gone)?;
     let mut v = json!({
         "version": VERSION, "id": row.id, "state": row.state,
@@ -830,40 +900,81 @@ fn finish(state: &AppState, row: &Transfer) -> Result<(), String> {
     Ok(())
 }
 
-/// Give up a transfer that was not committed, with what it received.
+/// Take out a transfer that was not committed, with what it received.
 pub fn cancel(state: &AppState, id: &str) -> Result<(), Refused> {
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(row) = store(state).transfer(id, "in").map_err(Refused::inside)? else {
+    match open_row(state, id)? {
+        Some(row) => take_out(state, &row),
+        None => Ok(()),
+    }
+}
+
+/// Give up a transfer that was not committed. What it received goes only when
+/// the node it comes from still has all of it (`still`, a list of pieces):
+/// what is here may be the last copy. Otherwise it stays, stopped and free.
+/// Whether it does.
+pub fn give_up(state: &AppState, id: &str, still: &[u8]) -> Result<bool, Refused> {
+    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(row) = open_row(state, id)? else {
+        let row = store(state).transfer(id, "in").map_err(Refused::inside)?;
+        return Ok(row.is_some_and(|r| r.state == "left"));
+    };
+    let last = held_torrent(state, &row).filter(|t| {
+        t.is_moving()
+            && (t.is_being_checked() || lacking(&t.held_bitfield(), still).iter().any(|b| *b != 0))
+    });
+    let Some(t) = last else {
+        return take_out(state, &row).map(|()| false);
+    };
+    store(state)
+        .move_transfer(id, &row.state, "left")
+        .map_err(Refused::inside)?;
+    if let Some(e) = state.engines.get(&row.engine) {
+        if received(&row).seed_only {
+            let _ = e.manager.set_seed_only(&t.info_hash, true);
+        }
+        if let Err(why) = e.manager.persist_now(&t.info_hash) {
+            tracing::warn!(hash = %row.info_hash, why = %why, "what arrived of a torrent is not written down yet");
+        }
+        e.manager.set_moving(&t.info_hash, false);
+    }
+    tracing::info!(hash = %row.info_hash, "a transfer was given up: what arrived stays, stopped");
+    Ok(true)
+}
+
+/// A transfer that can still be given up; `None` when it was, or never came.
+fn open_row(state: &AppState, id: &str) -> Result<Option<Transfer>, Refused> {
+    let row = store(state).transfer(id, "in").map_err(Refused::inside)?;
+    let Some(row) = row else { return Ok(None) };
+    match row.state.as_str() {
+        "receiving" | "preparing" => Ok(Some(row)),
+        "cancelled" | "left" | "removed" => Ok(None),
+        _ => Err(Refused::conflict(
+            "the torrent is this node's already: remove it here",
+        )),
+    }
+}
+
+fn take_out(state: &AppState, row: &Transfer) -> Result<(), Refused> {
+    store(state)
+        .move_transfer(&row.id, &row.state, "cancelled")
+        .map_err(Refused::inside)?;
+    let kept = received(row);
+    let Some(t) = held_torrent(state, row).filter(|t| t.is_moving() && !kept.running) else {
         return Ok(());
     };
-    match row.state.as_str() {
-        "cancelled" => return Ok(()),
-        "receiving" | "preparing" => {}
-        _ => {
-            return Err(Refused::conflict(
-                "the torrent is this node's already: remove it here",
-            ))
-        }
+    let removed = crate::api::remove_one_torrent(
+        state,
+        &row.info_hash,
+        std::slice::from_ref(&row.engine),
+        &row.engine,
+        !kept.found_files,
+    );
+    // Also when it could not go: nothing else would let go of it.
+    if let Some(e) = state.engines.get(&row.engine) {
+        e.manager.set_moving(&t.info_hash, false);
     }
-    store(state)
-        .move_transfer(id, &row.state, "cancelled")
-        .map_err(Refused::inside)?;
-    let kept = received(&row);
-    if let Some(t) = held_torrent(state, &row).filter(|t| t.is_moving() && !kept.running) {
-        let sessions = [row.engine.clone()];
-        crate::api::remove_one_torrent(
-            state,
-            &row.info_hash,
-            &sessions,
-            &row.engine,
-            !kept.found_files,
-        )
-        .map_err(Refused::inside)?;
-        if let Some(e) = state.engines.get(&row.engine) {
-            e.manager.set_moving(&t.info_hash, false);
-        }
-    }
-    Ok(())
+    removed.map(|_| ()).map_err(Refused::inside)
 }
 
 // ---------------------------------------------------------------------------
@@ -879,20 +990,26 @@ static HOLDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Stop a copy and keep it stopped, until `thaw` or its removal. `job`: the one
-/// it is done for, refused when it was cancelled meanwhile.
+/// it is done for, and the phase it is in from here on; refused when it was
+/// cancelled meanwhile.
 pub async fn freeze(
     state: &AppState,
     id: &str,
     engine: &str,
     hash: &str,
-    job: Option<&str>,
+    job: Option<(&str, &str)>,
 ) -> Result<Record, Refused> {
     let t = crate::api::find_copy(state, engine, hash).ok_or_else(Refused::gone)?;
     let e = state.engines.get(engine).ok_or_else(Refused::gone)?;
     {
         let _one = HOLDING.lock().await;
         let store = store(state);
-        let known = store.transfer(id, "out").map_err(Refused::inside)?;
+        let mut known = store.transfer(id, "out").map_err(Refused::inside)?;
+        if known.as_ref().is_some_and(|r| r.state == "removed") {
+            // That copy is gone; this one was added since.
+            store.drop_transfer(id, "out").map_err(Refused::inside)?;
+            known = None;
+        }
         if known.is_none() {
             if t.held_for_proof() || t.is_being_checked() {
                 return Err(Refused::conflict("the torrent is being checked or moved"));
@@ -901,7 +1018,7 @@ pub async fn freeze(
                 return Err(Refused::conflict("its files are being moved on this node"));
             }
         }
-        if job.is_some_and(|j| !store.advance_waiting_job(j, "frozen")) {
+        if job.is_some_and(|(j, phase)| !store.advance_waiting_job(j, phase)) {
             return Err(Refused::gone());
         }
         if known.is_none() {
@@ -915,7 +1032,7 @@ pub async fn freeze(
                     info_hash: hash.into(),
                     engine: engine.into(),
                     state: "frozen".into(),
-                    params: json!({"was_paused": was_paused, "job": job}).to_string(),
+                    params: json!({"was_paused": was_paused, "job": job.map(|j| j.0)}).to_string(),
                     record: String::new(),
                     updated_at: 0,
                 })
@@ -948,7 +1065,17 @@ pub async fn freeze(
         .map_err(Refused::inside)?;
     let mut record = Record::of(state, engine, &t).map_err(Refused::inside)?;
     record.paused = was_paused(state, id);
+    store(state)
+        .keep_record(id, &json!(record).to_string())
+        .map_err(Refused::inside)?;
     Ok(record)
+}
+
+/// The record of a copy `freeze` held, when it was removed here since.
+pub fn last_record(state: &AppState, id: &str) -> Option<Record> {
+    let row = store(state).transfer(id, "out").ok().flatten()?;
+    let gone = row.state == "removed" || held_torrent(state, &row).is_none();
+    gone.then(|| serde_json::from_str(&row.record).ok())?
 }
 
 fn was_paused(state: &AppState, id: &str) -> bool {
@@ -964,6 +1091,11 @@ pub async fn thaw(state: &AppState, id: &str) -> Result<(), String> {
         .transfer(id, "out")
         .map_err(|e| e.to_string())?;
     let Some(row) = row else { return Ok(()) };
+    if row.state == "removed" {
+        return store(state)
+            .drop_transfer(id, "out")
+            .map_err(|e| e.to_string());
+    }
     let paused = was_paused(state, id);
     let ih = typhon_engine::torrent::hex_decode(&row.info_hash)?;
     if let Some(e) = state.engines.get(&row.engine) {
@@ -988,6 +1120,13 @@ pub async fn release(state: &AppState, id: &str) -> Result<bool, String> {
         .transfer(id, "out")
         .map_err(|e| e.to_string())?;
     let Some(row) = row else { return Ok(false) };
+    if row.state == "removed" {
+        // Not one added again since.
+        store(state)
+            .drop_transfer(id, "out")
+            .map_err(|e| e.to_string())?;
+        return Ok(false);
+    }
     let st = state.clone();
     let r = row.clone();
     tokio::task::spawn_blocking(move || {
@@ -1058,7 +1197,8 @@ pub fn tidy(state: &AppState) {
             }
         } else if row.updated_at < now() - ABANDONED_SECS {
             tracing::warn!(hash = %row.info_hash, "a node stopped sending this torrent a day ago: given up");
-            let _ = cancel(state, &row.id);
+            // Whether that node still has it, nobody can say.
+            let _ = give_up(state, &row.id, &[]);
         }
     }
 }
@@ -1213,10 +1353,20 @@ async fn delete_one(
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
+    body: String,
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
-    answer(blocking(move || cancel(&state, &id).map(|()| json!({"status": "cancelled"}))).await)
+    // What the other node still has. Without a word of it, nothing.
+    let said: Value = serde_json::from_str(&body).unwrap_or_default();
+    let still = crate::nodes::unhex(said["held"].as_str().unwrap_or_default()).unwrap_or_default();
+    answer(
+        blocking(move || {
+            let left = give_up(&state, &id, &still)?;
+            Ok(json!({"status": if left { "left" } else { "cancelled" }}))
+        })
+        .await,
+    )
 }
 
 /// The copy a `/api/transfer-source` route is about.
@@ -1244,6 +1394,7 @@ fn source(
 }
 
 /// `GET /api/transfer-source/:info_hash?engine=`: its record as it is now.
+/// With `held=1`, the pieces its disk still has instead.
 async fn get_source(
     State(state): State<AppState>,
     Path(hash): Path<String>,
@@ -1252,6 +1403,13 @@ async fn get_source(
 ) -> Response {
     let query = query.unwrap_or_default();
     guard!(state, headers, query);
+    if crate::api::query_param(&query, "held").as_deref() == Some("1") {
+        let t = match source(&state, &hash, &query) {
+            Ok((_, _, t)) => t,
+            Err(e) => return e.into_response(),
+        };
+        return answer(blocking(move || Ok(json!({"held": hex(&still_held(&t))}))).await);
+    }
     answer(source(&state, &hash, &query).and_then(|(engine, _, t)| {
         let record = Record::of(&state, &engine, &t).map_err(Refused::inside)?;
         Ok(json!({"version": VERSION, "checking": t.is_being_checked(), "record": record}))
