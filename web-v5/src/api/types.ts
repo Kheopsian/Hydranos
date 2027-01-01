@@ -141,7 +141,10 @@ export interface Torrent {
   /** Its disk is not mounted. */
   files_absent: boolean;
   torrent_error: boolean;
+  /** The verdict on all its trackers: "dead" once every one of them no longer knows it. */
   tracker_error_class: string;
+  /** What the last tracker that answered said, as the filters count it. Nodes older than this field do not send it. */
+  tracker_message_class?: string;
   tracker_host: string;
   category: string;
   tags: string[] | null;

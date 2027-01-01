@@ -43,6 +43,18 @@ test("a fault the daemon does not recognise is not passed off as idle", () => {
   expect(said({ tracker_error_class: "other", upload_rate: 9 }).mark).toBe("up");
 });
 
+test("one tracker that does not know it is said when nothing moves", () => {
+  const unknown = { tracker_message_class: "dead" };
+  expect(said(unknown)).toEqual({ mark: "error", text: "Unknown to a tracker" });
+  expect(said({ tracker_message_class: "auth" }).text).toBe("Refused by a tracker");
+  expect(said({ ...unknown, upload_rate: 9 }).mark).toBe("up");
+  expect(said({ ...unknown, state: "downloading", progress: 0 }).text).toBe("0.0%, Unknown to a tracker");
+  expect(said({ ...unknown, state: "downloading", progress: 0, download_rate: 9 }).mark).toBe("down");
+  // Every tracker said so: that is the verdict.
+  expect(said({ ...unknown, tracker_error_class: "dead" }).text).toBe("Dead on tracker");
+  expect(said({ tracker_message_class: "throttled" }).mark).toBe("idle");
+});
+
 test("a torrent that is not complete says so", () => {
   expect(said({ state: "stopped", progress: 0.4 }).text).toBe("Stopped, 40.0%");
   expect(said({ state: "queued", progress: 0.4 }).text).toBe("Queued, 40.0%");
