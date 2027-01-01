@@ -919,3 +919,106 @@ async fn a_handoff_waits_for_a_local_move_of_the_same_torrent() {
         assert!(!held_locally(&s, &hash), "{kind}: dropped once proven");
     }
 }
+
+/// Three files of one piece each, `b` not to be downloaded, in the folder
+/// "pack" of `s`'s hoard engine. `b_here`: its data is on the disk too, and the
+/// torrent is held whole.
+fn add_skipping_b(s: &TestState, b_here: bool) -> (String, Vec<u8>) {
+    let content: Vec<u8> = (0..3u8).flat_map(|n| vec![n + 1; 16384]).collect();
+    let mut blob = b"d4:infod5:filesl".to_vec();
+    for name in ["a", "b", "c"] {
+        blob.extend_from_slice(format!("d6:lengthi16384e4:pathl1:{name}ee").as_bytes());
+    }
+    blob.extend_from_slice(b"e4:name4:pack12:piece lengthi16384e6:pieces60:");
+    blob.extend(content.chunks(16384).flat_map(sha1_of));
+    blob.extend_from_slice(b"ee");
+    let pack = s.dir.join("data").join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    for (name, data) in ["a", "b", "c"].iter().zip(content.chunks(16384)) {
+        if *name != "b" || b_here {
+            std::fs::write(pack.join(name), data).unwrap();
+        }
+    }
+    let manager = &s.engines.get("hoard").unwrap().manager;
+    let source = blob.clone();
+    manager.set_blob_source(std::sync::Arc::new(move |_: &str| Some(source.clone())));
+    let save = s.dir.join("data").display().to_string();
+    let (ih, _) = manager
+        .add_torrent_bytes(&blob, &save, true, b_here)
+        .unwrap();
+    manager
+        .update_download_order(&ih, |o| o.set_file_priority(1, 3, 0))
+        .unwrap();
+    (typhon_engine::torrent::hex_encode(&ih), content)
+}
+
+/// A torrent with a file left out moves once the node has the others: only
+/// their pieces are asked for.
+#[tokio::test]
+async fn a_move_of_a_torrent_that_skips_a_file_ends_with_the_others() {
+    let s = st("handoff-partial");
+    let (hash, mut theirs) = add_skipping_b(&s, false);
+    theirs[16384..32768].fill(0);
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, Prover::Honest(theirs)).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+    assert_eq!(handoff_watch_once(&s.state).await, 1);
+    assert_eq!(s.store.lock().unwrap().job(&id).unwrap().state, "done");
+    assert!(!held_locally(&s, &hash));
+}
+
+/// ⭐ A skipped file that is here all the same would go with the local copy, and
+/// the node does not have it: the move is refused, or ends without deleting.
+#[tokio::test]
+async fn a_move_never_deletes_a_skipped_file_the_node_does_not_get() {
+    let s = st("handoff-partial-held");
+    let (hash, content) = add_skipping_b(&s, true);
+    let node = node_with_vpn1_proving(hash.clone(), 1.0, Prover::Honest(content)).await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    s.store
+        .lock()
+        .unwrap()
+        .insert_torrent(&hash, "hoard", b"d4:infodee", "", "", 0.0, true, "")
+        .unwrap();
+    let asked = serde_json::json!({
+        "info_hash": hash, "from": "192.0.2.1:1", "engine": "vpn1", "then": "remove"
+    });
+    let resp = super::post_node_handoff(
+        State(s.state.clone()),
+        Path("seedbox".into()),
+        RawQuery(None),
+        keyed(KEY),
+        asked.to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let why = body_json(resp).await["error"].to_string();
+    assert!(why.contains("b is set not to be downloaded"), "{why}");
+
+    // Skipped once the move was under way.
+    let id = wait_job(&s, &hash, "seedbox", "vpn1", far_future());
+    assert_eq!(handoff_watch_once(&s.state).await, 0);
+    assert_eq!(s.store.lock().unwrap().job(&id).unwrap().state, "failed");
+    assert!(s.dir.join("data").join("pack").join("b").exists());
+}
+
+/// ⭐ "100 %" is of the files the node downloads: one that leaves out a file
+/// wanted here has not got it all.
+#[tokio::test]
+async fn a_node_that_skips_a_file_wanted_here_has_no_full_copy() {
+    let s = st("handoff-partial-theirs");
+    let (hash, _) = add_skipping_b(&s, false);
+    let node = serve(axum::Router::new().route(
+        "/api/torrents/:hash/download-order",
+        axum::routing::get(|| async {
+            Json(serde_json::json!({"copies": [{"file_priorities": [1, 0, 0]}]}))
+        }),
+    ))
+    .await;
+    declare(&s, "seedbox", &node.url, NODE_KEY);
+    let node = s.store.lock().unwrap().node("seedbox").unwrap().unwrap();
+    match prove_remote_copy(&s.state, &node, &hash).await {
+        HandoffProof::Retry(why, _) => assert!(why.contains("does not download c"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}

@@ -4552,6 +4552,21 @@ impl Store {
         Ok(rows)
     }
 
+    /// The tags of one copy, and whether it is pinned.
+    pub fn tags_and_pin(&self, info_hash: &str, session: &str) -> (Vec<String>, bool) {
+        self.conn
+            .query_row(
+                "SELECT tags, pinned FROM torrents WHERE info_hash = ?1 AND session = ?2",
+                [info_hash, session],
+                |r| {
+                    let tags: String = r.get(0)?;
+                    let tags = tags.split(',').map(str::trim).filter(|t| !t.is_empty());
+                    Ok((tags.map(String::from).collect(), r.get::<_, i64>(1)? != 0))
+                },
+            )
+            .unwrap_or_default()
+    }
+
     /// Every registered tag name, sorted.
     ///
     /// The registry, not the torrents: a tag the user created and has not

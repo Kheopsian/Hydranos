@@ -728,13 +728,25 @@ fn cancelled(job: &Shared) -> bool {
 }
 
 /// One `/api` request through the real router, carrying the node's own key.
-struct Caller {
+pub(crate) struct Caller {
     router: Router,
     key: String,
 }
 
 impl Caller {
-    async fn call(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(crate) fn new(state: &AppState) -> Self {
+        Caller {
+            router: crate::api::router(state.clone()),
+            key: state.cfg().daemon.api_key.clone(),
+        }
+    }
+
+    pub(crate) async fn call(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         use tower::ServiceExt;
         let mut req = axum::http::Request::builder()
             .method(method)
@@ -1479,10 +1491,7 @@ async fn set_based(state: &AppState, _c: &Caller, job: &Shared, edit: SetEdit, t
 }
 
 async fn run(state: AppState, job: Shared, action: Action, targets: Vec<Target>) {
-    let caller = Caller {
-        router: crate::api::router(state.clone()),
-        key: state.cfg().daemon.api_key.clone(),
-    };
+    let caller = Caller::new(&state);
     match SetEdit::of(&action) {
         Some(edit) => set_based(&state, &caller, &job, edit, &targets).await,
         None => {
