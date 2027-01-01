@@ -164,6 +164,8 @@ export interface Torrent {
   seeding_time?: number;
   swarm_seeds?: number;
   swarm_leechers?: number;
+  /** A tracker has said how many they are. */
+  swarm_counted?: boolean;
   /** The names of its files on the disk, their own included, and those out of the library. Hoard only, once they were looked at. */
   link_count?: number;
   external_links?: number;

@@ -44,3 +44,12 @@ test("the hardlinks of a file do not count the file itself", () => {
   expect([links(0), links(1), links(3)]).toEqual(["0", "0", "2"]);
   expect(cell("links", {})).toBe("–");
 });
+
+test("a swarm no tracker counted is not a swarm of 0", () => {
+  for (const id of ["swarm_seeds", "swarm_leechers"] as const) {
+    expect(cell(id, { [id]: 0, swarm_counted: false })).toBe("–");
+    expect(cell(id, { [id]: 0, swarm_counted: true })).toBe("0");
+    // An older node does not say.
+    expect(cell(id, { [id]: 7 })).toBe("7");
+  }
+});

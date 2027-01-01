@@ -47,6 +47,8 @@ export const NAME: Column = {
 };
 /** The links of a torrent that was not looked at yet are not known. */
 const links = (row: Torrent, n: number | undefined) => (row.links_checked_at ? count(n) : NONE);
+/** A 0 no tracker gave is not a count. An older node may not say who gave it. */
+const swarm = (row: Torrent, n: number | undefined) => (row.swarm_counted === false ? NONE : count(n));
 
 const COLUMNS: Readonly<Record<ColumnId, Column>> = {
   size: { label: "torrent.size", sort: "total_size", width: 6, class: END, cell: (row) => bytes(row.total_size) },
@@ -81,8 +83,8 @@ const COLUMNS: Readonly<Record<ColumnId, Column>> = {
   downloaded: { label: "panel.downloaded", sort: "total_download", width: 8, class: END, cell: (row) => bytes(row.total_download) },
   completed: { label: "torrent.completed", sort: "completed_time", width: 8, class: "tabular-nums", cell: (row) => moment(row.completed_time ?? 0) },
   seeding_time: { label: "limit.seeding_time_limit", sort: "seeding_time", width: 9, class: END, cell: (row) => (row.seeding_time ? uptime(row.seeding_time) : NONE) },
-  swarm_seeds: { label: "torrent.swarm_seeds", width: 9, class: END, cell: (row) => count(row.swarm_seeds) },
-  swarm_leechers: { label: "torrent.swarm_leechers", width: 10, class: END, cell: (row) => count(row.swarm_leechers) },
+  swarm_seeds: { label: "torrent.swarm_seeds", width: 9, class: END, cell: (row) => swarm(row, row.swarm_seeds) },
+  swarm_leechers: { label: "torrent.swarm_leechers", width: 10, class: END, cell: (row) => swarm(row, row.swarm_leechers) },
   folder: { label: "panel.folder", width: 18, cell: (row) => <span title={mask.folder(row.save_path)}>{mask.folder(row.save_path)}</span> },
   links: { label: "torrent.links", sort: "link_count", width: 8, class: END, cell: (row) => links(row, Math.max(0, (row.link_count ?? 0) - 1)) },
   links_outside: { label: "torrent.links_outside", sort: "external_links", width: 11, class: END, cell: (row) => links(row, row.external_links) },
