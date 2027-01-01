@@ -734,3 +734,26 @@ async fn a_duplicate_whose_commit_answer_is_lost_ends_done() {
     }
     assert_eq!(job(&a, &v).state, "done");
 }
+
+/// The other node deletes its copy on this answer.
+#[tokio::test]
+async fn a_history_is_refused_while_pieces_are_missing() {
+    let (a, b) = (node("tr-hist-a"), node("tr-hist-b"));
+    declare(&b, &a, None).await;
+    let hash = seed(&a, "hoard", false, &content()).await;
+    age(&a, "hoard", &hash);
+    let mut part = content();
+    part[PIECE..2 * PIECE].fill(0);
+    seed(&b, "hoard", false, &part).await;
+    let (node, job) = {
+        let store = a.store.lock().unwrap();
+        let id = store.create_waiting_job("handoff", &hash, "{}", 1).unwrap();
+        (store.node("nas").unwrap().unwrap(), store.job(&id).unwrap())
+    };
+    let sent = crate::transferjob::send_past(&a, &node, &job, "hoard", "hoard").await;
+    assert!(
+        sent.as_ref().is_err_and(|e| e.contains("1 pieces")),
+        "{sent:?}"
+    );
+    assert_eq!(copy_of(&b, "hoard", &hash).total_uploaded.load(SeqCst), 0);
+}

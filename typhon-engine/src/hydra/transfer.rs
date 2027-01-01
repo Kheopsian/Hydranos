@@ -24,6 +24,7 @@ use std::sync::Arc;
 use typhon_engine::torrent::handover::{History, PieceRefused, Setup};
 use typhon_engine::torrent::meta::{TorrentMeta, TorrentState};
 use typhon_engine::torrent::piece_picker::DownloadOrder;
+use typhon_engine::torrent::TorrentManager;
 
 /// The version of the routes and of the record. A node with another refuses.
 pub const VERSION: u32 = 1;
@@ -610,26 +611,38 @@ pub fn commit(state: &AppState, id: &str, record: Record) -> Result<Value, Refus
         .get(&row.engine)
         .ok_or_else(Refused::gone)?
         .manager;
-    // On the disk first: the other node deletes its files on this answer. A
-    // piece that did not get there is no longer held afterwards.
-    manager.persist_now(&t.info_hash).map_err(Refused::inside)?;
-    let claimed = crate::nodes::unhex(&record.pieces).unwrap_or_default();
-    let held = t.held_bitfield();
-    let n = t.meta.num_pieces();
-    if claimed.len() != held.len() {
-        return Err(Refused::bad("the list of pieces is not this torrent's"));
-    }
-    let missing: Vec<u8> = claimed.iter().zip(&held).map(|(c, h)| c & !h).collect();
-    let missing = pieces_of(&missing, n).len();
-    if missing > 0 || t.is_being_checked() {
-        return Err(Refused::conflict(format!("{missing} pieces are missing")));
-    }
+    holds_all(manager, &t, &record)?;
     let mut kept = received(&row);
     if record.renames != t.meta.renamed_files() && kept.left_behind.is_empty() {
         kept.left_behind.push("file names".into());
     }
     adopt(state, &row, &record, &kept, &t)?;
     status(state, id)
+}
+
+/// Whether the pieces of the record are on the disk here: the other node
+/// deletes its files on the answer.
+fn holds_all(manager: &TorrentManager, t: &TorrentState, record: &Record) -> Result<(), Refused> {
+    // A piece that does not get to the disk is no longer held afterwards.
+    manager.persist_now(&t.info_hash).map_err(Refused::inside)?;
+    let claimed = crate::nodes::unhex(&record.pieces).unwrap_or_default();
+    let held = t.held_bitfield();
+    if claimed.len() != held.len() {
+        return Err(Refused::bad("the list of pieces is not this torrent's"));
+    }
+    if t.is_being_checked() {
+        return Err(Refused::conflict("the torrent is being checked there"));
+    }
+    match pieces_of(&lacking(&claimed, &held), t.meta.num_pieces()).len() {
+        0 => Ok(()),
+        n => Err(Refused::conflict(format!("{n} pieces are missing"))),
+    }
+}
+
+/// The pieces of `these` that `held` has not.
+pub fn lacking(these: &[u8], held: &[u8]) -> Vec<u8> {
+    let held = held.iter().copied().chain(std::iter::repeat(0));
+    these.iter().zip(held).map(|(c, h)| c & !h).collect()
 }
 
 /// The history of a torrent this node downloaded itself from the swarm: added
@@ -645,41 +658,52 @@ pub fn add_past(
         return Err(Refused::bad("the transfer id must be 32 hex digits"));
     }
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+    // Not in the `match`: the store would stay locked through its arms.
     let known = store(state).transfer(id, "in").map_err(Refused::inside)?;
-    let row = match known {
+    match known {
         Some(row) if row.state == "done" => return status(state, id),
-        Some(row) => row,
-        None => {
-            let found = if engine.is_empty() {
-                crate::api::find_torrent(state, hash).map(|(e, _)| e)
-            } else {
-                crate::api::find_copy(state, engine, hash).map(|_| engine.to_string())
-            };
-            let row = Transfer {
-                id: id.into(),
-                role: "in".into(),
-                info_hash: hash.to_lowercase(),
-                engine: found.ok_or_else(Refused::gone)?,
-                state: "receiving".into(),
-                params: json!(Received {
-                    running: true,
-                    ..Default::default()
-                })
-                .to_string(),
-                record: String::new(),
-                updated_at: 0,
-            };
-            store(state).open_transfer(&row).map_err(Refused::inside)?;
-            row
+        Some(row) if row.state == "adopting" => {
+            finish(state, &row).map_err(Refused::inside)?;
+            return status(state, id);
         }
-    };
-    if row.state == "adopting" {
-        finish(state, &row).map_err(Refused::inside)?;
-        return status(state, id);
+        _ => {}
     }
     let record = record.checked().map_err(Refused::bad)?;
-    let t = held_torrent(state, &row).ok_or_else(Refused::gone)?;
-    adopt(state, &row, &record, &received(&row), &t)?;
+    let found = if engine.is_empty() {
+        crate::api::find_torrent(state, hash)
+    } else {
+        crate::api::find_copy(state, engine, hash).map(|t| (engine.to_string(), t))
+    };
+    let (engine, t) = found.ok_or_else(Refused::gone)?;
+    let manager = &state
+        .engines
+        .get(&engine)
+        .ok_or_else(Refused::gone)?
+        .manager;
+    holds_all(manager, &t, &record)?;
+    let kept = Received {
+        running: true,
+        ..Default::default()
+    };
+    let row = Transfer {
+        id: id.into(),
+        role: "in".into(),
+        info_hash: hash.to_lowercase(),
+        engine,
+        state: "receiving".into(),
+        params: json!(kept).to_string(),
+        record: String::new(),
+        updated_at: 0,
+    };
+    {
+        // One cut short before this torrent was adopted starts over.
+        let store = store(state);
+        store
+            .drop_transfer(id, "in")
+            .and_then(|_| store.open_transfer(&row))
+            .map_err(Refused::inside)?;
+    }
+    adopt(state, &row, &record, &kept, &t)?;
     status(state, id)
 }
 

@@ -319,7 +319,7 @@ See [Race Drain, Graduation and Seed Obligations](https://github.com/Kheopsian/H
 | `PUT /api/transfers/:id/pieces/:index` | One piece, kept only if it matches the .torrent (else 422). 503 while files found there are checked. |
 | `POST /api/transfers/:id/commit` | The record. 409 while pieces it claims are missing. Safe to repeat. |
 | `DELETE /api/transfers/:id` | Before the commit: takes the torrent out, with what was received. |
-| `POST /api/transfers/:id/history` | `{"info_hash","engine","record"}`: adds the record's history to a torrent the node downloaded itself. Once per id. |
+| `POST /api/transfers/:id/history` | `{"info_hash","engine","record"}`: adds the record's history to a torrent the node downloaded itself. 409 while pieces it claims are missing. Once per id. |
 | `GET /api/transfer-source/:info_hash?engine=` | For a fetch: the record of a copy here. `/pieces/:index` reads a piece. |
 | `POST /api/transfer-source/:info_hash/{freeze,thaw,release}?engine=&id=` | Stop the copy and give its last record; let it go on; remove it. A copy left stopped by a node that vanished in the middle of a fetch goes on with `thaw`; its `id` is in that node's job. |
 
