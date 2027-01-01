@@ -1129,6 +1129,34 @@ pub async fn add_magnet(
     }
 }
 
+/// The files the node's copies do not download, by their place in the torrent.
+/// A node too old to answer downloads them all.
+pub async fn skipped_files(
+    url: &str,
+    api_key: &str,
+    info_hash: &str,
+) -> Result<std::collections::BTreeSet<usize>, String> {
+    let path = format!("api/torrents/{info_hash}/download-order");
+    let (status, body, _) = forward(url, api_key, reqwest::Method::GET, &path, Vec::new()).await?;
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Default::default());
+    }
+    if !status.is_success() {
+        return Err(error_of(&body, status));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| "the node's download order did not parse".to_string())?;
+    Ok(v["copies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["file_priorities"].as_array())
+        .flat_map(|p| p.iter().enumerate())
+        .filter(|(_, p)| p.as_u64() == Some(0))
+        .map(|(i, _)| i)
+        .collect())
+}
+
 /// How long a move to a node waits for the far side to hold a full copy.
 ///
 /// Six hours: long enough for a large payload over a home link, short enough

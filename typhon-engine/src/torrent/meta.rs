@@ -2203,6 +2203,63 @@ impl TorrentState {
         self.bytes_left()
     }
 
+    /// Per piece, whether a file that is not skipped lies in it. `None` when no
+    /// file is skipped.
+    fn wanted_mask(&self) -> Option<Vec<bool>> {
+        self.with_file_priorities(|prio| {
+            prio.contains(&super::piece_picker::PRIO_SKIP).then(|| {
+                let mut mask = vec![false; self.meta.num_pieces() as usize];
+                for (f, _) in self
+                    .meta
+                    .files
+                    .iter()
+                    .zip(prio)
+                    .filter(|(f, &p)| f.length > 0 && p != super::piece_picker::PRIO_SKIP)
+                {
+                    mask[self.pieces_of(f)].fill(true);
+                }
+                mask
+            })
+        })
+    }
+
+    fn pieces_of(&self, f: &FileEntry) -> std::ops::RangeInclusive<usize> {
+        let len = u64::from(self.meta.piece_length.max(1));
+        (f.offset / len) as usize..=((f.offset + f.length - 1) / len) as usize
+    }
+
+    /// The pieces a copy of the files that are not skipped holds.
+    pub fn wanted_pieces(&self) -> Vec<u32> {
+        let mask = self.wanted_mask();
+        (0..self.meta.num_pieces())
+            .filter(|&i| mask.as_ref().is_none_or(|m| m[i as usize]))
+            .collect()
+    }
+
+    /// A skipped file that is here whole all the same, downloaded before it was
+    /// skipped: a copy of the other files does not have it.
+    pub fn skipped_but_here(&self) -> Option<usize> {
+        let mask = self.wanted_mask()?;
+        let save = self.save_path.read().clone();
+        let whole = self.bytes_left() == 0;
+        let picker = self
+            .picker
+            .get()
+            .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()));
+        self.meta.files.iter().enumerate().position(|(i, f)| {
+            if f.length == 0 || self.pieces_of(f).all(|p| mask[p]) {
+                return false;
+            }
+            match &picker {
+                _ if whole => true,
+                Some(p) => self.pieces_of(f).all(|i| p.has_piece(i as u32)),
+                // Never checked: the size on the disk is all there is to go by.
+                None => std::fs::metadata(self.meta.disk_path(&save, i))
+                    .is_ok_and(|m| m.len() >= f.length),
+            }
+        })
+    }
+
     /// Bytes of the files that are not skipped, `None` when none is.
     pub fn wanted_size(&self) -> Option<u64> {
         self.with_file_priorities(|prio| {
