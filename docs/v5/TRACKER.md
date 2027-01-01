@@ -115,7 +115,7 @@ find something missing.
 | Pieces map | doing | https://github.com/Kheopsian/Hydranos/pull/332 | The daemon gives a count, drawn as a bar |
 | Peers | doing | https://github.com/Kheopsian/Hydranos/pull/332 | |
 | Trackers | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/334 | Announced peer ID still to do |
-| Files | doing | https://github.com/Kheopsian/Hydranos/pull/332 | Priority and recheck of one file |
+| Files | doing | https://github.com/Kheopsian/Hydranos/pull/332, https://github.com/Kheopsian/Hydranos/pull/396 | Priority and recheck of one file. Missing files matched with those on disk under another name, found by size, or by name for a changed copy, with seed only offered |
 | Workflows that apply | doing | https://github.com/Kheopsian/Hydranos/pull/346 | |
 | Race timeline | doing | https://github.com/Kheopsian/Hydranos/pull/339 | In the torrent panel. Not the speed of each peer, nor the list of announces |
 

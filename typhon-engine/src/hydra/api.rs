@@ -12056,7 +12056,7 @@ fn engine_param(query: &str, fallback: &str) -> String {
 /// Used by the routes whose ANSWER differs between copies -- live rates, peers,
 /// progress, trackers and reannounce. Each copy can have its own edited tracker
 /// list, and announces with its own peer_id from its own port.
-fn find_selected(
+pub(crate) fn find_selected(
     state: &AppState,
     query: &str,
     info_hash: &str,
@@ -12084,7 +12084,7 @@ fn find_copy(
         .and_then(|e| e.manager.get(&key))
 }
 
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         Json(serde_json::json!({"error": "torrent not found"})),
@@ -20575,6 +20575,10 @@ fn router_with(state: AppState, extra: Router<AppState>) -> Router {
             get(get_engine_share_limits).post(post_engine_share_limits),
         )
         .route("/api/torrents/:info_hash/files", get(get_torrent_files))
+        .route(
+            "/api/torrents/:info_hash/files/matches",
+            get(crate::filematch::get_file_matches),
+        )
         .route(
             "/api/torrents/:info_hash/files/rename",
             axum::routing::post(post_torrent_file_rename),

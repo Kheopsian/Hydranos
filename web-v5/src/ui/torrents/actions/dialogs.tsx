@@ -8,6 +8,7 @@ import { CopyChoice } from "./copy";
 import { ExportChoice, TorrentFilesDialog } from "./export";
 import { CategoryChoice, TagChoice } from "./labels";
 import { LimitChoice, LimitDialog } from "./limits";
+import { MatchDialog } from "./match";
 import { MoveDialog } from "./move";
 import { RemoveDialog } from "./remove";
 import { AnnounceDialog, TrackerChoice, TrackersDialog } from "./trackers";
@@ -32,6 +33,7 @@ export interface Asking {
     | "limits"
     | "share_limits"
     | "move"
+    | "match"
     | "leave"
     | "remove";
   selection: Selection;
@@ -128,6 +130,8 @@ export function ActionDialogs({ picks, asking }: { picks: TorrentPicks; asking: 
       return <LimitDialog key={about} kind={about} picks={picks} selection={selection} onClose={close} />;
     case "move":
       return <MoveDialog picks={picks} selection={selection} onClose={close} />;
+    case "match":
+      return row && <MatchDialog key="match" row={row} picks={picks} selection={selection} onClose={close} />;
     case "remove":
       return <RemoveDialog picks={picks} selection={selection} onClose={close} />;
   }
