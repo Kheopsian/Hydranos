@@ -125,6 +125,17 @@ files or cannot be read, or A does not answer, B keeps what arrived: stopped,
 and free to be started or removed. The same when nobody sends anything for a
 day; the move goes on from there if A comes back.
 
+**The disk decides, not the memory.** Before B takes over, it checks that the
+files it received are there with their length, and reads a few pieces back, as
+many as the proof of a fast move. If not, the move fails and A goes on. B also
+checks the files when A asks later whether it took over.
+
+**A folder both nodes use.** On a NAS there is one set of files, not two. When B
+found files of the torrent already there, A removes its torrent and keeps the
+files. In a fast move, that is when B reports that it downloaded less than the
+size of the torrent. Files that were only an old copy on B stay on A too: to be
+deleted by hand, which is better than deleting the only ones.
+
 **Torrent removed meanwhile.** Removed on B while it arrives, the move fails and
 A goes on. Removed on A once B was told to commit, B gets the last record A kept
 and takes over. A torrent added again is a new copy: the old move never
@@ -307,6 +318,8 @@ With two real instances and a tracker that records what it receives:
 - a move that still progresses after 6 hours is not stopped
 - a damaged piece is refused and sent again
 - a torrent removed on either side, at any step, takes no other copy with it
+- received files that are gone or damaged never make A delete its own
+- two nodes over the same folder keep the files, direct, fast or fetched
 - a source without its files never makes the other node delete what it received
 
 ## Not in scope

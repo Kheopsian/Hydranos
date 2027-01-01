@@ -315,13 +315,13 @@ See [Race Drain, Graduation and Seed Obligations](https://github.com/Kheopsian/H
 | Route | Purpose |
 |---|---|
 | `POST /api/transfers` | Multipart: `torrent` (the file) and `request` (JSON `{"version":1,"id","category","engine","bytes","tags","order","renames"}`; `id`: 32 hex digits chosen by the sender). Adds it stopped. 409: the node has that torrent; 507: no room. |
-| `GET /api/transfers/:id` | `{"state","info_hash","engine","checking","pieces","left_behind"}`; `state`: `preparing`, `receiving`, `adopting`, `done`; `pieces`: hex bitfield of what it holds. |
+| `GET /api/transfers/:id` | `{"state","info_hash","engine","checking","pieces","left_behind","found_files"}`; `state`: `preparing`, `receiving`, `adopting`, `done`, or `missing` when it was taken over and its files are not on the disk now; `found_files`: files of it were there before, so the sender keeps its own; `pieces`: hex bitfield of what it holds. |
 | `PUT /api/transfers/:id/pieces/:index` | One piece, kept only if it matches the .torrent (else 422). 503 while files found there are checked. |
-| `POST /api/transfers/:id/commit` | The record. 409 while pieces it claims are missing. Safe to repeat. |
+| `POST /api/transfers/:id/commit` | The record. 409 while pieces it claims are missing, 422 when they arrived and are no longer on the disk. Safe to repeat. |
 | `DELETE /api/transfers/:id` | Before the commit: gives the transfer up. Body `{"held"}`, a hex bitfield of the pieces the sender still has on disk: when they cover what was received, the torrent is taken out with it (`"status":"cancelled"`); otherwise, or without a body, it stays here, stopped (`"left"`). |
 | `POST /api/transfers/:id/history` | `{"info_hash","engine","record"}`: adds the record's history to a torrent the node downloaded itself. 409 while pieces it claims are missing. Once per id. |
 | `GET /api/transfer-source/:info_hash?engine=` | For a fetch: the record of a copy here; with `&held=1`, `{"held"}`, the pieces its disk still has. `/pieces/:index` reads a piece. |
-| `POST /api/transfer-source/:info_hash/{freeze,thaw,release}?engine=&id=` | Stop the copy and give its last record; let it go on; remove it. A copy left stopped by a node that vanished in the middle of a fetch goes on with `thaw`; its `id` is in that node's job. |
+| `POST /api/transfer-source/:info_hash/{freeze,thaw,release}?engine=&id=` | Stop the copy and give its last record; let it go on; remove it, with its files unless `&keep_files=1`. A copy left stopped by a node that vanished in the middle of a fetch goes on with `thaw`; its `id` is in that node's job. |
 
 **Which copy** (since 4.16): `"from_engine"` in the body of a `handoff` names the engine here whose copy goes, with its own settings; a move removes that copy and no other. Several engines hold it and none is named → 409 with `"engines"`. Before, the settings of the first copy went and a move removed them all.
 
