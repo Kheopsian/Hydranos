@@ -226,6 +226,39 @@ pub trait PortSink: Send + Sync + 'static {
     fn failed(&self, error: String);
 }
 
+/// What the sink was last told, so that it hears of every change and only of
+/// changes.
+#[derive(Default)]
+struct Told {
+    port: u16,
+    error: String,
+}
+
+impl Told {
+    /// The gateway granted `port`. True when it is a new one. The sink is told
+    /// too when a failure came in between: the same port granted again is what
+    /// ends that failure, and nothing else would clear its error.
+    fn granted(&mut self, port: u16, sink: &dyn PortSink) -> bool {
+        let new = port != self.port;
+        if new || !self.error.is_empty() {
+            self.port = port;
+            self.error.clear();
+            sink.forwarded(port);
+        }
+        new
+    }
+
+    /// No port this time. True when the reason is a new one.
+    fn refused(&mut self, error: String, sink: &dyn PortSink) -> bool {
+        let new = error != self.error;
+        if new {
+            sink.failed(error.clone());
+            self.error = error;
+        }
+        new
+    }
+}
+
 /// Follow a tunnel's forwarded port for the life of the process.
 ///
 /// The engine's announces are held (`set_port_pending`) until the first port
@@ -248,14 +281,13 @@ pub fn spawn_follower(
     manager.set_port_pending(true);
     tracing::info!(engine = %engine, %gateway, device = %device, "wireguard port forward: announces held until the gateway gives a port");
     tokio::spawn(async move {
-        let mut applied: u16 = 0;
+        let mut told = Told::default();
         let mut pending = initial;
-        let mut last_error = String::new();
         loop {
             let granted = match pending.take() {
                 Some(m) => Ok((m, None)),
                 None => {
-                    let (internal, suggested) = renewal_ports(configured_port, applied);
+                    let (internal, suggested) = renewal_ports(configured_port, told.port);
                     map_both(gateway, &device, internal, suggested, ATTEMPTS).await
                 }
             };
@@ -264,7 +296,8 @@ pub fn spawn_follower(
                     if let Some(e) = udp_err {
                         tracing::warn!(engine = %engine, "wireguard port forward: {e}");
                     }
-                    if m.external_port != applied {
+                    let from = told.port;
+                    if told.granted(m.external_port, &*sink) {
                         // ⚠ The listener STAYS on the internal port. NAT-PMP
                         // translates (RFC 6886): the gateway sends public
                         // `external_port` to our `internal` port, and Proton
@@ -273,24 +306,19 @@ pub fn spawn_follower(
                         // listener to the external number (what this did)
                         // left the forwarded port leading nowhere. Only the
                         // ANNOUNCED port changes.
-                        tracing::info!(engine = %engine, from = applied, to = m.external_port,
+                        tracing::info!(engine = %engine, from, to = m.external_port,
                             listening_on = m.internal_port,
                             "wireguard port forward: announcing the forwarded port");
-                        applied = m.external_port;
-                        manager.set_external_port(applied);
+                        manager.set_external_port(m.external_port);
                         manager.set_port_pending(false);
-                        sink.forwarded(applied);
                     }
-                    last_error.clear();
                     renew_interval(m.lifetime)
                 }
                 Err(e) => {
                     // Logged when it changes: a gateway down for an hour is
                     // one line, not 240.
-                    if e != last_error {
+                    if told.refused(e.clone(), &*sink) {
                         tracing::warn!(engine = %engine, error = %e, holding = manager.port_pending(), "wireguard port forward: no port from the gateway");
-                        sink.failed(e.clone());
-                        last_error = e;
                     }
                     VPN_RETRY
                 }
@@ -548,6 +576,40 @@ mod follower_tests {
             45133,
             "the external port must not become the key"
         );
+    }
+
+    /// What the Network tab would show: the port, and why there is none.
+    #[derive(Default)]
+    struct Line(Mutex<(u16, String, usize)>);
+    impl PortSink for Line {
+        fn forwarded(&self, port: u16) {
+            let mut l = self.0.lock().unwrap();
+            *l = (port, String::new(), l.2 + 1);
+        }
+        fn failed(&self, error: String) {
+            let mut l = self.0.lock().unwrap();
+            l.1 = error;
+            l.2 += 1;
+        }
+    }
+
+    /// ⭐ A renewal that fails, then one that gets the SAME port back: the
+    /// error goes, though the port did not change.
+    #[test]
+    fn the_same_port_granted_again_ends_the_error() {
+        let (line, mut told) = (Line::default(), Told::default());
+        let shown = || line.0.lock().unwrap().clone();
+        assert!(told.granted(45133, &line), "the first port is new");
+        assert!(told.refused("no answer".into(), &line));
+        assert_eq!(shown(), (45133, "no answer".into(), 2));
+        assert!(!told.granted(45133, &line), "not a new port to announce");
+        assert_eq!(shown(), (45133, String::new(), 3));
+        // Nothing changed: nothing is said, and the same failure is new again.
+        assert!(!told.granted(45133, &line));
+        assert_eq!(shown().2, 3);
+        assert!(told.refused("no answer".into(), &line));
+        assert!(!told.refused("no answer".into(), &line), "said once");
+        assert_eq!(shown(), (45133, "no answer".into(), 4));
     }
 
     /// ⭐ TCP and UDP are both asked for, the same port, and the grant is read.
