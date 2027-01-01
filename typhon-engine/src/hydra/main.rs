@@ -38,6 +38,7 @@ mod api;
 mod benchdb;
 mod benchsampler;
 mod bootstrap;
+mod carried;
 mod cfgfile;
 mod config;
 mod deadkeys;
