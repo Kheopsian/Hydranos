@@ -2873,6 +2873,9 @@ pub(super) async fn qbit_file_prio(
         &typhon_engine::torrent::hex_encode(&torrent.info_hash),
         "",
     );
+    if prio == 0 && any_in_race(&state, &copies) {
+        return qbit_refuse(StatusCode::CONFLICT, crate::engines::RACE_SKIPS_NO_FILE);
+    }
     let applied = edit_download_order(&state, &copies, |o| {
         for &id in &ids {
             o.set_file_priority(id, n, prio as u8);

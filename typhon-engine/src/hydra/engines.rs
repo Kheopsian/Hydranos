@@ -139,6 +139,19 @@ pub(crate) fn same_swarm_network(a: &Engine, b: &Engine) -> bool {
     a.swarm_network_i2p == b.swarm_network_i2p
 }
 
+/// Why a race engine takes no torrent with skipped files.
+pub(crate) const RACE_SKIPS_NO_FILE: &str =
+    "a race engine downloads the whole torrent: files can only be skipped in a hoard engine";
+
+/// Would `target` have to hold `torrent` with files skipped, which only a hoard
+/// engine does? A race is run for the whole torrent, and its drain counts on it.
+pub(crate) fn refuses_skipped_files(
+    target: &Engine,
+    torrent: &typhon_engine::torrent::meta::TorrentState,
+) -> bool {
+    target.role == "race" && torrent.download_order().skips_files()
+}
+
 pub(crate) fn has_i2p(host: &EngineHost) -> bool {
     host.engines().iter().any(|e| e.swarm_network_i2p)
 }

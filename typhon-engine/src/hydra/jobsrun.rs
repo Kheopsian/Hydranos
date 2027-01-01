@@ -572,6 +572,14 @@ fn graduate(state: &AppState, job: &crate::store::Job) -> Result<(), String> {
         }
         return Err(why.into());
     }
+    // Only before it leaves its source: a move already under way is finished.
+    if src
+        .manager
+        .get(&ih)
+        .is_some_and(|t| crate::engines::refuses_skipped_files(dst, &t))
+    {
+        return Err(crate::engines::RACE_SKIPS_NO_FILE.into());
+    }
     // The metainfo must be reachable before anything moves: the target
     // adopts by reading it from the store.
     let metainfo = {

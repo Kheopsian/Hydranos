@@ -3707,6 +3707,10 @@ pub(crate) fn place_torrent_bytes(
     if engine.network_blocked {
         return Err("engine network is blocked".into());
     }
+    if engine.role == "race" && file_prio.contains(&typhon_engine::torrent::piece_picker::PRIO_SKIP)
+    {
+        return Err(crate::engines::RACE_SKIPS_NO_FILE.into());
+    }
 
     // Refused BEFORE anything is written. The drain cannot win this race:
     // measured on this machine, /race to the pool moves ~520 MB/s while a race
@@ -10303,6 +10307,17 @@ fn queue_data_move_core(
             serde_json::json!({"error": why, "reason": reason, "plan": plan.summary()}),
         ));
     }
+    if let (Some(target), Some(t)) = (
+        to.as_deref().and_then(|to| state.engines.get(to)),
+        find_copy(state, engine, hash),
+    ) {
+        if crate::engines::refuses_skipped_files(target, &t) {
+            return Err((
+                StatusCode::CONFLICT,
+                serde_json::json!({"error": crate::engines::RACE_SKIPS_NO_FILE}),
+            ));
+        }
+    }
     let (hl_files, hl_bytes) = plan.hardlinked();
     if hl_files > 0 && !allow {
         return Err((
@@ -10610,6 +10625,9 @@ fn named_engine_graduation(
         .is_some_and(|source| !crate::engines::same_swarm_network(source, target))
     {
         return Err("I2P and standard engines cannot share a torrent".into());
+    }
+    if crate::engines::refuses_skipped_files(target, &torrent) {
+        return Err(crate::engines::RACE_SKIPS_NO_FILE.into());
     }
     if target.manager.get(&torrent.info_hash).is_some() {
         return Err(format!("engine {to} already holds this torrent"));
@@ -13825,6 +13843,19 @@ fn edit_download_order(
     }
 }
 
+/// Is one of these copies in a race engine, where no file can be skipped?
+fn any_in_race(
+    state: &AppState,
+    copies: &[(
+        String,
+        std::sync::Arc<typhon_engine::torrent::meta::TorrentState>,
+    )],
+) -> bool {
+    copies
+        .iter()
+        .any(|(id, _)| state.engines.get(id).is_some_and(|e| e.role == "race"))
+}
+
 fn download_order_json(
     engine: &str,
     t: &typhon_engine::torrent::meta::TorrentState,
@@ -13928,6 +13959,14 @@ async fn post_torrent_download_order(
     let copies = torrent_copies(&state, &hash, &engine_param(&query, ""));
     if copies.is_empty() {
         return not_found();
+    }
+    if prio == Some(typhon_engine::torrent::piece_picker::PRIO_SKIP) && any_in_race(&state, &copies)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": crate::engines::RACE_SKIPS_NO_FILE})),
+        )
+            .into_response();
     }
     let ids = req.file_ids.unwrap_or_default();
     let n = copies[0].1.meta.files.len();
@@ -17009,6 +17048,9 @@ pub(crate) async fn post_torrent_engine(
     if let (Some(src), Some(dst)) = (state.engines.get(&current), state.engines.get(&target)) {
         if !crate::engines::same_swarm_network(src, dst) {
             return bad_request("I2P and standard engines cannot share a torrent; choose an engine on the same network");
+        }
+        if crate::engines::refuses_skipped_files(dst, &torrent) {
+            return bad_request(crate::engines::RACE_SKIPS_NO_FILE);
         }
     }
 
