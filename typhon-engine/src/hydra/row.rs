@@ -355,6 +355,8 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
         facts.seeding_time_under(i(engine, "seeding_time")).into(),
     );
     row.insert("state".into(), state.into());
+    // Whether a tracker gave the two counts below: a 0 without it is unknown.
+    row.insert("swarm_counted".into(), b(engine, "swarm_counted").into());
     row.insert("swarm_leechers".into(), i(engine, "list_peers").into());
     row.insert("swarm_seeds".into(), i(engine, "list_seeds").into());
     // The DHT's own estimate (BEP 33), beside the tracker figures and never in
@@ -364,7 +366,6 @@ pub fn build(engine: &Value, facts: &StoreFacts, agent: &str) -> Value {
         "dht_swarm_seeds",
         "dht_swarm_leechers",
         "dht_swarm_saturated",
-        "swarm_counted",
     ] {
         if let Some(v) = engine.get(key) {
             row.insert(key.into(), v.clone());
@@ -619,6 +620,7 @@ mod tests {
                 "seed_only",
                 "seeding_time",
                 "state",
+                "swarm_counted",
                 "swarm_leechers",
                 "swarm_seeds",
                 "tags",

@@ -1009,29 +1009,37 @@ async fn the_panel_carries_the_dht_estimate_apart_from_the_tracker_counts() {
     assert_eq!(row["swarm_seeds"], 3);
 }
 
-/// A torrent with no estimate has a row with none of the new keys: a list of
-/// a million of them grows by nothing.
+/// A torrent with no estimate has a row with none of the DHT keys, and it
+/// still says whether a tracker has counted its swarm.
 #[tokio::test]
 async fn a_row_without_an_estimate_carries_no_dht_key() {
     let s = state_from(
         "list-no-dht-keys",
         &format!("[daemon]\napi_key = \"{KEY}\"\n"),
     );
-    let (hash, _t, _peers) = fixture(&s, "hoard", "alpha", "movies", true).await;
-    let rows = get(&s, "/api/hoard/torrents").await;
-    let row = rows
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["info_hash"] == hash.as_str())
-        .expect("the row");
-    let keys: Vec<&String> = row
-        .as_object()
-        .unwrap()
-        .keys()
-        .filter(|k| k.contains("dht_") || *k == "swarm_counted")
-        .collect();
-    assert!(keys.is_empty(), "{keys:?}");
+    let (hash, t, _peers) = fixture(&s, "hoard", "alpha", "movies", true).await;
+    for counted in [false, true] {
+        t.scrape_known
+            .store(counted, std::sync::atomic::Ordering::Relaxed);
+        for uri in ["/api/hoard/torrents", "/api/hoard/page"] {
+            let answer = get(&s, uri).await;
+            let row = answer
+                .as_array()
+                .or_else(|| answer["rows"].as_array())
+                .unwrap()
+                .iter()
+                .find(|r| r["info_hash"] == hash.as_str())
+                .expect("the row");
+            let keys: Vec<&String> = row
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| k.contains("dht_"))
+                .collect();
+            assert!(keys.is_empty(), "{uri}: {keys:?}");
+            assert_eq!(row["swarm_counted"], counted, "{uri}");
+        }
+    }
 }
 
 /// ⭐⭐ qBittorrent's `properties` and `info` render the same fields, with the
