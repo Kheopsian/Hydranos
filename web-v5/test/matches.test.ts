@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { asRename, guess, isBelow, type Missing, pointAt } from "../src/state/matches";
+import { asRename, guess, isBelow, type Missing, pointAt, setSeedOnly } from "../src/state/matches";
 
 const sent: unknown[] = [];
 let refuse = "";
@@ -15,7 +15,7 @@ beforeEach(() => {
   refuse = "";
 });
 
-const file = (index: number, path: string, found: string[] = [], folder: string | null = "pack"): Missing => ({ index, folder, path, size: 9, found });
+const file = (index: number, path: string, found: string[] = [], folder: string | null = "pack"): Missing => ({ index, folder, path, size: 9, found, changed: [] });
 
 test("a file is chosen without asking when it can only be one", () => {
   const files = [
@@ -30,6 +30,15 @@ test("a file is chosen without asking when it can only be one", () => {
 
 test("a file two of them could be is left to the user", () => {
   expect(guess([file(0, "a", ["old/x"]), file(1, "b", ["old/x"])]).size).toBe(0);
+});
+
+test("a file of another size is never chosen without asking", () => {
+  expect(guess([{ ...file(0, "a.mkv"), changed: [{ path: "old/a.mkv", size: 8 }] }]).size).toBe(0);
+});
+
+test("seed only is set on the copy that was asked about", async () => {
+  await setSeedOnly("h", "my engine", true);
+  expect(sent).toEqual([["/api/torrents/h/seed-only?engine=my%20engine", { seed_only: true }]]);
 });
 
 test("a path stays below the folder, and in a folder when there are several files", () => {

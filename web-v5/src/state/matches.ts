@@ -9,11 +9,15 @@ export interface Missing {
   size: number;
   /** Files of its exact size below the torrent's folder, the likeliest first. */
   found: readonly string[];
+  /** Files of its name and another size, the nearest size first: copies changed since. */
+  changed: readonly { path: string; size: number }[];
 }
 export interface Matches {
   save_path: string;
   /** It is stopped, and not being checked. */
   can_rename: boolean;
+  /** It never downloads, nor writes its files. */
+  seed_only: boolean;
   files: readonly Missing[];
   /** Too large to be searched whole. */
   truncated?: boolean;
@@ -24,7 +28,7 @@ export const readMatches = (hash: string, engine: string) => api<Matches>(at(has
 
 const nameIn = (path: string) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
 
-/** What can be chosen without asking: the only file of that size, or the only one that also has its name. */
+/** What can be chosen without asking: the only file of that size, or the only one that also has its name. Never one of another size. */
 export function guess(files: readonly Missing[]): ReadonlyMap<number, string> {
   const chosen = new Map<number, string>();
   for (const { index, path, found } of files) {
@@ -49,6 +53,9 @@ export function asRename(file: Missing, path: string) {
   const cut = path.indexOf("/");
   return { from: file.path, from_folder: file.folder, folder: path.slice(0, cut), to: path.slice(cut + 1) };
 }
+
+export const setSeedOnly = (hash: string, engine: string, on: boolean) =>
+  send("POST", `/api/torrents/${hash}/seed-only?engine=${encodeURIComponent(engine)}`, { seed_only: on });
 
 /** Points the torrent at the files chosen, one after the other. The first one refused ends it. */
 export async function pointAt(hash: string, engine: string, files: readonly Missing[], chosen: ReadonlyMap<number, string>): Promise<{ done: number; refused?: { file: Missing; reason: string } }> {

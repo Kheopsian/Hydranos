@@ -2,12 +2,13 @@ import { useSignal } from "@preact/signals";
 import { useEffect, useId, useRef } from "preact/hooks";
 import { bytes, count } from "../../../format";
 import { t } from "../../../i18n";
-import { guess, isBelow, type Matches, type Missing, readMatches, pointAt } from "../../../state/matches";
+import { guess, isBelow, type Matches, type Missing, pointAt, readMatches, setSeedOnly } from "../../../state/matches";
 import { mask } from "../../../state/private";
 import { engineOf, type Picked, type Selection, type TorrentPicks } from "../../../state/selection";
 import { complain, run } from "../../../state/tasks";
 import { BUTTON } from "../../button";
 import { Dialog, DialogButton } from "../../dialog";
+import { Switch } from "../../switch";
 import { TextInput } from "../../text-input";
 
 const LOOK_MS = 1500;
@@ -27,6 +28,8 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
   const engine = engineOf(row) ?? "";
   const now = useSignal<Matches | null>(null);
   const chosen = useSignal<ReadonlyMap<number, string>>(new Map());
+  /** Null until it is changed here. */
+  const only = useSignal<boolean | null>(null);
   const trouble = useSignal("");
   const busy = useSignal(false);
   const shown = useSignal(MANY);
@@ -59,6 +62,7 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
   }, [waits]);
 
   const files = now.value?.files ?? [];
+  const seedOnly = only.value ?? now.value?.seed_only ?? false;
   const wrong = files.some((f) => chosen.value.has(f.index) && !isBelow(chosen.value.get(f.index) ?? "", f));
   const n = chosen.value.size;
   const choose = (index: number, path: string | null) => {
@@ -71,6 +75,18 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
   const go = async () => {
     busy.value = true;
     trouble.value = "";
+    // Before the files are its own: from then on, a start could write over them.
+    if (seedOnly !== now.value?.seed_only) {
+      try {
+        await setSeedOnly(row.hash, engine, seedOnly);
+      } catch (e) {
+        const why = t("match.seed_only_failed", { reason: e instanceof Error ? e.message : String(e) });
+        if (!here.current) return complain("seed_only", why, row.name);
+        busy.value = false;
+        trouble.value = why;
+        return;
+      }
+    }
     const { done, refused } = await pointAt(row.hash, engine, files, chosen.value);
     // Whether the files are the right ones is only known once they are read.
     if (done) void run("recheck", selection, picks);
@@ -125,7 +141,20 @@ export function MatchDialog(props: { row: Picked; picks: TorrentPicks; selection
           </button>
         )}
         {now.value?.truncated && <p class="text-muted">{t("match.cut")}</p>}
-        {files.length > 0 && <p class="text-muted">{t("match.careful")}</p>}
+        {files.length > 0 && (
+          <>
+            <p class="text-muted">{t("match.careful")}</p>
+            <div>
+              <Switch
+                label={t("limit.seed_only")}
+                hint={t("match.seed_only_hint")}
+                on={seedOnly}
+                disabled={busy.value}
+                onChange={(on) => (only.value = on)}
+              />
+            </div>
+          </>
+        )}
         <p role="alert" class="wrap-anywhere text-bad empty:hidden">
           {mask.text(trouble.value)}
         </p>
@@ -138,6 +167,7 @@ function Line({ file, path, choose }: { file: Missing; path: string | undefined;
   const id = useId();
   const typing = useSignal(false);
   const name = mask.file(file.path);
+  const edited = !typing.value && file.changed.some((one) => one.path === path);
   const bad = path !== undefined && path !== "" && !isBelow(path, file);
   return (
     <li class="flex flex-col gap-1.5 px-3 py-2.5">
@@ -154,16 +184,31 @@ function Line({ file, path, choose }: { file: Missing; path: string | undefined;
           // Nothing is asked of the daemon until something is typed.
           choose(typing.value ? (path ?? "") : value || null);
         }}
+        aria-describedby={edited ? `${id}-changed` : undefined}
         class="h-11 w-full min-w-0 rounded-md border border-line-strong bg-page px-2 text-base md:h-9 md:text-[0.8125rem]"
       >
-        <option value="">{t(file.found.length ? "match.leave" : "match.nothing")}</option>
+        <option value="">{t(file.found.length ? "match.leave" : file.changed.length ? "match.only_changed" : "match.nothing")}</option>
         {file.found.map((one) => (
           <option key={one} value={one}>
             {shownPath(one)}
           </option>
         ))}
+        {file.changed.length > 0 && (
+          <optgroup label={t("match.changed")}>
+            {file.changed.map((one) => (
+              <option key={one.path} value={one.path}>
+                {`${shownPath(one.path)} (${bytes(one.size)})`}
+              </option>
+            ))}
+          </optgroup>
+        )}
         <option value={TYPED}>{t("match.other")}</option>
       </select>
+      {edited && (
+        <p id={`${id}-changed`} class="text-xs text-muted">
+          {t("match.changed_hint")}
+        </p>
+      )}
       {typing.value && (
         <>
           <TextInput
