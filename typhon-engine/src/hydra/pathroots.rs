@@ -160,7 +160,7 @@ files, or lies outside [daemon] download_roots";
 /// config file that was loaded, and the state folder of every engine (where its
 /// `state.db` is). They are read as the daemon has them, not resolved: the
 /// comparison does that ([`in_excluded`]).
-fn excluded_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
+pub(crate) fn excluded_dirs(state: &crate::api::AppState) -> Vec<PathBuf> {
     let mut dirs = vec![state.boot_roots.data_dir.clone()];
     dirs.push(match state.config_path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),

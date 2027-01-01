@@ -46,6 +46,7 @@ mod dupstats;
 mod engines;
 mod errclass;
 mod export;
+mod filematch;
 mod fslist;
 mod gluetun;
 mod health;
