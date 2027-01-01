@@ -1,4 +1,4 @@
-import { language, t } from "./i18n";
+import { type Language, language, t } from "./i18n";
 
 const SIZES = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] as const;
 export const PIB = 2 ** 50;
@@ -75,8 +75,9 @@ export function lap(seconds: number): string {
   return s ? t("time.minutes_seconds", { m, s }) : t("time.minutes", { m });
 }
 
-/** English writes the day first, as the design does. */
-const dates = () => (language.value === "en" ? "en-GB" : language.value);
+/** English writes the day first, as the design does. The Portuguese is that of Portugal: a plain "pt" has the longer dates of Brazil. */
+const DATES: Partial<Record<Language, string>> = { en: "en-GB", pt: "pt-PT" };
+const dates = () => DATES[language.value] ?? language.value;
 
 // Kept: making one costs more than the row it is for.
 const dateCache = new Map<string, Intl.DateTimeFormat>();

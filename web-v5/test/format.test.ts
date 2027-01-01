@@ -53,6 +53,12 @@ test("a moment has its time this year, and its year before", () => {
   expect(moment(0, now)).toBe(NONE);
 });
 
+test("Portuguese has the dates of Portugal, which fit in the lists", async () => {
+  await loadLanguage("pt");
+  expect(moment(new Date(2025, 11, 31).getTime() / 1000, new Date(2026, 11, 30))).toBe("31/12/2025");
+  await loadLanguage("en");
+});
+
 test("only a whole thing reads 100%", () => {
   expect(percent(0.99996)).toBe("99.9%");
   expect(percent(1)).toBe("100%");
