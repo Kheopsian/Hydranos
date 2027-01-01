@@ -1719,6 +1719,31 @@ async fn handoff_watch_node(
                         continue;
                     }
                 }
+                // What the node did not download it found there: perhaps the
+                // very files of this copy, in a folder both nodes mount. Asked
+                // before the history goes, which raises that figure.
+                let mut keep_files = p[crate::transferjob::KEEP_FILES] == true;
+                if !keep_files {
+                    let size = find_copy(state, &source, &job.info_hash)
+                        .map_or(0, |t| t.meta.files.iter().map(|f| f.length).sum::<u64>());
+                    let got = crate::nodes::remote_downloaded(
+                        &node.url,
+                        &node.api_key,
+                        &job.info_hash,
+                        &engine,
+                    );
+                    keep_files = match got.await {
+                        Ok(got) => got.is_none_or(|n| n < size),
+                        Err(_) => {
+                            fail_if_past_deadline(state, &job, &node_name, deadline);
+                            continue;
+                        }
+                    };
+                    if keep_files {
+                        let yes = serde_json::json!(true);
+                        set_job_param(state, &job.id, crate::transferjob::KEEP_FILES, yes);
+                    }
+                }
                 // Its history, which the node adds to what it moved itself. The
                 // local copy is the only place that has it: it waits for the
                 // node to take it, as for the data.
@@ -1740,7 +1765,7 @@ async fn handoff_watch_node(
                         && store.settle_waiting_job(&job.id, "done", "")
                 };
                 if settled {
-                    tracing::info!(hash = %job.info_hash, node = %node_name, "handoff complete, dropping the local copy");
+                    tracing::info!(hash = %job.info_hash, node = %node_name, keep_files, "handoff complete, dropping the local copy");
                     crate::store::log_store(
                         "handoff: drop the local copy",
                         remove_one_torrent(
@@ -1748,7 +1773,7 @@ async fn handoff_watch_node(
                             &job.info_hash.to_lowercase(),
                             std::slice::from_ref(&source),
                             &source,
-                            true,
+                            !keep_files,
                         ),
                     );
                     let store = state.store.lock().unwrap();

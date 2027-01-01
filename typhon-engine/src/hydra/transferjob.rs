@@ -26,6 +26,10 @@ use typhon_engine::torrent::meta::{TorrentMeta, TorrentState};
 
 pub const KIND: &str = "transfer";
 
+/// Param of a move to a node that had files of the torrent already: they may be
+/// the very ones of the copy that leaves, so those stay.
+pub const KEEP_FILES: &str = "keep_files";
+
 /// How often the waiting jobs are looked at.
 const TICK: Duration = Duration::from_secs(5);
 
@@ -372,7 +376,12 @@ impl<'a> Run<'a> {
 
     async fn clean_up(&self) -> Result<(), Stop> {
         self.advance("cleanup")?;
-        transfer::release(self.state, &self.id)
+        // As it is now: the node may have said so in this very run.
+        let job = self.store().job(&self.job.id);
+        let p: Value = job
+            .and_then(|j| serde_json::from_str(&j.params).ok())
+            .unwrap_or_default();
+        transfer::release(self.state, &self.id, p[KEEP_FILES] == true)
             .await
             .map(|_| ())
             .map_err(Stop::Later)
@@ -390,8 +399,9 @@ impl<'a> Run<'a> {
     async fn run_pull(&self) -> Result<(), Stop> {
         let wire = self.wire()?;
         let local = transfer::status(self.state, &self.id).map_err(of_refusal)?;
+        let keep = local["found_files"] == true;
         if local["state"] == "done" {
-            return self.release_there(&wire).await;
+            return self.release_there(&wire, keep).await;
         }
         if local["state"] == "missing" {
             return Err(in_place(&local));
@@ -430,7 +440,7 @@ impl<'a> Run<'a> {
         transfer::commit_read(self.state, &self.id, record)
             .await
             .map_err(of_refusal)?;
-        self.release_there(&wire).await
+        self.release_there(&wire, keep).await
     }
 
     async fn pull_pieces(&self, wire: &Wire, record: &Record) -> Result<(), Stop> {
@@ -469,12 +479,16 @@ impl<'a> Run<'a> {
         .await
     }
 
-    async fn release_there(&self, wire: &Wire) -> Result<(), Stop> {
+    async fn release_there(&self, wire: &Wire, keep: bool) -> Result<(), Stop> {
         if !self.moves {
             return Ok(());
         }
+        let mut path = self.source("/release");
+        if keep {
+            path += "&keep_files=1";
+        }
         let (status, v) = wire
-            .json(Method::POST, &self.source("/release"), None)
+            .json(Method::POST, &path, None)
             .await
             .map_err(Stop::Later)?;
         if status == 200 {
@@ -598,6 +612,9 @@ async fn prepare_there(
             0 => later(why),
             s => of_status(s, &json!({"error": why})),
         })?;
+    if v["found_files"] == true {
+        crate::api::set_job_param(state, &to.job.id, KEEP_FILES, json!(true));
+    }
     match v["state"].as_str() {
         Some("receiving") if v["checking"] == true => {
             Err(later("the node is checking the files it found"))
@@ -715,6 +732,7 @@ pub async fn push(
         json!({
             "node": node.name, "engine": engine, "from_engine": from_engine,
             "category": category, "then": then, "id": id,
+            KEEP_FILES: v["found_files"] == true,
             "target": target_name(&node.name, v["engine"].as_str().unwrap_or(engine)),
         }),
     )?;

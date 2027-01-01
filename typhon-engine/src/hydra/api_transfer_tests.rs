@@ -981,6 +981,82 @@ async fn a_fetch_keeps_its_source_when_the_received_files_are_gone() {
     assert!(a.dir.join("films/a.mkv").exists());
 }
 
+/// Two nodes over the same folder, as on a NAS: there is one copy, not two.
+#[tokio::test]
+async fn a_move_between_nodes_that_share_a_folder_keeps_the_files() {
+    let (a, b) = (node("tr-share-a"), node("tr-share-b"));
+    put_category(&b, "films", "hoard", a.dir.join("films").to_str().unwrap());
+    declare(&b, &a, None).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    send(&a, &hash, "hoard", "remove", "direct").await;
+    for _ in 0..100 {
+        run_all_once(&a).await;
+        if find_torrent(&a, &hash).is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(a.dir.join("films/a.mkv").exists());
+}
+
+/// The same of a move through the swarm: the node downloaded nothing, it found
+/// the files there.
+#[tokio::test]
+async fn a_fast_move_between_nodes_that_share_a_folder_keeps_the_files() {
+    for shared in [true, false] {
+        let tag = |n: &str| format!("tr-fshare-{shared}-{n}");
+        let (a, b) = (node(&tag("a")), node(&tag("b")));
+        if shared {
+            put_category(&b, "films", "hoard", a.dir.join("films").to_str().unwrap());
+        }
+        declare(&b, &a, None).await;
+        let hash = seed(&a, "hoard", false, &content()).await;
+        if shared {
+            send(&a, &hash, "hoard", "remove", "fast").await;
+        } else {
+            // What the swarm would have brought.
+            assert_eq!(seed(&b, "hoard", false, &content()).await, hash);
+            let t = copy_of(&b, "hoard", &hash);
+            t.total_downloaded.store(t.meta.total_size, SeqCst);
+            let params = serde_json::json!({
+                "node": "nas", "engine": "hoard", "from_engine": "hoard", "deadline": i64::MAX,
+            });
+            let store = a.store.lock().unwrap();
+            store
+                .create_waiting_job("handoff", &hash, &params.to_string(), 1)
+                .unwrap();
+        }
+        for _ in 0..200 {
+            if handoff_watch_once(&a).await > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(find_torrent(&a, &hash).is_none(), "shared: {shared}");
+        assert_eq!(a.dir.join("films/a.mkv").exists(), shared);
+        assert!(copy_of(&b, "hoard", &hash).is_whole());
+    }
+}
+
+/// A fetch from a node over the same folder.
+#[tokio::test]
+async fn a_fetch_between_nodes_that_share_a_folder_keeps_the_files() {
+    let (a, b) = (node("tr-pshare-a"), node("tr-pshare-b"));
+    put_category(&b, "films", "hoard", a.dir.join("films").to_str().unwrap());
+    declare(&a, &b, None).await;
+    let hash = seed(&a, "hoard", true, &content()).await;
+    fetch(&b, &hash, "remove").await;
+    for _ in 0..100 {
+        run_all_once(&b).await;
+        if find_torrent(&a, &hash).is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(find_torrent(&a, &hash).is_none());
+    assert!(a.dir.join("films/a.mkv").exists());
+}
+
 /// The answer to the commit was lost, and so are the files since: "done" was
 /// true once, and the source is still there.
 #[tokio::test]

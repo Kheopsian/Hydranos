@@ -1260,20 +1260,47 @@ pub async fn remote_progress(
     info_hash: &str,
     engine: &str,
 ) -> Result<Option<f64>, String> {
+    let rows = rows_in_time(url, api_key, info_hash, engine).await?;
+    let progress = |r: &serde_json::Value| r["progress"].as_f64().unwrap_or(0.0);
+    Ok(rows.iter().map(progress).reduce(f64::max))
+}
+
+/// Ask a node what it downloaded itself of a torrent, in bytes. `None`: it does
+/// not say.
+pub async fn remote_downloaded(
+    url: &str,
+    api_key: &str,
+    info_hash: &str,
+    engine: &str,
+) -> Result<Option<u64>, String> {
+    let rows = rows_in_time(url, api_key, info_hash, engine).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r["total_download"].as_u64())
+        .min())
+}
+
+async fn rows_in_time(
+    url: &str,
+    api_key: &str,
+    info_hash: &str,
+    engine: &str,
+) -> Result<Vec<serde_json::Value>, String> {
     tokio::time::timeout(
         PROGRESS_BUDGET,
-        remote_progress_unbounded(url, api_key, info_hash, engine),
+        remote_rows(url, api_key, info_hash, engine),
     )
     .await
     .unwrap_or_else(|_| Err("the node took too long to answer for its engines".into()))
 }
 
-async fn remote_progress_unbounded(
+/// The row of a torrent in each engine of a node that lists it.
+async fn remote_rows(
     url: &str,
     api_key: &str,
     info_hash: &str,
     engine: &str,
-) -> Result<Option<f64>, String> {
+) -> Result<Vec<serde_json::Value>, String> {
     if let Some(why) = refusal_for(url) {
         return Err(why);
     }
@@ -1303,7 +1330,7 @@ async fn remote_progress_unbounded(
     } else {
         vec![engine.to_string()]
     };
-    let mut best: Option<f64> = None;
+    let mut found = Vec::new();
     let mut answered = false;
     for e in &engines {
         let res = client(url)
@@ -1332,14 +1359,13 @@ async fn remote_progress_unbounded(
             })
         });
         if let Some(row) = row {
-            let p = row.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            best = Some(best.map_or(p, |b: f64| b.max(p)));
+            found.push(row.clone());
         }
     }
     if !answered {
         return Err("the node did not answer for any engine".into());
     }
-    Ok(best)
+    Ok(found)
 }
 
 // ---------------------------------------------------------------------------

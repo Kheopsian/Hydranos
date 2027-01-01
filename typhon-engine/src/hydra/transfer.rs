@@ -239,7 +239,8 @@ struct Received {
     bytes: u64,
     #[serde(default)]
     left_behind: Vec<String>,
-    /// Files were there before it: a cancellation leaves them.
+    /// Files were there before it: a cancellation leaves them, and so does the
+    /// node the torrent comes from, which may read the very same ones.
     #[serde(default)]
     found_files: bool,
     /// How many pieces it was taken over with.
@@ -647,6 +648,7 @@ fn describe(state: &AppState, id: &str) -> Result<Value, Refused> {
         "version": VERSION, "id": row.id, "state": row.state,
         "info_hash": row.info_hash, "engine": row.engine,
         "left_behind": received(&row).left_behind,
+        "found_files": received(&row).found_files,
     });
     // One that is this node's now may have been moved or removed since: it
     // arrived all the same.
@@ -1217,8 +1219,9 @@ pub async fn thaw(state: &AppState, id: &str) -> Result<(), String> {
 }
 
 /// Remove the copy held by `freeze`, which the other node has taken over. Its
-/// files stay when something else here reads them.
-pub async fn release(state: &AppState, id: &str) -> Result<bool, String> {
+/// files stay when something else here reads them, and with `keep_files`: the
+/// other node found files there already, perhaps these (a folder both mount).
+pub async fn release(state: &AppState, id: &str, keep_files: bool) -> Result<bool, String> {
     let _one = HOLDING.lock().await;
     let row = store(state)
         .transfer(id, "out")
@@ -1235,7 +1238,7 @@ pub async fn release(state: &AppState, id: &str) -> Result<bool, String> {
     let r = row.clone();
     tokio::task::spawn_blocking(move || {
         let sessions = [r.engine.clone()];
-        crate::api::remove_one_torrent(&st, &r.info_hash, &sessions, &r.engine, true)
+        crate::api::remove_one_torrent(&st, &r.info_hash, &sessions, &r.engine, !keep_files)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1244,6 +1247,9 @@ pub async fn release(state: &AppState, id: &str) -> Result<bool, String> {
         typhon_engine::torrent::hex_decode(&row.info_hash),
     ) {
         e.manager.set_moving(&ih, false);
+    }
+    if keep_files {
+        tracing::info!(hash = %row.info_hash, "moved, its files kept here: the other node had files of it already, which may be the same ones");
     }
     store(state)
         .drop_transfer(id, "out")
@@ -1583,10 +1589,13 @@ async fn post_source(
             .await
             .map(|()| json!({"status": "ok"}))
             .map_err(Refused::inside),
-        "release" => release(&state, &id)
-            .await
-            .map(|released| json!({"status": "ok", "released": released}))
-            .map_err(Refused::inside),
+        "release" => {
+            let keep = crate::api::query_param(&query, "keep_files").as_deref() == Some("1");
+            release(&state, &id, keep)
+                .await
+                .map(|released| json!({"status": "ok", "released": released}))
+                .map_err(Refused::inside)
+        }
         _ => Err(Refused(
             StatusCode::NOT_FOUND,
             "freeze, thaw or release".into(),
