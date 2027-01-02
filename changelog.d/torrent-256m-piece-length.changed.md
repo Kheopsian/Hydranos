@@ -1,0 +1,1 @@
+- Raised `MAX_PIECE_LENGTH` from 128 MiB to 256 MiB so multi-hundred-GiB archival torrents (such as 300 GiB datasets created with 256 MiB pieces) parse, verify, download, and seed without being rejected as out of range.

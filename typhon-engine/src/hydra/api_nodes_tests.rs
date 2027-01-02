@@ -425,6 +425,9 @@ fn proof_pieces_include_the_last_and_respect_the_bounds() {
     let big = pick_proof_pieces(1000, 128 << 20, &mut rng);
     assert_eq!(big.len() as u64, PROOF_MAX_BYTES / (128 << 20));
     assert_eq!(*big.last().unwrap(), 999);
+    let huge = pick_proof_pieces(1000, 256 << 20, &mut rng);
+    assert_eq!(huge.len() as u64, PROOF_MAX_BYTES / (256 << 20));
+    assert_eq!(*huge.last().unwrap(), 999);
 }
 
 /// With no engine named, every engine of the node is asked: the far side's
