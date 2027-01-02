@@ -514,13 +514,13 @@ fn trackers_and_seeds(dict: &BencodeDict) -> (Vec<Vec<String>>, Vec<String>) {
     (trackers, clean_url_list(url_list))
 }
 
-/// The largest piece length a torrent may declare: 128 MiB, well above what
-/// any tool writes (the usual ceiling is 16 to 64 MiB). A piece is held whole
-/// in memory while it downloads, is read whole by a recheck, and is admitted
-/// past the download budget when nothing else is in flight, so a piece length
-/// is a memory figure the torrent's author chooses: a 100-byte `.torrent` could
-/// otherwise declare 4 GiB.
-pub const MAX_PIECE_LENGTH: u32 = 128 * 1024 * 1024;
+/// The largest piece length a torrent may declare: 256 MiB, covering ultra-large
+/// multi-hundred-GiB archival torrents (e.g. 256 MiB pieces) while still bounding
+/// memory. A piece is held whole in memory while it downloads, is read whole by
+/// a recheck, and is admitted past the download budget when nothing else is in
+/// flight, so a piece length is a memory figure the torrent's author chooses: a
+/// 100-byte `.torrent` could otherwise declare 4 GiB.
+pub const MAX_PIECE_LENGTH: u32 = 256 * 1024 * 1024;
 
 /// Most web seeds one torrent may name. The `url-list` sits outside the info
 /// dict, so anyone relaying a `.torrent` can lengthen it; every entry is a
@@ -1529,7 +1529,14 @@ mod tests {
             let e = parse_torrent_bytes(&one_piece_torrent(pl)).expect_err("too large");
             assert!(e.contains("piece length"), "{e}");
         }
-        for pl in [16384u64, 16 << 20, 64 << 20, MAX_PIECE_LENGTH as u64] {
+        for pl in [
+            16384u64,
+            16 << 20,
+            64 << 20,
+            128 << 20,
+            256 << 20,
+            MAX_PIECE_LENGTH as u64,
+        ] {
             let m = parse_torrent_bytes(&one_piece_torrent(pl)).expect("an honest length");
             assert_eq!(m.piece_length as u64, pl);
         }
